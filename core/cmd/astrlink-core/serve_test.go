@@ -173,7 +173,7 @@ func offlineNetwork(t *testing.T) *testNetwork {
 	return &testNetwork{
 		privacyModelURL:    stub.URL,
 		privacyModelClient: stub.Client(),
-		pricingClient:      &http.Client{Transport: refuseNetwork{}},
+		backgroundClient:   &http.Client{Transport: refuseNetwork{}},
 	}
 }
 

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"runtime"
 	"strings"
 	"time"
 
@@ -19,7 +18,6 @@ const (
 	antigravityClientID          = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com"
 	antigravityClientSecret      = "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"
 	DefaultAntigravityAPIBaseURL = "https://daily-cloudcode-pa.googleapis.com"
-	antigravityVersion           = "2.17.0" // 2026-09-29
 )
 
 func normalizeAntigravityConfig(c OAuthConfig) OAuthConfig {
@@ -57,25 +55,34 @@ func normalizeAntigravityConfig(c OAuthConfig) OAuthConfig {
 		c.FallbackPort = 51122
 	}
 	if len(c.Scopes) == 0 {
-		c.Scopes = []string{"https://www.googleapis.com/auth/cloud-platform", "https://www.googleapis.com/auth/userinfo.email", "https://www.googleapis.com/auth/userinfo.profile", "https://www.googleapis.com/auth/cclog", "https://www.googleapis.com/auth/experimentsandconfigs"}
+		c.Scopes = []string{
+			"https://www.googleapis.com/auth/cloud-platform",
+			"https://www.googleapis.com/auth/userinfo.email",
+			"https://www.googleapis.com/auth/userinfo.profile",
+			"https://www.googleapis.com/auth/aicode",
+			"https://www.googleapis.com/auth/cclog",
+			"https://www.googleapis.com/auth/experimentsandconfigs",
+		}
 	}
 	return c
 }
 
 func AntigravityUserAgent() string {
-	return "antigravity/hub/" + antigravityVersion + " " + runtime.GOOS + "/" + runtime.GOARCH
+	return hubVersion.release().userAgent()
 }
 
 func ApplyAntigravityHeaders(h http.Header, tokens AccountTokens) {
 	h.Set("Authorization", "Bearer "+tokens.AccessToken)
 	h.Set("User-Agent", AntigravityUserAgent())
 	h.Set(providerapi.AntigravityProjectHeader, tokens.ProjectID)
-	for _, key := range []string{"Originator", "Via", "X-Powered-By", "X-Goog-Api-Key", "X-Api-Key", "ChatGPT-Account-ID"} {
-		h[http.CanonicalHeaderKey(key)] = nil
-	}
+	h.Set(providerapi.AntigravityAccountHeader, tokens.AccountID)
 }
 
 func AntigravityCall(ctx context.Context, client *http.Client, base, method string, tokens AccountTokens, payload, result any) error {
+	return hubVersion.release().call(ctx, client, base, method, tokens, payload, result)
+}
+
+func (release hubRelease) call(ctx context.Context, client *http.Client, base, method string, tokens AccountTokens, payload, result any) error {
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -86,11 +93,12 @@ func AntigravityCall(ctx context.Context, client *http.Client, base, method stri
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+tokens.AccessToken)
-	req.Header.Set("User-Agent", AntigravityUserAgent())
+	ua := release.userAgent()
 	if method == "onboardUser" {
-		req.Header.Set("User-Agent", AntigravityUserAgent()+" google-api-nodejs-client/10.3.0")
+		ua += " google-api-nodejs-client/10.3.0"
 		req.Header.Set("X-Goog-Api-Client", "gl-node/22.21.1")
 	}
+	req.Header.Set("User-Agent", ua)
 	return antigravityJSON(client, req, result)
 }
 
@@ -182,8 +190,9 @@ func (client *TokenClient) completeAntigravityAccount(ctx context.Context, token
 				Project googleProject `json:"cloudaicompanionProject"`
 			} `json:"response"`
 		}
-		body := map[string]any{"tier_id": tierID, "metadata": map[string]string{"ide_type": "ANTIGRAVITY", "ide_name": "antigravity", "ide_version": antigravityVersion}}
-		if err := AntigravityCall(ctx, client.config.HTTPClient, client.config.APIBaseURL, "onboardUser", *tokens, body, &op); err != nil {
+		release := hubVersion.release()
+		body := map[string]any{"tier_id": tierID, "metadata": map[string]string{"ide_type": "ANTIGRAVITY", "ide_name": "antigravity", "ide_version": release.version}}
+		if err := release.call(ctx, client.config.HTTPClient, client.config.APIBaseURL, "onboardUser", *tokens, body, &op); err != nil {
 			return err
 		}
 		if op.Done {

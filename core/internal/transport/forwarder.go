@@ -153,7 +153,7 @@ func (forwarder *Forwarder) RoundTrip(request *http.Request, target Target) (*ht
 	}
 	antigravityMode := ""
 	if target.Service.Kind == contract.ServiceKindAntigravitySubscription {
-		antigravityMode, err = providerapi.AntigravityRequest(outbound, target.RequestHeaders.Get(providerapi.AntigravityProjectHeader))
+		antigravityMode, err = providerapi.AntigravityRequest(outbound, target.RequestHeaders, string(target.Service.ID))
 		if err != nil {
 			return nil, &TargetError{err: err}
 		}

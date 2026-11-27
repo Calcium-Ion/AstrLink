@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/MoeForge/moego/ojson"
+
 	"github.com/QuantumNous/astrlink/core/contract"
 	"github.com/QuantumNous/astrlink/core/internal/accountauth"
 	"github.com/QuantumNous/astrlink/core/internal/providerapi"
@@ -17,7 +19,7 @@ import (
 )
 
 func TestAntigravityAuthorizedForwarding(t *testing.T) {
-	const payload = `{"contents":[{"role":"user","parts":[{"text":"Explain AstrLink"}]}]}`
+	const payload = `{"contents":[{"role":"user","parts":[{"text":"Explain AstrLink"}]}],"safetySettings":[],"toolConfig":{"functionCallingConfig":{"mode":"NONE"}}}`
 	const gemini = `{"candidates":[{"content":{"parts":[{"text":"reply"}]}}]}`
 	const catalog = `{"models":{"gemini-test":{"displayName":"Gemini"},"chat_20706":{},"tab_flash_lite_preview":{},"gemini-2.5-flash-thinking":{},"gemini-2.5-pro":{}}}`
 	for _, tt := range []struct {
@@ -44,14 +46,14 @@ func TestAntigravityAuthorizedForwarding(t *testing.T) {
 					r.UserAgent() != accountauth.AntigravityUserAgent() {
 					t.Error("missing Antigravity authentication or identity")
 				}
-				for key := range r.Header {
-					if strings.HasPrefix(strings.ToLower(key), "x-astrlink-") {
-						t.Errorf("local header reached upstream: %s", key)
-					}
+				if r.Header.Get("Content-Type") != "application/json" || r.Close {
+					t.Errorf("unexpected content type or connection policy: %v, close=%t", r.Header, r.Close)
 				}
-				for _, key := range []string{"Originator", "Via", "X-Powered-By", "X-Goog-Api-Key", "Cookie"} {
-					if r.Header.Get(key) != "" {
-						t.Errorf("unexpected forwarded header: %s", key)
+				for key := range r.Header {
+					switch key {
+					case "Authorization", "User-Agent", "Content-Type", "Content-Length":
+					default:
+						t.Errorf("unexpected header reached upstream: %s", key)
 					}
 				}
 				var body struct {
@@ -61,14 +63,18 @@ func TestAntigravityAuthorizedForwarding(t *testing.T) {
 					RequestID string          `json:"requestId"`
 				}
 				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-					t.Fatal(err)
+					t.Error(err)
+					return
 				}
 				if body.Project != "test-project" {
 					t.Error("missing trusted project")
 				}
 				if tt.method == "POST" {
 					if body.Model != "gemini-test" || !strings.Contains(string(body.Request), "Explain AstrLink") ||
-						!strings.HasPrefix(body.RequestID, "agent-") {
+						!strings.HasPrefix(body.RequestID, "agent/"+ojson.GetBytes(body.Request, "labels.cascade_id").String()+"/") ||
+						ojson.GetBytes(body.Request, "labels.last_step_index").String() != "0" ||
+						ojson.GetBytes(body.Request, "safetySettings").Exists() ||
+						ojson.GetBytes(body.Request, "toolConfig.functionCallingConfig.mode").String() != "NONE" {
 						t.Error("incorrect envelope or lost caller content")
 					}
 				}
@@ -82,10 +88,10 @@ func TestAntigravityAuthorizedForwarding(t *testing.T) {
 			defer upstream.Close()
 			service := contract.Service{ID: "service_antigravity", Kind: contract.ServiceKindAntigravitySubscription}
 			authorizer := NewServiceAuthorizer(nil, &fakeSubscriptionTokenSource{tokens: accountauth.AccountTokens{
-				AccessToken: "test-access", ProjectID: "test-project",
+				AccessToken: "test-access", AccountID: "google-account", ProjectID: "test-project",
 			}})
 			request := httptest.NewRequest(tt.method, tt.path, strings.NewReader(payload))
-			for _, key := range []string{"Authorization", "Originator", "Via", "X-Powered-By", "X-Goog-Api-Key", "Cookie", providerapi.AntigravityProjectHeader} {
+			for _, key := range []string{"Authorization", "Originator", "Via", "X-Powered-By", "X-Goog-Api-Key", "Cookie", "Accept", "Accept-Encoding", "User-Agent", "Content-Type", "Traceparent", "X-Custom", "X-Goog-Api-Client", providerapi.AntigravityAccountHeader, providerapi.AntigravityProjectHeader} {
 				request.Header.Set(key, "untrusted")
 			}
 			headers, err := authorizer.Headers(context.Background(), contract.Endpoint{
@@ -94,8 +100,11 @@ func TestAntigravityAuthorizedForwarding(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			headers.Set("X-AstrLink-Test", "local")
+			headers.Set("X-Custom-Overlay", "local")
+			request.Close = true
 			baseURL, _ := url.Parse(upstream.URL)
-			response, err := transport.New(upstream.Client().Transport).RoundTrip(request, transport.Target{
+			response, err := transport.New(nil).RoundTrip(request, transport.Target{
 				Service: service, BaseURL: baseURL, RequestHeaders: headers,
 			})
 			if err != nil {

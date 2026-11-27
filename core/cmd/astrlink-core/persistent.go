@@ -93,12 +93,12 @@ type persistentOptions struct {
 
 // testNetwork keeps a Core started inside a test off the network, also when
 // CI sets ASTRLINK_CI_NO_REMOTE_MODELS=1: privacy model metadata comes from
-// a loopback stub through the registry's test-only loopback mode, and price
-// syncs go through a client that never dials out.
+// a loopback stub through the registry's test-only loopback mode, and background
+// release and price lookups go through a client that never dials out.
 type testNetwork struct {
 	privacyModelURL    string
 	privacyModelClient *http.Client
-	pricingClient      *http.Client
+	backgroundClient   *http.Client
 }
 
 // persistentCore is the opened store and everything wired to it.
@@ -170,11 +170,13 @@ func openPersistentCore(ctx context.Context, options persistentOptions) (*persis
 		Logf:          logf,
 	}
 	var pricingClient *http.Client
+	hubClient := networkproxy.WrapClient(&http.Client{})
 	if network := options.testNetwork; network != nil {
 		modelConfig.MetadataBaseURL = network.privacyModelURL
 		modelConfig.HTTPClient = network.privacyModelClient
 		modelConfig.TestOnlyLoopbackMode = true
-		pricingClient = network.pricingClient
+		pricingClient = network.backgroundClient
+		hubClient = network.backgroundClient
 	}
 	privacyModel, err := privacymodel.NewRegistry(ctx, modelConfig)
 	if err != nil {
@@ -436,7 +438,7 @@ func openPersistentCore(ctx context.Context, options persistentOptions) (*persis
 	}
 	monitorCtx, stopMonitors := context.WithCancel(ctx)
 	var monitors sync.WaitGroup
-	monitors.Add(7)
+	monitors.Add(8)
 	go func() {
 		defer monitors.Done()
 		if err := pluginManager.Reload(monitorCtx); err != nil {
@@ -461,6 +463,10 @@ func openPersistentCore(ctx context.Context, options persistentOptions) (*persis
 	}()
 	go func() { defer monitors.Done(); pricingManager.Run(monitorCtx, logf) }()
 	go func() { defer monitors.Done(); pluginHost.RunSchedules(monitorCtx) }()
+	go func() {
+		defer monitors.Done()
+		accountauth.RunAntigravityVersionUpdater(monitorCtx, hubClient, logf)
+	}()
 	go func() { defer monitors.Done(); subscriptionManager.RunUsageMonitor(monitorCtx) }()
 	go func() { defer monitors.Done(); rawVault.Run(monitorCtx) }()
 	go func() { defer monitors.Done(); syncEngine.Run(monitorCtx, logf) }()

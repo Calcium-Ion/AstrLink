@@ -3,23 +3,21 @@ package providerapi
 import (
 	"bufio"
 	"bytes"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/MoeForge/moego/ojson"
 )
 
 // This authorizer overlay is consumed locally and stripped before forwarding.
-const AntigravityProjectHeader = "X-AstrLink-Code-Assist-Project"
+const (
+	AntigravityProjectHeader = "X-AstrLink-Code-Assist-Project"
+	AntigravityAccountHeader = "X-AstrLink-Code-Assist-Account"
+)
 const antigravityMaxBody = 32 << 20
 
 type AntigravityCatalog struct {
@@ -46,7 +44,8 @@ func (catalog AntigravityCatalog) IDs() []string {
 
 // AntigravityRequest wraps a Gemini request in the Code Assist envelope.
 // Cross-protocol conversion remains in RelayKit, outside this adapter.
-func AntigravityRequest(req *http.Request, project string) (string, error) {
+func AntigravityRequest(req *http.Request, authorized http.Header, serviceID string) (string, error) {
+	project := authorized.Get(AntigravityProjectHeader)
 	if strings.TrimSpace(project) == "" {
 		return "", fmt.Errorf("Antigravity project is missing")
 	}
@@ -81,44 +80,11 @@ func AntigravityRequest(req *http.Request, project string) (string, error) {
 		if !ojson.ValidBytes(body) || !ojson.ParseBytes(body).IsObject() || !ojson.GetBytes(body, "contents").IsArray() {
 			return "", fmt.Errorf("invalid Gemini request body")
 		}
-		// The endpoint's model is authoritative. Keep prompts, schemas and media
-		// byte-preserving; remove only fields rejected by this upstream.
-		body, err = ojson.DeleteBytes(body, "model")
-		if err != nil {
-			return "", err
+		account := authorized.Get(AntigravityAccountHeader)
+		if account == "" {
+			account = serviceID
 		}
-		if !strings.Contains(model, "claude") {
-			body, err = ojson.DeleteBytes(body, "generationConfig.maxOutputTokens")
-			if err != nil {
-				return "", err
-			}
-		} else if ojson.GetBytes(body, "tools").Exists() {
-			body, err = ojson.SetBytes(body, "toolConfig.functionCallingConfig.mode", "VALIDATED")
-			if err != nil {
-				return "", err
-			}
-		}
-		random := make([]byte, 16)
-		if _, err = rand.Read(random); err != nil {
-			return "", err
-		}
-		// A conversation keeps its session id as later turns are appended.
-		if ojson.GetBytes(body, "sessionId").String() == "" {
-			seed := random
-			ojson.GetBytes(body, "contents").ForEach(func(_, content ojson.Result) bool {
-				if content.Get("role").String() == "user" && content.Get("parts.0.text").String() != "" {
-					seed = []byte(content.Get("parts.0.text").String())
-					return false
-				}
-				return true
-			})
-			hash := sha256.Sum256(seed)
-			body, err = ojson.SetBytes(body, "sessionId", "-"+strconv.FormatUint(binary.BigEndian.Uint64(hash[:8])&0x7fffffffffffffff, 10))
-			if err != nil {
-				return "", err
-			}
-		}
-		body, err = json.Marshal(map[string]any{"project": project, "model": model, "request": json.RawMessage(body), "userAgent": "antigravity", "requestType": "agent", "requestId": "agent-" + hex.EncodeToString(random)})
+		body, err = antigravityEnvelope(body, project, model, account)
 		req.URL.Path = "/v1internal:" + action
 		req.URL.RawQuery = ""
 		if action == "streamGenerateContent" {
@@ -134,13 +100,10 @@ func AntigravityRequest(req *http.Request, project string) (string, error) {
 	req.Body = io.NopCloser(bytes.NewReader(body))
 	req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
 	req.ContentLength = int64(len(body))
-	req.Header.Del("Content-Length")
+	req.Header = make(http.Header)
+	req.Header.Set("Authorization", authorized.Get("Authorization"))
+	req.Header.Set("User-Agent", authorized.Get("User-Agent"))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept-Encoding", "identity")
-	req.Header.Set("Accept", "application/json")
-	if mode == "stream" {
-		req.Header.Set("Accept", "text/event-stream")
-	}
 	return mode, nil
 }
 
