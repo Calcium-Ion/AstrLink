@@ -189,10 +189,10 @@ separate toolbar.
 ### Use in-app dialogs
 
 On macOS, WKWebView shows JavaScript dialogs only when its host implements them.
-The earlier Tauri shell (wry) did not: `window.confirm`, `window.alert`, and
-`window.prompt` were silent no-ops and **`confirm()` always returned `false`**,
-so Save or Delete could appear to do nothing, or follow a false cancellation
-path. MyGo shows native panels for them; do not depend on that.
+Where it does not, `window.confirm`, `window.alert`, and `window.prompt` are
+silent no-ops and **`confirm()` returns `false`**, so Save or Delete appears to
+do nothing or follows a false cancellation path. MyGo implements them today; do
+not depend on that.
 
 - Use the shared `ConfirmDialog` for confirmations. Existing in-app patterns
   include `token-dialog` / `token-dialog-backdrop` in request records, access
