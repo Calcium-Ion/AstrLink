@@ -1327,11 +1327,34 @@ func (session *recordSession) failFromStreamError() bool {
 	return true
 }
 
+// failFromCutOffStream fails a delivered stream the upstream closed before its
+// terminal event: the client received a partial reply.
+func (session *recordSession) failFromCutOffStream() bool {
+	if session == nil || session.upstreamScanner == nil {
+		return false
+	}
+	// Flush an unterminated last line before judging the stream.
+	_ = session.upstreamScanner.Usage()
+	if !session.upstreamScanner.cutOff() {
+		return false
+	}
+	session.status = contract.RequestStatusFailed
+	if session.errorSummary == nil {
+		summary := errorSummaryFromInference(
+			"upstream_stream_interrupted",
+			streamCutOffMessage,
+			true,
+		)
+		session.errorSummary = &summary
+	}
+	return true
+}
+
 func (session *recordSession) noteSucceeded() {
 	if session == nil {
 		return
 	}
-	if session.failFromStreamError() || session.failFromHTTPError() {
+	if session.failFromStreamError() || session.failFromHTTPError() || session.failFromCutOffStream() {
 		return
 	}
 	session.status = contract.RequestStatusSucceeded

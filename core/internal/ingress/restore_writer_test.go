@@ -1067,7 +1067,7 @@ func TestRestoringWriterNeverCombinesDifferentChoices(t *testing.T) {
 	}
 	if visibleSSEText(t, contract.ProtocolOpenAIChat, recorder.Body.Bytes()) != placeholder ||
 		writer.restoredCount() != 0 ||
-		writer.fallbackCount() != 2 {
+		writer.fallbackCount() != 0 {
 		t.Fatalf(
 			"body=%s restored=%d fallback=%d",
 			recorder.Body.String(),
@@ -1139,4 +1139,48 @@ func visibleSSEText(
 
 func bytesEqualFoldSpace(left, right []byte) bool {
 	return strings.TrimSpace(string(left)) == string(right)
+}
+
+// An upstream that drops the stream while a tool argument ends in what could
+// be the start of a placeholder leaves no placeholder in the reply. The held
+// frames pass through unchanged and are not reported as unrestored.
+func TestRestoringWriterTruncatedStreamTailIsNotUnrestored(t *testing.T) {
+	const placeholder = "<PRIVATE_EMAIL_b76ad3c71b07c2e5>"
+	recorder := httptest.NewRecorder()
+	writer := newRestoringResponseWriter(
+		recorder,
+		[]privacy.Redaction{{
+			Placeholder: placeholder,
+			Kind:        privacy.KindEmail,
+			Value:       "alice@example.com",
+		}},
+		true,
+		contract.ProtocolAnthropicMessages,
+		true,
+	)
+	writer.Header().Set("Content-Type", "text/event-stream")
+	writer.WriteHeader(http.StatusOK)
+	var wire strings.Builder
+	for _, fragment := range []string{`{"prompt":"copy code `, `<PRIVATE_EM`} {
+		event, err := json.Marshal(map[string]any{
+			"type":  "content_block_delta",
+			"index": 1,
+			"delta": map[string]any{"type": "input_json_delta", "partial_json": fragment},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wire.WriteString("event: content_block_delta\ndata: ")
+		wire.Write(event)
+		wire.WriteString("\n\n")
+	}
+	if _, err := writer.Write([]byte(wire.String())); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	if recorder.Body.String() != wire.String() || writer.fallbackCount() != 0 {
+		t.Fatalf("body=%q fallback=%d", recorder.Body.String(), writer.fallbackCount())
+	}
 }

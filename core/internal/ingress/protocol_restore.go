@@ -127,7 +127,16 @@ func (engine *visibleRestoreEngine) push(frame restoreLogicalFrame) []byte {
 		return engine.abort()
 	}
 
-	rendered, pending, restored, err := engine.evaluate()
+	return engine.flush(false)
+}
+
+// flush emits the queue once no channel holds a spelling, restoring what it
+// can. ended means no queued text can continue: the stream is over, so a held
+// tail is resolved as it stands rather than left waiting. A tail that never
+// completed a placeholder is ordinary text and passes through unchanged; it
+// is not an unrestored placeholder.
+func (engine *visibleRestoreEngine) flush(ended bool) []byte {
+	rendered, pending, restored, err := engine.evaluate(ended)
 	if err != nil {
 		return engine.abort()
 	}
@@ -145,7 +154,7 @@ func (engine *visibleRestoreEngine) terminal(raw []byte) []byte {
 	if engine == nil || len(engine.queue) == 0 {
 		return raw
 	}
-	out := engine.abort()
+	out := engine.flush(true)
 	out = append(out, raw...)
 	return out
 }
@@ -154,7 +163,7 @@ func (engine *visibleRestoreEngine) finish() []byte {
 	if engine == nil || len(engine.queue) == 0 {
 		return nil
 	}
-	return engine.abort()
+	return engine.flush(true)
 }
 
 func (engine *visibleRestoreEngine) abort() []byte {
@@ -233,7 +242,7 @@ type restoreCounts struct {
 	toolArguments int
 }
 
-func (engine *visibleRestoreEngine) evaluate() ([]byte, bool, restoreCounts, error) {
+func (engine *visibleRestoreEngine) evaluate(ended bool) ([]byte, bool, restoreCounts, error) {
 	decoded := make([]decodedRestoreFrame, len(engine.queue))
 	byChannel := make(map[string]*restoreChannel)
 	order := make([]string, 0, len(engine.queue))
@@ -290,7 +299,7 @@ func (engine *visibleRestoreEngine) evaluate() ([]byte, bool, restoreCounts, err
 		}
 		// A channel that cannot continue resolves a spelling cut short at its
 		// end now, instead of holding the stream for text that never arrives.
-		final := !channel.open || restoreChannelClosed(name, channel.last, closures)
+		final := ended || !channel.open || restoreChannelClosed(name, channel.last, closures)
 		restored, count, hold := restorer.Restore(text.String(), final)
 		if hold > 0 {
 			return nil, true, restoreCounts{}, nil

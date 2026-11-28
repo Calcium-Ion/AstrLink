@@ -40,6 +40,11 @@ type usageScanner struct {
 	// failure is the data of the first error event of a stream that did not
 	// finish with a response after it.
 	failure []byte
+	// events counts the stream events seen; finished is set once the
+	// protocol's terminal event arrived. A stream with events that ends
+	// without one was cut off, even when the connection closed cleanly.
+	events   int
+	finished bool
 	// observer collects session cursors from the same decoded events the
 	// usage parser sees, so the response is parsed exactly once. nil for
 	// protocols without conversation history.
@@ -149,6 +154,19 @@ func (scanner *usageScanner) noteOutputID(raw json.RawMessage) {
 		return
 	}
 	scanner.outputID = clampCursor(id)
+}
+
+// cutOff reports a stream of a protocol with a terminal event that delivered
+// events but ended without that event.
+func (scanner *usageScanner) cutOff() bool {
+	if scanner == nil || scanner.disabled || !scanner.streaming || scanner.events == 0 || scanner.finished {
+		return false
+	}
+	switch scanner.protocol {
+	case contract.ProtocolOpenAIResponses, contract.ProtocolAnthropicMessages:
+		return true
+	}
+	return false
 }
 
 func (scanner *usageScanner) Usage() *contract.Usage {
@@ -298,6 +316,7 @@ func (scanner *usageScanner) parseEventJSON(payload []byte) {
 		scanner.noteStreamPart(classifyStreamPart(scanner.protocol, payload))
 		var eventType string
 		_ = json.Unmarshal(document["type"], &eventType)
+		scanner.events++
 		switch streamEventOutcome(scanner.protocol, eventType) {
 		case streamOutcomeError, streamOutcomeFailed:
 			if scanner.failure == nil && len(payload) <= contract.MaxUpstreamErrorBodyBytes {
@@ -305,6 +324,7 @@ func (scanner *usageScanner) parseEventJSON(payload []byte) {
 			}
 		case streamOutcomeFinished:
 			scanner.failure = nil
+			scanner.finished = true
 		}
 	}
 	if scanner.observer != nil && (scanner.streaming || !scanner.observerFed) {

@@ -14,6 +14,7 @@ const (
 	upstreamUnavailableFallback = "upstream request could not be completed"
 	upstreamTimeoutFallback     = "upstream request timed out before its response started"
 	streamInterruptedFallback   = "upstream failed after the response started; the client response is incomplete"
+	streamCutOffMessage         = "upstream closed the stream before its final event; the client response is incomplete"
 	discoveryFailedFallback     = "model discovery failed on every capable endpoint"
 	discoveryTimeoutFallback    = "model discovery timed out on every capable endpoint"
 )

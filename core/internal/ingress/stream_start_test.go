@@ -503,6 +503,46 @@ func TestStreamFailureAfterOutputIsRecordedWithoutRetry(t *testing.T) {
 	}
 }
 
+// An upstream can close a stream cleanly before its terminal event. The client
+// got a partial reply, so the record fails instead of reporting success.
+func TestStreamClosedBeforeTerminalEventFails(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, path, body, stream string
+		protocol                 contract.ProtocolID
+	}{
+		{
+			name: "anthropic", path: "/v1/messages", protocol: contract.ProtocolAnthropicMessages,
+			body: `{"model":"m","max_tokens":8,"messages":[{"role":"user","content":"hi"}],"stream":true}`,
+			stream: "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_cut\",\"usage\":{\"input_tokens\":3,\"output_tokens\":1}}}\n\n" +
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"partial\"}}\n\n",
+		},
+		{
+			name: "responses", path: "/v1/responses", protocol: contract.ProtocolOpenAIResponses,
+			body: `{"model":"m","input":"hi","stream":true}`,
+			stream: "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_cut\"}}\n\n" +
+				"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			store := &memoryRequestRecordStore{}
+			response, attempts := serveStream(t, streamCandidates(test.protocol, 2, contract.FailoverOnly), store,
+				test.path, test.body, map[string]string{"A.example": test.stream})
+			if response.Code != http.StatusOK || response.Body.String() != test.stream || len(attempts) != 1 {
+				t.Fatalf("response = %d %q after %v", response.Code, response.Body.String(), attempts)
+			}
+			root, _ := splitRecords(t, store)
+			if root.Status != contract.RequestStatusFailed || root.Error == nil || root.Error.Code != "upstream_stream_interrupted" {
+				t.Fatalf("record = %s %+v", root.Status, root.Error)
+			}
+			if root.Recovery == nil || root.Recovery.StopReason != "response_committed" {
+				t.Fatalf("recovery = %+v", root.Recovery)
+			}
+		})
+	}
+}
+
 // The Codex backend can send an error event and still complete. Output after
 // the error shows the upstream went on, so nothing is retried and the record
 // succeeds.

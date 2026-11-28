@@ -35,22 +35,21 @@ const (
 
 type restoringResponseWriter struct {
 	http.ResponseWriter
-	streaming     bool
-	status        int
-	wroteHeader   bool
-	passthrough   bool
-	buffering     bool
-	failed        bool
-	mode          responseRestoreMode
-	buffer        bytes.Buffer
-	streamCarry   []byte
-	streamRaw     bool
-	jsonKind      jsonRestoreStreamKind
-	textPending   string
-	engine        *visibleRestoreEngine
-	textRestored  int
-	textFallbacks int
-	hits          []contract.PrivacyHitCount
+	streaming    bool
+	status       int
+	wroteHeader  bool
+	passthrough  bool
+	buffering    bool
+	failed       bool
+	mode         responseRestoreMode
+	buffer       bytes.Buffer
+	streamCarry  []byte
+	streamRaw    bool
+	jsonKind     jsonRestoreStreamKind
+	textPending  string
+	engine       *visibleRestoreEngine
+	textRestored int
+	hits         []contract.PrivacyHitCount
 }
 
 func newRestoringResponseWriter(
@@ -301,10 +300,7 @@ func (writer *restoringResponseWriter) finishText() []byte {
 	restored, count, _ := writer.engine.plain.Restore(writer.textPending, true)
 	writer.textPending = ""
 	writer.textRestored += count
-	if count == 0 {
-		// The held tail never completed a placeholder.
-		writer.textFallbacks++
-	}
+	// A held tail that never completed a placeholder is ordinary text.
 	return []byte(restored)
 }
 
@@ -447,7 +443,7 @@ func (writer *restoringResponseWriter) fallbackCount() int {
 	if writer == nil || writer.engine == nil {
 		return 0
 	}
-	return writer.engine.fallbacks + writer.textFallbacks
+	return writer.engine.fallbacks
 }
 
 func (writer *restoringResponseWriter) privacyRestoreSummary() contract.PrivacyRestoreSummary {
