@@ -139,22 +139,14 @@ func (c Config) Resolve(model string, prices []Price) (Price, bool) {
 	return match, count == 1
 }
 
-// ResolveModel finds the metadata of a model's official counterpart,
-// matched as Resolve matches its price. A grouped id, such as a provider's
-// "auto/<model>" routing alias, also resolves to the bare model's metadata:
-// the gateway serves the grouped id verbatim, but the first-party catalog
-// lists the bare model. astrlink/auto is a reserved id and is never split.
+// ResolveModel looks up a model's official metadata using its price binding.
+// A grouped ID such as "auto/gpt-5.6" can also match its bare catalog name.
 func (c Config) ResolveModel(model string, models []modelmeta.Model) (modelmeta.Model, bool) {
 	if match, ok := c.resolveModelBinding(c.ResolveBinding(model), models); ok {
 		return match, true
 	}
-	if bare, ok := groupedModelBase(model); ok {
-		// Honour an explicit binding for the grouped id first; only then
-		// fall back to a binding/default for the bare name.
-		if _, grouped := c.Bindings[model]; grouped {
-			return modelmeta.Model{}, false
-		}
-		if match, ok := c.resolveModelBinding(c.ResolveBinding(bare), models); ok {
+	if fallback, ok := c.groupedModelBinding(model); ok {
+		if match, ok := c.resolveModelBinding(fallback, models); ok {
 			return match, true
 		}
 	}
@@ -175,19 +167,27 @@ func (c Config) resolveModelBinding(b Binding, models []modelmeta.Model) (modelm
 	return match, count == 1
 }
 
-// groupedModelBase returns the bare model after a provider group prefix, for
-// ids like "auto/gpt-5.6". Reserved gateway ids and names without a prefix
-// are left alone.
-func groupedModelBase(model string) (string, bool) {
-	if model == contract.AstrLinkAutoModelID {
-		return "", false
+// groupedModelBinding supplies a fallback for an unbound, group-prefixed ID.
+func (c Config) groupedModelBinding(model string) (Binding, bool) {
+	if _, bound := c.Bindings[model]; bound || model == contract.AstrLinkAutoModelID {
+		return Binding{}, false
 	}
-	slash := strings.LastIndex(model, "/")
+	slash := strings.LastIndexByte(model, '/')
 	if slash <= 0 || slash == len(model)-1 {
-		return "", false
+		return Binding{}, false
 	}
-	return model[slash+1:], true
+	bare := model[slash+1:]
+	if bare == "auto" {
+		// Each provider's "auto" names its own router.
+		provider := model[:slash]
+		if c.Provider != "" && c.Provider != provider {
+			return Binding{}, false
+		}
+		return Binding{Provider: provider, Model: bare}, true
+	}
+	return c.ResolveBinding(bare), true
 }
+
 func AccountKey(service contract.Service) string {
 	id := string(service.ID)
 	if service.Subscription != nil {

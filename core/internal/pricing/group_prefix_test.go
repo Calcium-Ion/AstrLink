@@ -32,19 +32,12 @@ func TestResolveModelStripsProviderGroupPrefix(t *testing.T) {
 	}
 }
 
-// TestResolveModelGroupPrefixBoundaries makes the fallback safe: reserved ids
-// and explicit grouped bindings keep their meaning.
 func TestResolveModelGroupPrefixBoundaries(t *testing.T) {
 	catalog := []modelmeta.Model{
 		{Provider: "openai", Model: "gpt-5.6", ContextTokens: 1050000},
 		{Provider: "openai", Model: "alias", ContextTokens: 99},
 	}
 	cfg := Config{Provider: "openai", Bindings: map[string]Binding{}}
-
-	// The reserved auto id must never be split into a bare "auto" match.
-	if _, ok := cfg.ResolveModel(contract.AstrLinkAutoModelID, catalog); ok {
-		t.Fatal("reserved astrlink/auto must not resolve via prefix stripping")
-	}
 
 	// An explicit binding for the grouped id is authoritative. When the binding
 	// names an official model present in the catalog, that model wins over the
@@ -55,10 +48,38 @@ func TestResolveModelGroupPrefixBoundaries(t *testing.T) {
 	if got, ok := bound.ResolveModel("auto/gpt-5.6", catalog); !ok || got.ContextTokens != 99 {
 		t.Fatalf("explicit grouped binding ignored: got %+v, %t", got, ok)
 	}
+	bound.Bindings["auto/gpt-5.6"] = Binding{Provider: "openai", Model: "missing-target"}
+	if got, ok := bound.ResolveModel("auto/gpt-5.6", catalog); ok {
+		t.Fatalf("missing explicit target fell back to %+v", got)
+	}
 
 	// A grouped id with no matching bare name stays unresolved rather than
 	// inventing a match.
 	if _, ok := cfg.ResolveModel("auto/no-such-model", catalog); ok {
 		t.Fatal("unknown grouped id resolved unexpectedly")
+	}
+}
+
+func TestResolveModelAutoRouterNamespace(t *testing.T) {
+	catalog := []modelmeta.Model{{Provider: "morph", Model: "auto"}}
+	for _, tc := range []struct {
+		model, provider string
+		wantMatch       bool
+	}{
+		{contract.AstrLinkAutoModelID, "", false},
+		{"openrouter/auto", "", false},
+		{"openrouter/auto", "morph", false},
+		{"morph/auto", "", true},
+		{"morph/auto", "openai", false},
+	} {
+		got, ok := (Config{Provider: tc.provider}).ResolveModel(tc.model, catalog)
+		if ok != tc.wantMatch || ok && (got.Provider != "morph" || got.Model != "auto") {
+			t.Errorf("model %q, provider %q: got %+v, %t; want match %t", tc.model, tc.provider, got, ok, tc.wantMatch)
+		}
+	}
+
+	bound := Config{Bindings: map[string]Binding{"openrouter/auto": {Provider: "morph", Model: "auto"}}}
+	if got, ok := bound.ResolveModel("openrouter/auto", catalog); !ok || got.Provider != "morph" {
+		t.Fatalf("explicit router binding: got %+v, %t", got, ok)
 	}
 }
