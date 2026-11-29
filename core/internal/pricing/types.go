@@ -140,9 +140,30 @@ func (c Config) Resolve(model string, prices []Price) (Price, bool) {
 }
 
 // ResolveModel finds the metadata of a model's official counterpart,
-// matched as Resolve matches its price.
+// matched as Resolve matches its price. A grouped id, such as a provider's
+// "auto/<model>" routing alias, also resolves to the bare model's metadata:
+// the gateway serves the grouped id verbatim, but the first-party catalog
+// lists the bare model. astrlink/auto is a reserved id and is never split.
 func (c Config) ResolveModel(model string, models []modelmeta.Model) (modelmeta.Model, bool) {
-	b := c.ResolveBinding(model)
+	if match, ok := c.resolveModelBinding(c.ResolveBinding(model), models); ok {
+		return match, true
+	}
+	if bare, ok := groupedModelBase(model); ok {
+		// Honour an explicit binding for the grouped id first; only then
+		// fall back to a binding/default for the bare name.
+		if _, grouped := c.Bindings[model]; grouped {
+			return modelmeta.Model{}, false
+		}
+		if match, ok := c.resolveModelBinding(c.ResolveBinding(bare), models); ok {
+			return match, true
+		}
+	}
+	return modelmeta.Model{}, false
+}
+
+// resolveModelBinding matches one binding against the catalog. It returns a
+// result only on a single, unambiguous match, mirroring Resolve.
+func (c Config) resolveModelBinding(b Binding, models []modelmeta.Model) (modelmeta.Model, bool) {
 	var match modelmeta.Model
 	count := 0
 	for _, r := range models {
@@ -152,6 +173,20 @@ func (c Config) ResolveModel(model string, models []modelmeta.Model) (modelmeta.
 		}
 	}
 	return match, count == 1
+}
+
+// groupedModelBase returns the bare model after a provider group prefix, for
+// ids like "auto/gpt-5.6". Reserved gateway ids and names without a prefix
+// are left alone.
+func groupedModelBase(model string) (string, bool) {
+	if model == contract.AstrLinkAutoModelID {
+		return "", false
+	}
+	slash := strings.LastIndex(model, "/")
+	if slash <= 0 || slash == len(model)-1 {
+		return "", false
+	}
+	return model[slash+1:], true
 }
 func AccountKey(service contract.Service) string {
 	id := string(service.ID)
