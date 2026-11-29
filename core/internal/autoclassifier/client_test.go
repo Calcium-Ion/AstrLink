@@ -23,7 +23,12 @@ func TestClassifyFailOpenAndSuccess(t *testing.T) {
 		return installation, true
 	})
 
-	okClient := newTestClient(t, provider, "ok", time.Second)
+	// The success case must not race worker start-up: the client spawns the
+	// worker itself, and on a busy machine — an antivirus scan on Windows, a
+	// loaded CI runner — becoming ready can take longer than a second. The
+	// deadline has its own case below, so this one only needs a budget that
+	// never expires in practice.
+	okClient := newTestClient(t, provider, "ok", 30*time.Second)
 	outcome := okClient.Classify(context.Background(), "hello")
 	if !outcome.OK() || outcome.Category != "general" || len(outcome.Logits) != 4 {
 		t.Fatalf("success outcome = %+v", outcome)
