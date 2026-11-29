@@ -139,10 +139,23 @@ func (c Config) Resolve(model string, prices []Price) (Price, bool) {
 	return match, count == 1
 }
 
-// ResolveModel finds the metadata of a model's official counterpart,
-// matched as Resolve matches its price.
+// ResolveModel looks up a model's official metadata using its price binding.
+// A grouped ID such as "auto/gpt-5.6" can also match its bare catalog name.
 func (c Config) ResolveModel(model string, models []modelmeta.Model) (modelmeta.Model, bool) {
-	b := c.ResolveBinding(model)
+	if match, ok := c.resolveModelBinding(c.ResolveBinding(model), models); ok {
+		return match, true
+	}
+	if fallback, ok := c.groupedModelBinding(model); ok {
+		if match, ok := c.resolveModelBinding(fallback, models); ok {
+			return match, true
+		}
+	}
+	return modelmeta.Model{}, false
+}
+
+// resolveModelBinding matches one binding against the catalog. It returns a
+// result only on a single, unambiguous match, mirroring Resolve.
+func (c Config) resolveModelBinding(b Binding, models []modelmeta.Model) (modelmeta.Model, bool) {
 	var match modelmeta.Model
 	count := 0
 	for _, r := range models {
@@ -153,6 +166,28 @@ func (c Config) ResolveModel(model string, models []modelmeta.Model) (modelmeta.
 	}
 	return match, count == 1
 }
+
+// groupedModelBinding supplies a fallback for an unbound, group-prefixed ID.
+func (c Config) groupedModelBinding(model string) (Binding, bool) {
+	if _, bound := c.Bindings[model]; bound || model == contract.AstrLinkAutoModelID {
+		return Binding{}, false
+	}
+	slash := strings.LastIndexByte(model, '/')
+	if slash <= 0 || slash == len(model)-1 {
+		return Binding{}, false
+	}
+	bare := model[slash+1:]
+	if bare == "auto" {
+		// Each provider's "auto" names its own router.
+		provider := model[:slash]
+		if c.Provider != "" && c.Provider != provider {
+			return Binding{}, false
+		}
+		return Binding{Provider: provider, Model: bare}, true
+	}
+	return c.ResolveBinding(bare), true
+}
+
 func AccountKey(service contract.Service) string {
 	id := string(service.ID)
 	if service.Subscription != nil {
