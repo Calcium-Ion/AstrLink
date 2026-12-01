@@ -1,6 +1,7 @@
 package ingress
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"github.com/QuantumNous/astrlink/core/internal/plugin"
 	"github.com/QuantumNous/astrlink/core/internal/pluginhost"
 	"github.com/QuantumNous/astrlink/core/internal/privacy"
+	"github.com/QuantumNous/astrlink/core/internal/systemprompt"
 )
 
 // beginExtensions starts the extension points of apiVersion 2 plugins for a
@@ -186,7 +188,10 @@ func (session *recordSession) forwardExtensions(ctx context.Context, body *reque
 	if err != nil {
 		return
 	}
-	if edited := session.extensions.BeforeForward(ctx, data); string(edited) != string(data) {
+	if edited := session.extensions.BeforeForward(ctx, data); !bytes.Equal(edited, data) {
+		if updated, changed, err := systemprompt.RefreshClaudeBillingFingerprint(session.classified.Protocol, data, edited); err == nil && changed {
+			edited = updated
+		}
 		body.rewrite(edited)
 	}
 }
@@ -206,6 +211,11 @@ func (session *recordSession) upstreamExtensions(ctx context.Context, attempt *h
 	edited, headers := session.extensions.BeforeUpstream(ctx, pluginhost.UpstreamAttempt{
 		Provider: service.Name, Kind: string(service.Kind), Protocol: string(protocol), Model: model, Index: index,
 	}, data)
+	if !bytes.Equal(edited, data) {
+		if updated, changed, err := systemprompt.RefreshClaudeBillingFingerprint(protocol, data, edited); err == nil && changed {
+			edited = updated
+		}
+	}
 	replaceRecoveryRequestBody(attempt, edited)
 	for name, value := range headers {
 		attempt.Header.Set(name, value)

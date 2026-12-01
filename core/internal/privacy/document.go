@@ -10,6 +10,7 @@ import (
 	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/astrlink/core/contract"
 	"github.com/QuantumNous/astrlink/core/internal/jsonedit"
+	"github.com/QuantumNous/astrlink/core/internal/systemprompt"
 )
 
 const maxJSONDepth = 128
@@ -50,6 +51,11 @@ func extractDocument(
 	extracted.segments = make([]extractedSegment, 0)
 	for _, top := range roots {
 		if child, exists := root[top.key]; exists {
+			if protocol == contract.ProtocolAnthropicMessages && top.key == "system" {
+				if text, ok := child.(string); ok && systemprompt.IsStandaloneClaudeAttribution(text) {
+					continue
+				}
+			}
 			extracted.walk(child, "/"+escapeJSONPointer(top.key), 1, top.at, scope{})
 		}
 	}
@@ -268,6 +274,7 @@ func rewriteDocument(
 		}
 		replacements[segment.Path] = stringReplacement{original: segment.Value, raw: raw}
 	}
+	originalBody := document.body
 	if err := document.replaceStrings(replacements); err != nil {
 		return rewriteOutcome{}, ErrUnsafeRewrite
 	}
@@ -280,6 +287,11 @@ func rewriteDocument(
 		if err != nil {
 			return rewriteOutcome{}, ErrUnsafeRewrite
 		}
+	}
+	if updated, changed, err := systemprompt.RefreshClaudeBillingFingerprint(protocol, originalBody, document.body); err != nil {
+		return rewriteOutcome{}, ErrUnsafeRewrite
+	} else if changed {
+		document.body = updated
 	}
 	return rewriteOutcome{
 		Body:           document.body,
