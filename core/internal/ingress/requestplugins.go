@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/astrlink/core/contract"
 	"github.com/QuantumNous/astrlink/core/internal/endpoint"
 	"github.com/QuantumNous/astrlink/core/internal/pluginhost"
+	"github.com/QuantumNous/astrlink/core/internal/systemprompt"
 	"github.com/QuantumNous/new-api/pluginkit"
 )
 
@@ -41,6 +42,9 @@ func (handler *Handler) beginRequestPlugins(writer http.ResponseWriter, request 
 	if bytes.Equal(body, classified.body) {
 		return request, classified, false
 	}
+	if updated, changed, err := systemprompt.RefreshClaudeBillingFingerprint(classified.Protocol, classified.body, body); err == nil && changed {
+		body = updated
+	}
 	previous := request.Body
 	request.Body = &replayReadCloser{reader: bytes.NewReader(body), closer: previous}
 	request.ContentLength = int64(len(body))
@@ -69,6 +73,11 @@ func (session *recordSession) outboundRequestPlugins(ctx context.Context, attemp
 		return &pluginhost.RequestRefusal{Status: http.StatusInternalServerError, Code: contract.RequestPluginFailedCode, Message: "A request plugin failed"}
 	}
 	edited, refusal := run.Outbound(ctx, pluginhost.RequestAttempt{Protocol: protocol, UpstreamModel: model, Index: index}, data, attempt.Header, session.requestPluginView)
+	if refusal == nil && !bytes.Equal(edited, data) {
+		if updated, changed, err := systemprompt.RefreshClaudeBillingFingerprint(protocol, data, edited); err == nil && changed {
+			edited = updated
+		}
+	}
 	replaceRecoveryRequestBody(attempt, edited)
 	return refusal
 }

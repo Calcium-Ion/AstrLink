@@ -1,5 +1,7 @@
 package privacy
 
+import "github.com/QuantumNous/astrlink/core/internal/systemprompt"
+
 // Anthropic Messages content positions.
 
 func anthropicMessageField(message map[string]any, key string) position {
@@ -90,6 +92,14 @@ func anthropicTextBlock(role any, block map[string]any, key string) position {
 	case "text":
 		switch key {
 		case "text":
+			// Claude Code's standalone billing attribution header carries
+			// protocol metadata (e.g. cc_version=2.1.87.123), not user content;
+			// inspecting it can mistake a numeric version+fp3 for an IPv4 address.
+			if role == "system" {
+				if text, ok := block["text"].(string); ok && systemprompt.IsStandaloneClaudeAttribution(text) {
+					return position{}
+				}
+			}
 			return textPosition
 		case "citations":
 			return listOf(named("cited_text", "document_title", "title", "url", "source"))
