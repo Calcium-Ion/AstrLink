@@ -1191,22 +1191,6 @@ func codexModels(root *format.TOMLTable) [][2]string {
 	return models
 }
 
-// piProtocol is the Core protocol of one of Pi's API formats AstrLink can
-// serve.
-func piProtocol(api string) (string, bool) {
-	switch api {
-	case "openai-completions":
-		return "openai.chat", true
-	case "openai-responses":
-		return "openai.responses", true
-	case "anthropic-messages":
-		return "anthropic.messages", true
-	case "google-generative-ai":
-		return "google.generate_content", true
-	}
-	return "", false
-}
-
 // piEntries reads each provider in Pi's models.json; models with their
 // own address or format become entries of their own.
 func piEntries(text string, env lookupEnv) ([]entry, []skip, error) {
@@ -1282,7 +1266,7 @@ func piEntries(text string, env lookupEnv) ([]entry, []skip, error) {
 			var protocol string
 			if g.hasSpeaks {
 				var ok bool
-				if protocol, ok = piProtocol(g.speaks); !ok {
+				if protocol, ok = clients.PiProtocol(g.speaks); !ok {
 					unsupported := named(SkipUnsupported, &name)
 					if len(g.speaks) <= 64 && envName(strings.ReplaceAll(g.speaks, "-", "_")) {
 						unsupported.detail = &g.speaks

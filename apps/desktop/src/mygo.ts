@@ -326,6 +326,8 @@ export interface CostDigest {
 
 /** CurrentModels are the models a client's config holds now. */
 export interface CurrentModels {
+  defaultProtocol?: string;
+  modelProtocols?: Record<string, string>;
   model?: string;
   haikuModel?: string;
   sonnetModel?: string;
@@ -584,10 +586,9 @@ export interface Models {
    */
   contextWindow?: number;
   maxTokens?: number;
-  /**
-   * ModelProtocols is the gateway protocol each model is written with,
-   * one of the client's; a model left out takes the client's first.
-   */
+  /** DefaultProtocol is the gateway protocol Pi models inherit from their provider. */
+  defaultProtocol?: string;
+  /** ModelProtocols overrides the default gateway protocol for individual models. */
   modelProtocols?: Record<string, string>;
 }
 

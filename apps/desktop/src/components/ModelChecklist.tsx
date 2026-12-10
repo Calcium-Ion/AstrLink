@@ -27,6 +27,7 @@ export function ModelChecklist({
   label,
   disabled = false,
   stackedDetails = false,
+  renderSelectedControl,
   className,
 }: {
   items: readonly ModelChecklistItem[];
@@ -35,6 +36,8 @@ export function ModelChecklist({
   label: string;
   disabled?: boolean;
   stackedDetails?: boolean;
+  /** A control beside each checked row, outside its checkbox label. */
+  renderSelectedControl?: (id: string) => ReactNode;
   className?: string;
 }) {
   const t = useT();
@@ -108,12 +111,26 @@ export function ModelChecklist({
           )}
         </p>
       ) : (
-        <ul className="grid grid-cols-1 gap-x-3 px-2.5 py-1.5 @[520px]/checklist:grid-cols-2">
+        <ul
+          className={cn(
+            "grid grid-cols-1 gap-x-3 px-2.5 py-1.5",
+            !renderSelectedControl && "@[520px]/checklist:grid-cols-2",
+          )}
+        >
           {visible.map((item) => (
-            <li key={item.id} className="min-w-0">
+            <li
+              key={item.id}
+              className={cn(
+                "min-w-0",
+                renderSelectedControl &&
+                  "grid items-center justify-items-start gap-x-2 py-0.5 @[420px]/checklist:flex",
+              )}
+            >
               <label
                 className={cn(
                   "flex h-7 min-w-0 items-center gap-2 text-xs",
+                  renderSelectedControl &&
+                    "w-full @[420px]/checklist:w-auto @[420px]/checklist:flex-1",
                   stackedDetails &&
                     "grid h-auto min-h-12 grid-cols-[auto_minmax(0,1fr)_auto] content-center gap-x-2 gap-y-0.5 py-1.5",
                 )}
@@ -143,13 +160,16 @@ export function ModelChecklist({
                       "text-micro text-muted-foreground",
                       stackedDetails
                         ? "col-span-2 col-start-2 row-start-2 min-w-0 leading-snug wrap-anywhere"
-                        : "ml-auto shrink-0 pl-2 whitespace-nowrap",
+                        : renderSelectedControl
+                          ? "ml-auto min-w-0 truncate pl-2"
+                          : "ml-auto shrink-0 pl-2 whitespace-nowrap",
                     )}
                   >
                     {item.detail}
                   </span>
                 ) : null}
               </label>
+              {chosen.has(item.id) && renderSelectedControl?.(item.id)}
             </li>
           ))}
         </ul>

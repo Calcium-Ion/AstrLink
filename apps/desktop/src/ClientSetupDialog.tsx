@@ -99,6 +99,7 @@ import {
   type ClientProxyCheck,
 } from "./client-config-model";
 import {
+  builtinClientProtocols,
   checkedByDefault,
   clientMatches,
   defaultModel,
@@ -111,8 +112,10 @@ import {
   leadPlace,
   listSelection,
   modelCandidates,
+  modelService,
   modelProtocol,
   ownedConfig,
+  piModelProtocol,
   placeKey,
   placeShown,
   placeWritable,
@@ -120,6 +123,7 @@ import {
   railGroupOf,
   railGroups,
   requiredEntry,
+  unavailablePiEntry,
   type ModelCatalog,
   type ModelDraft,
   type PlaceRef,
@@ -575,7 +579,7 @@ function DesktopClientSetupDialog({
   const active = useRef(true);
   const pending = useRef(false);
   const officialAsked = useRef(new Set<string>());
-  const prefilled = useRef(new Set<string>());
+  const prefilled = useRef(new Map<string, string>());
   const catalogRequest = useRef<Promise<ClientCatalog> | null>(null);
 
   useEffect(() => {
@@ -670,12 +674,30 @@ function DesktopClientSetupDialog({
       Object.fromEntries(
         entries.map((entry) => [
           entry.id,
-          modelCandidates(catalog, entry.protocols, conversionEngine),
+          modelCandidates(
+            catalog,
+            entry.protocols,
+            conversionEngine,
+            entry.id === "pi",
+          ),
         ]),
       ) as Record<ClientConfigClient, string[]>,
     [catalog, conversionEngine, entries],
   );
   const candidatesOf = (client: ClientConfigClient) => candidates[client] ?? [];
+  const piCandidates = useMemo(
+    () =>
+      new Map(
+        (entryById.get("pi")?.protocols ?? []).map(
+          (protocol) =>
+            [
+              protocol,
+              modelCandidates(catalog, [protocol], conversionEngine, true),
+            ] as const,
+        ),
+      ),
+    [entryById, catalog, conversionEngine],
+  );
   // The protocol a model is written with: the client's only one, or the one
   // the gateway serves the model with best (see `modelProtocol`).
   const protocolOf = (entry: ClientCatalogEntry, model: string) =>
@@ -800,23 +822,49 @@ function DesktopClientSetupDialog({
                 ([key, value]) =>
                   typeof value !== "string" ||
                   key === "reasoningEffort" ||
+                  key === "defaultProtocol" ||
                   available.has(value),
               ),
             )
           : status.models,
       },
-      candidatesOf(status.client),
+      status.client === "pi"
+        ? (piCandidates.get(
+            status.models.defaultProtocol ?? builtinClientProtocols.pi,
+          ) ?? [])
+        : candidatesOf(status.client),
       catalog.services,
     );
   const draftOf = (status: ClientConfigStatus) =>
     drafts[placeKey(status)] ?? baseDraft(status);
-  const listOf = (status: ClientConfigStatus) =>
-    listSelection(
-      draftOf(status),
+  const listOf = (status: ClientConfigStatus) => {
+    const draft = draftOf(status);
+    if (
+      status.client === "pi" &&
+      !draft.models &&
+      status.models.models &&
+      available
+    )
+      return status.models.models.filter((model) => available.has(model));
+    return listSelection(
+      draft,
       status,
-      candidatesOf(status.client),
+      status.client === "pi" && !status.models.models
+        ? (piCandidates.get(draft.defaultProtocol) ?? [])
+        : candidatesOf(status.client),
       catalogKnown,
     );
+  };
+  const unavailableEntry = (status: ClientConfigStatus) =>
+    status.client === "pi"
+      ? unavailablePiEntry(
+          draftOf(status),
+          listOf(status),
+          catalog,
+          available,
+          conversionEngine,
+        )
+      : undefined;
   /**
    * Edits the form a home shows. Its targets are written together, so the
    * edit applies to each of them.
@@ -831,16 +879,34 @@ function DesktopClientSetupDialog({
     const list = entryOf(lead.client)?.list ? listOf(lead) : null;
     setDrafts((current) => {
       const fields = current[placeKey(lead)] ?? base;
+      const choices = patch.defaultProtocol
+        ? piCandidates.get(patch.defaultProtocol)
+        : undefined;
+      const replaceSuggestion =
+        choices &&
+        fields.autoModel &&
+        !fields.modelProtocols.has(fields.model) &&
+        !choices.includes(fields.model);
+      const model =
+        patch.model ??
+        (replaceSuggestion
+          ? defaultModel(choices, catalog.services)
+          : fields.model);
       // Limits describe a model; another model starts from its own.
       const limits =
-        lead.client === "pi" &&
-        patch.model !== undefined &&
-        patch.model !== fields.model
+        lead.client === "pi" && model !== fields.model
           ? { contextWindow: "", maxTokens: "" }
           : {};
       const next = {
         ...fields,
-        models: fields.models ?? list,
+        model,
+        autoModel: fields.autoModel && patch.model === undefined,
+        models:
+          lead.client === "pi" &&
+          !lead.models.models &&
+          patch.models === undefined
+            ? fields.models
+            : (fields.models ?? list),
         ...limits,
         ...patch,
       };
@@ -898,7 +964,8 @@ function DesktopClientSetupDialog({
   const removals = railPlaces.filter(isRemoval);
   const blocked = writes.filter(
     (status) =>
-      draftProblem(status.client, draftOf(status), listOf(status)) !== null,
+      draftProblem(status.client, draftOf(status), listOf(status)) !== null ||
+      unavailableEntry(status),
   );
   const plan = (places: ClientConfigStatus[]): Planned[] =>
     places.flatMap((status): Planned[] =>
@@ -1028,17 +1095,18 @@ function DesktopClientSetupDialog({
       const draft = draftOf(status);
       const model = draft.model.trim();
       const details = official[model];
-      const mark = `${placeKey(status)}\n${model}`;
+      const key = placeKey(status);
+      if (prefilled.current.get(key) !== model) prefilled.current.delete(key);
       if (
         !model ||
         draft.contextWindow ||
         draft.maxTokens ||
         details === undefined ||
-        prefilled.current.has(mark)
+        prefilled.current.has(key)
       ) {
         continue;
       }
-      prefilled.current.add(mark);
+      prefilled.current.set(key, model);
       const tokens = (count: number) => (count > 0 ? String(count) : "");
       if (!details || (!details.contextTokens && !details.outputTokens)) {
         continue;
@@ -1084,9 +1152,7 @@ function DesktopClientSetupDialog({
     tab === "changes" && selectedHome
       ? selectedHome.places.filter(
           (status) =>
-            (isChecked(status) &&
-              draftProblem(status.client, draftOf(status), listOf(status)) ===
-                null) ||
+            (isChecked(status) && !blocked.includes(status)) ||
             isRemoval(status),
         )
       : [];
@@ -1146,38 +1212,61 @@ function DesktopClientSetupDialog({
   // Read a fresh record and patch against its ETag so concurrent edits
   // survive; each provider gets one patch for every entry it needs.
   const enableEntries = async (items: Planned[]): Promise<boolean> => {
-    const needed = new Map<string, { service: Service; protocols: string[] }>();
+    // Each new entry carries the Pi models that must be streamable on it.
+    const needed = new Map<
+      string,
+      { service: Service; entries: Map<string, Set<string>> }
+    >();
     for (const item of items) {
       const models = item.models ?? {};
       for (const model of configModels(models)) {
         const protocol =
-          models.modelProtocols?.[model] ??
+          (models.modelProtocols && Object.hasOwn(models.modelProtocols, model)
+            ? models.modelProtocols[model]
+            : undefined) ??
+          models.defaultProtocol ??
           protocolOfClient(item.status.client, model);
-        const entry = requiredEntry(catalog, model, protocol, conversionEngine);
+        const pi = item.status.client === "pi";
+        const entry = requiredEntry(
+          catalog,
+          model,
+          protocol,
+          conversionEngine,
+          pi,
+        );
         if (!entry) continue;
         const current = needed.get(entry.service.id) ?? {
           service: entry.service,
-          protocols: [],
+          entries: new Map<string, Set<string>>(),
         };
-        if (!current.protocols.includes(protocol)) {
-          current.protocols.push(protocol);
-        }
+        const piModels = current.entries.get(protocol) ?? new Set<string>();
+        if (pi) piModels.add(model);
+        current.entries.set(protocol, piModels);
         needed.set(entry.service.id, current);
       }
     }
-    for (const { service, protocols } of needed.values()) {
+    for (const { service, entries } of needed.values()) {
       try {
         const record = await getService(service.id);
         if (!record.service.enabled) {
           throw new Error(t("clientSetup.entryRequired"));
         }
         const added: ServiceCapability[] = [];
-        for (const protocol of protocols) {
+        for (const [protocol, piModels] of entries) {
+          const fresh = {
+            services: [record.service],
+            redirects: catalog.redirects,
+          };
+          for (const model of piModels) {
+            if (!modelService(fresh, model, protocol, conversionEngine, true))
+              throw new Error(t("clientSetup.entryRequired"));
+          }
           if (hasEntry(record.service, protocol)) continue;
           const convertTo = entryTarget(
             record.service,
             protocol,
             conversionEngine,
+            piModels.size > 0,
           );
           if (!convertTo) throw new Error(t("clientSetup.entryRequired"));
           added.push({
@@ -1206,7 +1295,7 @@ function DesktopClientSetupDialog({
             failure(
               t("clientSetup.entryEnableFailed", {
                 service: service.name,
-                protocol: joinNames(protocols.map(protocolLabel)),
+                protocol: joinNames([...entries.keys()].map(protocolLabel)),
               }),
               cause,
             ),
@@ -2052,7 +2141,12 @@ function DesktopClientSetupDialog({
                 entry={entry}
                 list={listOf(lead)}
                 onEdit={(patch) => editDraft(places, lead, patch)}
-                protocolOf={(model) => protocolOf(entry, model)}
+                protocolOf={(model) =>
+                  entry.id === "pi"
+                    ? piModelProtocol(draft, model)
+                    : protocolOf(entry, model)
+                }
+                unavailableEntry={unavailableEntry(lead)}
               />
             ) : null}
             {waitsForPaste(lead) ? (

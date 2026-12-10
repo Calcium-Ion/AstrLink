@@ -166,12 +166,17 @@ const manualSentinel = "ASTRLINK_MANUAL_SETUP_TOKEN_0"
 // never manual.
 func manualToken(place Place, config *Config, origin string, tokens Tokens) (string, bool) {
 	client := place.Client
+	var defaultProtocol string
+	if client.ID() == "pi" {
+		defaultProtocol = client.CurrentModels(config).DefaultProtocol
+	}
 	render := func(token string) []Setting {
 		return client.DesiredKeys(&Connection{
-			Target:    place.Target,
-			Token:     token,
-			Origin:    origin,
-			Protocols: map[string]string{},
+			Target:          place.Target,
+			Token:           token,
+			Origin:          origin,
+			DefaultProtocol: defaultProtocol,
+			Protocols:       map[string]string{},
 		}, Catalog{})
 	}
 	held := func(key string) (string, bool) {

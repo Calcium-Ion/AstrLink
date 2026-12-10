@@ -3880,8 +3880,8 @@
     "testFailed": "连接失败，请检查代理地址、认证信息和目标地址后重试。"
   },
   "clientSetup": {
+    "modelListLimit": "最多可选 {{count}} 个模型，含默认模型。",
     "codexMenu": {
-      "limit": "最多可选 {{count}} 个模型，含默认模型。",
       "title": "Codex 模型菜单",
       "choose": "选择显示的模型",
       "levels": "每个模型优先使用上游声明的推理档位，缺少时从 LLM Metadata 补全。",
@@ -3989,6 +3989,11 @@
       "openclaw": "用 /model 切换",
       "pi": "写入配置后，在 Pi 终端用 /model 切换模型。如果 Paseo 仍显示旧列表，可在主机设置中刷新 Pi，或重启 Paseo 后台服务。"
     },
+    "defaultProtocol": "默认入口协议",
+    "piModelProtocolHint": "展开模型列表，可为已勾选的模型单独选择入口协议。",
+    "inheritProtocol": "跟随默认入口",
+    "modelProtocol": "{{model}} 的入口协议",
+    "piProtocolUnavailable": "{{model}} 无法使用 {{protocol}} 入口。请为这个模型选择其他入口，或换一个模型。",
     "defaultTag": "默认",
     "reasoningEffort": "推理强度",
     "effortDefault": "Codex 默认",

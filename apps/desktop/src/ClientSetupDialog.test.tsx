@@ -79,7 +79,15 @@ const builtinEntries: ClientCatalogEntry[] = [
   name: name as string,
   kind: "file" as const,
   targets: [],
-  protocols: [protocol as string],
+  protocols:
+    id === "pi"
+      ? [
+          "openai.responses",
+          "openai.chat",
+          "anthropic.messages",
+          "google.generate_content",
+        ]
+      : [protocol as string],
   list: list as boolean,
 }));
 
@@ -585,6 +593,7 @@ describe("ClientSetupDialog", () => {
         target: null,
         action: "write",
         models: {
+          defaultProtocol: "openai.responses",
           model: "claude-sonnet-5",
           models: [
             "claude-sonnet-5",
@@ -1132,6 +1141,228 @@ describe("ClientSetupDialog", () => {
     ).toMatchObject({
       model: "gpt-5.6",
       models: ["gpt-5.6", "vendor/glm-5"],
+    });
+  });
+
+  it("previews and writes Pi's default protocol and individual overrides", async () => {
+    const models = ["claude-sonnet-5", "gpt-5.6", "vendor/glm-5"];
+    bridgeMocks.getClientConfigStatus.mockResolvedValue(
+      overview({
+        pi: ours("configured", {
+          model: models[0],
+          models,
+          defaultProtocol: "anthropic.messages",
+          modelProtocols: { "gpt-5.6": "openai.responses" },
+        }),
+      }),
+    );
+    await renderDialog();
+    await open("pi");
+    const protocol = pane().querySelector<HTMLButtonElement>(
+      "#client-setup-pi-protocol",
+    )!;
+    expect(protocol.textContent).toContain("Anthropic Messages");
+    await chooseOption(protocol, "Gemini Generate Content");
+    expect(button("写入 1 个客户端").disabled).toBe(true);
+    expect(pane().textContent).toContain(
+      "vendor/glm-5 无法使用 Gemini Generate Content",
+    );
+    const trigger = button("3 个模型", pane());
+    await click(trigger);
+    const chooseOverride = async (id: string, label: string) => {
+      const control = document.querySelector<HTMLElement>(
+        `[aria-label="${id} 的入口协议"]`,
+      )!;
+      await act(async () =>
+        control.dispatchEvent(
+          new PointerEvent("pointerdown", {
+            bubbles: true,
+            button: 0,
+            pointerType: "mouse",
+          }),
+        ),
+      );
+      const option = [
+        ...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
+      ].find((el) => el.textContent?.includes(label))!;
+      await click(option);
+      await settleClosedLayer();
+    };
+    expect(
+      document.querySelector('[aria-label="gpt-5.6 的入口协议"]')?.textContent,
+    ).toContain("OpenAI Responses");
+    await chooseOverride("vendor/glm-5", "OpenAI Chat Completions");
+    await chooseOverride("gpt-5.6", "跟随默认入口");
+    await click(trigger);
+    await settleClosedLayer();
+    expect(button("写入 1 个客户端").disabled).toBe(false);
+    const expected = {
+      model: models[0],
+      models,
+      defaultProtocol: "google.generate_content",
+      modelProtocols: { "vendor/glm-5": "openai.chat" },
+    };
+    await click(button("改动"));
+    expect(
+      bridgeMocks.previewClientConfigChanges.mock.lastCall?.[0].models,
+    ).toEqual(expected);
+    await click(button("写入 1 个客户端"));
+    expect(lastItems()[0].models).toEqual(expected);
+  });
+
+  it("enables only the entries used by Pi's selected protocols", async () => {
+    bridgeMocks.listServices.mockResolvedValue({ items: [chatOnly] });
+    bridgeMocks.getService.mockResolvedValueOnce({
+      service: chatOnly,
+      etag: '"etag"',
+    });
+    bridgeMocks.updateService.mockImplementationOnce(
+      async (_id, _etag, patch) => ({ service: { ...chatOnly, ...patch } }),
+    );
+    bridgeMocks.getClientConfigStatus.mockResolvedValue(
+      overview({
+        pi: ours("configured", {
+          model: "claude-sonnet-5",
+          models: chatOnly.models,
+          defaultProtocol: "anthropic.messages",
+          modelProtocols: { "chat-model": "google.generate_content" },
+        }),
+      }),
+    );
+    await renderDialog({ conversionEngine: engine });
+    await open("pi");
+    await click(button("写入 1 个客户端"));
+    expect(bridgeMocks.updateService).toHaveBeenCalledOnce();
+    const capabilities =
+      bridgeMocks.updateService.mock.calls[0][2].capabilities;
+    expect(
+      capabilities.map((row: { protocol: string }) => row.protocol).sort(),
+    ).toEqual(["anthropic.messages", "google.generate_content", "openai.chat"]);
+    expect(bridgeMocks.applyClientConfigs).toHaveBeenCalledOnce();
+  });
+
+  it("reselects an automatic Pi default and its limits, and keeps a manual choice", async () => {
+    const responses: Service = {
+      ...gateway,
+      models: ["response-a", "response-b"],
+      capabilities: [
+        { protocol: "openai.responses", mode: "native", streaming: true },
+      ],
+    };
+    bridgeMocks.listServices.mockResolvedValue({
+      items: [responses, { ...chatOnly, models: ["chat-only"] }],
+    });
+    pricingMocks.getOfficialModelLimits.mockImplementation(async (model) => ({
+      contextTokens: model === "chat-only" ? 24000 : 16000,
+      outputTokens: 2000,
+    }));
+    await renderDialog();
+    await open("pi");
+    await click(box("Pi"));
+    const protocol = pane().querySelector<HTMLElement>(
+      "#client-setup-pi-protocol",
+    )!;
+    const input = (field: string) =>
+      pane().querySelector<HTMLInputElement>(`#client-setup-${field}`)!.value;
+    expect(input("model")).toBe("response-a");
+    await chooseOption(protocol, "OpenAI Chat Completions");
+    expect(input("model")).toBe("chat-only");
+    expect(input("contextWindow")).toBe("24000");
+    expect(button("写入 1 个客户端").disabled).toBe(false);
+    await chooseOption(protocol, "OpenAI Responses");
+    expect(input("contextWindow")).toBe("16000");
+    await setInput("#client-setup-model", "response-b");
+    await chooseOption(protocol, "OpenAI Chat Completions");
+    expect(input("model")).toBe("response-b");
+    expect(button("写入 1 个客户端").disabled).toBe(true);
+  });
+
+  it.each(["non-streaming", "pinned upstream"] as const)(
+    "blocks an unusable Pi Chat entry (%s)",
+    async (reason) => {
+      const model = "gemini-x";
+      const service: Service = {
+        ...gateway,
+        models: [model],
+        capabilities: [
+          {
+            protocol: "openai.chat",
+            mode: "native",
+            streaming: reason !== "non-streaming",
+          },
+          {
+            protocol: "google.generate_content",
+            mode: "native",
+            streaming: true,
+          },
+        ],
+        model_protocols:
+          reason === "pinned upstream"
+            ? [{ model, protocol: "google.generate_content" }]
+            : [],
+      };
+      bridgeMocks.listServices.mockResolvedValue({ items: [service] });
+      bridgeMocks.getClientConfigStatus.mockResolvedValue(
+        overview({
+          pi: ours("configured", {
+            model,
+            models: [model],
+            defaultProtocol: "google.generate_content",
+          }),
+        }),
+      );
+      await renderDialog({ conversionEngine: null });
+      await open("pi");
+      await chooseOption(
+        pane().querySelector("#client-setup-pi-protocol")!,
+        "OpenAI Chat Completions",
+      );
+      expect(button("写入 1 个客户端").disabled).toBe(true);
+      expect(pane().textContent).toContain(
+        "gemini-x 无法使用 OpenAI Chat Completions",
+      );
+      expect(bridgeMocks.applyClientConfigs).not.toHaveBeenCalled();
+    },
+  );
+
+  it("lets the user reduce an oversized Pi config to 500 models and write it", async () => {
+    const models = Array.from({ length: 501 }, (_, i) => `model-${i}`);
+    bridgeMocks.listServices.mockResolvedValue({
+      items: [{ ...gateway, models }],
+    });
+    bridgeMocks.getClientConfigStatus.mockResolvedValue(
+      overview({ pi: ours("configured", { model: models[0], models }) }),
+    );
+    await renderDialog();
+    await open("pi");
+    expect(button("写入 1 个客户端").disabled).toBe(true);
+    expect(pane().textContent).toContain("最多可选 500 个模型，含默认模型");
+    await click(button("501 个模型", pane()));
+    const last = [...document.querySelectorAll("label")].find((label) =>
+      label.textContent?.includes("model-500"),
+    )!;
+    await click(last.querySelector<HTMLElement>('[role="checkbox"]')!);
+    await click(button("500 个模型", pane()));
+    await settleClosedLayer();
+    await click(button("写入 1 个客户端"));
+    expect(lastItems()[0].models?.models).toEqual(models.slice(0, 500));
+  });
+
+  it("starts a new Pi config with the models its chosen entry can serve", async () => {
+    bridgeMocks.listServices.mockResolvedValue({ items: [chatOnly] });
+    await renderDialog();
+    await open("pi");
+    await click(box("Pi"));
+    expect(button("0 个模型", pane())).toBeTruthy();
+    await chooseOption(
+      pane().querySelector("#client-setup-pi-protocol")!,
+      "OpenAI Chat Completions",
+    );
+    expect(button("2 个模型", pane())).toBeTruthy();
+    await click(button("写入 1 个客户端"));
+    expect(lastItems()[0].models).toMatchObject({
+      defaultProtocol: "openai.chat",
+      models: chatOnly.models,
     });
   });
 

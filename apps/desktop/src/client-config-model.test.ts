@@ -52,7 +52,15 @@ const builtinEntries: ClientCatalogEntry[] = (
   name,
   kind: "file",
   targets: [],
-  protocols: [protocol],
+  protocols:
+    id === "pi"
+      ? [
+          "openai.responses",
+          "openai.chat",
+          "anthropic.messages",
+          "google.generate_content",
+        ]
+      : [protocol],
   list,
 }));
 const catalog: ClientCatalog = { clients: builtinEntries };
@@ -122,6 +130,26 @@ describe("client-config status parsing", () => {
     }
   });
 
+  it("opens all clients when a previous Pi write added a separate default to 500 models", () => {
+    const models = [
+      "default",
+      ...Array.from({ length: 500 }, (_, i) => `m${i}`),
+    ];
+    const items = parseStatuses(
+      statuses({
+        pi: {
+          state: "configured",
+          token_id: "token_01",
+          models: { model: "default", models },
+        },
+      }),
+    );
+    expect(items).toHaveLength(6);
+    expect(items.find((item) => item.client === "pi")?.models.models).toEqual(
+      models,
+    );
+  });
+
   it("accepts the models each client takes", () => {
     const parsed = parseStatuses(
       statuses({
@@ -165,6 +193,8 @@ describe("client-config status parsing", () => {
           models: {
             model: "pi",
             models: ["pi"],
+            defaultProtocol: "openai.chat",
+            modelProtocols: { pi: "anthropic.messages" },
             contextWindow: 400000,
             maxTokens: 64000,
           },
@@ -176,7 +206,11 @@ describe("client-config status parsing", () => {
       models: ["gpt-5", "glm"],
       reasoningEffort: "xhigh",
     });
-    expect(parsed[5].models).toMatchObject({ contextWindow: 400000 });
+    expect(parsed[5].models).toMatchObject({
+      contextWindow: 400000,
+      defaultProtocol: "openai.chat",
+      modelProtocols: { pi: "anthropic.messages" },
+    });
     expect(parsed[5].exists).toEqual([false, false]);
   });
 
@@ -217,8 +251,10 @@ describe("client-config status parsing", () => {
       { model: "pi", contextWindow: 0 },
       { model: "pi", maxTokens: 100_000_001 },
       { model: "pi", maxTokens: "64000" },
-      { model: "pi", models: Array.from({ length: 501 }, (_, i) => `m${i}`) },
+      { model: "pi", models: Array.from({ length: 502 }, (_, i) => `m${i}`) },
       { model: "pi", models: [""] },
+      { model: "pi", defaultProtocol: "unknown" },
+      { model: "pi", modelProtocols: { pi: "openai.images" } },
     ]) {
       expect(() =>
         parseStatuses(

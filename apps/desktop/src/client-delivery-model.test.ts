@@ -11,6 +11,7 @@ import {
   homeKey,
   initialDraft,
   leadPlace,
+  listSelection,
   modelCandidates,
   modelProtocol,
   newestGemini,
@@ -291,6 +292,53 @@ describe("model candidates", () => {
     ).toEqual(["chat-model", "vendor/model", "alias"]);
   });
 
+  it("uses the routed model's streaming format for Pi suggestions and entry creation", () => {
+    const routes = {
+      services: [
+        service({
+          models: ["plain", "pinned"],
+          model_protocols: [
+            { model: "pinned", protocol: "google.generate_content" },
+          ],
+          capabilities: [
+            { protocol: "openai.chat", mode: "native", streaming: true },
+          ],
+        }),
+      ],
+      redirects: [{ from: "alias", to: "pinned", enabled: true }],
+    };
+    const protocol = "openai.responses";
+    const googleEdge = {
+      from: protocol,
+      to: "google.generate_content",
+      quality: "good" as const,
+      streaming: false,
+    };
+    const check = (streaming: boolean) => ({
+      ...engine,
+      edges: [...engine.edges, { ...googleEdge, streaming }],
+    });
+    expect(modelCandidates(routes, [protocol], check(false), true)).toEqual([
+      "plain",
+    ]);
+    expect(
+      requiredEntry(routes, "alias", protocol, check(false), true),
+    ).toBeUndefined();
+    expect(modelCandidates(routes, [protocol], check(true), true)).toEqual([
+      "plain",
+      "pinned",
+      "alias",
+    ]);
+    expect(
+      requiredEntry(routes, "alias", protocol, check(true), true)?.target,
+    ).toBe("openai.chat");
+    const noStreaming = {
+      ...engine,
+      edges: engine.edges.map((edge) => ({ ...edge, streaming: false })),
+    };
+    expect(modelCandidates(routes, [protocol], noStreaming, true)).toEqual([]);
+  });
+
   it("names the entry a model needs", () => {
     expect(
       requiredEntry(catalog, "chat-model", "openai.responses", engine),
@@ -302,6 +350,20 @@ describe("model candidates", () => {
 });
 
 describe("drafts and default checks", () => {
+  it("reserves a place for Pi's default in an automatic list and validates explicit picks", () => {
+    const choices = Array.from({ length: 500 }, (_, i) => `chat-${i}`);
+    const pi = status({ client: "pi" });
+    const draft = {
+      ...initialDraft(pi, ["separate"]),
+      defaultProtocol: "openai.chat",
+      modelProtocols: new Map([["separate", "openai.responses"]]),
+    };
+    const automatic = listSelection(draft, pi, choices, true);
+    expect(automatic).toEqual(["separate", ...choices.slice(0, 499)]);
+    expect(draftProblem("pi", draft, automatic)).toBeNull();
+    expect(draftProblem("pi", draft, choices)).toBe("list");
+    expect(draftProblem("pi", draft, [...automatic, "separate"])).toBeNull();
+  });
   it("starts from the config's models, else the first candidate", () => {
     expect(
       initialDraft({ client: "codex", models: {} }, ["a", "b"]).model,

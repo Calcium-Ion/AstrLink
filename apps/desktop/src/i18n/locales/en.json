@@ -3880,8 +3880,8 @@
     "testFailed": "Connection failed. Check the proxy address, authentication and target, then retry."
   },
   "clientSetup": {
+    "modelListLimit": "Choose up to {{count}} models, including the default.",
     "codexMenu": {
-      "limit": "Choose up to {{count}} models, including the default.",
       "title": "Codex model menu",
       "choose": "Choose visible models",
       "levels": "Each model uses the reasoning levels its provider declares. LLM Metadata fills in missing levels.",
@@ -3989,6 +3989,11 @@
       "openclaw": "Switch with /model",
       "pi": "After writing the config, use /model in the Pi terminal to switch models. If Paseo still shows the old list, refresh Pi in host settings or restart the Paseo daemon."
     },
+    "defaultProtocol": "Default entry protocol",
+    "piModelProtocolHint": "Open the model list to choose a different protocol for a selected model.",
+    "inheritProtocol": "Use default protocol",
+    "modelProtocol": "Entry protocol for {{model}}",
+    "piProtocolUnavailable": "{{model}} is unavailable over {{protocol}}. Choose another protocol for this model or change the selection.",
     "defaultTag": "Default",
     "reasoningEffort": "Reasoning effort",
     "effortDefault": "Codex default",

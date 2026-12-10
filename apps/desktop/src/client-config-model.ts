@@ -1,4 +1,5 @@
 import type { CodexModelReasoning } from "./mygo";
+import type { ModelRedirect } from "./failure-policy-model";
 /**
  * A client id from the host's catalog, such as `claude` or `workbuddy`. The
  * host lists which clients exist; the UI keys icons and copy by id.
@@ -135,9 +136,11 @@ export interface ClientConfigModels {
   reasoningEffort?: string;
   /** The models a list client switches between. */
   models?: string[];
+  /** The gateway protocol inherited by Pi models without an override. */
+  defaultProtocol?: string;
   /**
    * Per model id, the protocol to write it with, for a client that takes
-   * several. A model left out uses the client's first protocol.
+   * several. A model left out uses the default protocol.
    */
   modelProtocols?: Record<string, string>;
   /**
@@ -175,7 +178,14 @@ const builtinModelFields: Record<
   gemini: ["model"],
   opencode: ["model", "models"],
   openclaw: ["model", "models"],
-  pi: ["model", "models", "contextWindow", "maxTokens"],
+  pi: [
+    "model",
+    "models",
+    "contextWindow",
+    "maxTokens",
+    "defaultProtocol",
+    "modelProtocols",
+  ],
 };
 
 /** The model fields a client's config holds. */
@@ -546,6 +556,12 @@ function parseModels(
 ): CurrentModels {
   const fields: readonly string[] = clientModelFields(entry);
   const models: CurrentModels = {};
+  const protocolAt = (value: unknown, at: string) => {
+    const protocol = lineAt(value, at, 64);
+    if (!entry.protocols.includes(protocol))
+      invalid(at, "unsupported protocol");
+    return protocol;
+  };
   for (const [key, item] of Object.entries(objectAt(value, path))) {
     const at = `${path}.${key}`;
     if (!fields.includes(key)) invalid(at, "unexpected field");
@@ -553,9 +569,23 @@ function parseModels(
       models[key] = countAt(item, at, 1, maxPiLimit);
     } else if (key === "models") {
       const list = arrayAt(item, at);
-      if (list.length > maxListModels) invalid(at, "too many models");
+      // Older Pi writes could append a separate default to a full list.
+      const maxOnDisk = entry.id === "pi" ? maxListModels + 1 : maxListModels;
+      if (list.length > maxOnDisk) invalid(at, "too many models");
       models.models = list.map((model, index) =>
         lineAt(model, `${at}[${index}]`, 256),
+      );
+    } else if (key === "defaultProtocol") {
+      models.defaultProtocol = protocolAt(item, at);
+    } else if (key === "modelProtocols") {
+      const entries = Object.entries(objectAt(item, at));
+      if (entries.length > maxListModels + 1)
+        invalid(at, "too many model protocols");
+      models.modelProtocols = Object.fromEntries(
+        entries.map(([id, protocol]) => [
+          lineAt(id, at, 256),
+          protocolAt(protocol, at),
+        ]),
       );
     } else if (key === "reasoningEffort") {
       const effort = lineAt(item, at, 32);
@@ -983,6 +1013,7 @@ export function parseClientProxyCheck(value: unknown): ClientProxyCheck {
 export interface CatalogService {
   enabled: boolean;
   models: readonly string[];
+  model_redirects?: readonly ModelRedirect[];
   subscription?: { status: string } | null;
 }
 
@@ -1000,11 +1031,17 @@ export function serviceUsable(service: CatalogService): boolean {
  */
 export function availableModels(
   services: readonly CatalogService[],
-  redirects: readonly { from: string; to: string; enabled: boolean }[],
+  redirects: readonly ModelRedirect[],
 ): Set<string> {
   const served = new Set(
     services.filter(serviceUsable).flatMap((service) => service.models),
   );
+  for (const service of services.filter(serviceUsable)) {
+    for (const rule of service.model_redirects ?? []) {
+      if (rule.enabled && service.models.includes(rule.to))
+        served.add(rule.from);
+    }
+  }
   const available = new Set(served);
   for (const redirect of redirects) {
     if (redirect.enabled && served.has(redirect.to)) {

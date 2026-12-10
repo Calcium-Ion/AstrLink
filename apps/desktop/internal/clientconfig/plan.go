@@ -49,6 +49,8 @@ type Connection struct {
 	// List holds the models a client that switches models lists; the
 	// default model alone when empty.
 	List []string
+	// DefaultProtocol is Pi's provider-level gateway protocol.
+	DefaultProtocol string
 	// Protocols is the gateway protocol chosen for each model; see
 	// Protocol.
 	Protocols map[string]string
@@ -93,6 +95,9 @@ func (c *Connection) ModelList() []string {
 func (c *Connection) Protocol(client Client, model string) string {
 	if protocol, ok := c.Protocols[model]; ok {
 		return protocol
+	}
+	if c.DefaultProtocol != "" {
+		return c.DefaultProtocol
 	}
 	if protocols := client.Protocols(); len(protocols) > 0 {
 		return protocols[0]
@@ -442,7 +447,11 @@ func PlanSync(client Client, existing []*string, record *Record, origin string) 
 	next := record.Clone()
 	changed := false
 	if state == Outdated {
-		for _, setting := range client.SyncedKeys(config, record, origin) {
+		settings := client.SyncedKeys(config, record, origin)
+		if len(settings) == 0 {
+			return nil, nil, nil
+		}
+		for _, setting := range settings {
 			if err := config.Set(setting.Key, setting.Value); err != nil {
 				return nil, nil, err
 			}

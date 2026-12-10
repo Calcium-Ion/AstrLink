@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -24,7 +25,7 @@ func reasoning(levels ...string) cc.ModelDetails {
 
 // piCurrent is what Pi's config holds once AstrLink wrote model alone.
 func piCurrent(model string) cc.CurrentModels {
-	return cc.CurrentModels{Model: some(model), Models: []string{model}}
+	return cc.CurrentModels{Model: some(model), Models: []string{model}, DefaultProtocol: "openai.responses"}
 }
 
 func planWriteWith(t *testing.T, client cc.Client, existing []*string, connection *cc.Connection, details cc.Catalog, previous *cc.Record) *cc.WritePlan {
@@ -55,6 +56,89 @@ func TestPiEndpointsAndStartupModelAreWrittenToTwoFiles(t *testing.T) {
 	}
 	// Both created files go.
 	sameRemovals(t, planRemove(t, Pi, existing, plan.Record), deleted, deleted)
+}
+
+func TestPiProviderAndModelProtocolsSurviveWriteReadAndPortSync(t *testing.T) {
+	home := scratchHome(t)
+	dir := mkdir(t, home.Dir(), ".pi", "agent")
+	ids := []string{"inherited", "responses", "chat", "gemini", "pinned"}
+	overrides := map[string]string{"responses": "openai.responses", "chat": "openai.chat", "gemini": "google.generate_content", "pinned": "anthropic.messages"}
+	selection, err := cc.Select(&cc.Models{Model: some(ids[0]), Models: ids, DefaultProtocol: "anthropic.messages", ModelProtocols: overrides}, Pi)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := selection.Connection("", "token_01", token, origin)
+	files, err := cc.Snippet(Pi, home, conn, cc.Catalog{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manual := scratchHome(t)
+	manualDir := mkdir(t, manual.Dir(), ".pi", "agent")
+	for _, file := range files {
+		writeFile(t, filepath.Join(manualDir, filepath.Base(file.Path)), file.Contents)
+	}
+	if status := statusOf(t, manual, Pi, origin); status.State != cc.Manual || status.Models.DefaultProtocol != "anthropic.messages" {
+		t.Fatalf("pasted Pi setup: %+v", status)
+	}
+	if confirmation := writeAt(t, home, Pi, conn, false); confirmation != nil {
+		t.Fatal(confirmation)
+	}
+	before, _ := readFile(t, filepath.Join(dir, "models.json"))
+	if before != files[0].Contents {
+		t.Fatal("manual snippet differs from the written file")
+	}
+	check := func(address string) {
+		t.Helper()
+		status := statusOf(t, home, Pi, address)
+		want := cc.CurrentModels{Model: some(ids[0]), Models: ids, DefaultProtocol: "anthropic.messages", ModelProtocols: overrides}
+		if status.State != cc.Configured || !reflect.DeepEqual(status.Models, want) {
+			t.Fatalf("state %s, models %+v", status.State, status.Models)
+		}
+		text, _ := readFile(t, filepath.Join(dir, "models.json"))
+		table := at(decode(t, text), "providers", "astrlink").(map[string]any)
+		if table["api"] != "anthropic-messages" || table["baseUrl"] != address {
+			t.Fatal("wrong provider endpoint")
+		}
+		wantList := decode(t, `[{"id":"inherited"},{"id":"responses","api":"openai-responses","baseUrl":"`+address+`/v1"},{"id":"chat","api":"openai-completions","baseUrl":"`+address+`/v1"},{"id":"gemini","api":"google-generative-ai","baseUrl":"`+address+`/v1beta"},{"id":"pinned","api":"anthropic-messages"}]`)
+		if !reflect.DeepEqual(table["models"], wantList) {
+			t.Fatalf("model entries: %v", table["models"])
+		}
+	}
+	check(origin)
+	const next = "http://127.0.0.1:9000"
+	syncAt(t, home, next)
+	check(next)
+	removeAt(t, home, Pi)
+	if _, exists := readFile(t, filepath.Join(dir, "models.json")); exists {
+		t.Fatal("models.json left after removal")
+	}
+}
+
+func TestPiProtocolSelection(t *testing.T) {
+	for _, tc := range []struct{ protocol, api, suffix string }{
+		{"", "openai-responses", "/v1"}, {"openai.chat", "openai-completions", "/v1"},
+		{"anthropic.messages", "anthropic-messages", ""}, {"google.generate_content", "google-generative-ai", "/v1beta"},
+	} {
+		conn := connection(piRoute())
+		conn.DefaultProtocol = tc.protocol
+		plan := planWrite(t, Pi, texts(missing, missing), conn, nil)
+		table := at(decode(t, plan.Contents[0]), "providers", "astrlink").(map[string]any)
+		if table["api"] != tc.api || table["baseUrl"] != origin+tc.suffix {
+			t.Errorf("wrong endpoint for %q", tc.protocol)
+		}
+	}
+	for _, m := range []*cc.Models{
+		{Model: some("m"), DefaultProtocol: "unknown"},
+		{Model: some("vendor/m"), DefaultProtocol: "google.generate_content"},
+		{Model: some("m"), Models: []string{"vendor/m"}, ModelProtocols: map[string]string{"vendor/m": "google.generate_content"}},
+	} {
+		if _, err := cc.Select(m, Pi); err == nil {
+			t.Errorf("accepted %+v", m)
+		}
+	}
+	if _, err := cc.Select(&cc.Models{Model: some("vendor/m"), DefaultProtocol: "google.generate_content", ModelProtocols: map[string]string{"vendor/m": "openai.chat"}}, Pi); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestPiFilesKeepCommentsOtherProvidersAndPreferences(t *testing.T) {
@@ -106,6 +190,69 @@ func TestPiModelChoicesAndEditedModelListsBelongToTheUser(t *testing.T) {
 	}
 	sameJSON(t, removals[0].Contents, `{"providers": {"astrlink": {"models": [{"id": "pi-route", "reasoning": true}]}}}`)
 	sameJSON(t, removals[1].Contents, `{"defaultProvider": "anthropic"}`)
+}
+
+func TestPiSyncChangesOnlyManagedModelURLsInAnEditedList(t *testing.T) {
+	conn := listed(models("model", "main"), "main", "managed.v2", "custom")
+	conn.Protocols = map[string]string{"managed.v2": "anthropic.messages", "custom": "google.generate_content"}
+	plan := planWrite(t, Pi, texts(missing, missing), conn, nil)
+	// Include a new model using the old gateway and move another to a custom URL.
+	const modelsFile = `{"providers":{"astrlink":{"name":"AstrLink","api":"openai-responses","apiKey":"` + token + `","baseUrl":"%GATEWAY%/v1","models":[
+		{"id":"custom","api":"google-generative-ai","baseUrl":"http://localhost:1234/v1beta"},
+		{"id":"new","api":"anthropic-messages","baseUrl":"` + origin + `"},
+		{"id":"managed.v2", /* keep this comment */ "api":"anthropic-messages","baseUrl":"%GATEWAY%"},
+		{"id":"main","maxTokens":1234}
+	]}}}`
+	contents := []string{strings.ReplaceAll(modelsFile, "%GATEWAY%", origin), plan.Contents[1]}
+	record := plan.Record
+	for _, address := range []string{"http://127.0.0.1:9000", "http://127.0.0.1:9010"} {
+		contents, record = planSync(t, Pi, texts(contents...), record, address)
+		if contents[0] != strings.ReplaceAll(modelsFile, "%GATEWAY%", address) {
+			t.Fatal(contents[0])
+		}
+		if state := inspect(Pi, texts(contents...), record, address); state != cc.Configured {
+			t.Fatal(state)
+		}
+	}
+	removal := planRemove(t, Pi, texts(contents...), record)[0]
+	if removal.Kind != cc.RemovalWrite || !strings.Contains(removal.Contents, "keep this comment") ||
+		!strings.Contains(removal.Contents, `"maxTokens":1234`) || !strings.Contains(removal.Contents, "http://localhost:1234/v1beta") {
+		t.Fatalf("removing the provider lost user edits: %+v", removal)
+	}
+}
+
+func TestPiLegacyPortSyncRequiresOwnershipOfTheList(t *testing.T) {
+	conn := listed(models("model", "main"), "main", "pinned")
+	conn.Protocols["pinned"] = "anthropic.messages"
+	plan := planWrite(t, Pi, texts(missing, missing), conn, nil)
+	delete(plan.Record.Keys, piModelURLKey("pinned"))
+	const next = "http://127.0.0.1:9000"
+	synced, migrated := planSync(t, Pi, texts(plan.Contents...), plan.Record, next)
+	if !cc.WrittenByUs(migrated, piModelURLKey("pinned"), next, true) || !strings.Contains(synced[0], next) {
+		t.Fatal("did not migrate the intact list")
+	}
+	edited := strings.Replace(plan.Contents[0], `"id": "main"`, `"id": "main", "maxTokens": 1234`, 1)
+	existing := texts(edited, plan.Contents[1])
+	if contents, record := planSync(t, Pi, existing, plan.Record, next); contents != nil || record != nil || inspect(Pi, existing, plan.Record, next) != cc.Outdated {
+		t.Fatal("marked an ambiguous legacy endpoint as synced")
+	}
+}
+
+func TestPiModelLimitIncludesTheDefaultAfterDeduplication(t *testing.T) {
+	list := make([]string, cc.MaxListedModels)
+	for i := range list {
+		list[i] = "chat-" + strconv.Itoa(i)
+	}
+	m := &cc.Models{Model: some("default"), Models: list, DefaultProtocol: "openai.chat", ModelProtocols: map[string]string{"default": "openai.responses"}}
+	if _, err := cc.Select(m, Pi); err == nil {
+		t.Fatal("accepted a 501st model")
+	}
+	m.Model = some(list[0])
+	m.Models = append(m.Models, list[0])
+	selection, err := cc.Select(m, Pi)
+	if err != nil || len(selection.List) != cc.MaxListedModels {
+		t.Fatalf("500 unique models: %v", err)
+	}
 }
 
 func TestPiEntriesNameTheOfficialThinkingLevels(t *testing.T) {

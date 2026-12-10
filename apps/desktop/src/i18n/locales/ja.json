@@ -3880,8 +3880,8 @@
     "testFailed": "接続に失敗しました。プロキシのアドレス、認証、接続先を確認してから再試行してください。"
   },
   "clientSetup": {
+    "modelListLimit": "デフォルトを含めて {{count}} 個まで選択できます。",
     "codexMenu": {
-      "limit": "デフォルトを含めて {{count}} 個まで選択できます。",
       "title": "Codex モデルメニュー",
       "choose": "表示するモデルを選択",
       "levels": "モデルごとに提供元が指定した推論強度を使います。指定がない場合は LLM Metadata の情報を使います。",
@@ -3989,6 +3989,11 @@
       "openclaw": "/model で切り替え",
       "pi": "設定を書き込んだら、Pi のターミナルで /model を入力してモデルを切り替えられます。Paseo に古い一覧が表示される場合は、ホスト設定で Pi のモデル一覧を更新するか、Paseo のデーモンを再起動してください。"
     },
+    "defaultProtocol": "既定の入口プロトコル",
+    "piModelProtocolHint": "モデル一覧を開くと、選択したモデルごとにプロトコルを指定できます。",
+    "inheritProtocol": "既定の入口を使う",
+    "modelProtocol": "{{model}} の入口プロトコル",
+    "piProtocolUnavailable": "{{model}} は {{protocol}} を使用できません。このモデルのプロトコルを変更するか、別のモデルを選んでください。",
     "defaultTag": "既定",
     "reasoningEffort": "推論の強さ",
     "effortDefault": "Codex の既定",

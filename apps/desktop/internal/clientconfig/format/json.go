@@ -39,19 +39,31 @@ func listEntry(path string) (list, id string, ok bool) {
 // isEntry reports whether node is the entry id names: an object with that
 // `id`, or that string.
 func isEntry(node *cstNode, id string) bool {
-	value, ok := cstValue(node)
-	if !ok {
+	if node.kind == cstObject {
+		prop := lastEntryProperty(node, "id")
+		if prop == nil {
+			return false
+		}
+		node = prop.propValue()
+	}
+	if node == nil || node.kind != cstString {
 		return false
 	}
-	switch v := value.(type) {
-	case map[string]any:
-		got, _ := v["id"].(string)
-		_, isString := v["id"].(string)
-		return isString && got == id
-	case string:
-		return v == id
+	value, ok := node.decoded()
+	return ok && value == id
+}
+
+// JSON decoding takes the last value when a property name is repeated.
+func lastEntryProperty(node *cstNode, name string) *cstNode {
+	for i := len(node.children) - 1; i >= 0; i-- {
+		prop := node.children[i]
+		if prop.kind == cstProp {
+			if key, ok := prop.decodedName(); ok && key == name {
+				return prop
+			}
+		}
 	}
-	return false
+	return nil
 }
 
 // JSONKey splits a JSON key into the objects holding it and its property
@@ -179,6 +191,23 @@ func (d *JSONDocument) entry(path string) *cstNode {
 		if isEntry(node, id) {
 			return node
 		}
+	}
+	return nil
+}
+
+// SetEntryString updates an existing field in a list entry, retaining comments,
+// order and formatting around the edited string.
+func (d *JSONDocument) SetEntryString(path, field, value string) error {
+	item := d.entry(path)
+	if item == nil || item.kind != cstObject {
+		return fmt.Errorf("missing object at %s", path)
+	}
+	prop := lastEntryProperty(item, field)
+	if prop == nil || prop.propValue() == nil || prop.propValue().kind != cstString {
+		return fmt.Errorf("expected a string at %s.%s", path, field)
+	}
+	if current, ok := prop.propValue().decoded(); !ok || current != value {
+		prop.setPropValue(cstInput{kind: inputString, text: value})
 	}
 	return nil
 }

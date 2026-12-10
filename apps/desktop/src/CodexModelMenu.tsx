@@ -119,7 +119,7 @@ export function CodexModelMenu({
         </div>
         {selected.length > maxListModels && (
           <p role="alert" className="pt-1 text-xs text-destructive">
-            {t("clientSetup.codexMenu.limit", { count: maxListModels })}
+            {t("clientSetup.modelListLimit", { count: maxListModels })}
           </p>
         )}
         <CollapsibleContent className="pt-2">

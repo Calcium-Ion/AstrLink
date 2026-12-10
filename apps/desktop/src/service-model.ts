@@ -104,6 +104,7 @@ export function bestConversionTarget(
   from: string,
   upstreamProtocols: readonly string[],
   engine?: ConversionEngineSnapshot | null,
+  streaming = false,
 ): string | undefined {
   if (engine?.available !== true) return undefined;
   const preference = [
@@ -117,6 +118,7 @@ export function bestConversionTarget(
       (edge) =>
         edge.from === from &&
         edge.to !== from &&
+        (!streaming || edge.streaming) &&
         preference.includes(edge.to) &&
         upstreamProtocols.includes(edge.to) &&
         edge.quality !== "discouraged",

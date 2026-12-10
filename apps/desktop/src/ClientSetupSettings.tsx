@@ -9,6 +9,13 @@ import { ModelSelect } from "@/components/ModelSelect";
 import { ChevronDown, SquarePen } from "@/components/icons";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import {
   Popover,
@@ -25,7 +32,11 @@ import {
 } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 
-import { configModels, type ClientCatalogEntry } from "./client-config-model";
+import {
+  configModels,
+  maxListModels,
+  type ClientCatalogEntry,
+} from "./client-config-model";
 import {
   autoFillClaude,
   modelService,
@@ -56,6 +67,7 @@ export function ClientSettingsForm({
   candidates,
   catalog,
   catalogStatus,
+  unavailableEntry,
   engine,
   reasoning,
   disabled,
@@ -70,6 +82,7 @@ export function ClientSettingsForm({
   candidates: readonly string[];
   catalog: ModelCatalog;
   catalogStatus: "loading" | "ready" | "error";
+  unavailableEntry?: { model: string; protocol: string };
   engine: ConversionEngineCapability | null | undefined;
   /** Codex's reasoning efforts for the chosen model. */
   reasoning: ReadonlyMap<string, CodexModelReasoning | null> | undefined;
@@ -81,7 +94,13 @@ export function ClientSettingsForm({
   const label = entry.name;
   const entryOf = (model: string) =>
     model
-      ? requiredEntry(catalog, model, protocolOf(model), engine)
+      ? requiredEntry(
+          catalog,
+          model,
+          protocolOf(model),
+          engine,
+          client === "pi",
+        )
       : undefined;
   const entryBadge = (model: string) =>
     entryOf(model) ? (
@@ -164,7 +183,7 @@ export function ClientSettingsForm({
         })
       : [
           ...new Set(
-            [draft.model, ...(entry.list ? list : [])].filter(Boolean),
+            [draft.model.trim(), ...(entry.list ? list : [])].filter(Boolean),
           ),
         ];
   const entries = new Map(
@@ -191,12 +210,72 @@ export function ClientSettingsForm({
     </FormMessage>
   ));
 
+  const piProtocols = client === "pi" && entry.protocols.length > 1;
+  const checklistModels =
+    client === "pi"
+      ? [
+          ...new Set(
+            [...candidates, ...list, draft.model.trim()].filter(Boolean),
+          ),
+        ]
+      : candidates;
+  const modelProtocolMenu = (model: string) => {
+    const override = draft.modelProtocols.get(model);
+    return (
+      <DropdownMenu modal={false}>
+        <DropdownMenuTrigger asChild>
+          <Button
+            aria-label={t("clientSetup.modelProtocol", { model })}
+            className="ml-6 max-w-full shrink-0 @[420px]/checklist:ml-0 @[420px]/checklist:max-w-[48%]"
+            disabled={disabled}
+            size="xs"
+            type="button"
+            variant="outline"
+          >
+            <span className="truncate">
+              {override
+                ? protocolLabel(override)
+                : t("clientSetup.inheritProtocol")}
+            </span>
+            <ChevronDown aria-hidden="true" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="z-120">
+          <DropdownMenuRadioGroup
+            value={override ?? "inherit"}
+            onValueChange={(value) => {
+              const modelProtocols = new Map(draft.modelProtocols);
+              if (value === "inherit") modelProtocols.delete(model);
+              else modelProtocols.set(model, value);
+              onEdit({ modelProtocols });
+            }}
+          >
+            <DropdownMenuRadioItem value="inherit">
+              {t("clientSetup.inheritProtocol")} ·{" "}
+              {protocolLabel(draft.defaultProtocol)}
+            </DropdownMenuRadioItem>
+            {entry.protocols.map((p) => (
+              <DropdownMenuRadioItem key={p} value={p}>
+                {protocolLabel(p)}
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    );
+  };
   const checklist = (
     <ModelChecklist
       disabled={disabled}
-      items={candidates.map((model) => ({
+      items={checklistModels.map((model) => ({
         id: model,
-        detail: modelService(catalog, model, protocolOf(model), engine)?.name,
+        detail: modelService(
+          catalog,
+          model,
+          protocolOf(model),
+          engine,
+          client === "pi",
+        )?.name,
         locked: model === draft.model.trim(),
         adornment: (
           <>
@@ -211,6 +290,7 @@ export function ClientSettingsForm({
       }))}
       label={t("clientSetup.switchable", { client: label })}
       onSelectedChange={(models) => onEdit({ models })}
+      renderSelectedControl={piProtocols ? modelProtocolMenu : undefined}
       selected={list}
     />
   );
@@ -357,8 +437,34 @@ export function ClientSettingsForm({
             t("clientSetup.defaultModel"),
             t("clientSetup.modelPlaceholder"),
           )}
+          {piProtocols && (
+            <Field
+              htmlFor="client-setup-pi-protocol"
+              label={t("clientSetup.defaultProtocol")}
+            >
+              <Select
+                value={draft.defaultProtocol}
+                disabled={disabled}
+                onValueChange={(value) =>
+                  value && onEdit({ defaultProtocol: value })
+                }
+              >
+                <SelectTrigger id="client-setup-pi-protocol" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {entry.protocols.map((p) => (
+                    <SelectItem key={p} value={p}>
+                      {protocolLabel(p)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+          )}
           <Field
             group
+            className={piProtocols ? "@[480px]/pane:col-span-2" : undefined}
             hint={
               <span id="client-setup-pi-switch-hint">
                 {t("clientSetup.switchHint.pi")}
@@ -400,6 +506,19 @@ export function ClientSettingsForm({
               </PopoverContent>
             </Popover>
           </Field>
+          {unavailableEntry && (
+            <FormMessage className="@[480px]/pane:col-span-2" tone="error">
+              {t("clientSetup.piProtocolUnavailable", {
+                model: unavailableEntry.model,
+                protocol: protocolLabel(unavailableEntry.protocol),
+              })}
+            </FormMessage>
+          )}
+          {written.length > maxListModels && (
+            <FormMessage className="@[480px]/pane:col-span-2" tone="error">
+              {t("clientSetup.modelListLimit", { count: maxListModels })}
+            </FormMessage>
+          )}
           {(["contextWindow", "maxTokens"] as const).map((key) => (
             <Field
               key={key}
@@ -427,7 +546,15 @@ export function ClientSettingsForm({
             {t("clientSetup.limitInvalid")}
           </FormMessage>
         ) : (
-          <p className="text-xs text-muted-foreground">{catalogHint}</p>
+          <p className="text-xs text-muted-foreground">
+            {piProtocols && catalogStatus === "ready"
+              ? t(
+                  checklistModels.length
+                    ? "clientSetup.piModelProtocolHint"
+                    : "modelChecklist.empty",
+                )
+              : catalogHint}
+          </p>
         )}
       </div>
     );

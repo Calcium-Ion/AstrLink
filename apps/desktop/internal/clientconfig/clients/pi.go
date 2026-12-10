@@ -30,6 +30,38 @@ const (
 // can save over.
 var piStartupKeys = []string{"defaultProvider", "defaultModel"}
 
+type piFormat struct {
+	protocol, api, path string
+}
+
+// Pi appends /v1/messages itself. Its Gemini adapter expects the API
+// version in baseUrl, and its OpenAI adapters append to /v1.
+var piFormats = []piFormat{
+	{"openai.responses", "openai-responses", "/v1"},
+	{"openai.chat", "openai-completions", "/v1"},
+	{"anthropic.messages", "anthropic-messages", ""},
+	{"google.generate_content", "google-generative-ai", "/v1beta"},
+}
+
+func piFormatFor(protocol string) piFormat {
+	for _, f := range piFormats {
+		if f.protocol == protocol {
+			return f
+		}
+	}
+	return piFormats[0]
+}
+
+// PiProtocol returns the gateway protocol that speaks Pi's API format.
+func PiProtocol(api string) (string, bool) {
+	for _, f := range piFormats {
+		if f.api == api {
+			return f.protocol, true
+		}
+	}
+	return "", false
+}
+
 type pi struct{}
 
 // piModels is `models.json`: Pi's endpoints.
@@ -55,10 +87,10 @@ func piListValue(value any) string {
 }
 
 // piListJSON is the JSON a model list's value stands for.
-func piListJSON(value string) any {
+func piListJSON(value string) []any {
 	parsed, err := format.DecodeJSON(value)
 	if err == nil {
-		switch parsed.(type) {
+		switch parsed := parsed.(type) {
 		case []any:
 			if strings.HasPrefix(value, "[") {
 				return parsed
@@ -104,11 +136,17 @@ func piEntry(id string, details *cc.ModelDetails) map[string]any {
 	return entry
 }
 
-func (pi) ID() string          { return "pi" }
-func (pi) Name() string        { return "Pi" }
-func (pi) Protocols() []string { return []string{"openai.responses"} }
-func (pi) ListsModels() bool   { return true }
-func (pi) TakesLimits() bool   { return true }
+func (pi) ID() string   { return "pi" }
+func (pi) Name() string { return "Pi" }
+func (pi) Protocols() []string {
+	protocols := make([]string, len(piFormats))
+	for i, f := range piFormats {
+		protocols[i] = f.protocol
+	}
+	return protocols
+}
+func (pi) ListsModels() bool { return true }
+func (pi) TakesLimits() bool { return true }
 
 // Dir is its moved agent directory, or `~/.pi`.
 func (pi) Dir(home agents.Home, _ string) string { return home.PiDir() }
@@ -161,43 +199,128 @@ func (pi) CurrentModels(config *cc.Config) cc.CurrentModels {
 		}
 		return &tokens
 	}
-	return cc.CurrentModels{
-		Model:         model,
-		Models:        cc.ModelIDs(entries),
-		ContextWindow: limit("contextWindow"),
-		MaxTokens:     limit("maxTokens"),
+	api, _ := config.String(piProviderPrefix + "api")
+	protocol, _ := PiProtocol(api)
+	current := cc.CurrentModels{
+		DefaultProtocol: protocol,
+		Model:           model,
+		Models:          cc.ModelIDs(entries),
+		ContextWindow:   limit("contextWindow"),
+		MaxTokens:       limit("maxTokens"),
 	}
+	for _, entry := range entries {
+		object, _ := entry.Entry.(map[string]any)
+		api, _ := object["api"].(string)
+		if protocol, ok := PiProtocol(api); ok {
+			if current.ModelProtocols == nil {
+				current.ModelProtocols = make(map[string]string)
+			}
+			current.ModelProtocols[entry.ID] = protocol
+		}
+	}
+	return current
 }
 
 func (pi) DesiredKeys(connection *cc.Connection, details cc.Catalog) []cc.Setting {
 	var keys []cc.Setting
+	provider := piFormatFor(connection.DefaultProtocol)
 	// The display name is local UI in Pi's model picker.
 	for _, kv := range [][2]string{
 		{"name", "AstrLink"},
-		{"baseUrl", Pi.BaseURL(connection.Origin)},
-		{"api", "openai-responses"},
+		{"baseUrl", connection.Origin + provider.path},
+		{"api", provider.api},
 		{"apiKey", connection.Token},
 	} {
 		keys = append(keys, cc.Setting{Key: piProviderPrefix + kv[0], Value: kv[1]})
 	}
 	if model, ok := connection.Model("model"); ok {
 		entries := []any{}
+		var endpoints []cc.Setting
 		for _, id := range connection.ModelList() {
 			var d *cc.ModelDetails
 			if found, ok := details[id]; ok {
 				d = &found
 			}
-			entries = append(entries, piEntry(id, d))
+			entry := piEntry(id, d)
+			if protocol, pinned := connection.Protocols[id]; pinned {
+				override := piFormatFor(protocol)
+				entry["api"] = override.api
+				if override.path != provider.path {
+					url := connection.Origin + override.path
+					entry["baseUrl"] = url
+					endpoints = append(endpoints, cc.Setting{Key: piModelURLKey(id), Value: url})
+				}
+			}
+			entries = append(entries, entry)
 		}
 		keys = append(keys,
 			cc.Setting{Key: piModelsKey, Value: piListValue(entries)},
 			cc.Setting{Key: "defaultProvider", Value: PiProvider},
 			cc.Setting{Key: "defaultModel", Value: model})
+		keys = append(keys, endpoints...)
 	}
 	return keys
 }
 
 func (pi) BaseURLKey() string { return "providers.astrlink.baseUrl" }
+
+func piModelURLKey(id string) string { return piModelsKey + "[" + id + "].baseUrl" }
+
+func piModelURLItem(key string) (string, bool) {
+	item, ok := strings.CutSuffix(key, ".baseUrl")
+	return item, ok && strings.HasPrefix(item, piModelsKey+"[") && strings.HasSuffix(item, "]")
+}
+
+func (pi) SyncedKeys(config *cc.Config, record *cc.Record, origin string) []cc.Setting {
+	api, _ := config.String(piProviderPrefix + "api")
+	protocol, _ := PiProtocol(api)
+	keys := []cc.Setting{{Key: Pi.BaseURLKey(), Value: origin + piFormatFor(protocol).path}}
+	value, ok := config.String(piModelsKey)
+	if !ok {
+		return keys
+	}
+	ownsList := cc.WrittenByUs(record, piModelsKey, value, true)
+	tracksURLs := false
+	for key := range record.Keys {
+		if _, nested := piModelURLItem(key); nested {
+			tracksURLs = true
+			break
+		}
+	}
+	oldOrigin := strings.TrimSuffix(record.BaseURL, "/v1")
+	list := piListJSON(value)
+	for _, item := range list {
+		model, _ := item.(map[string]any)
+		id, _ := model["id"].(string)
+		url, hasURL := model["baseUrl"].(string)
+		api, _ := model["api"].(string)
+		protocol, known := PiProtocol(api)
+		if id == "" || !hasURL || !known {
+			continue
+		}
+		path := piFormatFor(protocol).path
+		if url != oldOrigin+path {
+			continue
+		}
+		key := piModelURLKey(id)
+		if !ownsList && !cc.WrittenByUs(record, key, url, true) {
+			// An edited list from an older write cannot prove who set this URL.
+			// Leave the place outdated so the user can review a new write.
+			if !tracksURLs {
+				return nil
+			}
+			continue
+		}
+		next := origin + path
+		model["baseUrl"] = next
+		keys = append(keys, cc.Setting{Key: key, Value: next})
+	}
+	// Only advance the whole-list fingerprint while it still belongs to us.
+	if ownsList && len(keys) > 1 {
+		keys = append(keys, cc.Setting{Key: piModelsKey, Value: piListValue(list)})
+	}
+	return keys
+}
 
 // Format is JSON with line comments and trailing commas, which Pi strips.
 func (piModels) Format() format.Format {
@@ -218,6 +341,11 @@ func (p piModels) Group(document format.Document) []format.KeyValue {
 }
 
 func (piModels) Get(document format.Document, key string) (string, bool, bool) {
+	// A model URL is fingerprinted separately for port changes. Replacement,
+	// backup and removal all belong to the enclosing list.
+	if _, nested := piModelURLItem(key); nested {
+		return "", false, false
+	}
 	if json, ok := document.(*format.JSONDocument); ok && key == piModelsKey {
 		value, ok, present := json.GetJSON(key)
 		if !ok {
@@ -229,8 +357,17 @@ func (piModels) Get(document format.Document, key string) (string, bool, bool) {
 }
 
 func (piModels) Set(document format.Document, key, value string) error {
-	if json, ok := document.(*format.JSONDocument); ok && key == piModelsKey {
-		return json.SetJSON(key, piListJSON(value), cc.EntryRank)
+	if json, ok := document.(*format.JSONDocument); ok {
+		if item, nested := piModelURLItem(key); nested {
+			return json.SetEntryString(item, "baseUrl", value)
+		}
+		if key == piModelsKey {
+			current, _, _ := json.GetJSON(key)
+			if list, ok := current.([]any); ok && piListValue(list) == value {
+				return nil
+			}
+			return json.SetJSON(key, piListJSON(value), cc.EntryRank)
+		}
 	}
 	return document.Set(key, value)
 }
