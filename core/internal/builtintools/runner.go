@@ -1,6 +1,7 @@
 package builtintools
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -34,8 +35,7 @@ func Needed(body Object, settings *contract.BuiltinTools) bool {
 		return true
 	}
 	for _, raw := range Array(body["input"]) {
-		id := String(Map(raw)["id"])
-		if strings.HasPrefix(id, "ws_tool_") || strings.HasPrefix(id, "ig_tool_") {
+		if isLocalItemID(String(Map(raw)["id"])) {
 			return true
 		}
 	}
@@ -341,27 +341,40 @@ func (runner Runner) Run(ctx context.Context, writer http.ResponseWriter, princi
 	}
 }
 
-var markdownLink = regexp.MustCompile(`\[[^\]]+\]\((https?://[^\s)]+)\)`)
+var markdownLink = regexp.MustCompile(`\[((?:\\.|[^\[\]\\])*)\]\((https?://[^\s)]+)\)`)
 
 func addCitations(item Object, sources []Object) Object {
 	if item["type"] != "message" {
 		return item
 	}
-	known := map[string]Object{}
+	titles := make(map[string]string, len(sources))
 	for _, source := range sources {
-		known[String(source["url"])] = source
+		address := String(source["url"])
+		title := String(source["title"])
+		if strings.TrimSpace(title) == "" {
+			// Another result for this URL may already have supplied a title.
+			title = titles[address]
+		}
+		titles[address] = title
 	}
 	for _, raw := range Array(item["content"]) {
 		part := Map(raw)
 		text := String(part["text"])
 		annotations := Array(part["annotations"])
 		for _, match := range markdownLink.FindAllStringSubmatchIndex(text, -1) {
-			address := text[match[2]:match[3]]
-			source, ok := known[address]
+			label := text[match[2]:match[3]]
+			address := text[match[4]:match[5]]
+			title, ok := titles[address]
 			if !ok {
 				continue
 			}
-			annotations = append(annotations, Object{"type": "url_citation", "url": address, "title": source["title"], "start_index": len([]rune(text[:match[0]])), "end_index": len([]rune(text[:match[1]]))})
+			annotations = append(annotations, Object{
+				"type":        "url_citation",
+				"url":         address,
+				"title":       cmp.Or(title, strings.TrimSpace(label), address),
+				"start_index": len([]rune(text[:match[0]])),
+				"end_index":   len([]rune(text[:match[1]])),
+			})
 		}
 		if annotations == nil {
 			annotations = []any{}

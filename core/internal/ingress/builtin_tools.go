@@ -43,7 +43,7 @@ func (handler *Handler) tryBuiltinTools(writer http.ResponseWriter, request *htt
 	if builtinInternalFrom(request.Context()) != nil || classified.Protocol != contract.ProtocolOpenAIResponses {
 		return false
 	}
-	if settings.BuiltinTools == nil && !strings.HasPrefix(classified.PreviousResponseID, "resp_tool_") {
+	if settings.BuiltinTools == nil && !strings.HasPrefix(classified.PreviousResponseID, "resp_tool_") && !builtintools.HasReplayItems(classified.body) {
 		return false
 	}
 	limit := handler.maxRequestBodyBytes
@@ -100,6 +100,9 @@ func (handler *Handler) tryBuiltinTools(writer http.ResponseWriter, request *htt
 		var answered *builtinModelHTTPError
 		switch {
 		case errors.As(err, &streamed):
+		case errors.Is(err, builtintools.ErrStateUnavailable):
+			summary = errorSummaryFromInference("tool_state_unavailable", err.Error(), false)
+			writeInferenceError(writer, http.StatusConflict, summary.Code, err.Error(), false, nil)
 		case errors.As(err, &answered):
 			// Nothing has reached the client, so it gets the model call's
 			// answer, as without the tool: the reason, and a status that

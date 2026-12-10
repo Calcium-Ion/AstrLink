@@ -149,6 +149,7 @@ func (handler *Handler) executeCandidatesWithTest(
 		return
 	}
 	defer body.Close()
+	repairReplayedCitationTitles(classified, body)
 	if plugins {
 		records.injectPlugins(body)
 		records.forwardExtensions(request.Context(), body)

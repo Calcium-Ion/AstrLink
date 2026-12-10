@@ -67,6 +67,38 @@ func decode(t *testing.T, raw string) Object {
 	return body
 }
 
+func TestWebSearchCitationTitles(t *testing.T) {
+	const address = "https://example.com/reference"
+	for _, tc := range []struct {
+		name, label, want string
+		sources           []Object
+	}{
+		{"source title", "参考", "Reference", []Object{{"url": address, "title": "Reference"}, {"url": address}}},
+		{"missing title", "官方命令参考", "官方命令参考", []Object{{"url": address}}},
+		{"null title", "参考", "参考", []Object{{"url": address, "title": nil}}},
+		{"non-string title", "参考", "参考", []Object{{"url": address, "title": 42}}},
+		{"blank title", " 参考 ", "参考", []Object{{"url": address, "title": "  "}}},
+		{"blank label", " ", address, []Object{{"url": address}}},
+		{"empty label", "", address, []Object{{"url": address}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const prefix = "用 `[` 开始数组。参见🔎 "
+			link := "[" + tc.label + "](" + address + ")"
+			item := addCitations(message(prefix+link+" 和 [其他](https://example.com/other)"), tc.sources)
+			part := Map(Array(item["content"])[0])
+			annotations := Array(part["annotations"])
+			if len(annotations) != 1 {
+				t.Fatalf("got %v, want one citation for the retrieved source", annotations)
+			}
+			a := Map(annotations[0])
+			if a["title"] != tc.want || a["url"] != address || a["type"] != "url_citation" ||
+				a["start_index"] != len([]rune(prefix)) || a["end_index"] != len([]rune(prefix+link)) {
+				t.Fatalf("got citation %v, want title %q spanning %q", a, tc.want, link)
+			}
+		})
+	}
+}
+
 func TestSearchLoopAndContinuation(t *testing.T) {
 	settings := &contract.BuiltinTools{WebSearch: toolConfig()}
 	var requests int
@@ -418,6 +450,54 @@ func TestStateExpiryAndBudget(t *testing.T) {
 	state.History = []any{strings.Repeat("x", 1000)}
 	if store.Put("a", "large", state) == nil {
 		t.Fatal("oversized state retained")
+	}
+}
+
+func TestReplayPublicSearchWithoutPrivateState(t *testing.T) {
+	const id = "ws_tool_old"
+	store := &Store{}
+	private := State{Model: "main", ServiceID: "private-provider", Replacements: map[string][]any{id: {Object{"output": "private result"}}}}
+	if err := store.Put("owner", "resp_tool_old", private); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []Object{
+		{"type": "search", "query": "docs", "sources": []any{Object{"type": "url", "url": "https://example.com/docs"}}},
+		{"type": "open_page", "url": "https://example.com/docs"},
+		{"type": "find_in_page", "url": "https://example.com/docs", "pattern": "install"},
+	} {
+		item := Object{"type": "web_search_call", "id": id, "status": "completed", "action": action}
+		state, err := store.Prepare("reader", Object{"model": "main", "input": []any{item}})
+		if err != nil || len(state.History) != 2 || state.ServiceID != "" || len(state.Replacements) != 0 ||
+			len(state.Sources) != 1 || state.Sources[0]["url"] != "https://example.com/docs" {
+			t.Fatalf("public replay: state=%v err=%v", state, err)
+		}
+		call, output := Map(state.History[0]), Map(state.History[1])
+		args := decode(t, String(call["arguments"]))
+		result := decode(t, String(output["output"]))
+		if call["type"] != "function_call" || output["type"] != "function_call_output" || String(call["call_id"]) == "" ||
+			call["call_id"] != output["call_id"] || result["status"] != "completed" || args["sources"] != nil ||
+			Text(result["sources"]) != Text(action["sources"]) {
+			t.Fatalf("unexpected replayed pair: %v, %v", call, output)
+		}
+		wantVerb := map[string]string{"search": "search", "open_page": "open", "find_in_page": "find"}[String(action["type"])]
+		if args["action"] != wantVerb {
+			t.Fatalf("recovered arguments = %v, want action %q", args, wantVerb)
+		}
+		for _, key := range []string{"query", "url", "pattern"} {
+			if args[key] != action[key] {
+				t.Fatalf("recovered argument %s = %v, want %v", key, args[key], action[key])
+			}
+		}
+	}
+	for _, item := range []Object{
+		{"type": "item_reference", "id": id},
+		{"type": "web_search_call", "id": id, "status": "completed"},
+		{"type": "web_search_call", "id": id, "status": "in_progress", "action": Object{"type": "search", "query": "docs"}},
+		{"type": "image_generation_call", "id": "ig_tool_old", "status": "completed"},
+	} {
+		if _, err := store.Prepare("reader", Object{"model": "main", "input": []any{item}}); !errors.Is(err, ErrStateUnavailable) {
+			t.Fatalf("unresolved item %v: %v", item, err)
+		}
 	}
 }
 

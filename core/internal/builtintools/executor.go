@@ -597,6 +597,15 @@ func writeImagePart(ctx context.Context, form *multipart.Writer, field, raw stri
 	return err
 }
 
+func appendSearchSources(sources []Object, action Object) []Object {
+	for _, source := range Array(action["sources"]) {
+		if value := Map(source); publicURL(String(value["url"])) {
+			sources = append(sources, value)
+		}
+	}
+	return sources
+}
+
 func (executor Executor) native(ctx context.Context, config contract.BuiltinTool, call Invocation) (Result, error) {
 	if executor.Native == nil {
 		return Result{}, fmt.Errorf("native tool executor is unavailable")
@@ -631,11 +640,7 @@ func (executor Executor) native(ctx context.Context, config contract.BuiltinTool
 				continue
 			}
 			result.Items = append(result.Items, item)
-			for _, source := range Array(Map(item["action"])["sources"]) {
-				if value := Map(source); publicURL(String(value["url"])) {
-					result.Sources = append(result.Sources, value)
-				}
-			}
+			result.Sources = appendSearchSources(result.Sources, Map(item["action"]))
 		case "image_generation_call":
 			if call.Kind != "image_generation" {
 				continue

@@ -130,12 +130,24 @@ func TestBuiltinToolsGatewayHTTPAndWebSocket(t *testing.T) {
 					if builtintools.Map(builtintools.Array(body["tools"])[0])["type"] != "web_search" {
 						t.Error("native tool got rewritten recursively")
 					}
-					output = []any{builtintools.Object{"type": "web_search_call", "id": "ws_native", "status": "completed", "action": builtintools.Object{"type": "search", "query": "fact", "sources": []any{builtintools.Object{"type": "url", "url": "https://example.com", "title": "Example"}}}}, builtinMessage("The fact is 42.")}
+					output = []any{builtintools.Object{"type": "web_search_call", "id": "ws_native", "status": "completed", "action": builtintools.Object{"type": "search", "query": "fact", "sources": []any{builtintools.Object{"type": "url", "url": "https://example.com"}}}}, builtinMessage("The fact is 42.")}
 				} else {
-					mainCalls.Add(1)
-					if strings.Contains(builtintools.Text(body["input"]), "function_call_output") {
+					call := mainCalls.Add(1)
+					history := builtintools.Text(body["input"])
+					if stream == "http" && call == 3 {
+						if !strings.Contains(history, `"title":"https://example.com"`) ||
+							strings.Contains(history, "ws_tool_") || strings.Contains(history, "The fact is 42.") {
+							t.Errorf("unexpected history after restart: %s", history)
+						}
+					}
+					if strings.Contains(history, "function_call_output") {
 						output = []any{builtinMessage("[Example](https://example.com) says 42.")}
 					} else {
+						if len(builtintools.Array(body["tools"])) == 0 {
+							t.Error("missing historical search output")
+							w.WriteHeader(http.StatusBadRequest)
+							return
+						}
 						tool := builtintools.Map(builtintools.Array(body["tools"])[0])
 						if tool["type"] != "function" {
 							t.Error("main model received unsupported hosted tool")
@@ -157,7 +169,8 @@ func TestBuiltinToolsGatewayHTTPAndWebSocket(t *testing.T) {
 			native.Service.Models = []string{"search"}
 			store := newRedirectSettingsStore()
 			store.settings.BuiltinTools = &contract.BuiltinTools{WebSearch: contract.BuiltinTool{Enabled: true, Backend: "upstream", ServiceID: "service_search", Model: "search"}}
-			handler := NewWithDependencies(Dependencies{Resolver: candidateResolver{candidates: []endpoint.Resolved{main, native}}, RequestRecords: store})
+			deps := Dependencies{Resolver: candidateResolver{candidates: []endpoint.Resolved{main, native}}, RequestRecords: store}
+			handler := NewWithDependencies(deps)
 			input := builtintools.Object{"model": "main", "input": "Find a fact", "tools": []any{builtintools.Object{"type": "web_search"}}, "stream": stream != "http"}
 			var previous string
 			if stream == "websocket" {
@@ -175,6 +188,9 @@ func TestBuiltinToolsGatewayHTTPAndWebSocket(t *testing.T) {
 							t.Fatal(event)
 						}
 						if event["type"] == "response.completed" {
+							if !strings.Contains(builtintools.Text(event["response"]), `"title":"Example"`) {
+								t.Fatal("missing citation title", event)
+							}
 							previous = builtintools.String(builtintools.Map(event["response"])["id"])
 							break
 						}
@@ -188,16 +204,109 @@ func TestBuiltinToolsGatewayHTTPAndWebSocket(t *testing.T) {
 				if w.Code != 200 || !strings.Contains(w.Body.String(), "web_search_call") || strings.Contains(w.Body.String(), `"name":"tool_`) {
 					t.Fatal(w.Code, w.Body.String())
 				}
+				if !strings.Contains(w.Body.String(), `"title":"Example"`) || strings.Contains(w.Body.String(), `"title":null`) {
+					t.Fatal("invalid citation title", w.Body.String())
+				}
 				if stream == "sse" && strings.Count(w.Body.String(), "event: response.completed\n") != 1 {
 					t.Fatal(w.Body.String())
 				}
+				if stream == "http" {
+					replaySearchAfterRestart(t, w.Body.Bytes(), deps)
+				}
 			}
 			want := int32(2)
-			if stream == "websocket" {
+			if stream == "websocket" || stream == "http" {
 				want = 3
 			}
 			if mainCalls.Load() != want || nativeCalls.Load() != 1 {
 				t.Fatal(mainCalls.Load(), nativeCalls.Load())
+			}
+		})
+	}
+}
+
+func replaySearchAfterRestart(t *testing.T, response []byte, deps Dependencies) {
+	t.Helper()
+	var first struct {
+		ID     string
+		Output []json.RawMessage
+	}
+	if err := json.Unmarshal(response, &first); err != nil || len(first.Output) != 2 {
+		t.Fatalf("invalid search response: %s", response)
+	}
+	// Replay the public search and an answer emitted by an older core. The
+	// second gateway has neither the private tool cache nor a search backend.
+	oldAnswer := bytes.Replace(first.Output[1], []byte(`"title":"Example"`), []byte(`"title":null`), 1)
+	if bytes.Equal(oldAnswer, first.Output[1]) || !bytes.Contains(first.Output[0], []byte("ws_tool_")) {
+		t.Fatal("missing public search or answer citation")
+	}
+	deps.RequestRecords = nil
+	restarted := NewWithDependencies(deps)
+	post := func(body builtintools.Object) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(builtintools.Text(body)))
+		request.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		restarted.ServeHTTP(w, request)
+		return w
+	}
+	w := post(builtintools.Object{"model": "main", "previous_response_id": first.ID, "input": "Explain"})
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"code":"tool_state_unavailable"`) {
+		t.Fatalf("reference-only continuation after restart: HTTP %d, %s", w.Code, w.Body.String())
+	}
+	input := []any{
+		builtintools.Object{"role": "user", "content": "Find a fact"},
+		first.Output[0], json.RawMessage(oldAnswer),
+		builtintools.Object{"role": "user", "content": "Explain"},
+	}
+	w = post(builtintools.Object{"model": "main", "input": input})
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"title":"Example"`) {
+		t.Fatalf("replay after restart: HTTP %d, %s", w.Code, w.Body.String())
+	}
+}
+
+func TestReplayedWebSearchCitationTitles(t *testing.T) {
+	const input = `{"model":"main","input":[
+		{"type":"message","role":"assistant","content":[{"type":"output_text","text":"见 [参考](https://example.com)。","annotations":[
+			{"type":"url_citation","url":"https://example.com","title":null,"start_index":2,"end_index":27},
+			{"type":"url_citation","url":"https://example.com/b"},
+			{"type":"url_citation","url":"https://example.com/c","title":42},
+			{"type":"url_citation","url":"https://example.com/other","title":"Other"},
+			{"type":"file_citation","title":null,"file_id":"file_a"}]}]},
+		{"role":"user","content":"继续"}],"tools":[{"type":"function","name":"lookup","parameters":{"type":"object","default":{"type":"url_citation","url":"https://example.com","title":null}}}]}`
+	want := strings.NewReplacer(
+		`"title":null,"start_index"`, `"title":"https://example.com","start_index"`,
+		`"url":"https://example.com/b"}`, `"url":"https://example.com/b","title":"https://example.com/b"}`,
+		`"title":42`, `"title":"https://example.com/c"`,
+	).Replace(input)
+	for _, tc := range []struct {
+		path     string
+		protocol contract.ProtocolID
+		wireType string
+	}{
+		{"/v1/responses", contract.ProtocolOpenAIResponses, "url_citation"},
+		{"/v1/responses", contract.ProtocolOpenAIResponses, `url\u005fcitation`},
+		{"/v1/responses/compact", contract.ProtocolOpenAIResponsesCompact, `url\u005fcitation`},
+	} {
+		t.Run(tc.path+"/"+tc.wireType, func(t *testing.T) {
+			requestBody := strings.ReplaceAll(input, "url_citation", tc.wireType)
+			want := strings.ReplaceAll(want, "url_citation", tc.wireType)
+			var calls int
+			handler := NewWithDependencies(Dependencies{
+				Resolver: candidateResolver{candidates: []endpoint.Resolved{{Endpoint: validEndpoint(tc.protocol, false)}}},
+				Forwarder: transport.New(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					calls++
+					body, err := io.ReadAll(r.Body)
+					if err != nil || string(body) != want {
+						t.Errorf("forwarded replay = %s, error = %v, want %s", body, err, want)
+						return jsonResponse(400, `{"error":{"code":"invalid_type"}}`), nil
+					}
+					return jsonResponse(200, `{"id":"resp_ok","status":"completed","output":[]}`), nil
+				})),
+			})
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(requestBody)))
+			if w.Code != http.StatusOK || calls != 1 {
+				t.Fatalf("replay returned HTTP %d after %d calls: %s", w.Code, calls, w.Body.String())
 			}
 		})
 	}

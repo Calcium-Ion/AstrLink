@@ -1,15 +1,23 @@
 package builtintools
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/MoeForge/moego/ojson"
 )
 
 const StateTTL = 24 * time.Hour
 const StateLimit = 256 << 20
+
+// ErrStateUnavailable means the client must resend the full conversation.
+var ErrStateUnavailable = errors.New("tool conversation state is unavailable or expired; resend the conversation and images")
 
 type State struct {
 	UpstreamPreviousResponseID string              `json:"upstream_previous_response_id,omitempty"`
@@ -25,6 +33,28 @@ type stateKey struct{ Principal, ID string }
 type stateEntry struct {
 	Data []byte
 	At   time.Time
+}
+
+func isLocalItemID(id string) bool {
+	return strings.HasPrefix(id, "ws_tool_") || strings.HasPrefix(id, "ig_tool_")
+}
+
+// HasReplayItems detects local tool history when the current request settings
+// would otherwise skip the tool runner entirely.
+func HasReplayItems(body []byte) bool {
+	if !bytes.Contains(body, []byte(`"ws_tool_`)) && !bytes.Contains(body, []byte(`"ig_tool_`)) && !bytes.Contains(body, []byte(`\u`)) {
+		return false
+	}
+	input := ojson.GetBytesNoCopy(body, "input")
+	if !input.IsArray() {
+		return false
+	}
+	for _, item := range input.Array() {
+		if isLocalItemID(item.Get("id").Str) {
+			return true
+		}
+	}
+	return false
 }
 
 // Store retains only volatile state; never use the opt-in audit store as a
@@ -111,7 +141,7 @@ func (store *Store) Get(principal, id string) (State, error) {
 	}
 	entry, ok := store.entries[key]
 	if !ok {
-		return State{}, fmt.Errorf("tool conversation state is unavailable or expired; resend the conversation and images")
+		return State{}, ErrStateUnavailable
 	}
 	var state State
 	err := json.Unmarshal(entry.Data, &state)
@@ -138,8 +168,11 @@ func (store *Store) Prepare(principal string, body Object) (State, error) {
 	for _, raw := range input {
 		item := Map(raw)
 		id := String(item["id"])
-		if strings.HasPrefix(id, "ws_tool_") || strings.HasPrefix(id, "ig_tool_") {
+		if isLocalItemID(id) {
 			owner, err := store.Get(principal, id)
+			if errors.Is(err, ErrStateUnavailable) && state.replayPublicSearch(id, item) {
+				continue
+			}
 			if err != nil {
 				return state, err
 			}
@@ -171,4 +204,52 @@ func (store *Store) Prepare(principal string, body Object) (State, error) {
 	}
 	body["input"] = state.History
 	return state, nil
+}
+
+// replayPublicSearch rebuilds the historical call from the completed search
+// the client sent. After a restart only its public action and sources remain.
+func (state *State) replayPublicSearch(id string, item Object) bool {
+	if !strings.HasPrefix(id, "ws_tool_") || item["type"] != "web_search_call" || item["status"] != "completed" {
+		return false
+	}
+	action := Map(item["action"])
+	verb := String(action["type"])
+	switch verb {
+	case "search":
+		if String(action["query"]) == "" && len(Array(action["queries"])) == 0 && len(Array(action["sources"])) == 0 {
+			return false
+		}
+	case "open_page", "find_in_page":
+		if String(action["url"]) == "" {
+			return false
+		}
+		if verb == "open_page" {
+			verb = "open"
+		} else {
+			verb = "find"
+		}
+	default:
+		return false
+	}
+	args := maps.Clone(action)
+	delete(args, "type")
+	args["action"] = verb
+	result := Object{"status": "completed"}
+	if sources, ok := args["sources"]; ok {
+		result["sources"] = sources
+		delete(args, "sources")
+	}
+	callID := ID("call_")
+	// A subsequent previous_response_id retains this history. Keep the
+	// caller-supplied ID out of the index of locally executed tools.
+	state.History = append(state.History,
+		Object{"type": "function_call", "name": ID("tool_"), "status": "completed", "call_id": callID, "arguments": Text(args)},
+		Object{"type": "function_call_output", "call_id": callID, "output": Text(result)},
+	)
+	state.Sources = appendSearchSources(state.Sources, action)
+	// The public open and find actions normally carry the page URL alone.
+	if address := String(action["url"]); verb != "search" && publicURL(address) {
+		state.Sources = append(state.Sources, Object{"type": "url", "url": address})
+	}
+	return true
 }
