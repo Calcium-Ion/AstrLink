@@ -1140,6 +1140,7 @@ describe("client attribution", () => {
     "cherry_studio",
     "goose",
     "antigravity",
+    "oi",
     "unknown",
   ])("keeps %s on records and summaries", (client_type) => {
     expect(parseRequestRecord({ ...fullRecord, client_type }).client_type).toBe(

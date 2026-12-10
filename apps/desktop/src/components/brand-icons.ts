@@ -31,6 +31,7 @@ export { default as LobeHubColor } from "@lobehub/icons/es/LobeHub/components/Co
 export { default as MetaColor } from "@lobehub/icons/es/Meta/components/Color";
 export { default as MinimaxColor } from "@lobehub/icons/es/Minimax/components/Color";
 export { default as MistralColor } from "@lobehub/icons/es/Mistral/components/Color";
+export { OiColor } from "./OiColor";
 export { default as OpenAIMono } from "@lobehub/icons/es/OpenAI/components/Mono";
 export { default as OpenClawColor } from "@lobehub/icons/es/OpenClaw/components/Color";
 export { default as OpenCodeMono } from "@lobehub/icons/es/OpenCode/components/Mono";

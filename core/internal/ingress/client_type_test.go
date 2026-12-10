@@ -78,6 +78,12 @@ func TestDetectClientType(t *testing.T) {
 		{name: "product beats Goose header", ua: "opencode/1.0.0", extraHeader: "Agent-Session-Id", extraValue: "20261103_1", want: contract.ClientOpenCode},
 		{name: "empty Goose header", extraHeader: "Agent-Session-Id", extraValue: " ", want: contract.ClientUnknown},
 		{name: "Cherry Studio", ua: "ai-sdk/openai-compatible/1.0.0", title: "Cherry Studio", want: contract.ClientCherryStudio},
+		{name: "oi", ua: "oi/0.1.22", want: contract.ClientOi},
+		{name: "oi unversioned", ua: "oi", want: contract.ClientOi},
+		{name: "oi originator", ua: "OpenAI/JS 5.0.0", originator: "oi", want: contract.ClientOi},
+		{name: "oi title", ua: "OpenAI/JS 5.0.0", title: "oi", want: contract.ClientOi},
+		{name: "oi Grok subscription", ua: "oi/0.1.22", extraHeader: "X-XAI-Token-Auth", extraValue: "xai-grok-cli", want: contract.ClientOi},
+		{name: "oi OpenCode session", ua: "oi/0.1.22", extraHeader: "x-opencode-session", extraValue: "ses_123", want: contract.ClientOi},
 		{name: "Pi application beats provider identity", ua: "codex_cli_rs/0.144.0", originator: "codex_cli_rs", title: "pi", want: contract.ClientPi},
 		{name: "application beats provider identity", ua: "claude-cli/2.1.2", originator: "codex_cli_rs", title: "OpenCode", want: contract.ClientOpenCode},
 		{name: "case and whitespace", ua: "  CODEX-TUI/0.1.0  ", want: contract.ClientCodex},
@@ -95,6 +101,10 @@ func TestDetectClientType(t *testing.T) {
 		{name: "Pi substring is not a product", ua: "raspberrypi/1.0", want: contract.ClientUnknown},
 		{name: "Pi prefix is not a product", ua: "pi-hole/1.0", want: contract.ClientUnknown},
 		{name: "Pi URL is not a product", ua: "https://pi.dev", want: contract.ClientUnknown},
+		{name: "oi substring is not a product", ua: "not-oi/1.0", want: contract.ClientUnknown},
+		{name: "oi prefix is not a product", ua: "oil/1.0", want: contract.ClientUnknown},
+		{name: "oi web fetcher is not a product", ua: "Mozilla/5.0 (compatible; oi-agent; +https://github.com/egoist/oi)", want: contract.ClientUnknown},
+		{name: "oi URL is not a product", ua: "https://oi.egoist.dev", want: contract.ClientUnknown},
 		{name: "URL is not a product", ua: "https://example.com/codex", want: contract.ClientUnknown},
 		{name: "invalid header", ua: "codex\n", want: contract.ClientUnknown},
 		{name: "bounded header", ua: "codex/" + strings.Repeat("x", 1024), want: contract.ClientUnknown},
@@ -126,6 +136,7 @@ func TestClientTypeSurvivesUpstreamIdentityAndRetry(t *testing.T) {
 		{ua: "Cursor/1.0.0", want: contract.ClientCursor},
 		{ua: "pi (darwin 25.0.0; arm64)", want: contract.ClientPi},
 		{ua: "DimAgent", want: contract.ClientDimAgent},
+		{ua: "oi/0.1.22", want: contract.ClientOi},
 	} {
 		t.Run(string(test.want), func(t *testing.T) {
 			request := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)

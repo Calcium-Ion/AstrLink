@@ -35,6 +35,7 @@ export const CLIENT_TYPES = [
   "cherry_studio",
   "goose",
   "antigravity",
+  "oi",
 ] as const;
 
 export type ClientType = (typeof CLIENT_TYPES)[number];
