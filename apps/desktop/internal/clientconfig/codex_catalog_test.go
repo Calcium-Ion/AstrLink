@@ -113,6 +113,99 @@ func TestCodexCatalogScopesNativeAndBulkOfficialChoices(t *testing.T) {
 	}
 }
 
+type routedCatalogGateway struct {
+	catalogGateway
+	responsesEnabled atomic.Bool
+}
+
+func (g *routedCatalogGateway) ModelMetadataForModels(ctx context.Context, token string, models []string) (map[string]json.RawMessage, error) {
+	if !g.responsesEnabled.Load() {
+		return nil, nil
+	}
+	return g.catalogGateway.ModelMetadataForModels(ctx, token, models)
+}
+
+func TestCodexCatalogRefreshesInputsAfterEnablingResponses(t *testing.T) {
+	g := &routedCatalogGateway{}
+	var reads atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		reads.Add(1)
+		if g.responsesEnabled.Load() {
+			_, _ = w.Write([]byte(`{"native":{"slug":"native","input_modalities":["image"]}}`))
+			return
+		}
+		_, _ = w.Write([]byte("{}"))
+	}))
+	defer server.Close()
+	g.origin = server.URL
+	var cache CodexCatalogCache
+	check := func(native, official string) {
+		t.Helper()
+		details, err := cache.Load(t.Context(), g, "one", g.origin, []string{"native", "official"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for id, want := range map[string]string{"native": native, "official": official} {
+			info := details[id]
+			entry, err := contract.CodexCatalogEntry(id, info.CodexCatalog, nil, 0, info.Input...)
+			var model struct {
+				Input json.RawMessage `json:"input_modalities"`
+			}
+			if err != nil || json.Unmarshal(entry, &model) != nil || string(model.Input) != want {
+				t.Fatalf("%s inputs = %s, error = %v; want %s", id, model.Input, err, want)
+			}
+		}
+	}
+	check(`["text"]`, `["text"]`)
+	g.responsesEnabled.Store(true)
+	cache.Invalidate()
+	check(`["image"]`, `["text","image"]`)
+	check(`["image"]`, `["text","image"]`)
+	if reads.Load() != 2 {
+		t.Fatalf("discovery reads = %d, want one before and one after the patch", reads.Load())
+	}
+}
+
+func TestCodexCatalogDiscardsDiscoveryInvalidatedInFlight(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	var reads atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if reads.Add(1) == 1 {
+			close(started)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+			_, _ = w.Write([]byte("{}"))
+			return
+		}
+		_, _ = w.Write([]byte(`{"vision":{"slug":"vision","input_modalities":["image"]}}`))
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var cache CodexCatalogCache
+	done := make(chan error, 1)
+	go func() {
+		result, err := cache.Load(ctx, &catalogGateway{origin: server.URL}, "one", server.URL, []string{"vision"})
+		if err == nil && result["vision"].CodexCatalog == nil {
+			err = errors.New("catalog returned the invalidated declaration")
+		}
+		done <- err
+	}()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("load returned before discovery: %v", err)
+	}
+	cache.Invalidate()
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
 type twoFileSpec struct{ Spec }
 type plainConfigFile struct{}
 

@@ -3,6 +3,7 @@ import {
   maxPiLimit,
   maxListModels,
   type BuiltinClient,
+  providerModel,
   serviceUsable,
   type ClientCatalogEntry,
   type ClientConfigClient,
@@ -132,13 +133,6 @@ function routedModel(catalog: ModelCatalog, model: string): string {
   );
 }
 
-function providerModel(service: Service, model: string): string {
-  const mapped = service.model_redirects?.find(
-    (rule) => rule.enabled && rule.from === model,
-  )?.to;
-  return mapped && service.models.includes(mapped) ? mapped : model;
-}
-
 /**
  * The service a model reaches through this entry, preferring one that takes
  * the entry already so the existing route is kept.
@@ -152,9 +146,9 @@ export function modelService(
 ): Service | undefined {
   const model = routedModel(catalog, modelID);
   const candidates = catalog.services.filter((service) => {
-    const upstream = streaming ? providerModel(service, model) : model;
+    const upstream = providerModel(service, model);
     return (
-      service.models.includes(upstream) &&
+      upstream !== undefined &&
       (streaming
         ? supportsStreamingModel(service, upstream, protocol, engine)
         : supportsEntry(service, protocol, engine))
@@ -197,43 +191,22 @@ export function modelCandidates(
   engine: ConversionEngineCapability | null | undefined,
   streaming = false,
 ): string[] {
-  if (streaming) {
-    const names = availableModels(catalog.services, catalog.redirects);
-    return [...names].filter(
-      (model) =>
-        model &&
+  return [
+    ...availableModels(
+      catalog.services,
+      catalog.redirects,
+      (service, model, upstream) =>
+        Boolean(model) &&
         model !== astrlinkAutoModelId &&
         protocols.some(
           (protocol) =>
             protocolCarries(protocol, model) &&
-            modelService(catalog, model, protocol, engine, true),
+            (streaming
+              ? supportsStreamingModel(service, upstream, protocol, engine)
+              : supportsEntry(service, protocol, engine)),
         ),
-    );
-  }
-  const reaches = (service: Service, model: string) =>
-    protocols.some(
-      (protocol) =>
-        protocolCarries(protocol, model) &&
-        supportsEntry(service, protocol, engine),
-    );
-  const models = [
-    ...catalog.services.flatMap((service) =>
-      service.models.filter((model) => reaches(service, model)),
     ),
-    ...catalog.redirects
-      .filter(
-        (redirect) =>
-          redirect.enabled &&
-          redirect.from !== astrlinkAutoModelId &&
-          catalog.services.some(
-            (service) =>
-              service.models.includes(redirect.to) &&
-              reaches(service, redirect.from),
-          ),
-      )
-      .map((redirect) => redirect.from),
   ];
-  return [...new Set(models.filter(Boolean))];
 }
 
 /** The protocol a model family speaks natively, if it has one. */
@@ -493,10 +466,18 @@ export function listSelection(
 ): string[] {
   if (draft.models) return draft.models;
   const current = status.models.models;
-  if (!current && (status.client === "codex" || status.client === "pi"))
-    return [
-      ...new Set([draft.model.trim(), ...candidates].filter(Boolean)),
-    ].slice(0, maxListModels);
+  if (!current && (status.client === "codex" || status.client === "pi")) {
+    // Reserve places for explicit Pi overrides even when their models cannot
+    // use the new default entry. The remaining places follow its candidates.
+    const selected = new Set(
+      [draft.model.trim(), ...draft.modelProtocols.keys()].filter(Boolean),
+    );
+    for (const model of candidates) {
+      if (selected.size >= maxListModels) break;
+      if (model) selected.add(model);
+    }
+    return [...selected];
+  }
   if (!current) return [...candidates];
   return catalogKnown
     ? current.filter((model) => candidates.includes(model))

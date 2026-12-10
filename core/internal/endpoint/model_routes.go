@@ -30,13 +30,30 @@ func CodexModelRoutes(ctx context.Context, resolver Resolver, models []string, p
 			services, _ = onlyService(services, nil, pinned)
 		}
 		services, _ = limitToAccessTokenScope(services, nil, scope)
-		resolve = func(_ context.Context, req ResolveRequest) (Resolved, error) {
-			candidates := rankCandidates(services, req, store.subscriptionBaseURL, store.runtime, nil)
-			available, err := store.availableCandidates(candidates, nil)
-			if err != nil {
-				return Resolved{}, err
+		type indexedService struct {
+			service contract.Service
+			model   func(string) (string, contract.ProtocolID, bool)
+		}
+		indexed := make([]indexedService, len(services))
+		for i, service := range services {
+			if err := ctx.Err(); err != nil {
+				return nil, err
 			}
-			return available[0], nil
+			indexed[i] = indexedService{service, service.IndexModels()}
+		}
+		resolve = func(_ context.Context, req ResolveRequest) (Resolved, error) {
+			now := store.now()
+			for _, s := range indexed {
+				model, format, ok := s.model(req.Model)
+				if !ok {
+					continue
+				}
+				candidate, skip := planModel(s.service, req, model, format, store.runtime)
+				if skip == "" && store.limits.until(candidate, now).IsZero() {
+					return candidate, nil
+				}
+			}
+			return Resolved{}, ErrNoEndpoint
 		}
 	}
 	req := ResolveRequest{Protocol: contract.ProtocolOpenAIResponses, Streaming: true, Service: pinned}

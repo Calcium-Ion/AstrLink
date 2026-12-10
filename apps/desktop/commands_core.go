@@ -10,14 +10,14 @@ import (
 // registerCoreCommands binds the services of Core's lifecycle, preferences,
 // raw content and the control API commands
 // (src/native-host/commands-core.ts).
-func registerCoreCommands(h *host.Host) {
+func registerCoreCommands(h *host.Host, serviceUpdated func()) {
 	api := &control.API{Caller: h}
 	core, preferences, shell := h.Services()
 	mygo.Bind(
 		core,
 		preferences,
 		shell,
-		control.Services{API: api, Tests: h, Owner: host.CallerLabel, OpenURL: h.OpenURL},
+		control.Services{API: api, Tests: h, Owner: host.CallerLabel, OpenURL: h.OpenURL, ServiceUpdated: serviceUpdated},
 		control.Pricing{API: api},
 		control.Sync{API: api},
 		control.Records{API: api, Changed: h.RecordsChanged},

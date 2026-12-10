@@ -1,7 +1,9 @@
 package endpoint
 
 import (
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/astrlink/core/contract"
 )
@@ -28,6 +30,54 @@ var modelProtocolRuntime = contract.RuntimeProfile{RelayKitAvailable: true, Edge
 	{From: contract.ProtocolOpenAIChat, To: contract.ProtocolOpenAIResponses, Streaming: true},
 	{From: contract.ProtocolAnthropicMessages, To: contract.ProtocolOpenAIResponses, Streaming: true},
 }}
+
+func TestCodexCatalogRoutesRespectConvertedModelCooldown(t *testing.T) {
+	service := modelProtocolService()
+	resolver, err := NewStoreResolver(rankingStore{services: []contract.Service{service}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver.WithRuntimeProfile(modelProtocolRuntime)
+	ctx := t.Context()
+	names := []string{"gemini-alias", "gemini-x", "gpt-x"}
+	settings := contract.DefaultRoutingSettings()
+	routes, err := CodexModelRoutes(ctx, resolver, names, "", settings)
+	if err != nil || len(routes) != len(names) || routes["gemini-alias"].Model != "gemini-x" {
+		t.Fatalf("initial routes = %v, %v", routes, err)
+	}
+	candidate, err := resolver.Resolve(ctx, ResolveRequest{Model: "gemini-alias", Protocol: contract.ProtocolOpenAIResponses, Streaming: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver.RecordRateLimit(candidate, time.Minute)
+	routes, err = CodexModelRoutes(ctx, resolver, names, "", settings)
+	if err != nil || len(routes) != 1 || routes["gpt-x"].Service != service.ID {
+		t.Fatalf("routes after cooldown = %v, %v", routes, err)
+	}
+}
+
+func BenchmarkCodexModelRoutes(b *testing.B) {
+	for _, count := range []int{500, contract.MaxServiceModels} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			models := make([]string, count)
+			for i := range models {
+				models[i] = fmt.Sprintf("model-%04d", i)
+			}
+			service := resolverEndpoint("service_catalog", contract.CapabilityModeNative, true, models)
+			resolver, err := NewStoreResolver(resolverStore{endpoints: []contract.Endpoint{service}})
+			if err != nil {
+				b.Fatal(err)
+			}
+			settings := contract.DefaultRoutingSettings()
+			b.ReportAllocs()
+			for b.Loop() {
+				if routes, err := CodexModelRoutes(b.Context(), resolver, models, "", settings); err != nil || len(routes) != count {
+					b.Fatal(len(routes), err)
+				}
+			}
+		})
+	}
+}
 
 // A pinned model is called in its format from every chat entry, after the
 // provider's redirects; an entry already in the format passes through, and

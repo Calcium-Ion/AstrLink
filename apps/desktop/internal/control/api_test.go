@@ -191,7 +191,8 @@ func newBridge(t *testing.T) *bridge {
 	b := &bridge{core: newFakeCore(t), tests: &testRegistry{}, changed: map[string]int{}}
 	api := &API{Caller: b.core}
 	b.services = Services{API: api, Tests: b.tests, Owner: func(context.Context) string { return "main" },
-		OpenURL: func(url string) error { b.opened = append(b.opened, url); return nil }}
+		OpenURL:        func(url string) error { b.opened = append(b.opened, url); return nil },
+		ServiceUpdated: func() { b.changed["service"]++ }}
 	b.pricing = Pricing{api}
 	b.sync = Sync{api}
 	b.records = Records{API: api, Changed: func() { b.changed["records"]++ }}
@@ -702,6 +703,11 @@ func TestCopyAccessTokenWritesTheSecretToTheClipboardOnly(t *testing.T) {
 func TestCommandsTellTheAppWhatChanged(t *testing.T) {
 	b := newBridge(t)
 	ctx := t.Context()
+	b.core.answer(http.StatusOK, strongTag, `{"id":"service_a","name":"A"}`)
+	patch := raw(`{"capabilities":[{"protocol":"openai.responses","mode":"native","streaming":true,"convert_to":"openai.chat"}]}`)
+	if _, err := b.services.UpdateService(ctx, "service_a", strongTag, patch); err != nil {
+		t.Fatal(err)
+	}
 	b.core.answer(http.StatusNoContent, "", "")
 	if err := b.records.DeleteRequestRecord(ctx, "req_a"); err != nil {
 		t.Fatal(err)
@@ -720,9 +726,10 @@ func TestCommandsTellTheAppWhatChanged(t *testing.T) {
 	}
 	// A refused change tells nothing.
 	b.core.answer(http.StatusConflict, "", `{}`)
+	_, _ = b.services.UpdateService(ctx, "service_a", strongTag, patch)
 	_ = b.records.DeleteRequestRecord(ctx, "req_a")
 	_, _ = b.privacy.UpdatePrivacyPolicy(ctx, strongTag, raw(`{"enabled":true}`))
-	if want := map[string]int{"records": 2, "policy": 1, "releases": 1}; !reflect.DeepEqual(b.changed, want) {
+	if want := map[string]int{"records": 2, "policy": 1, "releases": 1, "service": 1}; !reflect.DeepEqual(b.changed, want) {
 		t.Errorf("changes = %v, want %v", b.changed, want)
 	}
 }

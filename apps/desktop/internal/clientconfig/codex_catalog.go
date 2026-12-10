@@ -26,14 +26,18 @@ type CodexCatalogCache struct {
 	until    time.Time
 	upstream map[string]json.RawMessage
 	details  Catalog
-	loading  *catalogLoad
+	loading  chan struct{}
 }
 
 type catalogKey struct{ session, tokenID, origin string }
 
-type catalogLoad struct {
-	key  catalogKey
-	done chan struct{}
+// Invalidate drops declarations and metadata derived from the old routes.
+// A discovery already in flight must not publish its old snapshot afterwards.
+func (c *CodexCatalogCache) Invalidate() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.gen++
+	c.upstream, c.details = nil, nil
 }
 
 var catalogHTTP = &http.Client{
@@ -185,28 +189,29 @@ func (c *CodexCatalogCache) snapshot(ctx context.Context, g Gateway, key catalog
 			c.mu.Unlock()
 			return upstream, known, gen, nil
 		}
-		if load := c.loading; load != nil {
+		if done := c.loading; done != nil {
 			c.mu.Unlock()
 			select {
-			case <-load.done:
+			case <-done:
 			case <-ctx.Done():
 				return nil, nil, 0, ctx.Err()
 			}
 			continue
 		}
-		load := &catalogLoad{key: key, done: make(chan struct{})}
-		c.loading = load
+		done := make(chan struct{})
+		c.loading = done
+		gen := c.gen
 		c.mu.Unlock()
 
 		entries, ttl, err := fetchUpstreamCodexCatalog(ctx, g, key, url)
 		c.mu.Lock()
 		c.loading = nil
-		if err == nil {
+		if err == nil && c.gen == gen {
 			c.key, c.until = key, time.Now().Add(ttl)
 			c.gen++
 			c.upstream, c.details = entries, Catalog{}
 		}
-		close(load.done)
+		close(done)
 		c.mu.Unlock()
 		if err != nil {
 			return nil, nil, 0, err

@@ -13,6 +13,7 @@ import {
   leadPlace,
   listSelection,
   modelCandidates,
+  modelService,
   modelProtocol,
   newestGemini,
   newestModel,
@@ -347,6 +348,46 @@ describe("model candidates", () => {
       undefined,
     );
   });
+
+  it("resolves global and provider aliases before checking each client's entry", () => {
+    const routes = {
+      services: [
+        service({
+          kind: "copilot_subscription",
+          models: ["listed", "claude-sonnet-4.6", "claude-opus-5.5"],
+          capabilities: [
+            { protocol: "openai.chat", mode: "native", streaming: true },
+            { protocol: "openai.responses", mode: "native", streaming: true },
+            { protocol: "anthropic.messages", mode: "native", streaming: true },
+            { protocol: "openai.models", mode: "native", streaming: false },
+          ],
+          model_redirects: [
+            { from: "claude-opus-5-5", to: "claude-opus-5.5", enabled: false },
+          ],
+        }),
+      ],
+      redirects: [
+        { from: "alias", to: "claude-sonnet-4-6-20260101", enabled: true },
+        { from: "listed", to: "missing", enabled: true },
+      ],
+    };
+    for (const streaming of [false, true]) {
+      const names = modelCandidates(
+        routes,
+        ["anthropic.messages"],
+        null,
+        streaming,
+      );
+      for (const name of ["alias", "claude-sonnet-4-6"]) {
+        expect(names).toContain(name);
+        expect(
+          modelService(routes, name, "anthropic.messages", null, streaming)?.id,
+        ).toBe("service_a");
+      }
+      expect(names).not.toContain("listed");
+      expect(names).not.toContain("claude-opus-5-5");
+    }
+  });
 });
 
 describe("drafts and default checks", () => {
@@ -356,10 +397,14 @@ describe("drafts and default checks", () => {
     const draft = {
       ...initialDraft(pi, ["separate"]),
       defaultProtocol: "openai.chat",
-      modelProtocols: new Map([["separate", "openai.responses"]]),
+      modelProtocols: new Map([["chat-499", "openai.responses"]]),
     };
     const automatic = listSelection(draft, pi, choices, true);
-    expect(automatic).toEqual(["separate", ...choices.slice(0, 499)]);
+    expect(automatic).toEqual([
+      "separate",
+      "chat-499",
+      ...choices.slice(0, 498),
+    ]);
     expect(draftProblem("pi", draft, automatic)).toBeNull();
     expect(draftProblem("pi", draft, choices)).toBe("list");
     expect(draftProblem("pi", draft, [...automatic, "separate"])).toBeNull();

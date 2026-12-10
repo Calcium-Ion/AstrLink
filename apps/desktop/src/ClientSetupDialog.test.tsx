@@ -398,6 +398,26 @@ async function chooseOption(trigger: HTMLElement, option: string) {
   await settle();
 }
 
+async function choosePiOverride(model: string, label: string) {
+  const control = document.querySelector<HTMLElement>(
+    `[aria-label="${model} 的入口协议"]`,
+  )!;
+  await act(async () =>
+    control.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        bubbles: true,
+        button: 0,
+        pointerType: "mouse",
+      }),
+    ),
+  );
+  const option = [
+    ...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
+  ].find((el) => el.textContent?.trim().startsWith(label))!;
+  await click(option);
+  await settleClosedLayer();
+}
+
 function lastItems(): ClientConfigItem[] {
   const call = bridgeMocks.applyClientConfigs.mock.lastCall;
   if (!call) throw new Error("applyClientConfigs was not called");
@@ -1084,6 +1104,48 @@ describe("ClientSetupDialog", () => {
     expect(bridgeMocks.applyClientConfigs).not.toHaveBeenCalled();
   });
 
+  it("enables Responses before writing Codex's provider-local model alias", async () => {
+    const service = {
+      ...chatOnly,
+      model_redirects: [{ from: "alias", to: "chat-model", enabled: true }],
+    };
+    bridgeMocks.listServices.mockResolvedValue({ items: [service] });
+    bridgeMocks.getService.mockResolvedValue({ service, etag: '"fresh"' });
+    bridgeMocks.updateService.mockImplementationOnce(
+      async (_id, _etag, patch) => ({ service: { ...service, ...patch } }),
+    );
+    bridgeMocks.getClientConfigStatus.mockResolvedValue(
+      overview({
+        codex: ours("configured", { model: "alias", models: ["alias"] }),
+      }),
+    );
+    await renderDialog({ conversionEngine: engine });
+    await open("codex");
+    await click(button("写入 1 个客户端"));
+    expect(bridgeMocks.updateService).toHaveBeenCalledWith(
+      service.id,
+      '"fresh"',
+      {
+        capabilities: [
+          ...service.capabilities,
+          {
+            protocol: "openai.responses",
+            mode: "native",
+            streaming: true,
+            convert_to: "openai.chat",
+          },
+        ],
+      },
+    );
+    expect(bridgeMocks.updateService.mock.invocationCallOrder[0]).toBeLessThan(
+      bridgeMocks.applyClientConfigs.mock.invocationCallOrder[0],
+    );
+    expect(lastItems()[0].models).toEqual({
+      model: "alias",
+      models: ["alias"],
+    });
+  });
+
   it("writes the models a list client switches between", async () => {
     await renderDialog({ conversionEngine: engine });
     await click(button("全选"));
@@ -1110,6 +1172,29 @@ describe("ClientSetupDialog", () => {
       model: "claude-sonnet-5",
       models: ["claude-sonnet-5", "claude-opus-5-5", "gpt-5.6"],
     });
+  });
+
+  it("stops before writing when the fresh provider no longer serves the alias", async () => {
+    const before = {
+      ...chatOnly,
+      model_redirects: [{ from: "alias", to: "chat-model", enabled: true }],
+    };
+    bridgeMocks.listServices.mockResolvedValue({ items: [before] });
+    bridgeMocks.getService.mockResolvedValue({
+      service: chatOnly,
+      etag: '"new"',
+    });
+    bridgeMocks.getClientConfigStatus.mockResolvedValue(
+      overview({
+        codex: ours("configured", { model: "alias", models: ["alias"] }),
+      }),
+    );
+    await renderDialog({ conversionEngine: engine });
+    await open("codex");
+    await click(button("写入 1 个客户端"));
+    expect(dialog().textContent).toContain("无法为 Chat provider 开启");
+    expect(bridgeMocks.updateService).not.toHaveBeenCalled();
+    expect(bridgeMocks.applyClientConfigs).not.toHaveBeenCalled();
   });
 
   it("shows how to switch models when adding a model to Pi's list", async () => {
@@ -1169,30 +1254,11 @@ describe("ClientSetupDialog", () => {
     );
     const trigger = button("3 个模型", pane());
     await click(trigger);
-    const chooseOverride = async (id: string, label: string) => {
-      const control = document.querySelector<HTMLElement>(
-        `[aria-label="${id} 的入口协议"]`,
-      )!;
-      await act(async () =>
-        control.dispatchEvent(
-          new PointerEvent("pointerdown", {
-            bubbles: true,
-            button: 0,
-            pointerType: "mouse",
-          }),
-        ),
-      );
-      const option = [
-        ...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
-      ].find((el) => el.textContent?.includes(label))!;
-      await click(option);
-      await settleClosedLayer();
-    };
     expect(
       document.querySelector('[aria-label="gpt-5.6 的入口协议"]')?.textContent,
     ).toContain("OpenAI Responses");
-    await chooseOverride("vendor/glm-5", "OpenAI Chat Completions");
-    await chooseOverride("gpt-5.6", "跟随默认入口");
+    await choosePiOverride("vendor/glm-5", "OpenAI Chat Completions");
+    await choosePiOverride("gpt-5.6", "跟随默认入口");
     await click(trigger);
     await settleClosedLayer();
     expect(button("写入 1 个客户端").disabled).toBe(false);
@@ -1208,6 +1274,31 @@ describe("ClientSetupDialog", () => {
     ).toEqual(expected);
     await click(button("写入 1 个客户端"));
     expect(lastItems()[0].models).toEqual(expected);
+  });
+
+  it("retains a pinned Pi model when changing the default on a new config", async () => {
+    await renderDialog();
+    await open("pi");
+    await click(box("Pi"));
+    const trigger = button("4 个模型", pane());
+    await click(trigger);
+    await choosePiOverride("vendor/glm-5", "OpenAI Responses");
+    await click(trigger);
+    await settleClosedLayer();
+    await chooseOption(
+      pane().querySelector("#client-setup-pi-protocol")!,
+      "Gemini Generate Content",
+    );
+    await click(button("改动"));
+    const preview =
+      bridgeMocks.previewClientConfigChanges.mock.lastCall?.[0].models;
+    expect(preview).toMatchObject({
+      defaultProtocol: "google.generate_content",
+      modelProtocols: { "vendor/glm-5": "openai.responses" },
+    });
+    expect(preview.models).toContain("vendor/glm-5");
+    await click(button("写入 1 个客户端"));
+    expect(lastItems()[0].models).toEqual(preview);
   });
 
   it("enables only the entries used by Pi's selected protocols", async () => {

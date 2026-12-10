@@ -501,6 +501,44 @@ func TestReplayPublicSearchWithoutPrivateState(t *testing.T) {
 	}
 }
 
+func TestReplayPublicSearchAfterChangingRoute(t *testing.T) {
+	const id = "ws_tool_old"
+	const page = "https://example.com/docs"
+	item := Object{"type": "web_search_call", "id": id, "status": "completed", "action": Object{"type": "open_page", "url": page}}
+	for _, tc := range []struct{ name, oldModel, oldService string }{
+		{"model changed", "other-model", "current-provider"},
+		{"provider changed", "current-model", "other-provider"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &Store{}
+			old := State{Model: tc.oldModel, ServiceID: tc.oldService, Replacements: map[string][]any{
+				id: {"private search result"}, "ig_tool_old": {"private image"},
+			}}
+			if err := store.Put("user", "resp_tool_old", old); err != nil {
+				t.Fatal(err)
+			}
+			active := State{Model: "current-model", ServiceID: "current-provider", Replacements: map[string][]any{"ws_tool_current": {"current result"}}, Sources: []Object{{"url": "https://example.com/current"}}}
+			if err := store.Put("user", "resp_tool_current", active); err != nil {
+				t.Fatal(err)
+			}
+			prepare := func(input ...any) (State, error) {
+				return store.Prepare("user", Object{"model": active.Model, "previous_response_id": "resp_tool_current", "input": input})
+			}
+			state, err := prepare(item, Object{"type": "item_reference", "id": "ws_tool_current"})
+			if err != nil || len(state.History) != 3 || state.ServiceID != active.ServiceID || state.Model != active.Model ||
+				Map(state.History[0])["type"] != "function_call" || state.History[2] != "current result" ||
+				len(state.Sources) != 2 || state.Sources[1]["url"] != page || strings.Contains(Text(state), "private") {
+				t.Fatalf("replayed state = %+v, error = %v", state, err)
+			}
+			for _, reference := range []Object{{"id": id, "type": "item_reference"}, {"id": "ig_tool_old", "type": "image_generation_call", "status": "completed"}} {
+				if _, err := prepare(reference); err == nil {
+					t.Fatalf("accepted private replay %+v", reference)
+				}
+			}
+		})
+	}
+}
+
 func TestTextStreamsBeforeModelFinishes(t *testing.T) {
 	w := httptest.NewRecorder()
 	item := message("Hello")

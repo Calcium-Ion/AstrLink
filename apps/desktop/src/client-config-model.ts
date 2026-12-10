@@ -1,5 +1,6 @@
 import type { CodexModelReasoning } from "./mygo";
 import type { ModelRedirect } from "./failure-policy-model";
+import { serviceBuiltinRedirects, type ServiceKind } from "./service-model";
 /**
  * A client id from the host's catalog, such as `claude` or `workbuddy`. The
  * host lists which clients exist; the UI keys icons and copy by id.
@@ -1011,6 +1012,7 @@ export function parseClientProxyCheck(value: unknown): ClientProxyCheck {
 
 /** The part of a service the model catalog needs. */
 export interface CatalogService {
+  kind?: ServiceKind;
   enabled: boolean;
   models: readonly string[];
   model_redirects?: readonly ModelRedirect[];
@@ -1025,28 +1027,97 @@ export function serviceUsable(service: CatalogService): boolean {
   );
 }
 
+function providerRedirects(service: CatalogService): readonly ModelRedirect[] {
+  const stored = service.model_redirects ?? [];
+  const defaults = service.kind && serviceBuiltinRedirects(service.kind);
+  if (!defaults?.length) return stored;
+  return [
+    ...stored,
+    ...defaults
+      .filter((rule) => !stored.some((override) => override.from === rule.from))
+      .map((rule) => ({
+        from: rule.from,
+        to: rule.defaultTo,
+        enabled: !!rule.defaultEnabled,
+      })),
+  ];
+}
+
+function undatedClaudeModel(model: string): string {
+  return model.startsWith("claude-") ? model.replace(/-\d{8}$/, "") : model;
+}
+
+function resolveProviderModel(
+  model: string,
+  listed: (id: string) => boolean,
+  alias: (id: string) => string | undefined,
+): string | undefined {
+  const target = alias(model);
+  if (target) return target;
+  if (listed(model)) return model;
+  const undated = undatedClaudeModel(model);
+  return undated !== model ? alias(undated) : undefined;
+}
+
+/** The upstream ID selected by Core's Service.UpstreamModelFor. */
+export function providerModel(
+  service: CatalogService,
+  model: string,
+): string | undefined {
+  const rules = providerRedirects(service);
+  const redirected = (id: string) => {
+    const rule = rules.find((rule) => rule.enabled && rule.from === id);
+    return rule && service.models.includes(rule.to) ? rule.to : undefined;
+  };
+  return resolveProviderModel(
+    model,
+    (id) => service.models.includes(id),
+    redirected,
+  );
+}
+
 /**
  * The models the gateway serves now: those of usable services, and enabled
  * redirect sources whose target one of them serves.
  */
-export function availableModels(
-  services: readonly CatalogService[],
+export function availableModels<S extends CatalogService>(
+  services: readonly S[],
   redirects: readonly ModelRedirect[],
+  accepts: (service: S, name: string, upstream: string) => boolean = () => true,
 ): Set<string> {
-  const served = new Set(
-    services.filter(serviceUsable).flatMap((service) => service.models),
-  );
-  for (const service of services.filter(serviceUsable)) {
-    for (const rule of service.model_redirects ?? []) {
-      if (rule.enabled && service.models.includes(rule.to))
-        served.add(rule.from);
+  const available = new Set<string>();
+  const providers = services.filter(serviceUsable).map((service) => {
+    const listed = new Set(service.models);
+    const aliases = new Map<string, string>();
+    for (const rule of providerRedirects(service)) {
+      if (rule.enabled && listed.has(rule.to)) aliases.set(rule.from, rule.to);
+    }
+    return { service, listed, aliases };
+  });
+  // Keep listed models in provider order, followed by the extra public names.
+  for (const { service, listed, aliases } of providers) {
+    for (const name of listed) {
+      if (accepts(service, name, aliases.get(name) ?? name))
+        available.add(name);
     }
   }
-  const available = new Set(served);
-  for (const redirect of redirects) {
-    if (redirect.enabled && served.has(redirect.to)) {
-      available.add(redirect.from);
+  for (const { service, aliases } of providers) {
+    for (const [name, target] of aliases) {
+      if (accepts(service, name, target)) available.add(name);
     }
+  }
+  for (const { from, to, enabled } of redirects) {
+    if (!enabled) continue;
+    const reachable = providers.some(({ service, listed, aliases }) => {
+      const target = resolveProviderModel(
+        to,
+        (id) => listed.has(id),
+        (id) => aliases.get(id),
+      );
+      return target !== undefined && accepts(service, from, target);
+    });
+    if (reachable) available.add(from);
+    else available.delete(from);
   }
   return available;
 }

@@ -165,19 +165,24 @@ func (store *Store) Prepare(principal string, body Object) (State, error) {
 	if text, ok := body["input"].(string); ok {
 		input = []any{Object{"role": "user", "content": text}}
 	}
+	var publicSources []Object
 	for _, raw := range input {
 		item := Map(raw)
 		id := String(item["id"])
 		if isLocalItemID(id) {
 			owner, err := store.Get(principal, id)
-			if errors.Is(err, ErrStateUnavailable) && state.replayPublicSearch(id, item) {
-				continue
-			}
-			if err != nil {
+			if err != nil && !errors.Is(err, ErrStateUnavailable) {
 				return state, err
 			}
-			if owner.Model != state.Model || (state.ServiceID != "" && owner.ServiceID != state.ServiceID) {
-				return state, fmt.Errorf("tool replay must use its original model and provider")
+			if err != nil || owner.Model != state.Model || (state.ServiceID != "" && owner.ServiceID != state.ServiceID) {
+				if sources, ok := state.replayPublicSearch(id, item); ok {
+					publicSources = append(publicSources, sources...)
+					continue
+				}
+				if err == nil {
+					err = errors.New("tool replay must use its original model and provider")
+				}
+				return state, err
 			}
 			state.ServiceID = owner.ServiceID
 			state.RoutingModel = owner.RoutingModel
@@ -197,6 +202,7 @@ func (store *Store) Prepare(principal string, body Object) (State, error) {
 			state.History = append(state.History, raw)
 		}
 	}
+	state.Sources = append(state.Sources, publicSources...)
 	if state.UpstreamPreviousResponseID != "" {
 		body["previous_response_id"] = state.UpstreamPreviousResponseID
 	} else {
@@ -207,21 +213,21 @@ func (store *Store) Prepare(principal string, body Object) (State, error) {
 }
 
 // replayPublicSearch rebuilds the historical call from the completed search
-// the client sent. After a restart only its public action and sources remain.
-func (state *State) replayPublicSearch(id string, item Object) bool {
+// the client sent when private state is missing or belongs to another route.
+func (state *State) replayPublicSearch(id string, item Object) ([]Object, bool) {
 	if !strings.HasPrefix(id, "ws_tool_") || item["type"] != "web_search_call" || item["status"] != "completed" {
-		return false
+		return nil, false
 	}
 	action := Map(item["action"])
 	verb := String(action["type"])
 	switch verb {
 	case "search":
 		if String(action["query"]) == "" && len(Array(action["queries"])) == 0 && len(Array(action["sources"])) == 0 {
-			return false
+			return nil, false
 		}
 	case "open_page", "find_in_page":
 		if String(action["url"]) == "" {
-			return false
+			return nil, false
 		}
 		if verb == "open_page" {
 			verb = "open"
@@ -229,7 +235,7 @@ func (state *State) replayPublicSearch(id string, item Object) bool {
 			verb = "find"
 		}
 	default:
-		return false
+		return nil, false
 	}
 	args := maps.Clone(action)
 	delete(args, "type")
@@ -246,10 +252,10 @@ func (state *State) replayPublicSearch(id string, item Object) bool {
 		Object{"type": "function_call", "name": ID("tool_"), "status": "completed", "call_id": callID, "arguments": Text(args)},
 		Object{"type": "function_call_output", "call_id": callID, "output": Text(result)},
 	)
-	state.Sources = appendSearchSources(state.Sources, action)
+	sources := appendSearchSources(nil, action)
 	// The public open and find actions normally carry the page URL alone.
 	if address := String(action["url"]); verb != "search" && publicURL(address) {
-		state.Sources = append(state.Sources, Object{"type": "url", "url": address})
+		sources = append(sources, Object{"type": "url", "url": address})
 	}
-	return true
+	return sources, true
 }

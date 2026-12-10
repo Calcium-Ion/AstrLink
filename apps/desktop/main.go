@@ -13,17 +13,19 @@ import (
 
 	"github.com/egoist/mygo"
 
+	"github.com/QuantumNous/astrlink/desktop/internal/clientconfig"
 	"github.com/QuantumNous/astrlink/desktop/internal/host"
 	"github.com/QuantumNous/astrlink/desktop/internal/sigstack"
 )
 
 func main() {
 	h := host.New()
+	var catalog clientconfig.CodexCatalogCache
 	// One file per area binds its services, so each can change on its own.
-	registerCoreCommands(h)
+	registerCoreCommands(h, catalog.Invalidate)
 	app := registerWindowCommands(h)
 	registerPluginCommands(h, app)
-	registerClientCommands(h)
+	registerClientCommands(h, &catalog)
 	registerAgentCommands(h)
 	registerReleaseCommands(h)
 	// The web view starts with the app; its signal handlers must not

@@ -87,6 +87,8 @@ type Services struct {
 	Owner func(ctx context.Context) string
 	// OpenURL opens a page in the system browser.
 	OpenURL func(url string) error
+	// ServiceUpdated invalidates model capabilities after a provider patch.
+	ServiceUpdated func()
 }
 
 // TestRegistry keeps the cancel functions of running connection tests
@@ -289,7 +291,11 @@ func (s Services) UpdateService(ctx context.Context, serviceID, etag string, pat
 	if err := checkServiceInput(value); err != nil {
 		return ServiceRecord{}, err
 	}
-	return s.record(ctx, http.MethodPatch, path, patch, etag)
+	record, err := s.record(ctx, http.MethodPatch, path, patch, etag)
+	if err == nil && s.ServiceUpdated != nil {
+		s.ServiceUpdated()
+	}
+	return record, err
 }
 
 // DeleteService removes a provider the page read at etag.

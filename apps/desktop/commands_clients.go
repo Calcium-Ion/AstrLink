@@ -26,9 +26,9 @@ import (
 // registerClientCommands binds the services that write client configs and
 // check the client proxy (src/native-host/commands-clients.ts), and keeps
 // the configs this gateway wrote on its current address.
-func registerClientCommands(h *host.Host) {
+func registerClientCommands(h *host.Host, catalog *cc.CodexCatalogCache) {
 	api := &control.API{Caller: h}
-	gateway := clientGateway{host: h, catalog: &cc.CodexCatalogCache{}, tokens: control.Tokens{API: api}, pricing: control.Pricing{API: api}}
+	gateway := clientGateway{host: h, catalog: catalog, tokens: control.Tokens{API: api}, pricing: control.Pricing{API: api}}
 	mygo.Bind(Clients{host: h, gateway: gateway, writeClipboard: h.WriteClipboard})
 	h.OnStarted(func() {
 		if syncsClientConfigsAtStartup(h.Instance()) {

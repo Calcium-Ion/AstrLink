@@ -111,3 +111,24 @@ func TestCopilotBuiltinRedirectsYieldToStoredRules(t *testing.T) {
 		t.Fatal("only Copilot has built-in rules")
 	}
 }
+
+func TestServiceModelIndexMatchesIndividualLookups(t *testing.T) {
+	service := contract.Service{
+		Kind:   contract.ServiceKindCopilotSubscription,
+		Models: []string{"claude-sonnet-4.6", "shared", "gpt-5", "claude-opus-5.5"},
+		ModelRedirects: []contract.ModelRedirect{
+			{From: "shared", To: "gpt-5", Enabled: true},
+			{From: "claude-opus-5-5", To: "claude-opus-5.5", Enabled: false},
+			{From: "missing-alias", To: "missing", Enabled: true},
+		},
+		ModelProtocols: []contract.ModelProtocol{{Model: "gpt-5", Protocol: contract.ProtocolOpenAIChat}},
+	}
+	lookup := service.IndexModels()
+	for _, name := range []string{"shared", "gpt-5", "claude-sonnet-4.6", "claude-sonnet-4-6", "claude-sonnet-4-6-20260101", "claude-opus-5-5", "missing-alias", ""} {
+		want, listed := service.UpstreamModelFor(name)
+		model, format, ok := lookup(name)
+		if ok != listed || model != want || (ok && format != service.ModelProtocol(want)) {
+			t.Errorf("lookup(%q) = (%q, %q, %t), individual lookup = (%q, %t)", name, model, format, ok, want, listed)
+		}
+	}
+}

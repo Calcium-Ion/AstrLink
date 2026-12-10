@@ -469,13 +469,24 @@ func rankCandidates(endpoints []contract.Service, request ResolveRequest, subscr
 func planService(candidate contract.Service, request ResolveRequest, subscriptionBaseURL string, runtime contract.RuntimeProfile) (Resolved, contract.RoutingSkipReason) {
 	// The service's own redirects pick the model it serves; every check below
 	// applies to that model, and only the upstream request carries it.
+	model := request.Model
 	if !request.Protocol.IsModelDiscovery() {
 		served, ok := candidate.UpstreamModelFor(request.Model)
 		if !ok {
 			return Resolved{}, contract.RoutingSkipModelNotListed
 		}
-		request.Model = served
+		model = served
 	}
+	resolved, skip := planModel(candidate, request, model, candidate.ModelProtocol(model), runtime)
+	if skip == "" {
+		resolved.Endpoint, _ = candidate.EndpointView()
+		resolved.BaseURL = baseURLForService(candidate, subscriptionBaseURL)
+	}
+	return resolved, skip
+}
+
+// planModel chooses a capability for an already resolved upstream model.
+func planModel(candidate contract.Service, request ResolveRequest, model string, format contract.ProtocolID, runtime contract.RuntimeProfile) (Resolved, contract.RoutingSkipReason) {
 	skip := contract.RoutingSkipProtocolUnsupported
 	narrow := func(reason contract.RoutingSkipReason) {
 		if reason == contract.RoutingSkipConversionUnavailable || skip == contract.RoutingSkipProtocolUnsupported {
@@ -483,12 +494,14 @@ func planService(candidate contract.Service, request ResolveRequest, subscriptio
 		}
 	}
 	for _, mode := range []contract.CapabilityMode{contract.CapabilityModeNative, contract.CapabilityModeDelegated} {
-		if !supportsRequest(candidate, request, mode) {
-			narrow(capabilitySkip(candidate, request.Protocol, request, mode))
+		if !supportsProtocol(candidate, request.Protocol, request.Streaming, mode) {
+			if request.Streaming && supportsProtocol(candidate, request.Protocol, false, mode) {
+				narrow(contract.RoutingSkipStreamingUnsupported)
+			}
 			continue
 		}
 		upstreamProtocol, planType := request.Protocol, contract.PlanType("")
-		if format := candidate.ModelProtocol(request.Model); format != "" && request.Protocol.IsModelFormat() {
+		if format != "" && request.Protocol.IsModelFormat() {
 			// The model's format decides how the provider is called; enabled
 			// protocols only choose which clients may enter.
 			if mode != contract.CapabilityModeNative {
@@ -503,23 +516,12 @@ func planService(candidate contract.Service, request ResolveRequest, subscriptio
 				planType = contract.PlanTypeRelayKit
 			}
 		}
-		legacy, _ := candidate.EndpointView()
 		return Resolved{
-			Service: candidate, Endpoint: legacy,
-			BaseURL: baseURLForService(candidate, subscriptionBaseURL), Mode: mode,
-			UpstreamModel: request.Model, UpstreamProtocol: upstreamProtocol, PlanType: planType,
+			Service: candidate, Mode: mode,
+			UpstreamModel: model, UpstreamProtocol: upstreamProtocol, PlanType: planType,
 		}, ""
 	}
 	return Resolved{}, skip
-}
-
-// capabilitySkip separates a provider that lacks protocol in mode from one that
-// only cannot stream it.
-func capabilitySkip(candidate contract.Service, protocol contract.ProtocolID, request ResolveRequest, mode contract.CapabilityMode) contract.RoutingSkipReason {
-	if request.Streaming && supportsProtocol(candidate, protocol, request.Model, false, mode) {
-		return contract.RoutingSkipStreamingUnsupported
-	}
-	return contract.RoutingSkipProtocolUnsupported
 }
 
 func supportsModelConversion(runtime contract.RuntimeProfile, from, to contract.ProtocolID, streaming bool) bool {
@@ -559,20 +561,12 @@ func baseURLForService(service contract.Service, subscriptionBaseURL string) str
 	return service.HTTP.BaseURL
 }
 
-func supportsRequest(endpoint contract.Service, request ResolveRequest, mode contract.CapabilityMode) bool {
-	return supportsProtocol(endpoint, request.Protocol, request.Model, request.Streaming, mode)
-}
-
 func supportsProtocol(
 	endpoint contract.Service,
 	protocol contract.ProtocolID,
-	model string,
 	streaming bool,
 	mode contract.CapabilityMode,
 ) bool {
-	if !protocol.IsModelDiscovery() && !containsModel(endpoint.Models, model) {
-		return false
-	}
 	for _, capability := range endpoint.Capabilities {
 		if capability.Protocol != protocol || capability.Mode != mode {
 			continue
@@ -581,15 +575,6 @@ func supportsProtocol(
 			continue
 		}
 		return true
-	}
-	return false
-}
-
-func containsModel(models []string, requested string) bool {
-	for _, model := range models {
-		if model == requested {
-			return true
-		}
 	}
 	return false
 }

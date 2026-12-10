@@ -1212,10 +1212,11 @@ function DesktopClientSetupDialog({
   // Read a fresh record and patch against its ETag so concurrent edits
   // survive; each provider gets one patch for every entry it needs.
   const enableEntries = async (items: Planned[]): Promise<boolean> => {
-    // Each new entry carries the Pi models that must be streamable on it.
+    // Recheck each model against the fresh provider, including its aliases.
+    // Pi also needs the selected entry to stream.
     const needed = new Map<
       string,
-      { service: Service; entries: Map<string, Set<string>> }
+      { service: Service; entries: Map<string, Map<string, boolean>> }
     >();
     for (const item of items) {
       const models = item.models ?? {};
@@ -1237,11 +1238,15 @@ function DesktopClientSetupDialog({
         if (!entry) continue;
         const current = needed.get(entry.service.id) ?? {
           service: entry.service,
-          entries: new Map<string, Set<string>>(),
+          entries: new Map<string, Map<string, boolean>>(),
         };
-        const piModels = current.entries.get(protocol) ?? new Set<string>();
-        if (pi) piModels.add(model);
-        current.entries.set(protocol, piModels);
+        const modelRequirements =
+          current.entries.get(protocol) ?? new Map<string, boolean>();
+        modelRequirements.set(
+          model,
+          pi || modelRequirements.get(model) === true,
+        );
+        current.entries.set(protocol, modelRequirements);
         needed.set(entry.service.id, current);
       }
     }
@@ -1252,21 +1257,31 @@ function DesktopClientSetupDialog({
           throw new Error(t("clientSetup.entryRequired"));
         }
         const added: ServiceCapability[] = [];
-        for (const [protocol, piModels] of entries) {
-          const fresh = {
-            services: [record.service],
-            redirects: catalog.redirects,
-          };
-          for (const model of piModels) {
-            if (!modelService(fresh, model, protocol, conversionEngine, true))
+        const fresh = {
+          services: [record.service],
+          redirects: catalog.redirects,
+        };
+        for (const [protocol, modelRequirements] of entries) {
+          let streaming = false;
+          for (const [model, needsStreaming] of modelRequirements) {
+            if (
+              !modelService(
+                fresh,
+                model,
+                protocol,
+                conversionEngine,
+                needsStreaming,
+              )
+            )
               throw new Error(t("clientSetup.entryRequired"));
+            streaming ||= needsStreaming;
           }
           if (hasEntry(record.service, protocol)) continue;
           const convertTo = entryTarget(
             record.service,
             protocol,
             conversionEngine,
-            piModels.size > 0,
+            streaming,
           );
           if (!convertTo) throw new Error(t("clientSetup.entryRequired"));
           added.push({

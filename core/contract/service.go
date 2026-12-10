@@ -291,20 +291,61 @@ func (service Service) EffectiveModelRedirects() []ModelRedirect {
 // date, so claude-haiku-4-5-20251001 follows a claude-haiku-4-5 rule. ok is
 // false when the provider cannot serve the model.
 func (service Service) UpstreamModelFor(model string) (string, bool) {
-	listed := func(candidate string) bool { return candidate != "" && slices.Contains(service.Models, candidate) }
 	redirects := service.EffectiveModelRedirects()
-	if redirect, ok := ResolveModelRedirect(redirects, model); ok && listed(redirect.To) {
-		return redirect.To, true
+	listed := func(id string) bool { return slices.Contains(service.Models, id) }
+	redirect := func(id string) string {
+		rule, _ := ResolveModelRedirect(redirects, id)
+		return rule.To
 	}
-	if listed(model) {
+	return upstreamModelFor(model, listed, redirect)
+}
+
+func upstreamModelFor(model string, listed func(string) bool, redirect func(string) string) (string, bool) {
+	if target := redirect(model); target != "" && listed(target) {
+		return target, true
+	}
+	if model != "" && listed(model) {
 		return model, true
 	}
 	if undated := UndatedClaudeModel(model); undated != model {
-		if redirect, ok := ResolveModelRedirect(redirects, undated); ok && listed(redirect.To) {
-			return redirect.To, true
+		if target := redirect(undated); target != "" && listed(target) {
+			return target, true
 		}
 	}
 	return "", false
+}
+
+// IndexModels resolves names and upstream formats for a batch against one
+// service snapshot, with the same precedence as UpstreamModelFor and ModelProtocol.
+func (service Service) IndexModels() func(string) (string, ProtocolID, bool) {
+	listed := make(map[string]bool, len(service.Models))
+	for _, id := range service.Models {
+		listed[id] = true
+	}
+	redirects := make(map[string]string)
+	for _, rule := range service.EffectiveModelRedirects() {
+		if rule.Enabled {
+			redirects[rule.From] = rule.To
+		}
+	}
+	formats := make(map[string]ProtocolID, len(service.ModelProtocols))
+	for _, entry := range service.ModelProtocols {
+		formats[entry.Model] = entry.Protocol
+	}
+	kind := service.Kind
+	isListed := func(id string) bool { return listed[id] }
+	redirect := func(id string) string { return redirects[id] }
+	return func(model string) (string, ProtocolID, bool) {
+		id, ok := upstreamModelFor(model, isListed, redirect)
+		if !ok {
+			return "", "", false
+		}
+		format := formats[id]
+		if format == "" {
+			format = kind.BuiltinModelProtocol(id)
+		}
+		return id, format, true
+	}
 }
 
 // ModelProtocol returns the protocol this provider is called in for model,
