@@ -117,6 +117,8 @@ func clientProduct(product string) contract.ClientType {
 		return contract.ClientZed
 	case "cherry studio":
 		return contract.ClientCherryStudio
+	case "oi":
+		return contract.ClientOi
 	default:
 		// A2A and ACP builds suffix the product, e.g. GeminiCLI-acp-zed.
 		if strings.HasPrefix(product, "geminicli-") {

@@ -583,6 +583,7 @@ describe("RequestRecords", () => {
     ["pi", "Pi", ""],
     ["deepseek_harness", "DeepSeek Harness", ""],
     ["dimagent", "DimAgent", ""],
+    ["oi", "oi", ""],
     // Clients without a published mark get a monogram, not the unknown robot.
     ["droid", "Droid", "D"],
   ] as const)(

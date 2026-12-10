@@ -32,6 +32,7 @@ const (
 	ClientCherryStudio    ClientType = "cherry_studio"
 	ClientGoose           ClientType = "goose"
 	ClientAntigravity     ClientType = "antigravity"
+	ClientOi              ClientType = "oi"
 )
 
 func (client ClientType) Valid() bool {
@@ -41,7 +42,7 @@ func (client ClientType) Valid() bool {
 		ClientDeepSeekHarness, ClientCodewhale, ClientReasonix, ClientDimAgent, ClientQwenCode,
 		ClientKimiCode, ClientCodeBuddy, ClientCopilot, ClientDroid, ClientCrush,
 		ClientKiloCode, ClientRooCode, ClientMistralVibe, ClientZed, ClientCherryStudio,
-		ClientGoose, ClientAntigravity:
+		ClientGoose, ClientAntigravity, ClientOi:
 		return true
 	default:
 		return false

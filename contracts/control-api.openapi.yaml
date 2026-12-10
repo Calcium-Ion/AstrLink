@@ -7530,6 +7530,7 @@ components:
           cherry_studio,
           goose,
           antigravity,
+          oi,
         ]
       description: Best-effort client label from original inbound headers, before upstream identity rewriting. Display metadata only; never an authenticated identity. Unknown means no recognized signature. Historical records omit this field.
     RequestRecord:

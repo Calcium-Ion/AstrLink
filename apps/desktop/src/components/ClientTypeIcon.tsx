@@ -10,6 +10,7 @@ import {
   DimAgentMono,
   GithubCopilotMono,
   KiloCodeMono,
+  OiColor,
   OpenClawColor,
   PiColor,
   RooCodeMono,
@@ -53,6 +54,7 @@ const clients: Record<
   cherry_studio: { name: "Cherry Studio", Mark: CherryStudioColor },
   goose: { name: "Goose" },
   antigravity: { name: "Antigravity", Mark: vendorMarks.antigravity },
+  oi: { name: "oi", Mark: OiColor },
 };
 
 /** Product name of a detected client, or the unknown-client label. */
