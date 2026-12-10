@@ -3986,7 +3986,8 @@
     "switchable": "{{client}} で切り替えられるモデル",
     "switchHint": {
       "opencode": "/models で切り替え",
-      "openclaw": "/model で切り替え"
+      "openclaw": "/model で切り替え",
+      "pi": "設定を書き込んだら、Pi のターミナルで /model を入力してモデルを切り替えられます。Paseo に古い一覧が表示される場合は、ホスト設定で Pi のモデル一覧を更新するか、Paseo のデーモンを再起動してください。"
     },
     "defaultTag": "既定",
     "reasoningEffort": "推論の強さ",

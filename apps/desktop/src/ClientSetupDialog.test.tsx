@@ -1103,6 +1103,38 @@ describe("ClientSetupDialog", () => {
     });
   });
 
+  it("shows how to switch models when adding a model to Pi's list", async () => {
+    bridgeMocks.getClientConfigStatus.mockResolvedValue(
+      overview({
+        pi: ours("configured", { model: "gpt-5.6", models: ["gpt-5.6"] }),
+      }),
+    );
+    await renderDialog();
+    await open("pi");
+    const trigger = button("1 个模型", pane());
+    const hint = document.getElementById(
+      trigger.getAttribute("aria-describedby") ?? "",
+    );
+    expect(hint?.textContent).toContain("/model");
+    expect(hint?.textContent).toContain("在主机设置中刷新 Pi");
+
+    await click(trigger);
+    const additionalModel = document.querySelector<HTMLElement>(
+      '[data-slot="model-checklist"] [aria-label="vendor/glm-5"]',
+    )!;
+    await click(additionalModel);
+    await click(trigger);
+    await settleClosedLayer();
+    expect(trigger.textContent).toBe("2 个模型");
+    await click(button("写入 1 个客户端"));
+    expect(
+      lastItems().find((item) => item.client === "pi")?.models,
+    ).toMatchObject({
+      model: "gpt-5.6",
+      models: ["gpt-5.6", "vendor/glm-5"],
+    });
+  });
+
   it("offers Gemini CLI only models its URL path can carry", async () => {
     await renderDialog();
     await open("gemini");

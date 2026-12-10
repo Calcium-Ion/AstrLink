@@ -3986,7 +3986,8 @@
     "switchable": "在 {{client}} 里可切换的模型",
     "switchHint": {
       "opencode": "用 /models 切换",
-      "openclaw": "用 /model 切换"
+      "openclaw": "用 /model 切换",
+      "pi": "写入配置后，在 Pi 终端用 /model 切换模型。如果 Paseo 仍显示旧列表，可在主机设置中刷新 Pi，或重启 Paseo 后台服务。"
     },
     "defaultTag": "默认",
     "reasoningEffort": "推理强度",

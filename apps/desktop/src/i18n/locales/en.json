@@ -3986,7 +3986,8 @@
     "switchable": "Models to switch between in {{client}}",
     "switchHint": {
       "opencode": "Switch with /models",
-      "openclaw": "Switch with /model"
+      "openclaw": "Switch with /model",
+      "pi": "After writing the config, use /model in the Pi terminal to switch models. If Paseo still shows the old list, refresh Pi in host settings or restart the Paseo daemon."
     },
     "defaultTag": "Default",
     "reasoningEffort": "Reasoning effort",

@@ -357,10 +357,19 @@ export function ClientSettingsForm({
             t("clientSetup.defaultModel"),
             t("clientSetup.modelPlaceholder"),
           )}
-          <Field group label={t("clientSetup.switchable", { client: label })}>
+          <Field
+            group
+            hint={
+              <span id="client-setup-pi-switch-hint">
+                {t("clientSetup.switchHint.pi")}
+              </span>
+            }
+            label={t("clientSetup.switchable", { client: label })}
+          >
             <Popover>
               <PopoverTrigger asChild>
                 <Button
+                  aria-describedby="client-setup-pi-switch-hint"
                   aria-label={t("clientSetup.switchable", { client: label })}
                   className={cn(
                     selectTriggerClassName,
