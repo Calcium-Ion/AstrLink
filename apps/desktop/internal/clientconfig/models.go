@@ -314,6 +314,7 @@ type ModelDetails struct {
 	// keeps Pi's default range.
 	Reasoning     []string
 	HasReasoning  bool
+	Input         []string // Official input kinds for the routed model.
 	ContextWindow *uint64
 	MaxTokens     *uint64
 }
@@ -351,6 +352,7 @@ func detailsOf(metadata json.RawMessage) ModelDetails {
 		return &n
 	}
 	var details ModelDetails
+	_ = json.Unmarshal(fields["input"], &details.Input)
 	var reasoning *bool
 	if json.Unmarshal(fields["reasoning"], &reasoning) == nil && reasoning != nil {
 		details.ReasoningKnown = true

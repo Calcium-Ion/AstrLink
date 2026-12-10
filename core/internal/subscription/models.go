@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/QuantumNous/astrlink/core/contract"
 	"github.com/QuantumNous/astrlink/core/internal/accountauth"
 )
 
@@ -144,12 +145,16 @@ func decodeOpenAICompatibleModels(raw json.RawMessage) (ModelList, error) {
 	if !jsonArray(raw) {
 		return ModelList{}, fmt.Errorf("decode codex models: data is not an array")
 	}
-	var records []ModelRecord
+	var records []struct {
+		ModelRecord
+		Input json.RawMessage `json:"input_modalities"`
+	}
 	if err := json.Unmarshal(raw, &records); err != nil {
 		return ModelList{}, fmt.Errorf("decode codex models: %w", err)
 	}
 	list := ModelList{Object: "list", Data: make([]ModelRecord, 0, len(records))}
-	for _, record := range records {
+	for _, item := range records {
+		record := item.ModelRecord
 		id := strings.TrimSpace(record.ID)
 		if id == "" {
 			continue
@@ -158,9 +163,24 @@ func decodeOpenAICompatibleModels(raw json.RawMessage) (ModelList, error) {
 			record.Object = "model"
 		}
 		record.ID = id
+		record.CodexCatalog = CodexInputDeclaration(id, item.Input)
 		list.Data = append(list.Data, record)
 	}
 	return list, nil
+}
+
+// CodexInputDeclaration preserves an input declaration from a data[].id list
+// in the slug-based form used by Codex. An ID alone carries no declaration.
+func CodexInputDeclaration(id string, input json.RawMessage) json.RawMessage {
+	modalities := contract.CodexDeclaredInputs(input)
+	if modalities == nil {
+		return nil
+	}
+	declaration, _ := json.Marshal(struct {
+		Slug  string   `json:"slug"`
+		Input []string `json:"input_modalities"`
+	}{id, contract.CodexCompatibleInputs(modalities)})
+	return declaration
 }
 
 func hiddenCodexVisibility(visibility string) bool {

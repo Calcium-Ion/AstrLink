@@ -60,7 +60,7 @@ func ModelReasoning(native json.RawMessage, fallback []string) CodexReasoning {
 
 // CodexCatalogEntry builds the ModelInfo used by both the gateway and the
 // desktop startup catalog. Official metadata supplements ID-only providers.
-func CodexCatalogEntry(id string, native json.RawMessage, reasoning *CodexReasoning, contextWindow uint64) (json.RawMessage, error) {
+func CodexCatalogEntry(id string, native json.RawMessage, reasoning *CodexReasoning, contextWindow uint64, metadataInput ...string) (json.RawMessage, error) {
 	// Required ModelInfo fields for Codex 0.158.0. Unknown providers advertise
 	// text and ordinary shell tools only, with no guessed context limit,
 	// reasoning levels, image support, custom tools, or parallel tool calls.
@@ -84,6 +84,9 @@ func CodexCatalogEntry(id string, native json.RawMessage, reasoning *CodexReason
 		"input_modalities":             []string{"text"},
 		"experimental_supported_tools": []any{},
 	}
+	if len(metadataInput) > 0 {
+		model["input_modalities"] = CodexCompatibleInputs(metadataInput)
+	}
 	if id == "codex-auto-review" {
 		// Subscription discovery adds this internal model for routing, not for
 		// the user's picker. An explicit upstream visibility still wins below.
@@ -98,6 +101,9 @@ func CodexCatalogEntry(id string, native json.RawMessage, reasoning *CodexReason
 			return nil, err
 		}
 		for key, value := range upstream {
+			if key == "input_modalities" && CodexDeclaredInputs(value) == nil {
+				continue
+			}
 			model[key] = value
 		}
 		var slug string
@@ -118,4 +124,29 @@ func CodexCatalogEntry(id string, native json.RawMessage, reasoning *CodexReason
 	}
 	model["slug"] = id
 	return json.Marshal(model)
+}
+
+// CodexDeclaredInputs reads an upstream input list. A nil result means there
+// is no usable declaration; an explicitly empty list remains authoritative.
+func CodexDeclaredInputs(raw json.RawMessage) []string {
+	var input []string
+	if len(raw) == 0 || json.Unmarshal(raw, &input) != nil || slices.Contains(input, "") {
+		return nil
+	}
+	return input
+}
+
+// CodexCompatibleInputs projects known metadata or an OpenAI-compatible
+// provider's input kinds onto the modes supported by MinCodexClientVersion.
+func CodexCompatibleInputs(input []string) []string {
+	modalities := []string{}
+	for _, kind := range input {
+		switch kind {
+		case "text", "image":
+			if !slices.Contains(modalities, kind) {
+				modalities = append(modalities, kind)
+			}
+		}
+	}
+	return modalities
 }

@@ -105,21 +105,23 @@ func (c *CodexCatalogCache) Load(ctx context.Context, g Gateway, tokenID, url st
 			continue
 		}
 		var declaration struct {
-			Slug      string            `json:"slug"`
-			Supported []json.RawMessage `json:"supported_reasoning_levels"`
+			Slug            string            `json:"slug"`
+			Supported       []json.RawMessage `json:"supported_reasoning_levels"`
+			InputModalities json.RawMessage   `json:"input_modalities"`
 		}
 		raw := upstream[model]
 		if json.Unmarshal(raw, &declaration) != nil || declaration.Slug == "" {
 			raw = nil
 		}
 		info := ModelDetails{CodexCatalog: raw}
-		if raw == nil || declaration.Supported == nil {
-			missing = append(missing, model)
-		} else {
+		if raw != nil && declaration.Supported != nil {
 			// A native declaration, even an empty one, settles whether the
 			// model's effort can be chosen.
 			info.ReasoningKnown = true
 			info.HasReasoning = len(contract.ModelReasoning(raw, nil).Supported) > 0
+		}
+		if !info.ReasoningKnown || contract.CodexDeclaredInputs(declaration.InputModalities) == nil {
+			missing = append(missing, model)
 		}
 		result[model] = info
 	}
@@ -134,8 +136,14 @@ func (c *CodexCatalogCache) Load(ctx context.Context, g Gateway, tokenID, url st
 			metadataFailed = true
 		}
 		for _, model := range missing {
-			info := detailsOf(metadata[model])
-			info.CodexCatalog = result[model].CodexCatalog
+			info := result[model]
+			official := detailsOf(metadata[model])
+			if info.ReasoningKnown {
+				info.Input = official.Input
+			} else {
+				official.CodexCatalog = info.CodexCatalog
+				info = official
+			}
 			result[model] = info
 		}
 	}

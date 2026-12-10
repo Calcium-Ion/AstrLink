@@ -33,10 +33,17 @@ func (g *catalogGateway) ModelMetadataForModels(_ context.Context, id string, mo
 	g.requests = append(g.requests, slices.Clone(models))
 	g.mu.Unlock()
 	level := "high"
+	input := `["text","image"]`
 	if id == "two" {
 		level = "medium"
+		input = `["text"]`
 	}
-	return map[string]json.RawMessage{"official": json.RawMessage(`{"reasoning":true,"reasoning_levels":["` + level + `"]}`), "missing-field": json.RawMessage(`{"reasoning":true,"reasoning_levels":["low"]}`)}, nil
+	return map[string]json.RawMessage{
+		"official":      json.RawMessage(`{"reasoning":true,"reasoning_levels":["` + level + `"],"input":` + input + `}`),
+		"missing-field": json.RawMessage(`{"reasoning":true,"reasoning_levels":["low"],"input":["text"]}`),
+		"missing-input": json.RawMessage(`{"reasoning":true,"reasoning_levels":["high"],"input":` + input + `}`),
+		"null-input":    json.RawMessage(`{"input":["image"]}`),
+	}, nil
 }
 
 func TestCodexCatalogScopesNativeAndBulkOfficialChoices(t *testing.T) {
@@ -53,12 +60,18 @@ func TestCodexCatalogScopesNativeAndBulkOfficialChoices(t *testing.T) {
 		if r.Header.Get("Authorization") != "Bearer test-one" {
 			t.Error("wrong test credential")
 		}
-		_, _ = w.Write([]byte(`{"native":{"slug":"original","default_reasoning_level":"high","supported_reasoning_levels":[{"effort":"high"}]},"empty":{"slug":"empty","supported_reasoning_levels":[]},"missing-field":{"slug":"missing-field"}}`))
+		_, _ = w.Write([]byte(`{
+			"native":{"slug":"original","default_reasoning_level":"high","supported_reasoning_levels":[{"effort":"high"}],"input_modalities":["text"]},
+			"empty":{"slug":"empty","supported_reasoning_levels":[],"input_modalities":[]},
+			"missing-field":{"slug":"missing-field","input_modalities":["image"]},
+			"missing-input":{"slug":"routed-model","supported_reasoning_levels":[]},
+			"null-input":{"slug":"null-input","supported_reasoning_levels":[],"input_modalities":null}
+		}`))
 	}))
 	defer srv.Close()
 	g := &catalogGateway{origin: srv.URL}
 	cache := CodexCatalogCache{}
-	ids := []string{"native", "empty", "official", "missing-field", "unknown"}
+	ids := []string{"native", "empty", "official", "missing-field", "missing-input", "null-input", "unknown"}
 	lookup := func(token string) Catalog {
 		t.Helper()
 		details, err := cache.Load(t.Context(), g, token, srv.URL, ids)
@@ -77,6 +90,13 @@ func TestCodexCatalogScopesNativeAndBulkOfficialChoices(t *testing.T) {
 	if r := first["native"].CodexReasoning().Reasoning; r == nil || !*r {
 		t.Fatalf("a native declaration with levels must read as adjustable: %+v", first["native"].CodexReasoning())
 	}
+	partial := first["missing-input"]
+	if !slices.Equal(first["null-input"].Input, []string{"image"}) {
+		t.Fatalf("missing route metadata for a null input declaration: %+v", first["null-input"])
+	}
+	if !slices.Equal(partial.Input, []string{"text", "image"}) || !partial.ReasoningKnown || partial.HasReasoning || len(partial.CodexReasoning().Levels) != 0 {
+		t.Fatalf("filling inputs changed the upstream reasoning declaration: %+v", partial)
+	}
 	if len(g.requests) != 1 || !slices.Equal(g.requests[0], ids[2:]) {
 		t.Fatalf("wanted one bulk lookup for missing declarations, got %v", g.requests)
 	}
@@ -85,6 +105,9 @@ func TestCodexCatalogScopesNativeAndBulkOfficialChoices(t *testing.T) {
 		t.Fatal("re-fetched same choices during the write")
 	}
 	other := lookup("two")
+	if !slices.Equal(other["missing-input"].Input, []string{"text"}) || !slices.Equal(other["official"].Input, []string{"text"}) {
+		t.Fatalf("wrong input modalities for the second token: %+v", other)
+	}
 	if requests.Load() != 2 || len(other["native"].CodexReasoning().Levels) != 0 || !slices.Equal(other["official"].CodexReasoning().Levels, []string{"medium"}) {
 		t.Fatal("capabilities crossed token scopes")
 	}

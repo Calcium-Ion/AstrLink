@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/astrlink/core/contract"
 	"github.com/QuantumNous/astrlink/core/internal/endpoint"
 	"github.com/QuantumNous/astrlink/core/internal/networkproxy"
@@ -63,9 +64,10 @@ type discoveryResult struct {
 // discoveryEntry keeps the upstream's original entry bytes together with the
 // public model ID used for conflict handling.
 type discoveryEntry struct {
-	id           string
-	raw          json.RawMessage
-	codexCatalog json.RawMessage
+	id            string
+	raw           json.RawMessage
+	codexCatalog  json.RawMessage
+	metadataInput []string
 }
 
 // aggregateModelDiscovery serves a model listing from every capable enabled
@@ -81,7 +83,7 @@ func (handler *Handler) aggregateModelDiscovery(
 	request *http.Request,
 	classified Request,
 	candidates []endpoint.Resolved,
-	redirects []contract.ModelRedirect,
+	settings contract.RoutingSettings,
 ) {
 	if request.Context().Err() != nil {
 		return
@@ -128,15 +130,6 @@ func (handler *Handler) aggregateModelDiscovery(
 		session.notePrivacyDecision(decision, contract.RequestStatusSucceeded)
 		session.notePrivacyOutcome(outcome, nil, nil, nil)
 	}
-	upstreamOnly := classified.Protocol == contract.ProtocolOpenAIModels && request.Header.Get(contract.CodexUpstreamCatalogHeader) == "1"
-	if upstreamOnly {
-		for i, result := range results {
-			if result.outcome != discoveryOutcomeFetched {
-				continue
-			}
-			results[i].entries = withCodexRedirects(result.entries, candidates[i].CanonicalService().EffectiveModelRedirects())
-		}
-	}
 	merged, succeeded := mergeDiscoveryEntries(results)
 	if succeeded == 0 {
 		handler.writeDiscoveryFailure(writer, request, classified, results)
@@ -150,16 +143,13 @@ func (handler *Handler) aggregateModelDiscovery(
 	}
 	var body []byte
 	var err error
-	if upstreamOnly {
-		body, err = encodeUpstreamCodexCatalog(withCodexRedirects(visible, redirects))
-	} else {
-		merged, err = appendRedirectDiscoveryEntries(classified.Protocol, visible, redirects)
-		if err == nil {
-			if wantsCodexModelCatalog(request, classified.Protocol) {
-				body, err = encodeCodexModelCatalog(merged)
-			} else {
-				body, err = encodeDiscoveryList(classified.Protocol, merged)
-			}
+	merged, err = appendRedirectDiscoveryEntries(classified.Protocol, visible, settings.ModelRedirects)
+	if err == nil {
+		upstreamOnly := classified.Protocol == contract.ProtocolOpenAIModels && request.Header.Get(contract.CodexUpstreamCatalogHeader) == "1"
+		if upstreamOnly || wantsCodexModelCatalog(request, classified.Protocol) {
+			body, err = handler.routedCodexCatalog(request, merged, results, candidates, settings, upstreamOnly)
+		} else {
+			body, err = encodeDiscoveryList(classified.Protocol, merged)
 		}
 	}
 
@@ -390,7 +380,9 @@ func (handler *Handler) fetchModelDiscovery(
 	} else {
 		entries, entriesErr = parseDiscoveryEntries(classified.Protocol, discoveryBody)
 	}
-	if entriesErr == nil {
+	// Only a Codex catalog declares reasoning levels. A data[].id listing
+	// can advertise input types without updating the learned reasoning choices.
+	if entriesErr == nil && ojson.GetBytes(discoveryBody, "models").IsArray() {
 		handler.codexModels.remember(entries)
 	}
 	if entriesErr != nil {
@@ -529,7 +521,11 @@ func parseDiscoveryEntries(protocol contract.ProtocolID, body []byte) ([]discove
 		if err := json.Unmarshal(identity[identityKey], &id); err != nil || id == "" {
 			return nil, errDiscoveryResponseInvalid
 		}
-		entries = append(entries, discoveryEntry{id: id, raw: element})
+		entry := discoveryEntry{id: id, raw: element}
+		if protocol == contract.ProtocolOpenAIModels {
+			entry.codexCatalog = subscription.CodexInputDeclaration(id, identity["input_modalities"])
+		}
+		entries = append(entries, entry)
 	}
 	return entries, nil
 }
@@ -581,13 +577,10 @@ func appendRedirectDiscoveryEntries(
 		return entries, nil
 	}
 	listed := make(map[string]struct{}, len(entries))
-	catalogs := make(map[string]json.RawMessage, len(entries))
 	for _, entry := range entries {
 		listed[discoveryModelID(protocol, entry.id)] = struct{}{}
-		catalogs[discoveryModelID(protocol, entry.id)] = entry.codexCatalog
 	}
 	sources := make([]string, 0)
-	sourceCatalogs := make(map[string]json.RawMessage)
 	for _, redirect := range redirects {
 		if !redirect.Enabled || redirect.From == "" || redirect.From == contract.AstrLinkAutoModelID {
 			continue
@@ -603,7 +596,6 @@ func appendRedirectDiscoveryEntries(
 		}
 		listed[redirect.From] = struct{}{}
 		sources = append(sources, redirect.From)
-		sourceCatalogs[redirect.From] = catalogs[redirect.To]
 	}
 	if len(sources) == 0 {
 		return entries, nil
@@ -611,9 +603,6 @@ func appendRedirectDiscoveryEntries(
 	synthesized, err := synthesizeDiscoveryEntries(protocol, sources)
 	if err != nil {
 		return nil, err
-	}
-	for index := range synthesized {
-		synthesized[index].codexCatalog = sourceCatalogs[discoveryModelID(protocol, synthesized[index].id)]
 	}
 	entries = append(entries, synthesized...)
 	sort.Slice(entries, func(left, right int) bool {

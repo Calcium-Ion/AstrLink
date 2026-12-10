@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/QuantumNous/astrlink/core/contract"
+	"github.com/QuantumNous/astrlink/core/internal/endpoint"
 	"github.com/QuantumNous/astrlink/core/internal/modelmeta"
 	"github.com/QuantumNous/astrlink/core/internal/pricing"
 	"github.com/QuantumNous/astrlink/core/internal/storage"
@@ -20,7 +21,7 @@ const ModelMetadataPath = "/control/v1/model-metadata"
 // getModelMetadata answers what LLM Metadata says about the official model
 // a gateway model reaches.
 func (h *Handler) getModelMetadata(w http.ResponseWriter, r *http.Request) {
-	if h.pricingStore == nil {
+	if h.pricingStore == nil || h.serviceStore == nil {
 		writeError(w, 503, "model_metadata_unavailable", "model metadata is unavailable")
 		return
 	}
@@ -68,7 +69,7 @@ func (h *Handler) resolveModelMetadata(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if h.pricingStore == nil || h.accessTokens == nil {
+	if h.pricingStore == nil || h.accessTokens == nil || h.modelResolver == nil || h.serviceStore == nil {
 		writeError(w, 503, "model_metadata_unavailable", "model metadata is unavailable")
 		return
 	}
@@ -93,17 +94,44 @@ func (h *Handler) resolveModelMetadata(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) officialModels(ctx context.Context, models []string, scope *contract.AccessTokenServices) (map[string]modelmeta.Model, error) {
-	catalog, err := h.pricingStore.PricingCatalog(ctx)
+	lookup, err := pricing.ReadModelMetadata(ctx, h.pricingStore)
 	if err != nil {
 		return nil, err
 	}
-	var redirects []contract.ModelRedirect
+	settings := contract.DefaultRoutingSettings()
 	if h.routingSettings != nil {
-		settings, err := h.routingSettings.GetRoutingSettings(ctx)
+		settings, err = h.routingSettings.GetRoutingSettings(ctx)
 		if err != nil {
 			return nil, err
 		}
-		redirects = settings.ModelRedirects
+	}
+	found := make(map[string]modelmeta.Model)
+	if scope != nil {
+		routes, err := endpoint.CodexModelRoutes(endpoint.WithAccessTokenServices(ctx, *scope), h.modelResolver, models, "", settings)
+		if err != nil {
+			return nil, err
+		}
+		var unrouted []string
+		for _, id := range models {
+			target, ok := routes[id]
+			if !ok {
+				unrouted = append(unrouted, id)
+				continue
+			}
+			entry, ok, err := lookup(target.Service, target.Model)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				found[id] = entry
+			}
+		}
+		if len(unrouted) == 0 {
+			return found, nil
+		}
+		// The setup dialog can preview reasoning and limits before enabling
+		// a Responses conversion. Input capabilities require an active route.
+		models = unrouted
 	}
 	var services []contract.Service
 	options := storage.ServiceListOptions{Limit: 200}
@@ -150,11 +178,9 @@ func (h *Handler) officialModels(ctx context.Context, models []string, scope *co
 		}
 		slices.SortStableFunc(services, func(a, b contract.Service) int { return cmp.Compare(priority(a), priority(b)) })
 	}
-	configs := map[contract.ServiceID]pricing.Config{}
-	found := map[string]modelmeta.Model{}
 	for _, id := range models {
 		model := id
-		if redirect, ok := contract.ResolveModelRedirect(redirects, id); ok && redirect.To != "" {
+		if redirect, ok := contract.ResolveModelRedirect(settings.ModelRedirects, id); ok && redirect.To != "" {
 			model = redirect.To
 		}
 		for _, service := range services {
@@ -162,15 +188,14 @@ func (h *Handler) officialModels(ctx context.Context, models []string, scope *co
 			if !served {
 				continue
 			}
-			config, ok := configs[service.ID]
-			if !ok {
-				config, err = h.pricingStore.PricingConfig(ctx, service.ID)
-				if err != nil {
-					return nil, err
-				}
-				configs[service.ID] = config
+			entry, ok, err := lookup(service.ID, upstream)
+			if err != nil {
+				return nil, err
 			}
-			if entry, ok := config.ResolveModel(upstream, catalog.Models); ok {
+			if ok {
+				if scope != nil {
+					entry.Input = []string{}
+				}
 				found[id] = entry
 				break
 			}
@@ -182,7 +207,7 @@ func (h *Handler) officialModels(ctx context.Context, models []string, scope *co
 		}
 		if scope == nil {
 			if _, ok := found[id]; !ok {
-				if entry, ok := (pricing.Config{}).ResolveModel(model, catalog.Models); ok {
+				if entry, ok, _ := lookup("", model); ok {
 					found[id] = entry
 				}
 			}

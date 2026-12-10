@@ -32,6 +32,7 @@ import (
 	"github.com/QuantumNous/astrlink/core/internal/planner"
 	"github.com/QuantumNous/astrlink/core/internal/plugin"
 	"github.com/QuantumNous/astrlink/core/internal/pluginhost"
+	"github.com/QuantumNous/astrlink/core/internal/pricing"
 	"github.com/QuantumNous/astrlink/core/internal/privacy"
 	"github.com/QuantumNous/astrlink/core/internal/relaykitbridge"
 	"github.com/QuantumNous/astrlink/core/internal/secretstore"
@@ -75,6 +76,7 @@ func (function AccessTokenAuthenticatorFunc) AuthenticateAccessToken(ctx context
 }
 
 type Dependencies struct {
+	ModelMetadata            pricing.ModelMetadataStore
 	ProxyCredentials         secretstore.SecretStore
 	Resolver                 endpoint.Resolver
 	Authorizer               endpoint.Authorizer
@@ -153,6 +155,7 @@ func (function PolicyWarningReporterFunc) ReportPolicyWarning(warning privacy.Wa
 }
 
 type Handler struct {
+	modelMetadata    pricing.ModelMetadataStore
 	requestMetadata  MetadataResolver
 	plugins          *pluginhost.Host
 	tasks            *taskplugin.Engine
@@ -338,6 +341,7 @@ func NewWithDependencies(dependencies Dependencies) *Handler {
 		claudeOfficialForwarder = transport.New(dependencies.ClaudeOfficial)
 	}
 	return &Handler{
+		modelMetadata:     dependencies.ModelMetadata,
 		providerTransport: providerTransport,
 		requestMetadata:   dependencies.Metadata,
 		plugins:           dependencies.Plugins,
@@ -622,7 +626,7 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	// response it implies.
 	session.noteRoutingPin(contract.RoutingSelectionClientPin, pinned)
 	if classified.Protocol.IsModelDiscovery() {
-		handler.aggregateModelDiscovery(outWriter, request, classified, candidates, routingSettings.ModelRedirects)
+		handler.aggregateModelDiscovery(outWriter, request, classified, candidates, routingSettings)
 		return
 	}
 	candidates = handler.preferChannelBinding(request, session, candidates)

@@ -2,10 +2,15 @@ package ingress
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/astrlink/core/contract"
+	"github.com/QuantumNous/astrlink/core/internal/endpoint"
+	"github.com/QuantumNous/astrlink/core/internal/pricing"
 	"github.com/QuantumNous/astrlink/core/internal/subscription"
 )
 
@@ -31,10 +36,11 @@ func codexCatalogDiscoveryEntries(list subscription.ModelList) ([]discoveryEntry
 	return entries, nil
 }
 
-func encodeCodexModelCatalog(entries []discoveryEntry) ([]byte, error) {
+func encodeCodexModelCatalog(entries []discoveryEntry, routes map[string]discoveryEntry) ([]byte, error) {
 	models := make([]json.RawMessage, 0, len(entries))
 	for _, entry := range entries {
-		model, err := encodeCodexCatalogEntry(entry)
+		target := routes[entry.id]
+		model, err := contract.CodexCatalogEntry(entry.id, target.codexCatalog, nil, 0, target.metadataInput...)
 		if err != nil {
 			return nil, err
 		}
@@ -45,41 +51,77 @@ func encodeCodexModelCatalog(entries []discoveryEntry) ([]byte, error) {
 	}{Models: models})
 }
 
-func encodeCodexCatalogEntry(entry discoveryEntry) ([]byte, error) {
-	return contract.CodexCatalogEntry(entry.id, entry.codexCatalog, nil, 0)
-}
-
-// A redirect takes precedence even when the upstream also lists its source.
-func withCodexRedirects(entries []discoveryEntry, rules []contract.ModelRedirect) []discoveryEntry {
-	if len(rules) == 0 {
-		return entries
+// Discovery supplies the public names and upstream declarations. A Responses
+// turn can select a different provider, including one without a models endpoint.
+func (handler *Handler) routedCodexCatalog(request *http.Request, listed []discoveryEntry, results []discoveryResult, candidates []endpoint.Resolved, settings contract.RoutingSettings, upstreamOnly bool) ([]byte, error) {
+	ids := make(map[string]struct{}, len(listed))
+	for _, entry := range listed {
+		ids[entry.id] = struct{}{}
 	}
-	indices := make(map[string]int, len(entries))
-	for i, entry := range entries {
-		indices[entry.id] = i
+	addAliases := func(rules []contract.ModelRedirect) {
+		for _, rule := range rules {
+			if rule.Enabled && rule.From != "" && rule.From != contract.AstrLinkAutoModelID {
+				ids[rule.From] = struct{}{}
+			}
+		}
 	}
-	for _, rule := range rules {
-		target, exists := indices[rule.To]
-		if !rule.Enabled || !exists || rule.From == "" || rule.From == contract.AstrLinkAutoModelID {
+	declarations := make(map[endpoint.ModelRoute]json.RawMessage)
+	for i, result := range results {
+		if result.outcome != discoveryOutcomeFetched {
 			continue
 		}
-		raw := entries[target].codexCatalog
-		if source, ok := indices[rule.From]; ok {
-			entries[source].codexCatalog = raw
-		} else {
-			entries = append(entries, discoveryEntry{id: rule.From, codexCatalog: raw})
+		service := candidates[i].CanonicalService()
+		for _, entry := range result.entries {
+			target := endpoint.ModelRoute{Service: service.ID, Model: entry.id}
+			if _, seen := declarations[target]; !seen {
+				declarations[target] = entry.codexCatalog
+			}
+		}
+		if upstreamOnly {
+			addAliases(service.EffectiveModelRedirects())
 		}
 	}
-	return entries
+	if upstreamOnly {
+		addAliases(settings.ModelRedirects)
+	}
+	pinned, _ := requestedService(request)
+	routes, err := endpoint.CodexModelRoutes(request.Context(), handler.resolver, slices.Collect(maps.Keys(ids)), pinned, settings)
+	if err != nil {
+		return nil, err
+	}
+	selected := make(map[string]discoveryEntry, len(routes))
+	missing := make(map[string]endpoint.ModelRoute)
+	for id, target := range routes {
+		raw := declarations[target]
+		selected[id] = discoveryEntry{codexCatalog: raw}
+		if !upstreamOnly && contract.CodexDeclaredInputs(json.RawMessage(ojson.GetBytes(raw, "input_modalities").Raw)) == nil {
+			missing[id] = target
+		}
+	}
+	if upstreamOnly {
+		return encodeUpstreamCodexCatalog(selected)
+	}
+	if len(missing) > 0 && handler.modelMetadata != nil {
+		if lookup, err := pricing.ReadModelMetadata(request.Context(), handler.modelMetadata); err == nil {
+			for id, target := range missing {
+				if model, ok, _ := lookup(target.Service, target.Model); ok {
+					entry := selected[id]
+					entry.metadataInput = model.Input
+					selected[id] = entry
+				}
+			}
+		}
+	}
+	return encodeCodexModelCatalog(listed, selected)
 }
 
 // Only the original declarations are returned to the desktop. Missing fields
 // can then be filled from official metadata without overriding an empty list.
-func encodeUpstreamCodexCatalog(entries []discoveryEntry) ([]byte, error) {
+func encodeUpstreamCodexCatalog(entries map[string]discoveryEntry) ([]byte, error) {
 	models := map[string]json.RawMessage{}
-	for _, entry := range entries {
+	for id, entry := range entries {
 		if len(entry.codexCatalog) > 0 {
-			models[entry.id] = entry.codexCatalog
+			models[id] = entry.codexCatalog
 		}
 	}
 	return json.Marshal(models)

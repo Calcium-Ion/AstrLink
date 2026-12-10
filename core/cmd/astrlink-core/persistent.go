@@ -285,6 +285,7 @@ func openPersistentCore(ctx context.Context, options persistentOptions) (*persis
 		return fail("load request metadata: %w", err)
 	}
 	gatewayDependencies := ingress.Dependencies{
+		ModelMetadata:    store,
 		Metadata:         requestMetadata,
 		ProxyCredentials: store,
 		Resolver:         resolver,
@@ -396,6 +397,7 @@ func openPersistentCore(ctx context.Context, options persistentOptions) (*persis
 	handler, err := controlapi.NewWithDependencies(options.version, controlapi.Dependencies{
 		ServiceStore: store,
 		PricingStore: store, PricingManager: pricingManager,
+		ModelResolver:      resolver,
 		AccessTokenManager: accessTokenManager,
 		PolicyStore:        store,
 		PrivacyModels:      privacyModel,

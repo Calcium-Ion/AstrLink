@@ -15,6 +15,7 @@ import (
 
 	"github.com/QuantumNous/astrlink/core/contract"
 	"github.com/QuantumNous/astrlink/core/internal/accesstoken"
+	"github.com/QuantumNous/astrlink/core/internal/endpoint"
 	"github.com/QuantumNous/astrlink/core/internal/pricing"
 	"github.com/QuantumNous/astrlink/core/internal/privacy"
 	"github.com/QuantumNous/astrlink/core/internal/relaykitbridge"
@@ -46,6 +47,7 @@ type Dependencies struct {
 	BuiltinToolTester  BuiltinToolTester
 	PricingStore       PricingStore
 	PricingManager     *pricing.Manager
+	ModelResolver      endpoint.Resolver
 	ServiceStore       storage.ServiceStore
 	AccessTokenManager AccessTokenManager
 	PolicyStore        storage.PolicyStore
@@ -157,6 +159,7 @@ type Handler struct {
 	builtinToolTester BuiltinToolTester
 	pricingStore      PricingStore
 	pricingManager    *pricing.Manager
+	modelResolver     endpoint.Resolver
 	routingSettings   storage.RoutingSettingsStore
 	routingSettingsMu sync.Mutex
 	version           contract.VersionResponse
@@ -243,7 +246,18 @@ func newHandler(version contract.VersionResponse, dependencies Dependencies) (*H
 		capabilities.ConversionEngine = relaykitbridge.Descriptor(dependencies.ConversionEngine)
 	}
 	routingSettings, _ := dependencies.ServiceStore.(storage.RoutingSettingsStore)
+	if dependencies.ModelResolver == nil && dependencies.ServiceStore != nil {
+		resolver, err := endpoint.NewStoreResolver(dependencies.ServiceStore)
+		if err != nil {
+			return nil, err
+		}
+		if dependencies.ConversionEngine != nil {
+			resolver.WithRuntimeProfile(contract.RuntimeProfile{RelayKitAvailable: true, Edges: dependencies.ConversionEngine.Edges()})
+		}
+		dependencies.ModelResolver = resolver
+	}
 	handler := &Handler{
+		modelResolver:     dependencies.ModelResolver,
 		builtinToolTester: dependencies.BuiltinToolTester,
 		clientIdentities:  dependencies.ClientIdentities,
 		pricingStore:      dependencies.PricingStore, pricingManager: dependencies.PricingManager,

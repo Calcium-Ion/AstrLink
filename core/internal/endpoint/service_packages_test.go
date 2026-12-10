@@ -345,6 +345,26 @@ func TestPackageOrderKeepsCooldownsPinsAndDiscovery(t *testing.T) {
 			t.Errorf("%s: candidates = %v, want %v", test.name, got, test.want)
 		}
 	}
+	settings.ModelRedirects = []contract.ModelRedirect{{From: "alias", To: "gpt-5", Enabled: true}}
+	limited := contract.AccessTokenServices{Scope: contract.AccessTokenServicesSelected, ServiceIDs: []contract.ServiceID{"plus_a"}}
+	for _, tc := range []struct {
+		scope contract.AccessTokenServices
+		pin   contract.ServiceID
+		want  contract.ServiceID
+	}{
+		{contract.AllAccessTokenServices(), "", "plus_c"},
+		{contract.AllAccessTokenServices(), "plus_a", "plus_a"},
+		{limited, "", "plus_a"},
+		{limited, "plus_c", ""},
+	} {
+		routes, err := CodexModelRoutes(WithAccessTokenServices(ctx, tc.scope), resolver, []string{"alias", "unknown"}, tc.pin, settings)
+		if err != nil || routes["alias"].Service != tc.want {
+			t.Fatalf("catalog routes (pin %s, scope %+v) = %+v, %v", tc.pin, tc.scope, routes, err)
+		}
+		if _, ok := routes["unknown"]; ok || (tc.want != "" && routes["alias"].Model != "gpt-5") {
+			t.Fatalf("unexpected upstream models: %+v", routes)
+		}
+	}
 }
 
 func packageMembers(t *testing.T, resolver *StoreResolver) []string {

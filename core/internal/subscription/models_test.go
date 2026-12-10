@@ -24,6 +24,27 @@ func TestDecodeCodexCatalogPreservesMetadataWithoutChangingPublicModelList(t *te
 	}
 }
 
+func TestCompatibleModelInputsUseCodexModalities(t *testing.T) {
+	list, err := DecodeCodexCatalog([]byte(`{"data":[
+		{"id":"vision","input_modalities":["text","image","pdf"]},
+		{"id":"sound","input_modalities":["audio"]},
+		{"id":"empty","input_modalities":[]},
+		{"id":"unset","input_modalities":null}
+	]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{`{"slug":"vision","input_modalities":["text","image"]}`, `{"slug":"sound","input_modalities":[]}`, `{"slug":"empty","input_modalities":[]}`, ""}
+	if len(list.Data) != len(want) {
+		t.Fatalf("received %d models, want %d", len(list.Data), len(want))
+	}
+	for i, entry := range list.Data {
+		if got := string(entry.CodexCatalog); got != want[i] {
+			t.Errorf("%s declaration = %s, want %s", entry.ID, got, want[i])
+		}
+	}
+}
+
 func TestCodexUsageURLUsesOfficialChatGPTAndCodexPaths(t *testing.T) {
 	got := CodexUsageURL(accountauth.DefaultCodexAPIBaseURL + "/")
 	if got != "https://chatgpt.com/backend-api/wham/usage" {
@@ -85,12 +106,15 @@ func TestDecodeCodexModelsOfficialAndCompatibleEnvelopes(t *testing.T) {
 		t.Fatalf("official IDs = %q, want %q", got, want)
 	}
 
-	compatible, err := DecodeCodexModels([]byte(`{"object":"list","data":[{"id":"gpt-z"},{"id":"gpt-a"},{"id":""}]}`))
+	compatible, err := DecodeCodexModels([]byte(`{"object":"list","data":[{"id":"gpt-z","input_modalities":[]},{"id":"gpt-a","input_modalities":null},{"id":""}]}`))
 	if err != nil {
 		t.Fatalf("compatible DecodeCodexModels() = %v", err)
 	}
 	if got, want := modelIDs(compatible), "gpt-z,gpt-a,codex-auto-review"; got != want {
 		t.Fatalf("compatible IDs = %q, want %q", got, want)
+	}
+	if string(compatible.Data[0].CodexCatalog) != `{"slug":"gpt-z","input_modalities":[]}` || compatible.Data[1].CodexCatalog != nil {
+		t.Fatalf("compatible input declarations: %+v", compatible.Data)
 	}
 
 	emptyOfficial, err := DecodeCodexModels([]byte(`{"models":[]}`))

@@ -1,6 +1,7 @@
 package ingress
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -13,6 +14,8 @@ import (
 	"github.com/QuantumNous/astrlink/core/contract"
 	"github.com/QuantumNous/astrlink/core/internal/accountauth"
 	"github.com/QuantumNous/astrlink/core/internal/endpoint"
+	"github.com/QuantumNous/astrlink/core/internal/modelmeta"
+	"github.com/QuantumNous/astrlink/core/internal/pricing"
 	"github.com/QuantumNous/astrlink/core/internal/transport"
 )
 
@@ -47,10 +50,15 @@ func codexCatalogTestHandler(t *testing.T) *Handler {
 	codex := codexVersionCandidate("https://codex.example/backend-api/codex")
 	codex.Service.Models = []string{"gpt-model", "codex-auto-review"}
 	codex.Service.ModelRedirects = []contract.ModelRedirect{enabledRedirect("service-alias", "gpt-model")}
-	kimi := discoveryEndpoint("kimi", contract.ProtocolOpenAIModels, contract.CapabilityModeNative)
+	kimi := discoveryEndpoint("service_kimi", contract.ProtocolOpenAIModels, contract.CapabilityModeNative)
 	kimi.Models = []string{"kimi-for-coding", "manual-model", "gpt-model", contract.AstrLinkAutoModelID}
+	kimi.Capabilities = append(kimi.Capabilities, contract.Capability{Protocol: contract.ProtocolOpenAIResponses, Mode: contract.CapabilityModeNative, Streaming: true})
+	resolver, err := endpoint.NewStoreResolver(redirectServices{codex.Service, contract.ServiceFromEndpoint(kimi)})
+	if err != nil {
+		t.Fatal(err)
+	}
 	return NewWithDependencies(Dependencies{
-		Resolver:   candidateResolver{candidates: []endpoint.Resolved{codex, {Endpoint: kimi}}},
+		Resolver:   resolver.WithSubscriptionBaseURL(codex.BaseURL),
 		Authorizer: endpoint.NewServiceAuthorizer(nil, codingPlanCredentials{}, accountauth.CodexIdentityPolicy{}),
 		RequestRecords: newRedirectSettingsStore(
 			enabledRedirect("coding-alias", "gpt-model"),
@@ -174,7 +182,7 @@ func TestCodexCatalogFromProxyAndEmptyCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, err := encodeCodexModelCatalog(entries)
+	body, err := encodeCodexModelCatalog(entries, map[string]discoveryEntry{"proxy-model": entries[0]})
 	if err != nil || !strings.Contains(string(body), `"future_field":42`) || strings.Contains(string(body), "codex-auto-review") {
 		t.Fatalf("proxy catalog = %s, error = %v", body, err)
 	}
@@ -188,7 +196,7 @@ func TestCodexCatalogFromProxyAndEmptyCatalog(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		body, err := encodeCodexModelCatalog(entries)
+		body, err := encodeCodexModelCatalog(entries, nil)
 		if err != nil || string(body) != `{"models":[]}` {
 			t.Fatalf("empty catalog = %s, error = %v", body, err)
 		}
@@ -206,6 +214,109 @@ func TestCodexCatalogMetadataFollowsFirstRoutingCandidate(t *testing.T) {
 		if len(merged) != 1 || !reflect.DeepEqual(merged[0], entries[0]) {
 			t.Fatalf("capabilities came from a different provider than routing: %+v", merged)
 		}
+	}
+}
+
+type codexTestMetadata map[contract.ServiceID]pricing.Config
+
+func (codexTestMetadata) PricingCatalog(context.Context) (pricing.Catalog, error) {
+	return pricing.Catalog{Models: []modelmeta.Model{
+		{Provider: "openai", Model: "vision-model", Input: []string{"text", "image"}},
+		{Provider: "openai", Model: "text-model", Input: []string{"text"}},
+	}}, nil
+}
+
+func (m codexTestMetadata) PricingConfig(_ context.Context, id contract.ServiceID) (pricing.Config, error) {
+	return m[id], nil
+}
+
+func TestCodexCatalogResolvesInputForTheWinningServiceAndRedirectTarget(t *testing.T) {
+	responses := contract.Capability{Protocol: contract.ProtocolOpenAIResponses, Mode: contract.CapabilityModeNative, Streaming: true}
+	vision := contract.ServiceFromEndpoint(discoveryEndpoint("vision", contract.ProtocolOpenAIModels, contract.CapabilityModeNative))
+	vision.Capabilities = append(vision.Capabilities, responses)
+	vision.Models = []string{"shared", "declared", "narrow", "empty", "unbound"}
+	vision.ModelRedirects = []contract.ModelRedirect{enabledRedirect("local-alias", "shared")}
+	plain := contract.ServiceFromEndpoint(discoveryEndpoint("plain", contract.ProtocolOpenAIModels, contract.CapabilityModeNative))
+	plain.Models = []string{"shared", "declared", "local-alias", "unbound", "null-input"}
+	image := pricing.Binding{Provider: "openai", Model: "vision-model"}
+	text := pricing.Binding{Provider: "openai", Model: "text-model"}
+	metadata := codexTestMetadata{
+		vision.ID: {Bindings: map[string]pricing.Binding{"shared": image, "narrow": image, "empty": image}},
+		plain.ID:  {Bindings: map[string]pricing.Binding{"shared": text, "local-alias": text, "unbound": image, "null-input": image}},
+	}
+	for _, first := range []contract.Service{vision, plain} {
+		t.Run(string(first.ID), func(t *testing.T) {
+			other := plain
+			wantShared, wantUnbound := `["text","image"]`, `["text"]`
+			wantDeclared, wantNull := `["image"]`, `["text"]`
+			if first.ID == plain.ID {
+				other.Capabilities = append(other.Capabilities, responses)
+				wantShared, wantUnbound = wantUnbound, wantShared
+				wantDeclared, wantNull = `["text"]`, `["text","image"]`
+			}
+			// plain sorts first for discovery in both cases. Only the
+			// enabled Responses route may supply the catalog's capabilities.
+			resolver, err := endpoint.NewStoreResolver(redirectServices{other, vision})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var responseHost string
+			h := NewWithDependencies(Dependencies{
+				Resolver: resolver, ModelMetadata: metadata,
+				RequestRecords: newRedirectSettingsStore(enabledRedirect("global-alias", "local-alias")),
+				Forwarder: transport.New(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					if req.Method == http.MethodPost {
+						responseHost = req.URL.Host
+						return jsonResponse(200, `{"id":"resp_catalog","object":"response","status":"completed","model":"shared","output":[]}`), nil
+					}
+					body := `{"models":[{"slug":"shared","supported_reasoning_levels":[]},{"slug":"declared","input_modalities":["text"]},{"slug":"null-input","input_modalities":null}]}`
+					if req.URL.Host == "vision.example" {
+						body = `{"data":[{"id":"shared"},{"id":"declared","input_modalities":["image","pdf"]},{"id":"narrow","input_modalities":["text","pdf"]},{"id":"empty","input_modalities":[]}]}`
+					}
+					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, nil
+				})),
+			})
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/models?client_version="+contract.MinCodexClientVersion, nil))
+			var catalog struct {
+				Models []struct {
+					Slug  string          `json:"slug"`
+					Input json.RawMessage `json:"input_modalities"`
+				}
+			}
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &catalog) != nil {
+				t.Fatalf("catalog response: %d %s", w.Code, w.Body)
+			}
+			got := map[string]string{}
+			for _, entry := range catalog.Models {
+				got[entry.Slug] = string(entry.Input)
+			}
+			want := map[string]string{
+				"shared": wantShared, "local-alias": wantShared, "global-alias": wantShared,
+				"unbound": wantUnbound, "narrow": `["text"]`, "empty": `[]`,
+				"declared": wantDeclared, "null-input": wantNull,
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("input modalities = %v, want %v", got, want)
+			}
+			desktop := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+			desktop.Header.Set(contract.CodexUpstreamCatalogHeader, "1")
+			w = httptest.NewRecorder()
+			h.ServeHTTP(w, desktop)
+			var native map[string]struct {
+				Input json.RawMessage `json:"input_modalities"`
+			}
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &native) != nil || string(native["declared"].Input) != wantDeclared {
+				t.Fatalf("desktop received a different upstream declaration: %d %s", w.Code, w.Body)
+			}
+			post := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"global-alias","input":"hello"}`))
+			post.Header.Set("Content-Type", "application/json")
+			w = httptest.NewRecorder()
+			h.ServeHTTP(w, post)
+			if w.Code != http.StatusOK || responseHost != string(first.ID)+".example" {
+				t.Fatalf("Responses routed to %s: %d %s", responseHost, w.Code, w.Body)
+			}
+		})
 	}
 }
 
@@ -228,5 +339,38 @@ func TestDesktopCatalogContainsOnlyTokenRouteDeclarations(t *testing.T) {
 		if _, ok := declarations[id]; ok {
 			t.Fatalf("unexpected native declaration for %s", id)
 		}
+	}
+}
+
+func TestCodexCatalogUsesTheResponsesProviderWithoutModelDiscovery(t *testing.T) {
+	listing := contract.ServiceFromEndpoint(discoveryEndpoint("listing", contract.ProtocolOpenAIModels, contract.CapabilityModeNative))
+	serving := contract.ServiceFromEndpoint(discoveryEndpoint("serving", contract.ProtocolOpenAIResponses, contract.CapabilityModeNative))
+	listing.Models, serving.Models = []string{"shared"}, []string{"shared"}
+	serving.Capabilities[0].Streaming = true
+	resolver, err := endpoint.NewStoreResolver(redirectServices{listing, serving})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewWithDependencies(Dependencies{
+		Resolver:      resolver,
+		ModelMetadata: codexTestMetadata{serving.ID: {Bindings: map[string]pricing.Binding{"shared": {Provider: "openai", Model: "vision-model"}}}},
+		Forwarder: transport.New(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Host != "listing.example" {
+				t.Errorf("unexpected discovery request to %s", r.URL.Host)
+			}
+			return jsonResponse(http.StatusOK, `{"models":[{"slug":"shared","input_modalities":["text"]}]}`), nil
+		})),
+	})
+	req := httptest.NewRequest(http.MethodGet, "/v1/models?client_version="+contract.MinCodexClientVersion, nil)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"input_modalities":["text","image"]`) {
+		t.Fatalf("Responses-only provider metadata missing: %d %s", w.Code, w.Body)
+	}
+	req.Header.Set(contract.CodexUpstreamCatalogHeader, "1")
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || w.Body.String() != "{}" {
+		t.Fatalf("another provider's native declaration reached the desktop: %d %s", w.Code, w.Body)
 	}
 }

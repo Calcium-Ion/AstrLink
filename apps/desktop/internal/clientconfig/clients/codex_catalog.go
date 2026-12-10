@@ -47,9 +47,9 @@ func codexCatalogText(connection *cc.Connection, details cc.Catalog) string {
 			window = *info.ContextWindow
 		}
 		reasoning := contract.ModelReasoning(info.CodexCatalog, info.Reasoning)
-		entry, err := contract.CodexCatalogEntry(id, info.CodexCatalog, &reasoning, window)
+		entry, err := contract.CodexCatalogEntry(id, info.CodexCatalog, &reasoning, window, info.Input...)
 		if err != nil {
-			entry, _ = contract.CodexCatalogEntry(id, nil, &reasoning, window)
+			entry, _ = contract.CodexCatalogEntry(id, nil, &reasoning, window, info.Input...)
 		}
 		models = append(models, entry)
 	}
