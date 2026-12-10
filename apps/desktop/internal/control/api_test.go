@@ -316,7 +316,7 @@ func (b *bridge) cases() []bridgeCase {
 			method: post, path: "/control/v1/sync/run", timeout: 320 * time.Second, limit: normal, reply: `{"ok":true}`},
 		{name: "sync_config passphrase", call: func(ctx context.Context) (any, error) {
 			return sy.SyncConfig(ctx, "passphrase", raw(`{"passphrase":"twelve-chars"}`))
-		}, method: put, path: "/control/v1/sync/passphrase", body: `{"passphrase":"twelve-chars"}`, timeout: short, limit: normal, reply: `{"ok":true}`},
+		}, method: put, path: "/control/v1/sync/passphrase", body: `{"passphrase":"twelve-chars"}`, timeout: syncPassphraseTimeout, limit: normal, reply: `{"ok":true}`},
 
 		{name: "list_request_records", call: func(ctx context.Context) (any, error) {
 			return r.ListRequestRecords(ctx, raw(`{"limit":50,"status":"succeeded"}`))

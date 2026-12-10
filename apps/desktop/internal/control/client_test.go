@@ -27,6 +27,8 @@ func TestTimeouts(t *testing.T) {
 		{"POST", "/control/v1/builtin-tools/image_generation/test", 195 * time.Second},
 		{"PUT", "/control/v1/builtin-tools/web_search/credential", RequestTimeout},
 		{"POST", "/control/v1/sync/run", 320 * time.Second},
+		{"PUT", "/control/v1/sync/passphrase", 100 * time.Second},
+		{"DELETE", "/control/v1/sync/passphrase", RequestTimeout},
 		{"GET", "/control/v1/sync/status", RequestTimeout},
 		{"PUT", "/control/v1/sync/config", RequestTimeout},
 		{"POST", "/control/v1/services/service_test/test", 320 * time.Second},
@@ -162,6 +164,7 @@ func TestDoRetriesTransportFailuresOnceExceptForUnrepeatableCalls(t *testing.T) 
 		wantCalls    int32
 	}{
 		{"GET", "/control/v1/services", 2},
+		{"PUT", "/control/v1/sync/passphrase", 1},
 		{"POST", RequestPurgePath, 1},
 		{"POST", "/control/v1/builtin-tools/web_search/test", 1},
 		{"POST", RawPasswordPath, 1},

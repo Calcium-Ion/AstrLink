@@ -87,9 +87,8 @@ func IsTransportError(err error) bool {
 	return errors.As(err, &transport)
 }
 
-// Do sends req to the Core control listener at baseURL. A transport failure
-// is sent once more unless the call must not repeat: a built-in tool test,
-// a purge, or a raw proof.
+// Do sends req to the Core control listener at baseURL. On a transport
+// failure it retries once if the call is safe to repeat.
 func (c *Client) Do(ctx context.Context, baseURL, token string, req Request) (Response, error) {
 	var body []byte
 	if req.Body != nil {

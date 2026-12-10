@@ -3,12 +3,14 @@ package controlapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/QuantumNous/astrlink/core/contract"
+	syncengine "github.com/QuantumNous/astrlink/core/internal/sync"
 )
 
 // SyncPath is the configuration-sync resource.
@@ -143,6 +145,10 @@ func (h *Handler) syncResource(w http.ResponseWriter, r *http.Request) {
 		passphrase := []byte(body.Passphrase)
 		err := h.syncManager.SetPassphrase(r.Context(), passphrase)
 		clear(passphrase)
+		if errors.Is(err, syncengine.ErrPassphraseMismatch) {
+			writeError(w, http.StatusUnprocessableEntity, "sync_passphrase_mismatch", syncengine.ErrPassphraseMismatch.Error())
+			return
+		}
 		if err != nil {
 			h.writeStoreError(w, err)
 			return

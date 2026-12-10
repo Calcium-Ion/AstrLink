@@ -52,6 +52,9 @@ const (
 	// ProofTimeout covers raw proof checks, which run a memory-hard KDF in
 	// Core; a slow machine needs longer than an ordinary control call.
 	ProofTimeout = 20 * time.Second
+	// Saving a sync passphrase can take a one-minute remote read and two
+	// Argon2id derivations, one to verify the package and one to save the key.
+	syncPassphraseTimeout = time.Minute + 2*ProofTimeout
 
 	// MaxControlBody bounds an ordinary response. A valid 100-installation
 	// model directory can exceed 2 MiB when every installation carries the
@@ -127,6 +130,10 @@ func isRequestPurge(method, path string) bool {
 	return method == http.MethodPost && pathOnly(path) == RequestPurgePath
 }
 
+func isSyncPassphraseSave(method, path string) bool {
+	return method == http.MethodPut && pathOnly(path) == "/control/v1/sync/passphrase"
+}
+
 func isBuiltinToolTest(method, path string) bool {
 	if method != http.MethodPost {
 		return false
@@ -140,7 +147,9 @@ func isBuiltinToolTest(method, path string) bool {
 
 // retries reports whether a transport failure of this call is sent again.
 func retries(method, path string) bool {
-	return !isBuiltinToolTest(method, path) && !isRequestPurge(method, path) && !IsProofRequest(method, path)
+	// Core may already have saved the key and scheduled a sync when a reply is lost.
+	return !isSyncPassphraseSave(method, path) && !isBuiltinToolTest(method, path) &&
+		!isRequestPurge(method, path) && !IsProofRequest(method, path)
 }
 
 // Timeout is how long one call to path may take, its body included.
@@ -163,6 +172,8 @@ func Timeout(method, path string) time.Duration {
 		return 320 * time.Second
 	case post && strings.HasPrefix(path, "/control/v1/pricing/"):
 		return 150 * time.Second
+	case isSyncPassphraseSave(method, path):
+		return syncPassphraseTimeout
 	// A sync run does several remote round trips and may retry the merge.
 	case post && path == "/control/v1/sync/run":
 		return 320 * time.Second

@@ -9,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/astrlink/core/contract"
 	"github.com/QuantumNous/astrlink/core/internal/storage"
+	syncengine "github.com/QuantumNous/astrlink/core/internal/sync"
 )
 
 // fakeSync is the sync engine as the API surface sees it, recording what a
@@ -24,6 +25,7 @@ type fakeSync struct {
 	status      contract.SyncStatus
 	runStarted  int
 	configError error
+	setPassErr  error
 }
 
 func (f *fakeSync) Config(context.Context) (contract.SyncConfig, error) {
@@ -40,6 +42,9 @@ func (f *fakeSync) Configure(_ context.Context, config contract.SyncConfig) erro
 }
 
 func (f *fakeSync) SetPassphrase(_ context.Context, passphrase []byte) error {
+	if f.setPassErr != nil {
+		return f.setPassErr
+	}
 	f.understood = true
 	f.passphrase = append([]byte(nil), passphrase...)
 	return nil
@@ -215,6 +220,17 @@ func TestSyncPassphraseRefusesAnInvalidBody(t *testing.T) {
 	}
 	if manager.passphrase != nil {
 		t.Fatal("an invalid body reached the engine")
+	}
+}
+
+func TestSyncPassphraseReportsMismatch(t *testing.T) {
+	_, handler := newRouteHandler(t)
+	handler.syncManager = &fakeSync{setPassErr: syncengine.ErrPassphraseMismatch}
+	response := controlRequest(t, handler, http.MethodPut, SyncPath+"/passphrase",
+		"application/json", `{"passphrase":"incorrect fixture passphrase"}`, "")
+	if response.Code != http.StatusUnprocessableEntity || !strings.Contains(response.Body.String(), "sync_passphrase_mismatch") ||
+		!strings.Contains(response.Body.String(), syncengine.ErrPassphraseMismatch.Error()) {
+		t.Fatal(response.Code, response.Body.String())
 	}
 }
 
