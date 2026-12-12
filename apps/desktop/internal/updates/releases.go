@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,6 +22,7 @@ const (
 	// The download domain's CDN serves only /releases/*, so the list lives
 	// on the site.
 	mirrorReleaseAPI = "https://astrlink.com/api/releases"
+	historyAsset     = "release-history.json"
 
 	repositoryPath   = "/Calcium-Ion/AstrLink/releases/download/"
 	downloadSitePath = "/releases/download/"
@@ -56,6 +58,19 @@ type githubRelease struct {
 	manifest []byte
 }
 
+func (r githubRelease) channelVersion(preview bool) (semVersion, bool) {
+	v, ok := tagVersion(r.TagName)
+	return v, ok && !r.Draft && (preview || (!r.Prerelease && !v.prerelease()))
+}
+
+func (r githubRelease) info(version semVersion) ReleaseInfo {
+	info := ReleaseInfo{Version: version.String(), PublishedAt: r.PublishedAt, URL: repository + "/releases/tag/" + r.TagName}
+	if r.Body != nil {
+		info.Notes = *r.Body
+	}
+	return info
+}
+
 // selectRelease is the newest release of channel by semantic version,
 // never a draft; stable skips prereleases.
 func selectRelease(releases []githubRelease, preview bool) *githubRelease {
@@ -63,11 +78,8 @@ func selectRelease(releases []githubRelease, preview bool) *githubRelease {
 	var bestVersion semVersion
 	for i := range releases {
 		r := &releases[i]
-		if r.Draft {
-			continue
-		}
-		v, ok := tagVersion(r.TagName)
-		if !ok || (!preview && (r.Prerelease || v.prerelease())) {
+		v, ok := r.channelVersion(preview)
+		if !ok {
 			continue
 		}
 		if best == nil || v.compare(bestVersion) >= 0 {
@@ -75,6 +87,32 @@ func selectRelease(releases []githubRelease, preview bool) *githubRelease {
 		}
 	}
 	return best
+}
+
+// skippedReleases excludes both endpoints. About already shows the selected
+// release from the check, even if a newer one appeared in the meantime.
+func skippedReleases(releases []githubRelease, current, target semVersion, preview bool) []ReleaseInfo {
+	versions := make([]semVersion, 0)
+	byVersion := make(map[string]ReleaseInfo)
+	for _, r := range releases {
+		v, ok := r.channelVersion(preview)
+		if !ok || v.compare(current) <= 0 || v.compare(target) >= 0 {
+			continue
+		}
+		key := v.String()
+		if existing, seen := byVersion[key]; !seen {
+			versions = append(versions, v)
+		} else if strings.TrimSpace(existing.Notes) != "" {
+			continue
+		}
+		byVersion[key] = r.info(v)
+	}
+	slices.SortFunc(versions, func(a, b semVersion) int { return b.compare(a) })
+	infos := make([]ReleaseInfo, 0, len(versions))
+	for _, v := range versions {
+		infos = append(infos, byVersion[v.String()])
+	}
+	return infos
 }
 
 // decodedPath is the path of u with an encoded + decoded, as GitHub's tags
@@ -387,10 +425,9 @@ func (l lookup) fetchReleases(ctx context.Context, endpoint string, retryAfter *
 	return nil, failure("manifest", "Too many releases to select a version safely")
 }
 
-// fetchMirrorReleases reads the mirror's list of its 20 newest releases, in
-// GitHub's shape, outside GitHub's quota; its failures are never GitHub
-// rate limits.
-func (l lookup) fetchMirrorReleases(ctx context.Context, endpoint string) ([]githubRelease, error) {
+// fetchReleaseList reads the mirror's recent releases or a published history
+// asset. Both use GitHub's release shape and neither consumes its API quota.
+func (l lookup) fetchReleaseList(ctx context.Context, endpoint string) ([]githubRelease, error) {
 	response, err := l.get(ctx, l.follow, endpoint, "")
 	if err != nil {
 		return nil, err

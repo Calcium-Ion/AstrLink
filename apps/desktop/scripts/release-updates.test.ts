@@ -210,7 +210,7 @@ function staged(keys: Keys, list: readonly Target[], tag = "v1.0.0") {
 }
 
 /** Answers the gh calls of a Release publish and keeps what it uploads. */
-function fakeGitHub(release?: object) {
+function fakeGitHub(...releases: object[]) {
   const calls: string[][] = [];
   const uploaded = new Map<string, number>();
   const gh = (args: string[]) => {
@@ -220,7 +220,7 @@ function fakeGitHub(release?: object) {
       return JSON.stringify(
         action.endsWith("/generate-notes")
           ? { body: "Generated notes" }
-          : [release ? [release] : []],
+          : [releases],
       );
     if (action === "upload")
       for (const file of args.slice(6))
@@ -908,9 +908,25 @@ describe("release updates", () => {
       input = staged(keys, releaseTargets as Target[]),
       env = releaseEnv(keys);
 
-    const fresh = fakeGitHub(),
+    const older = {
+      tag_name: "v0.9.0",
+      prerelease: false,
+      published_at: "2026-11-11T00:00:00Z",
+      body: "Previous release",
+    };
+    const fresh = fakeGitHub(
+        { ...older, draft: false, assets: [{ name: "large package" }] },
+        { ...older, tag_name: "v0.8.0", draft: true, body: "Private draft" },
+        { ...older, tag_name: "convo/v1.0.0", draft: false },
+      ),
       output = path.join(directory(), "release");
     publishRelease(input, output, "v1.0.0", env, fresh.gh);
+    const history = readFileSync(path.join(output, "release-history.json"));
+    expect(JSON.parse(history.toString())).toEqual([older]);
+    expect(fresh.uploads()[0]).toContain("release-history.json");
+    expect(readFileSync(path.join(output, "SHA256SUMS"), "utf8")).toContain(
+      `${sha256(history)}  release-history.json\n`,
+    );
     const create = fresh.calls.find(([, action]) => action === "create")!;
     expect(create).toContain("--draft");
     const notes = "Generated notes";

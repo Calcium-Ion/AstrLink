@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -215,6 +216,41 @@ func TestChannelsSelectBySemverNotDatesAndNeverAcceptDrafts(t *testing.T) {
 	}
 	if selectRelease(nil, false) != nil {
 		t.Fatal("no releases selected one")
+	}
+}
+
+func TestSkippedReleasesOnlyIncludeInterveningVersionsOnTheChannel(t *testing.T) {
+	current, _ := tagVersion("v1.0.8+build.1")
+	target, _ := tagVersion("1.1.0")
+	list := []githubRelease{
+		{TagName: "v1.0.8+other"},
+		{TagName: "1.0.9", Body: text("patch")},
+		{TagName: "1.0.10+build.1"},
+		{TagName: "v1.0.10", Body: text("fix"), PublishedAt: text("2026-10-03")},
+		{TagName: "v1.0.11", Prerelease: true},
+		{TagName: "v1.0.12", Draft: true},
+		{TagName: "1.1.0-rc.2"}, {TagName: "1.1.0-rc.10"},
+		{TagName: "v1.1.0+build.3"}, {TagName: "v1.2.0"},
+		{TagName: "v1.0.7"}, {TagName: "bad-tag"},
+	}
+	for _, tc := range []struct {
+		preview bool
+		want    []string
+	}{
+		{false, []string{"1.0.10", "1.0.9"}},
+		{true, []string{"1.1.0-rc.10", "1.1.0-rc.2", "1.0.11", "1.0.10", "1.0.9"}},
+	} {
+		got := skippedReleases(list, current, target, tc.preview)
+		var versions []string
+		for _, r := range got {
+			versions = append(versions, r.Version)
+			if r.Version == "1.0.10" && (r.Notes != "fix" || deref(r.PublishedAt) != "2026-10-03" || r.URL != repository+"/releases/tag/v1.0.10") {
+				t.Fatalf("missing release metadata: %+v", r)
+			}
+		}
+		if !slices.Equal(versions, tc.want) {
+			t.Fatalf("preview=%t got %v, want %v", tc.preview, versions, tc.want)
+		}
 	}
 }
 
@@ -434,7 +470,7 @@ func TestMirrorChecksReadGitHubShapedReleasesAndNeverBackOff(t *testing.T) {
 		"download_url":"https://download.astrlink.com/releases/download/v1.1.0-beta.1/update-linux-amd64.json",
 		"digest":"sha256:00"}]}]`
 	server := respond(200, nil, listed)
-	releases, err := testLookup(true).fetchMirrorReleases(context.Background(), server.URL)
+	releases, err := testLookup(true).fetchReleaseList(context.Background(), server.URL)
 	server.Close()
 	if err != nil {
 		t.Fatal(err)
@@ -456,7 +492,7 @@ func TestMirrorChecksReadGitHubShapedReleasesAndNeverBackOff(t *testing.T) {
 		{200, nil, "invalid", "manifest"},
 	} {
 		server := respond(c.status, c.headers, c.body)
-		_, err := testLookup(true).fetchMirrorReleases(context.Background(), server.URL)
+		_, err := testLookup(true).fetchReleaseList(context.Background(), server.URL)
 		server.Close()
 		if codeOf(err) != c.code {
 			t.Errorf("%d %s: %v", c.status, c.body, err)

@@ -4797,6 +4797,7 @@
     "retry": "重试",
     "releasePage": "查看版本与下载",
     "noNotes": "此版本没有更新说明。",
+    "historyUnavailable": "暂时无法加载中间版本的更新说明。",
     "description": "从 GitHub 获取新版本。更新下载完成后，由你确认安装和重启。",
     "installHint": "安装将暂时停止网关并重启 AstrLink，正在处理的请求可能中断。",
     "unsaved": "请先保存或放弃未保存的修改，再安装更新。",

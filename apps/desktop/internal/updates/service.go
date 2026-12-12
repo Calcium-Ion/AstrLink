@@ -72,6 +72,15 @@ func (r *Release) AppUpdateStatus(ctx context.Context) (UpdateSnapshot, error) {
 	return m.Snapshot(), nil
 }
 
+// AppUpdateHistory lists the versions skipped on the way to the offered update.
+func (r *Release) AppUpdateHistory(ctx context.Context, version string) ([]ReleaseInfo, error) {
+	m, err := r.manager(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return m.updateHistory(ctx, version)
+}
+
 // CheckAppUpdate looks for an update now.
 func (r *Release) CheckAppUpdate(ctx context.Context) (UpdateSnapshot, error) {
 	m, err := r.manager(ctx)

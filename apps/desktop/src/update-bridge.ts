@@ -2,6 +2,7 @@ import { isDesktopHost, invoke } from "./native-host/core";
 import { listen } from "./native-host/event";
 import {
   browserUpdateSnapshot,
+  parseUpdateHistory,
   parseUpdateSnapshot,
   type UpdatePreferences,
   type UpdateSnapshot,
@@ -21,6 +22,10 @@ export const getAppUpdateStatus = () =>
   isDesktopHost()
     ? call("app_update_status")
     : Promise.resolve(browserUpdateSnapshot());
+export const getAppUpdateHistory = async (version: string) =>
+  isDesktopHost()
+    ? parseUpdateHistory(await invoke("app_update_history", { version }))
+    : [];
 export const checkAppUpdate = () => call("check_app_update");
 export const downloadAppUpdate = () => call("download_app_update");
 export const installAppUpdate = () => call("install_app_update");

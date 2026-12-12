@@ -24,6 +24,7 @@ import {
 } from "@/components/icons";
 import { FormMessage } from "@/components/FormMessage";
 import { MarkdownContent } from "@/components/MarkdownContent";
+import { DisclosureRow } from "@/components/DisclosureRow";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { ScrollWorkspace } from "@/components/ScrollWorkspace";
 import { cn } from "@/lib/utils";
@@ -33,6 +34,7 @@ import { openExternalURL } from "./bridge";
 import {
   checkAppUpdate,
   downloadAppUpdate,
+  getAppUpdateHistory,
   installAppUpdate,
   saveUpdatePreferences,
 } from "./update-bridge";
@@ -40,6 +42,7 @@ import {
   updateBusy,
   updateRetryWait,
   type UpdatePreferences,
+  type UpdateRelease,
   type UpdateSnapshot,
 } from "./update-model";
 import { i18n, useT } from "./i18n";
@@ -519,14 +522,11 @@ export function About({
                 ) : null}
               </div>{" "}
               {snapshot.release ? (
-                <div className="space-y-3 border-t pt-4">
-                  <h4 className="text-xs font-medium text-muted-foreground">
-                    {t("about.releaseNotes")}
-                  </h4>
-                  <MarkdownContent
-                    content={snapshot.release.notes || t("about.noNotes")}
-                  />
-                </div>
+                <ReleaseNotes
+                  key={`${snapshot.release.url}-${snapshot.preferences.channel}-${snapshot.preferences.official_mirror}`}
+                  release={snapshot.release}
+                  checking={snapshot.phase === "checking"}
+                />
               ) : null}
             </div>
           </Panel>
@@ -552,6 +552,98 @@ export function About({
         }}
       />
     </>
+  );
+}
+
+function ReleaseNotes({
+  release,
+  checking,
+}: {
+  release: UpdateRelease;
+  checking: boolean;
+}) {
+  const t = useT();
+  const [history, setHistory] = useState<UpdateRelease[] | "loading" | "error">(
+    "loading",
+  );
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (checking) return;
+    let active = true;
+    getAppUpdateHistory(release.version).then(
+      (entries) => {
+        if (active) setHistory(entries);
+      },
+      () => {
+        if (active) setHistory("error");
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [release.version, checking, attempt]);
+
+  return (
+    <div className="space-y-3 border-t pt-4" data-slot="release-notes">
+      <h4 className="text-xs font-medium text-muted-foreground">
+        {t("about.releaseNotes")}
+        {history === "loading" ? (
+          <span role="status" className="ms-2 font-normal">
+            {t("common.loading")}
+          </span>
+        ) : null}
+      </h4>
+      {Array.isArray(history) && history.length ? (
+        <ul className="-mx-3 divide-y">
+          {[release, ...history].map((entry, index) => {
+            const date = entry.published_at
+              ? Date.parse(entry.published_at)
+              : NaN;
+            return (
+              <li key={entry.version}>
+                <DisclosureRow
+                  defaultOpen={index === 0 || history.length <= 2}
+                  summary={
+                    <span className="flex flex-wrap items-baseline gap-x-2">
+                      <span className="break-all text-sm font-semibold">
+                        v{entry.version}
+                      </span>
+                      {Number.isFinite(date) ? (
+                        <span className="text-xs text-muted-foreground">
+                          {new Date(date).toLocaleDateString(i18n.language)}
+                        </span>
+                      ) : null}
+                    </span>
+                  }
+                >
+                  <MarkdownContent
+                    className="px-3 pb-3"
+                    content={entry.notes.trim() || t("about.noNotes")}
+                  />
+                </DisclosureRow>
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
+        <MarkdownContent content={release.notes.trim() || t("about.noNotes")} />
+      )}
+      {history === "error" ? (
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          {t("about.historyUnavailable")}
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setHistory("loading");
+              setAttempt((n) => n + 1);
+            }}
+          >
+            {t("common.retry")}
+          </Button>
+        </div>
+      ) : null}
+    </div>
   );
 }
 

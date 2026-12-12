@@ -638,7 +638,7 @@ function releaseBytes(name, file, notes) {
 }
 
 /** Write assets, latest.json and a SHA256SUMS that adds both to `sums`. */
-function writeRelease(output, assets, manifest, sums = new Map()) {
+function writeRelease(output, assets, manifest, sums = new Map(), history) {
   mkdirSync(output, { recursive: true });
   for (const [name, file] of assets)
     writeFileSync(
@@ -646,6 +646,11 @@ function writeRelease(output, assets, manifest, sums = new Map()) {
       releaseBytes(name, file, manifest.notes),
     );
   writeJSON(path.join(output, "latest.json"), manifest);
+  if (history) {
+    const name = "release-history.json";
+    writeJSON(path.join(output, name), history);
+    sums.set(name, sha256(readFileSync(path.join(output, name))));
+  }
   for (const name of [...assets.keys(), "latest.json"])
     sums.set(name, sha256(readFileSync(path.join(output, name))));
   writeFileSync(
@@ -664,6 +669,7 @@ export function collectRelease(
   keys,
   notes = "",
   now = new Date(),
+  releases = [],
 ) {
   const { version } = releaseVersion(tag),
     files = filesIn(input);
@@ -673,7 +679,25 @@ export function collectRelease(
   // All validation precedes creating the publish directory or touching GitHub.
   const assets = releaseAssets(files);
   const manifest = { version, notes, pub_date: now.toISOString(), platforms };
-  writeRelease(output, assets, manifest);
+  // Ship public notes separately so the per-platform manifests stay small.
+  // The desktop applies its installed version and channel when reading them.
+  const history = releases.flatMap((r) => {
+    if (r.draft !== false || r.tag_name === tag) return [];
+    try {
+      releaseVersion(r.tag_name);
+    } catch {
+      return [];
+    }
+    return [
+      {
+        tag_name: r.tag_name,
+        prerelease: r.prerelease,
+        published_at: r.published_at,
+        body: r.body,
+      },
+    ];
+  });
+  writeRelease(output, assets, manifest, new Map(), history);
   return manifest;
 }
 
@@ -804,7 +828,15 @@ export function publishRelease(
       ]),
     ).body;
   const notes = written ?? generated();
-  collectRelease(input, output, tag, releaseKeys(env), notes);
+  collectRelease(
+    input,
+    output,
+    tag,
+    releaseKeys(env),
+    notes,
+    new Date(),
+    releases,
+  );
   const notesFile = path.join(output, "release-notes.txt");
   writeFileSync(notesFile, notes);
   if (!existing)

@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { browserUpdateSnapshot, type UpdateSnapshot } from "./update-model";
 const mocks = vi.hoisted(() => ({
+  getAppUpdateHistory: vi.fn(),
   checkAppUpdate: vi.fn(),
   downloadAppUpdate: vi.fn(),
   installAppUpdate: vi.fn(),
@@ -36,6 +37,7 @@ describe("About updates", () => {
   };
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.getAppUpdateHistory.mockResolvedValue([]);
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
@@ -61,6 +63,54 @@ describe("About updates", () => {
       .reverse()
       .find((b) => b.textContent === label)!;
   }
+  it("shows skipped releases newest first and keeps each version's Markdown separate", async () => {
+    mocks.getAppUpdateHistory.mockResolvedValue([
+      { ...ready.release, version: "1.0.10", notes: "Ten" },
+      { ...ready.release, version: "1.0.9", notes: "Nine" },
+    ]);
+    await render();
+    const notes = container.querySelector('[data-slot="release-notes"]')!;
+    const sections = Array.from(
+      notes.querySelectorAll('[data-slot="collapsible"]'),
+    );
+    expect(sections.map((item) => item.textContent)).toEqual([
+      "v1.1.0New release",
+      "v1.0.10Ten",
+      "v1.0.9Nine",
+    ]);
+    await act(async () => sections[1].querySelector("button")!.click());
+    expect(sections[1].textContent).toBe("v1.0.10");
+    await render({ ...ready, revision: 2, phase: "downloading" });
+    expect(mocks.getAppUpdateHistory).toHaveBeenCalledExactlyOnceWith("1.1.0");
+    expect(sections[1].textContent).toBe("v1.0.10");
+  });
+  it("ignores a previous target's late history and allows retrying notes independently", async () => {
+    let resolve!: (value: unknown[]) => void;
+    const pending = new Promise<unknown[]>((done) => (resolve = done));
+    mocks.getAppUpdateHistory
+      .mockReturnValueOnce(pending)
+      .mockRejectedValueOnce(new Error("offline"));
+    await render();
+    await render({
+      ...ready,
+      release: {
+        ...ready.release!,
+        version: "1.2.0",
+        url: "https://github.com/Calcium-Ion/AstrLink/releases/tag/v1.2.0",
+        notes: "Updated target",
+      },
+    });
+    await act(async () =>
+      resolve([{ ...ready.release, notes: "Stale notes" }]),
+    );
+    expect(container.textContent).not.toContain("Stale notes");
+    expect(container.textContent).toContain("Updated target");
+    expect(button("安装并重启").disabled).toBe(false);
+    mocks.getAppUpdateHistory.mockResolvedValueOnce([ready.release]);
+    await act(async () => button("重试").click());
+    expect(container.textContent).toContain("New release");
+    expect(mocks.checkAppUpdate).not.toHaveBeenCalled();
+  });
   it("requires in-app confirmation before installation and supports cancellation", async () => {
     await render();
     await act(async () => button("安装并重启").click());

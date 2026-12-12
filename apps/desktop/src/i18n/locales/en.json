@@ -4797,6 +4797,7 @@
     "retry": "Retry",
     "releasePage": "Release and downloads",
     "noNotes": "No release notes provided.",
+    "historyUnavailable": "Release notes for earlier versions are temporarily unavailable.",
     "description": "Get new versions from GitHub. After downloading, you choose when to install and restart.",
     "installHint": "Installation temporarily stops the gateway and restarts AstrLink. Active requests may be interrupted.",
     "unsaved": "Save or discard unsaved changes before installing.",

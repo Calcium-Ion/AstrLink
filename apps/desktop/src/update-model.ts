@@ -69,6 +69,25 @@ export function parseUpdatePreferences(value: unknown): UpdatePreferences {
     throw new Error("Invalid update preferences IPC");
   return v as unknown as UpdatePreferences;
 }
+function parseRelease(value: unknown): UpdateRelease {
+  const r = object(value);
+  for (const key of ["version", "notes", "url"])
+    if (typeof r[key] !== "string")
+      throw new Error(`Invalid update release ${key}`);
+  if (r.published_at !== null && typeof r.published_at !== "string")
+    throw new Error("Invalid update release date");
+  const url = new URL(String(r.url));
+  if (
+    url.origin !== "https://github.com" ||
+    !url.pathname.startsWith("/Calcium-Ion/AstrLink/releases/tag/")
+  )
+    throw new Error("Invalid update release URL");
+  return r as unknown as UpdateRelease;
+}
+export function parseUpdateHistory(value: unknown): UpdateRelease[] {
+  if (!Array.isArray(value)) throw new Error("Invalid update history");
+  return value.map(parseRelease);
+}
 export function parseUpdateSnapshot(value: unknown): UpdateSnapshot {
   const v = object(value);
   if (!UPDATE_PHASES.includes(v.phase as UpdatePhase))
@@ -102,20 +121,7 @@ export function parseUpdateSnapshot(value: unknown): UpdateSnapshot {
     if (v[key] !== null && typeof v[key] !== "string")
       throw new Error(`Invalid update ${key}`);
   parseUpdatePreferences(v.preferences);
-  if (v.release !== null) {
-    const r = object(v.release);
-    for (const key of ["version", "notes", "url"])
-      if (typeof r[key] !== "string")
-        throw new Error(`Invalid update release ${key}`);
-    if (r.published_at !== null && typeof r.published_at !== "string")
-      throw new Error("Invalid update release date");
-    const url = new URL(String(r.url));
-    if (
-      url.origin !== "https://github.com" ||
-      !url.pathname.startsWith("/Calcium-Ion/AstrLink/releases/tag/")
-    )
-      throw new Error("Invalid update release URL");
-  }
+  if (v.release !== null) parseRelease(v.release);
   return {
     ...(v as unknown as UpdateSnapshot),
     latest_version: (v.latest_version as string | null | undefined) ?? null,

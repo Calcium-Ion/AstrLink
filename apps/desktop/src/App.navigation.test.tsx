@@ -132,6 +132,7 @@ const updateMocks = vi.hoisted(() => ({
 }));
 vi.mock("./update-bridge", () => ({
   getAppUpdateStatus: updateMocks.get,
+  getAppUpdateHistory: vi.fn().mockResolvedValue([]),
   listenAppUpdates: updateMocks.listen,
   checkAppUpdate: vi.fn(),
   downloadAppUpdate: vi.fn(),

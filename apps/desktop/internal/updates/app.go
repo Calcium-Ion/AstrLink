@@ -96,7 +96,7 @@ const (
 	SourceDownloadSite DownloadSource = "download_site"
 )
 
-// ReleaseInfo is the release an update installs.
+// ReleaseInfo describes one version included in an update.
 type ReleaseInfo struct {
 	Version     string  `json:"version"`
 	Notes       string  `json:"notes"`
@@ -217,8 +217,10 @@ type Manager struct {
 	// wake asks the scheduler to read its deadline again.
 	wake chan struct{}
 
-	mu         sync.Mutex
-	snapshot   UpdateSnapshot
+	mu       sync.Mutex
+	snapshot UpdateSnapshot
+	// Older notes are requested by About, outside the frequent download events.
+	history    *releaseHistory
 	schedule   checkSchedule
 	generation uint64
 	// generationCtx ends when a channel change abandons what runs.
@@ -413,6 +415,7 @@ func (m *Manager) SetPreferences(input prefs.UpdatePreferences) (UpdateSnapshot,
 		m.generationCtx, m.cancelGeneration = context.WithCancel(context.Background())
 		m.pending = nil
 		m.snapshot.Release = nil
+		m.history = nil
 		m.snapshot.LatestVersion = nil
 		m.snapshot.Phase = PhaseIdle
 		m.snapshot.ErrorCode = nil
@@ -568,7 +571,7 @@ func (m *Manager) checkInner(ctx context.Context, generation uint64) error {
 	var err error
 	switch {
 	case mirror:
-		releases, err = look.fetchMirrorReleases(ctx, mirrorReleaseAPI)
+		releases, err = look.fetchReleaseList(ctx, mirrorReleaseAPI)
 	case preview:
 		releases, err = look.fetchReleases(ctx, releaseAPI, &retry)
 	default:
@@ -599,6 +602,7 @@ func (m *Manager) checkInner(ctx context.Context, generation uint64) error {
 		m.publish(same(func() {
 			m.pending = nil
 			m.snapshot.Release = nil
+			m.history = nil
 			m.snapshot.Phase = PhaseNoReleases
 			m.snapshot.LatestVersion = nil
 		}))
@@ -610,19 +614,17 @@ func (m *Manager) checkInner(ctx context.Context, generation uint64) error {
 		m.publish(same(func() {
 			m.pending = nil
 			m.snapshot.Release = nil
+			m.history = nil
 			m.snapshot.Phase = PhaseUpToDate
 		}))
 		return nil
 	}
-	info := &ReleaseInfo{
-		Version:     version.String(),
-		PublishedAt: selected.PublishedAt,
-		URL:         repository + "/releases/tag/" + selected.TagName,
-	}
-	if selected.Body != nil {
-		info.Notes = *selected.Body
-	}
-	m.publish(same(func() { m.snapshot.Release = info }))
+	info := selected.info(version)
+	history := newReleaseHistory(m.cfg.CurrentVersion, selected.TagName, releases, preview, mirror)
+	m.publish(same(func() {
+		m.snapshot.Release = &info
+		m.history = history
+	}))
 	if snapshot := m.Snapshot(); snapshot.Development || !snapshot.InstallSupported || !snapshot.Configured {
 		m.publish(same(func() { m.snapshot.Phase = PhaseManual }))
 		return nil

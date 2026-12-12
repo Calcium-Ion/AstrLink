@@ -428,6 +428,90 @@ func TestPreviewChannelReadsEveryReleaseThroughTheAPI(t *testing.T) {
 	if s.Phase != PhaseAvailable || s.Release.Version != "1.2.0-beta.1" || h.releases.count("api.github.com") == 0 {
 		t.Fatalf("preview: %+v", s)
 	}
+	entries, err := h.m.updateHistory(t.Context(), s.Release.Version)
+	if err != nil || len(entries) != 1 || entries[0].Version != "1.1.0" || h.releases.count("api.github.com") != 1 {
+		t.Fatalf("preview history = %+v, %v", entries, err)
+	}
+}
+
+func TestStableHistoryIsReadOnDemandAndNeverChangesTheOfferedUpdate(t *testing.T) {
+	h := newHarness(t, "0.3.10", nil)
+	h.releases.publish("0.3.11", false)
+	h.releases.publish("0.3.13", false)
+	h.releases.publish("0.3.14", false)
+	h.releases.files[repositoryPath+"v0.3.14/"+historyAsset] = []byte(`[
+		{"tag_name":"v0.3.11","body":"one"},
+		{"tag_name":"v0.3.13","body":"two"},
+		{"tag_name":"v0.3.15","body":"unrelated"}]`)
+	s := h.check()
+	if s.Phase != PhaseAvailable || s.Release.Notes != "notes of 0.3.14" || h.releases.count("github.com") != 2 {
+		t.Fatalf("check: %+v", s)
+	}
+	service := NewRelease(nil)
+	Attach(service, h.m)
+	for range 2 {
+		got, err := service.AppUpdateHistory(t.Context(), s.Release.Version)
+		if err != nil || len(got) != 2 || got[0].Notes != "two" || got[1].Notes != "one" {
+			t.Fatalf("history = %+v, %v", got, err)
+		}
+	}
+	if h.releases.count("github.com") != 3 || h.releases.count("api.github.com") != 0 || s.Revision != h.m.Snapshot().Revision {
+		t.Fatal("history was refetched or changed the update status")
+	}
+	if got, err := service.AppUpdateHistory(t.Context(), "0.3.13"); err != nil || len(got) != 0 {
+		t.Fatalf("stale release: %v, %v", got, err)
+	}
+	if got, err := h.m.Download(t.Context()); err != nil || got.Phase != PhaseReady || got.Release.Version != "0.3.14" {
+		t.Fatalf("download: %+v, %v", got, err)
+	}
+}
+
+func TestHistoryFallbackDoesNotBlockUpdatesOrSpendQuotaForAdjacentPatches(t *testing.T) {
+	h := newHarness(t, "1.0.0", nil)
+	h.releases.publish("1.0.1", false)
+	s := h.check()
+	if got, err := h.m.updateHistory(t.Context(), s.Release.Version); err != nil || len(got) != 0 || h.releases.count("github.com") != 2 {
+		t.Fatalf("adjacent patch: %v, %v", got, err)
+	}
+	h.releases.publish("1.0.2", false)
+	h.releases.apiStatus = http.StatusTooManyRequests
+	s = h.check()
+	if s.Phase != PhaseAvailable || h.releases.count("api.github.com") != 0 {
+		t.Fatalf("background check read history: %+v", s)
+	}
+	if _, err := h.m.updateHistory(t.Context(), s.Release.Version); err == nil {
+		t.Fatal("missing asset and unavailable API must report missing history")
+	}
+	if got := h.m.Snapshot(); got.RetryAt != nil || got.Phase != PhaseAvailable || got.Release.Notes != "notes of 1.0.2" {
+		t.Fatalf("history error changed the available update: %+v", got)
+	}
+	h.releases.apiStatus = 0
+	h.releases.publish("1.0.3", false)
+	got, err := h.m.updateHistory(t.Context(), s.Release.Version)
+	if err != nil || len(got) != 1 || got[0].Version != "1.0.1" {
+		t.Fatalf("old manifest fallback = %+v, %v", got, err)
+	}
+}
+
+func TestMirrorHistorySupplementsItsRecentPageWithoutReachingGitHub(t *testing.T) {
+	h := newHarness(t, "1.0.0", nil)
+	if _, err := h.m.SetPreferences(prefs.UpdatePreferences{Channel: prefs.ChannelStable, OfficialMirror: true}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 2; i <= 21; i++ {
+		h.releases.publish(fmt.Sprintf("1.0.%d", i), false)
+	}
+	h.releases.files[downloadSitePath+"v1.0.21/"+historyAsset] = []byte(`[
+		{"tag_name":"v1.0.1","body":"older"},
+		{"tag_name":"v1.0.2","body":"stale"}]`)
+	s := h.check()
+	got, err := h.m.updateHistory(t.Context(), s.Release.Version)
+	if err != nil || len(got) != 20 || got[19].Notes != "older" || got[18].Notes != "notes of 1.0.2" {
+		t.Fatalf("mirror history = %+v, %v", got, err)
+	}
+	if h.releases.count("github.com")+h.releases.count("api.github.com") != 0 {
+		t.Fatal("history request left the mirror")
+	}
 }
 
 func TestTheMirrorChecksAndDownloadsFromTheDownloadSite(t *testing.T) {

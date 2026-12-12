@@ -5,6 +5,8 @@ import type { CommandTable } from "./types";
 // update reminder.
 export const releaseCommands = {
   app_update_status: () => Release.appUpdateStatus(),
+  app_update_history: (a: { version: string }) =>
+    Release.appUpdateHistory(a.version),
   check_app_update: () => Release.checkAppUpdate(),
   download_app_update: () => Release.downloadAppUpdate(),
   install_app_update: () => Release.installAppUpdate(),

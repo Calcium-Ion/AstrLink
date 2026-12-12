@@ -899,7 +899,7 @@ export interface ReceiptSkill {
   version: string;
 }
 
-/** ReleaseInfo is the release an update installs. */
+/** ReleaseInfo describes one version included in an update. */
 export interface ReleaseInfo {
   version: string;
   notes: string;
@@ -2369,6 +2369,10 @@ export const Terminal = {
  * outlive the page that asked for them.
  */
 export const Release = {
+  /** AppUpdateHistory lists the versions skipped on the way to the offered update. */
+  appUpdateHistory(version: string): Promise<ReleaseInfo[]> {
+    return call("Release.AppUpdateHistory", version);
+  },
   /** AppUpdateStatus is the app update state. */
   appUpdateStatus(): Promise<UpdateSnapshot> {
     return call("Release.AppUpdateStatus");

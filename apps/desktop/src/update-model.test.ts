@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   browserUpdateSnapshot,
+  parseUpdateHistory,
   parseUpdatePreferences,
   parseUpdateSnapshot,
   updateBusy,
@@ -9,6 +10,22 @@ import {
 } from "./update-model";
 
 describe("update IPC", () => {
+  it("validates every skipped release before displaying the history", () => {
+    const release = {
+      version: "1.2.0",
+      notes: "Changes",
+      published_at: null,
+      url: "https://github.com/Calcium-Ion/AstrLink/releases/tag/v1.2.0",
+    };
+    expect(parseUpdateHistory([release])).toEqual([release]);
+    expect(() => parseUpdateHistory(null)).toThrow();
+    expect(() =>
+      parseUpdateHistory([release, { ...release, notes: 1 }]),
+    ).toThrow();
+    expect(() =>
+      parseUpdateHistory([{ ...release, url: "https://example.org" }]),
+    ).toThrow();
+  });
   it("accepts browser snapshots and optional download lengths", () => {
     const value = browserUpdateSnapshot();
     expect(parseUpdateSnapshot(value)).toEqual(value);
