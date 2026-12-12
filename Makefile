@@ -67,7 +67,7 @@ desktop-go-check:
 	cd apps/desktop && go vet ./...
 	cd apps/desktop && go test ./...
 
-DESKTOP_GO_VERSION := 1.27.3
+DESKTOP_GO_VERSION := 1.27.5
 
 # Requires Bun and Go on PATH, and Rust for the privacy and classifier workers.
 desktop-toolchain:

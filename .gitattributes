@@ -1,3 +1,5 @@
 # Skill files ship verbatim through go:embed; keep LF on Windows checkouts.
 agent-bundle/** text eol=lf
 apps/desktop/internal/agents/bundle/** text eol=lf
+core/agentskills/bundle/** text eol=lf
+core/agentskills/pi/astrlink-acp.js text eol=lf
