@@ -11,15 +11,15 @@ import (
 func TestBaselineIdentitySnapshot(t *testing.T) {
 	claude := DefaultClaudeIdentity()
 	wantClaude := ClientIdentity{
-		UserAgent: "claude-cli/2.1.296 (external, cli)",
-		Version:   "2.1.296",
+		UserAgent: "claude-cli/2.1.346 (external, cli)",
+		Version:   "2.1.346",
 		Headers: map[string]string{
 			"X-Stainless-Lang":                          "js",
 			"X-Stainless-Package-Version":               "0.128.0",
 			"X-Stainless-Os":                            stainlessOS(runtime.GOOS),
 			"X-Stainless-Arch":                          stainlessArch(runtime.GOARCH),
 			"X-Stainless-Runtime":                       "node",
-			"X-Stainless-Runtime-Version":               "v26.3.0",
+			"X-Stainless-Runtime-Version":               "v26.12.1",
 			"X-Stainless-Retry-Count":                   "0",
 			"X-Stainless-Timeout":                       "600",
 			"X-App":                                     "cli",
@@ -35,14 +35,14 @@ func TestBaselineIdentitySnapshot(t *testing.T) {
 
 	codex := DefaultCodexIdentity()
 	wantCodex := ClientIdentity{
-		UserAgent: "codex-tui/0.171.0 (Ubuntu 22.4.0; x86_64) xterm-256color",
-		Version:   "0.171.0",
+		UserAgent: "codex-tui/0.177.3 (Ubuntu 22.4.0; x86_64) xterm-256color",
+		Version:   "0.177.3",
 		Headers:   map[string]string{"originator": "codex-tui"},
 	}
 	if !reflect.DeepEqual(codex, wantCodex) {
 		t.Fatalf("Codex baseline = %#v, want %#v", codex, wantCodex)
 	}
-	if DefaultCodexOriginator != "codex-tui" || DefaultCodexModelsClientVersion != "0.171.0" ||
+	if DefaultCodexOriginator != "codex-tui" || DefaultCodexModelsClientVersion != wantCodex.Version ||
 		CodexUserAgent("") != wantCodex.UserAgent {
 		t.Fatalf("Codex baseline constants drifted: %q %q %q", DefaultCodexOriginator, DefaultCodexModelsClientVersion, CodexUserAgent(""))
 	}

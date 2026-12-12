@@ -127,7 +127,7 @@ func TestLearnedIdentitySurvivesRestart(t *testing.T) {
 	store := openTestStore(t, path)
 	registry := accountauth.NewIdentityRegistry(store, store)
 	claude := http.Header{
-		"User-Agent":                  {"claude-cli/2.1.300 (external, cli)"},
+		"User-Agent":                  {"claude-cli/2.2.0 (external, cli)"},
 		"X-App":                       {"cli"},
 		"X-Stainless-Lang":            {"js"},
 		"X-Stainless-Package-Version": {"0.95.1"},

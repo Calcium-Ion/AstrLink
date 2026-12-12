@@ -18,9 +18,10 @@ import (
 )
 
 const (
-	learnedClaudeUA    = "claude-cli/2.1.300 (external, sdk-cli)"
-	learnedCodexUA     = "codex_cli_rs/0.160.0 (Mac OS 26.0.0; arm64) iTerm.app/3.6.1"
-	officialClaudeBody = `{"model":"claude-sonnet-4-5","max_tokens":64,"top_k":5,` +
+	learnedClaudeVersion = "2.2.0"
+	learnedClaudeUA      = "claude-cli/" + learnedClaudeVersion + " (external, sdk-cli)"
+	learnedCodexUA       = "codex_cli_rs/0.160.0 (Mac OS 26.0.0; arm64) iTerm.app/3.6.1"
+	officialClaudeBody   = `{"model":"claude-sonnet-4-5","max_tokens":64,"top_k":5,` +
 		`"metadata":{"user_id":"{\"device_id\":\"device-1\",\"account_uuid\":\"\",\"session_id\":\"session-1\"}"},` +
 		`"messages":[{"role":"user","content":"hello"}]}`
 	officialCodexBody      = `{"model":"gpt-6-astra","input":"hello","store":true,"stream":true}`
@@ -338,7 +339,7 @@ func TestOfficialClaudeClientTeachesIdentityForConvertedRequests(t *testing.T) {
 
 	// A Claude Code fingerprint on a protocol Claude Code never sends teaches
 	// nothing, even one that looks official and newer.
-	newer := officialClaudeHeaders("claude-cli/2.1.400 (external, cli)")
+	newer := officialClaudeHeaders("claude-cli/2.2.1 (external, cli)")
 	harness.serve(t, "/v1/chat/completions",
 		`{"model":"claude-sonnet-4-5","max_tokens":64,"messages":[{"role":"user","content":"hello"}]}`, newer)
 	if got := harness.registry.ClaudeIdentityFor(context.Background()); got.UserAgent != learnedClaudeUA {
@@ -427,7 +428,7 @@ func TestOfficialPassthroughIgnoresLearnedIdentity(t *testing.T) {
 			}
 			plainHeader, plainBody := forward(passthroughSettings(true, false), false)
 			learnedSettings := passthroughSettings(true, true)
-			learnedSettings.ClaudeIdentityVersion, learnedSettings.CodexIdentityVersion = "2.1.500", "0.180.0"
+			learnedSettings.ClaudeIdentityVersion, learnedSettings.CodexIdentityVersion = "2.3.0", "0.180.0"
 			learnedHeader, learnedBody := forward(learnedSettings, true)
 			if string(plainBody) != test.body || string(learnedBody) != test.body {
 				t.Fatalf("official body changed:\nplain   %s\nlearned %s", plainBody, learnedBody)
@@ -541,7 +542,7 @@ func TestOfficialClientsTeachIdentityThroughAnyProvider(t *testing.T) {
 			name: "claude code", path: "/v1/messages", body: officialClaudeBody, model: "claude-sonnet-4-5",
 			protocol: contract.ProtocolAnthropicMessages, contentType: "application/json", response: identityClaudeResponse,
 			header:  officialClaudeHeaders(learnedClaudeUA),
-			learned: func(identities contract.ClientIdentities) string { return identities.Claude.LearnedVersion }, want: "2.1.300",
+			learned: func(identities contract.ClientIdentities) string { return identities.Claude.LearnedVersion }, want: learnedClaudeVersion,
 		},
 		{
 			name: "claude code headers without its user id", path: "/v1/messages", model: "claude-sonnet-4-5",

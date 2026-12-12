@@ -14,21 +14,20 @@ import (
 const (
 	ClaudeUserAgentPrefix = "claude-cli/"
 	// claudeCLIVersion and the SDK headers of DefaultClaudeIdentity were
-	// captured together from the Claude Code 2.1.296 CLI on 2026-10-12, sent
+	// captured together from the Claude Code CLI on 2026-12-12, sent
 	// to a local server. Opus 5.5 rejects Claude Code releases before 2.1.280
 	// (claude_code_version_too_old).
-	claudeCLIVersion = "2.1.296"
+	claudeCLIVersion = "2.1.346"
 	// DefaultClaudeUserAgent mirrors the Claude Code CLI. api.anthropic.com
 	// routes unknown agents (including Go's default) into a far stricter
 	// rate-limit bucket on the OAuth usage and models endpoints.
 	DefaultClaudeUserAgent = ClaudeUserAgentPrefix + claudeCLIVersion + " (external, cli)"
 
 	DefaultCodexOriginator = "codex-tui"
-	// DefaultCodexModelsClientVersion is the observed openai/codex ModelsClient
-	// query (public CLI 0.171.0). The backend hides models below their catalog
-	// minimum: GPT-6.2 Sol and Astra need CLI 0.166.0. Keep this aligned with
-	// stable releases: https://learn.chatgpt.com/docs/changelog
-	DefaultCodexModelsClientVersion = "0.171.0"
+	// DefaultCodexModelsClientVersion is the stable openai/codex CLI version
+	// sent in the ModelsClient query. The backend uses it to filter the
+	// catalog by each model's minimum supported client version.
+	DefaultCodexModelsClientVersion = "0.177.3"
 	codexUserAgentSuffix            = " (Ubuntu 22.4.0; x86_64) xterm-256color"
 
 	// DefaultGrokCLIClientVersion is the Grok CLI build reported to auth.x.ai
@@ -71,7 +70,7 @@ func DefaultClaudeIdentity() ClientIdentity {
 			"X-Stainless-Os":                            stainlessOS(runtime.GOOS),
 			"X-Stainless-Arch":                          stainlessArch(runtime.GOARCH),
 			"X-Stainless-Runtime":                       "node",
-			"X-Stainless-Runtime-Version":               "v26.3.0",
+			"X-Stainless-Runtime-Version":               "v26.12.1",
 			"X-Stainless-Retry-Count":                   "0",
 			"X-Stainless-Timeout":                       "600",
 			"X-App":                                     "cli",

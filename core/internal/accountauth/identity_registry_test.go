@@ -92,10 +92,10 @@ func TestIdentityRegistryLearnsOnlyUpward(t *testing.T) {
 		changed bool
 		want    string
 	}{
-		{"2.1.300", true, "2.1.300"},
-		{"2.1.299", false, "2.1.300"},
-		{"2.1.300-beta.1", false, "2.1.300"},
-		{"2.1.301", true, "2.1.301"},
+		{"2.2.0", true, "2.2.0"},
+		{"2.1.299", false, "2.2.0"},
+		{"2.2.0-beta.1", false, "2.2.0"},
+		{"2.2.1", true, "2.2.1"},
 	} {
 		changed, err := registry.LearnClaude(ctx, claudeClientHeaders(step.version))
 		if err != nil || changed != step.changed {
@@ -117,7 +117,7 @@ func TestIdentityRegistryLearnsOnlyUpward(t *testing.T) {
 		"X-Stainless-Retry-Count":     "0",
 		"X-Stainless-Timeout":         "600",
 	}
-	if learned.UserAgent != "claude-cli/2.1.301 (external, sdk-cli)" || !reflect.DeepEqual(learned.Headers, want) {
+	if learned.UserAgent != "claude-cli/2.2.1 (external, sdk-cli)" || !reflect.DeepEqual(learned.Headers, want) {
 		t.Fatalf("learned Claude identity = %+v", learned)
 	}
 
@@ -234,13 +234,13 @@ func TestIdentityRegistryRefreshesSameVersionAtBoundedRate(t *testing.T) {
 	now := time.Date(2026, 9, 25, 12, 0, 0, 0, time.UTC)
 	registry.now = func() time.Time { return now }
 
-	if changed, _ := registry.LearnClaude(ctx, claudeClientHeaders("2.1.300")); !changed {
+	if changed, _ := registry.LearnClaude(ctx, claudeClientHeaders("2.2.0")); !changed {
 		t.Fatal("first identity was not learned")
 	}
-	if changed, _ := registry.LearnClaude(ctx, claudeClientHeaders("2.1.300")); changed {
+	if changed, _ := registry.LearnClaude(ctx, claudeClientHeaders("2.2.0")); changed {
 		t.Fatal("identical identity was learned again")
 	}
-	other := claudeClientHeaders("2.1.300")
+	other := claudeClientHeaders("2.2.0")
 	other.Set("X-Stainless-Os", "MacOS")
 	if changed, _ := registry.LearnClaude(ctx, other); changed {
 		t.Fatal("same version refreshed before the interval")
@@ -253,7 +253,7 @@ func TestIdentityRegistryRefreshesSameVersionAtBoundedRate(t *testing.T) {
 		t.Fatalf("refreshed X-Stainless-Os = %q", got)
 	}
 	// A newer release is never held back by the refresh interval.
-	if changed, _ := registry.LearnClaude(ctx, claudeClientHeaders("2.1.301")); !changed {
+	if changed, _ := registry.LearnClaude(ctx, claudeClientHeaders("2.2.1")); !changed {
 		t.Fatal("newer version was rate limited")
 	}
 	if store.puts != 3 {
@@ -340,14 +340,14 @@ func TestIdentityRegistryResolutionLayers(t *testing.T) {
 	if got := registry.ClaudeIdentity(settings(true, "", "")); !reflect.DeepEqual(got, DefaultClaudeIdentity()) {
 		t.Fatalf("older learned Claude replaced the baseline: %+v", got)
 	}
-	if _, err := registry.LearnClaude(ctx, claudeClientHeaders("2.1.300")); err != nil {
+	if _, err := registry.LearnClaude(ctx, claudeClientHeaders("2.2.0")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := registry.LearnCodex(ctx, codexClientHeaders("0.150.0")); err != nil {
 		t.Fatal(err)
 	}
 	learnedClaude := registry.ClaudeIdentity(settings(true, "", ""))
-	if learnedClaude.Version != "2.1.300" || learnedClaude.UserAgent != "claude-cli/2.1.300 (external, sdk-cli)" {
+	if learnedClaude.Version != "2.2.0" || learnedClaude.UserAgent != "claude-cli/2.2.0 (external, sdk-cli)" {
 		t.Fatalf("learned Claude = %+v", learnedClaude)
 	}
 	learnedCodex := registry.CodexIdentity(settings(true, "", ""), "")
@@ -364,8 +364,8 @@ func TestIdentityRegistryResolutionLayers(t *testing.T) {
 	}
 
 	// Override: a newer floor rewrites only the declared version.
-	floored := registry.ClaudeIdentity(settings(true, "2.1.400", ""))
-	if floored.Version != "2.1.400" || floored.UserAgent != "claude-cli/2.1.400 (external, sdk-cli)" ||
+	floored := registry.ClaudeIdentity(settings(true, "2.3.0", ""))
+	if floored.Version != "2.3.0" || floored.UserAgent != "claude-cli/2.3.0 (external, sdk-cli)" ||
 		!reflect.DeepEqual(floored.Headers, learnedClaude.Headers) {
 		t.Fatalf("floored learned Claude = %+v", floored)
 	}
@@ -507,7 +507,7 @@ func TestIdentityRegistryHydratesPersistedIdentities(t *testing.T) {
 	ctx := context.Background()
 	store := &memoryIdentityStore{}
 	first := NewIdentityRegistry(nil, store)
-	if _, err := first.LearnClaude(ctx, claudeClientHeaders("2.1.300")); err != nil {
+	if _, err := first.LearnClaude(ctx, claudeClientHeaders(claudeCLIVersion)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := first.LearnCodex(ctx, codexClientHeaders("0.160.0")); err != nil {
@@ -564,11 +564,12 @@ func TestIdentityRegistryHydratesPersistedIdentities(t *testing.T) {
 func TestIdentityRegistryKeepsIdentityWhenPersistFails(t *testing.T) {
 	store := &memoryIdentityStore{putErr: errors.New("disk full")}
 	registry := NewIdentityRegistry(nil, store)
-	changed, err := registry.LearnClaude(context.Background(), claudeClientHeaders("2.1.300"))
+	headers := claudeClientHeaders(claudeCLIVersion)
+	changed, err := registry.LearnClaude(context.Background(), headers)
 	if !changed || err == nil {
 		t.Fatalf("LearnClaude = %t, %v; want a changed identity and the persist error", changed, err)
 	}
-	if got := registry.ClaudeIdentity(contract.DefaultRoutingSettings()); got.Version != "2.1.300" {
+	if got := registry.ClaudeIdentity(contract.DefaultRoutingSettings()); got.UserAgent != headers.Get("User-Agent") {
 		t.Fatalf("identity after a failed persist = %+v", got)
 	}
 }
@@ -577,30 +578,31 @@ func TestIdentityRegistryConcurrentLearningKeepsNewest(t *testing.T) {
 	store := &memoryIdentityStore{}
 	registry := NewIdentityRegistry(nil, store)
 	var group sync.WaitGroup
-	for patch := 300; patch < 340; patch++ {
+	const newest = "2.2.39"
+	for patch := 0; patch < 40; patch++ {
 		group.Add(1)
 		go func(version string) {
 			defer group.Done()
 			_, _ = registry.LearnClaude(context.Background(), claudeClientHeaders(version))
 			_ = registry.ClaudeIdentity(contract.DefaultRoutingSettings())
-		}(fmt.Sprintf("2.1.%d", patch))
+		}(fmt.Sprintf("2.2.%d", patch))
 	}
 	group.Wait()
-	if got := registry.ClaudeIdentity(contract.DefaultRoutingSettings()); got.Version != "2.1.339" {
-		t.Fatalf("learned %s, want the newest 2.1.339", got.Version)
+	if got := registry.ClaudeIdentity(contract.DefaultRoutingSettings()); got.Version != newest {
+		t.Fatalf("learned %s, want %s", got.Version, newest)
 	}
 	restarted := NewIdentityRegistry(nil, store)
 	if err := restarted.Hydrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got := restarted.ClaudeIdentity(contract.DefaultRoutingSettings()); got.Version != "2.1.339" {
-		t.Fatalf("persisted %s, want the newest 2.1.339", got.Version)
+	if got := restarted.ClaudeIdentity(contract.DefaultRoutingSettings()); got.Version != newest {
+		t.Fatalf("persisted %s, want %s", got.Version, newest)
 	}
 }
 
 func TestClaudeForwardHeadersReplayResolvedIdentity(t *testing.T) {
 	registry := NewIdentityRegistry(nil, nil)
-	if _, err := registry.LearnClaude(context.Background(), claudeClientHeaders("2.1.300")); err != nil {
+	if _, err := registry.LearnClaude(context.Background(), claudeClientHeaders(claudeCLIVersion)); err != nil {
 		t.Fatal(err)
 	}
 	identity := registry.ClaudeIdentity(contract.DefaultRoutingSettings())

@@ -240,7 +240,7 @@ func (settings RoutingSettings) Validate() error {
 		return fmt.Errorf("grok_identity_version must be a version such as 1.0.45")
 	}
 	if settings.ClaudeIdentityVersion != "" && !ValidClientVersion(settings.ClaudeIdentityVersion) {
-		return fmt.Errorf("claude_identity_version must be a version such as 2.1.296")
+		return fmt.Errorf("claude_identity_version must be a version such as 2.1.346")
 	}
 	if settings.CodexIdentityVersion != "" && !ValidCodexClientVersion(settings.CodexIdentityVersion) {
 		return fmt.Errorf("codex_identity_version must be a version of at least %s", MinCodexClientVersion)
