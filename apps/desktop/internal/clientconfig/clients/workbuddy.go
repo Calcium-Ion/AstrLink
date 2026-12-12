@@ -11,7 +11,7 @@ import (
 // and international one (`~/.workbuddy-ai`). Each reads custom models from
 // `models.json` in its data folder and picks the default model in the app.
 
-var WorkBuddy = cc.New(workBuddy{})
+var WorkBuddy = cc.Register(workBuddy{})
 
 const (
 	responses = "openai.responses"
@@ -32,7 +32,6 @@ func workBuddyRoute(origin, api string) string {
 }
 
 func (workBuddy) ID() string          { return "workbuddy" }
-func (workBuddy) Name() string        { return "WorkBuddy" }
 func (workBuddy) Protocols() []string { return []string{"openai.chat", responses} }
 func (workBuddy) Targets() []string   { return []string{"cn", "intl"} }
 func (workBuddy) ListsModels() bool   { return true }

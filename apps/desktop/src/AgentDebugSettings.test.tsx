@@ -114,6 +114,16 @@ const status = {
       guard: "skill_only" as const,
       guard_installed: false,
     },
+    {
+      id: "oi" as const,
+      wsl: null,
+      detected: false,
+      skills: skills("/tmp/.agents/skills", {}),
+      cli_access: "prompt" as const,
+      cli_access_installed: false,
+      guard: "skill_only" as const,
+      guard_installed: false,
+    },
   ],
   shared_paths: ["/tmp/.astrlink/agent-installs.json"],
   wsl_unchecked: [],
@@ -138,7 +148,7 @@ function withSkills(tool: ToolFixture, flags: SkillFlags): ToolFixture {
   };
 }
 
-/** All six tools on this computer, only these detected, nothing installed. */
+/** All supported tools on this computer, only these detected, nothing installed. */
 function detectedOnly(...ids: string[]) {
   return {
     ...status,
@@ -462,7 +472,7 @@ describe("AgentDebugSettings", () => {
       "Codex / Pi（共享 Skill）Codex · 部分安装Pi · 已安装",
     );
     expect(dialog.textContent).toContain(
-      "Codex、Pi 和 DeepSeek Harness 共用 ~/.agents/skills，将一起安装或更新。",
+      "Codex · Pi · DeepSeek Harness · oi 共用 ~/.agents/skills，将一起安装或更新。",
     );
     expect(dialog.textContent).toContain("/tmp/.codex/rules/astrlink.rules");
     expect(
@@ -512,12 +522,12 @@ describe("AgentDebugSettings", () => {
     );
   });
 
-  it("adds DeepSeek Harness to the option it shares with Codex and Pi", async () => {
+  it("groups oi, DeepSeek Harness, Codex and Pi for the shared install", async () => {
     const bothSkills = { debug: true, placeholder: true };
     bridge.getAgentDebugStatus.mockResolvedValue({
       ...status,
       tools: status.tools.map((tool) =>
-        ["codex", "pi", "dsh"].includes(tool.id)
+        ["codex", "pi", "dsh", "oi"].includes(tool.id)
           ? withSkills({ ...tool, detected: true }, bothSkills)
           : tool,
       ),
@@ -526,19 +536,19 @@ describe("AgentDebugSettings", () => {
     expect(container.textContent).toContain("DeepSeek Harness");
     await act(async () => button("安装 / 更新").click());
     const dialog = document.querySelector("[role='alertdialog']")!;
-    const shared = checkbox("codex-pi-dsh");
+    const shared = checkbox("codex-pi-dsh-oi");
     expect(shared.getAttribute("aria-checked")).toBe("true");
-    for (const id of ["codex", "pi", "dsh"]) {
+    for (const id of ["codex", "pi", "dsh", "oi"]) {
       expect(dialog.querySelector(`#agent-install-${id}`)).toBeNull();
     }
     expect(shared.closest("label")?.textContent).toBe(
-      "Codex / Pi / DeepSeek Harness（共享 Skill）Codex · 已安装Pi · 已安装DeepSeek Harness · 已安装",
+      "Codex / Pi / DeepSeek Harness / oi（共享 Skill）Codex · 已安装Pi · 已安装DeepSeek Harness · 已安装oi · 已安装",
     );
     // The other detected tools, Cursor and Grok Build, start selected too.
-    await act(async () => button("安装所选工具（5）", dialog).click());
+    await act(async () => button("安装所选工具（6）", dialog).click());
     expect(bridge.installAgentDebug).toHaveBeenCalledExactlyOnceWith(
       ["astrlink-debug", "redaction-placeholders"],
-      local("cursor", "codex", "grok", "pi", "dsh"),
+      local("cursor", "codex", "grok", "pi", "dsh", "oi"),
     );
   });
 
@@ -599,9 +609,9 @@ describe("AgentDebugSettings", () => {
       expect(rows[4 + index]?.endsWith("WSL · Ubuntu")).toBe(true);
     });
     expect(rows.slice(0, 4).some((row) => row.includes("WSL"))).toBe(false);
-    // This computer's Claude Code and DeepSeek Harness are neither detected
+    // This computer's Claude Code, DeepSeek Harness and oi are neither detected
     // nor set up.
-    expect(rows[7]).toBe("未检测到的工具（2）");
+    expect(rows[7]).toBe("未检测到的工具（3）");
     expect(container.textContent).toContain("0 / 6");
     expect(container.textContent).toContain(
       "Debian 未运行，没有检测其中的工具。启动后点「重新检测」。",
@@ -717,7 +727,7 @@ describe("AgentDebugSettings", () => {
     expect(toolRowNames()).toEqual([
       "Claude Code",
       "Codex",
-      "未检测到的工具（4）",
+      "未检测到的工具（5）",
     ]);
     const toggle = foldToggle();
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
@@ -732,13 +742,14 @@ describe("AgentDebugSettings", () => {
     expect(toolRowNames()).toEqual([
       "Claude Code",
       "Codex",
-      "未检测到的工具（4）",
+      "未检测到的工具（5）",
       "Cursor",
       "Grok Build",
       "Pi",
       "DeepSeek Harness",
+      "oi",
     ]);
-    expect(folded?.children).toHaveLength(4);
+    expect(folded?.children).toHaveLength(5);
 
     await act(async () => button("安装工具").click());
     const dialog = document.querySelector("[role='alertdialog']")!;
@@ -747,12 +758,12 @@ describe("AgentDebugSettings", () => {
     expect(dialog.contains(undetected)).toBe(true);
     expect(undetected.hasAttribute("open")).toBe(false);
     expect(undetected.querySelector("summary")?.textContent).toBe(
-      "未检测到的工具（4）",
+      "未检测到的工具（5）",
     );
     expect(undetected.textContent).toContain(
       "装好并启动一次后，点「重新检测」就能选择。",
     );
-    for (const id of ["cursor", "grok", "pi", "dsh"]) {
+    for (const id of ["cursor", "grok", "pi", "dsh", "oi"]) {
       expect(undetected.contains(checkbox(id))).toBe(true);
       expect(checkbox(id).disabled).toBe(true);
     }
@@ -764,10 +775,10 @@ describe("AgentDebugSettings", () => {
   it("folds every tool and says so when none is detected", async () => {
     bridge.getAgentDebugStatus.mockResolvedValue(detectedOnly());
     await act(async () => root.render(<AgentDebugSettings />));
-    expect(toolRowNames()).toEqual(["未检测到的工具（6）"]);
+    expect(toolRowNames()).toEqual(["未检测到的工具（7）"]);
     expect(foldToggle().getAttribute("aria-expanded")).toBe("false");
     expect(container.textContent).toContain(
-      "暂未检测到支持的工具。请先安装并启动一次 Cursor、Claude Code、Codex、Grok Build、Pi 或 DeepSeek Harness，再重新检测。",
+      "暂未检测到支持的工具。请先安装并启动一次 Cursor、Claude Code、Codex、Grok Build、Pi、DeepSeek Harness或oi，再重新检测。",
     );
     expect(button("安装工具").disabled).toBe(true);
   });
@@ -796,7 +807,7 @@ describe("AgentDebugSettings", () => {
     expect(button("安装工具").disabled).toBe(true);
     expect(container.textContent).not.toContain("检查中");
     // Without a status nothing is known to be missing, so nothing folds.
-    expect(toolRowNames()).toHaveLength(6);
+    expect(toolRowNames()).toHaveLength(7);
     expect(container.querySelector("tbody button")).toBeNull();
     bridge.getAgentDebugStatus.mockResolvedValue({
       ...status,

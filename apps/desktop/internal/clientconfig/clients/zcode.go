@@ -18,7 +18,7 @@ import (
 // file strictly and reads one that fails as empty. It tells the model
 // `<provider id>/<model>`.
 
-var ZCode = cc.New(zCode{})
+var ZCode = cc.Register(zCode{})
 
 type zCode struct{}
 
@@ -102,7 +102,6 @@ func zCodeSameRule(entry, wanted any) bool {
 }
 
 func (zCode) ID() string        { return "zcode" }
-func (zCode) Name() string      { return "ZCode" }
 func (zCode) ListsModels() bool { return true }
 func (zCode) Protocols() []string {
 	return []string{"openai.chat", "openai.responses", "anthropic.messages"}

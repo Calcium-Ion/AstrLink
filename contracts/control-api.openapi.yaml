@@ -53,6 +53,8 @@ security:
 x-astrlink-implementation:
   milestone: M3-unified-service-slice
   implemented_operations:
+    - GET /control/v1/acp-relay
+    - POST /control/v1/acp-relay
     - GET /control/v1/builtin-tools/{kind}/credential
     - PUT /control/v1/builtin-tools/{kind}/credential
     - DELETE /control/v1/builtin-tools/{kind}/credential
@@ -878,6 +880,102 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+  /control/v1/acp-relay:
+    get:
+      x-astrlink-role: operator
+      x-astrlink-implementation-status: implemented
+      operationId: getACPRelay
+      summary: List ACP Link routes, local launch presets and recent turns.
+      responses:
+        "200":
+          description: Current ACP Link state.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ACPRelaySnapshot" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    post:
+      x-astrlink-role: operator
+      x-astrlink-implementation-status: implemented
+      operationId: updateACPRelay
+      summary: Manage an ACP Link route, test its handshake or act on a turn.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  required: [action]
+                  properties:
+                    action: { type: string, const: rescan }
+                - type: object
+                  required: [action, agent]
+                  description: Publish the local catalog client and prepare its connection if needed. Repeated requests reuse its route.
+                  properties:
+                    action: { type: string, const: addLocal }
+                    agent: { $ref: "#/components/schemas/ACPRouteID" }
+                - type: object
+                  required: [action, agent, route]
+                  properties:
+                    action: { type: string, enum: [add, update] }
+                    agent: { $ref: "#/components/schemas/ACPRouteID" }
+                    enabled: { type: boolean }
+                    revision: { type: string }
+                    route:
+                      type: object
+                      required: [id, name, command, args]
+                      properties:
+                        id: { $ref: "#/components/schemas/ACPRouteID" }
+                        clientId:
+                          {
+                            type: string,
+                            description: Built-in client that supplied this launch preset.,
+                          }
+                        name: { type: string, maxLength: 100 }
+                        command: { type: string }
+                        args:
+                          {
+                            type: array,
+                            items: { type: string },
+                            maxItems: 128,
+                          }
+                        env:
+                          type: object
+                          description: Omitted keys retain their values. Null removes an override.
+                          additionalProperties: { type: [string, "null"] }
+                - type: object
+                  required: [action, agent]
+                  properties:
+                    action: { type: string, enum: [remove, probe] }
+                    agent: { $ref: "#/components/schemas/ACPRouteID" }
+                    revision: { type: string }
+                - type: object
+                  required: [action, agent, enabled]
+                  properties:
+                    action: { type: string, enum: [enable] }
+                    agent: { $ref: "#/components/schemas/ACPRouteID" }
+                    revision: { type: string }
+                    enabled: { type: boolean }
+                - type: object
+                  required: [action, turn]
+                  properties:
+                    action: { type: string, enum: [cancel] }
+                    turn: { type: string }
+                - type: object
+                  required: [action, turn, permission, option]
+                  properties:
+                    action: { type: string, enum: [permission] }
+                    turn: { type: string }
+                    permission: { type: string }
+                    option: { type: string }
+      responses:
+        "200":
+          description: Updated ACP Link state.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ACPRelaySnapshot" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409": { $ref: "#/components/responses/Conflict" }
   /control/v1/claude-cli:
     get:
       x-astrlink-role: observer
@@ -10076,6 +10174,131 @@ components:
       type: string
       enum: [browser, device_code, authorization_code, claude_cli]
       description: Codex supports browser and device_code. Legacy Claude Code accounts support authorization_code with PKCE and a manual code#state callback; official ones support claude_cli only, where Core runs `claude auth login --claudeai` in the account's config directory, authorization_url is the sign-in page the CLI shows (on a desktop the CLI also opens it and finishes by itself), and the code that page shows is submitted with completeServiceAuthorization. Grok (xai_grok) supports device_code only (RFC 8628 against auth.x.ai). Antigravity supports browser authorization with Google OAuth and a loopback callback. GitHub Copilot (github_copilot) supports device_code only (RFC 8628 against github.com with the OpenCode OAuth app). Factory Droid (factory_droid) supports device_code only (RFC 8628 against WorkOS with the Droid CLI's public client).
+    ACPRouteID:
+      type: string
+      pattern: "^[a-z0-9][a-z0-9_-]{0,63}$"
+    ACPRelayRoute:
+      type: object
+      required:
+        [id, name, command, args, envKeys, path, available, enabled, revision]
+      properties:
+        managed: { type: boolean }
+        clientId: { type: string }
+        id: { $ref: "#/components/schemas/ACPRouteID" }
+        name: { type: string }
+        command: { type: string }
+        args: { type: array, items: { type: string } }
+        envKeys:
+          type: array
+          description: Names of private environment overrides.
+          items: { type: string }
+        path: { type: string }
+        available: { type: boolean }
+        enabled: { type: boolean }
+        revision: { type: string }
+        probe:
+          type: object
+          required: [state]
+          properties:
+            state:
+              {
+                type: string,
+                enum: [preparing, checking, ok, failed, prepareFailed],
+              }
+            detail: { type: string }
+    ACPRelayCandidate:
+      allOf:
+        - { $ref: "#/components/schemas/ACPRelayRoute" }
+        - type: object
+          required: [clientCommand, clientPath]
+          properties:
+            clientCommand: { type: string }
+            clientPath: { type: string }
+            needsAdapter:
+              type: boolean
+              description: Adding this client will prepare its versioned connection component in the application cache.
+            requiresClient: { type: boolean }
+    ACPRelaySnapshot:
+      type: object
+      required: [instance, agents, candidates, turns]
+      properties:
+        instance: { type: string, enum: [default, dev] }
+        agents:
+          type: array
+          items: { $ref: "#/components/schemas/ACPRelayRoute" }
+        candidates:
+          type: array
+          items: { $ref: "#/components/schemas/ACPRelayCandidate" }
+        turns:
+          type: array
+          items:
+            type: object
+            required:
+              [
+                id,
+                agent,
+                agentName,
+                client,
+                directory,
+                task,
+                state,
+                started,
+                steps,
+              ]
+            properties:
+              id: { type: string }
+              agent: { $ref: "#/components/schemas/ACPRouteID" }
+              agentName: { type: string }
+              client: { type: string }
+              clientId:
+                {
+                  type: string,
+                  description: Canonical caller ID when recognized,
+                }
+              directory: { type: string }
+              task: { type: string }
+              state:
+                {
+                  type: string,
+                  enum: [running, permission, completed, failed, cancelled],
+                }
+              started: { type: string, format: date-time }
+              ended: { type: string, format: date-time }
+              steps:
+                type: array
+                description: The turn's latest tool calls, oldest first.
+                maxItems: 32
+                items:
+                  type: object
+                  required: [id, title, status, time]
+                  properties:
+                    id: { type: string }
+                    title: { type: string }
+                    kind: { type: string }
+                    status:
+                      {
+                        type: string,
+                        description: "ACP tool call status: pending, in_progress, completed or failed.",
+                      }
+                    time: { type: string, format: date-time }
+              permission:
+                type: object
+                required: [id, title, options]
+                properties:
+                  id: { type: string }
+                  title: { type: string }
+                  caller:
+                    type: boolean
+                    description: The delegating client is reviewing this request. Desktop choices stay empty until handoff or expiry.
+                  options:
+                    type: array
+                    items:
+                      type: object
+                      required: [optionId, name, kind]
+                      properties:
+                        optionId: { type: string }
+                        name: { type: string }
+                        kind: { type: string }
     ClaudeCLIStatus:
       type: object
       required:

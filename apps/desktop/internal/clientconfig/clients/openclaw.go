@@ -11,7 +11,7 @@ import (
 // OpenClaw reads JSON5 with an `astrlink` provider listing every model,
 // and the model its agents start with.
 
-var OpenClaw = cc.New(openClaw{})
+var OpenClaw = cc.Register(openClaw{})
 
 const (
 	openClawProviderPrefix = "models.providers.astrlink."
@@ -37,7 +37,6 @@ func openClawPath(document format.Document, path string) string {
 }
 
 func (openClaw) ID() string          { return "openclaw" }
-func (openClaw) Name() string        { return "OpenClaw" }
 func (openClaw) Protocols() []string { return []string{"openai.chat"} }
 func (openClaw) ListsModels() bool   { return true }
 

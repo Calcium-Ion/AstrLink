@@ -20,7 +20,7 @@ import (
 // leads the group. The `settings` VS Code keeps in the group are the
 // user's.
 
-var VSCodeCopilot = cc.New(vscodeCopilot{})
+var VSCodeCopilot = cc.Register(vscodeCopilot{})
 
 type vscodeCopilot struct{}
 
@@ -127,8 +127,7 @@ func vscodeGroupOf(config *cc.Config) (map[string]any, bool) {
 	return group, err == nil && isObject
 }
 
-func (vscodeCopilot) ID() string   { return "vscode_copilot" }
-func (vscodeCopilot) Name() string { return "VS Code Copilot" }
+func (vscodeCopilot) ID() string { return "vscode_copilot" }
 func (vscodeCopilot) Protocols() []string {
 	return []string{"openai.chat", "openai.responses", "anthropic.messages"}
 }

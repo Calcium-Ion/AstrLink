@@ -12,7 +12,7 @@ import (
 // Claude Code reads its gateway, token, and models from `env` in
 // `settings.json`, strict JSON.
 
-var Claude = cc.New(claude{})
+var Claude = cc.Register(claude{})
 
 // ClaudeModelKeys are Claude Code's model settings, by the Models field
 // each comes from.
@@ -41,7 +41,6 @@ func claudeGroupEnv(name string) bool {
 }
 
 func (claude) ID() string          { return "claude" }
-func (claude) Name() string        { return "Claude Code" }
 func (claude) Protocols() []string { return []string{"anthropic.messages"} }
 
 func (claude) Dir(home agents.Home, _ string) string { return home.ClaudeDir() }

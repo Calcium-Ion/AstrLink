@@ -1,5 +1,8 @@
-export const LOCAL_CLIENT_IDS = ["codex", "claude", "cursor", "pi"] as const;
-export type LocalClientId = (typeof LOCAL_CLIENT_IDS)[number];
+import { updateClient, updateClientIds } from "./client-catalog";
+import type { ClientID } from "./mygo";
+
+export const LOCAL_CLIENT_IDS = updateClientIds;
+export type LocalClientId = ClientID;
 export const LOCAL_CLIENT_PHASES = [
   "idle",
   "checking",
@@ -65,36 +68,11 @@ export interface LocalClientSnapshot {
 export type LocalClientTarget = Pick<LocalClientStatus, "id" | "wsl">;
 export const localClientKey = ({ id, wsl }: LocalClientTarget) =>
   `${wsl ?? ""}/${id}`;
-const LOCAL_CLIENTS = {
-  codex: {
-    label: "Codex CLI",
-    guide: "https://developers.openai.com/codex/cli/",
-    npm: "@openai/codex",
-  },
-  claude: {
-    label: "Claude Code",
-    guide: "https://code.claude.com/docs/en/setup",
-    npm: "@anthropic-ai/claude-code",
-  },
-  cursor: {
-    label: "Cursor CLI",
-    guide: "https://cursor.com/docs/cli/installation",
-    npm: null,
-  },
-  pi: {
-    label: "Pi",
-    guide: "https://pi.dev/docs/latest/quickstart",
-    npm: "@earendil-works/pi-coding-agent",
-  },
-} satisfies Record<
-  LocalClientId,
-  { label: string; guide: string; npm: string | null }
->;
-export const localClientLabel = (id: LocalClientId) => LOCAL_CLIENTS[id].label;
-export const localClientGuide = (id: LocalClientId) => LOCAL_CLIENTS[id].guide;
+export const localClientLabel = (id: LocalClientId) => updateClient(id).label;
+export const localClientGuide = (id: LocalClientId) => updateClient(id).guide;
 /** The command that reinstalls an npm-installed client; `null` without a package. */
 export const localClientNpmInstall = (id: LocalClientId) => {
-  const pkg = LOCAL_CLIENTS[id].npm;
+  const pkg = updateClient(id).npm;
   return pkg ? `npm install -g ${pkg}` : null;
 };
 

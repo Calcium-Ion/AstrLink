@@ -24,7 +24,7 @@ import (
 // edits the file only while Chatbox is closed, and only once Chatbox has
 // made it.
 
-var Chatbox = cc.New(chatbox{})
+var Chatbox = cc.Register(chatbox{})
 
 type chatbox struct{}
 
@@ -98,7 +98,6 @@ func chatboxLocked(dir string, windows bool) bool {
 }
 
 func (chatbox) ID() string        { return "chatbox" }
-func (chatbox) Name() string      { return "Chatbox" }
 func (chatbox) ListsModels() bool { return true }
 func (chatbox) Protocols() []string {
 	return []string{"openai.chat", "openai.responses", "anthropic.messages"}

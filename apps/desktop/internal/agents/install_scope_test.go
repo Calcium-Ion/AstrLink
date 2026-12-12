@@ -10,7 +10,7 @@ import (
 
 func allDirs(t *testing.T, home string) {
 	t.Helper()
-	for _, dir := range []string{".cursor", ".claude", ".codex", ".grok", ".pi", ".dsh"} {
+	for _, dir := range []string{".cursor", ".claude", ".codex", ".grok", ".pi", ".dsh", ".config/oi"} {
 		mustMkdir(t, filepath.Join(home, dir))
 	}
 }
@@ -213,9 +213,7 @@ func TestPlaceholderSkillAloneBringsNoCLIRulesOrGuards(t *testing.T) {
 	}
 }
 
-func TestPiAndDshUseTheSharedDirectoryAndLeaveOtherHostsAlone(t *testing.T) {
-	// Each host's own directory stays untouched: Pi's agent directory, and
-	// DeepSeek Harness's skills and global AGENTS.md.
+func TestSharedSkillsLeaveHostDirectoriesAlone(t *testing.T) {
 	for _, tc := range []struct {
 		id      AgentToolID
 		hostDir string
@@ -223,6 +221,7 @@ func TestPiAndDshUseTheSharedDirectoryAndLeaveOtherHostsAlone(t *testing.T) {
 	}{
 		{ToolPi, ".pi", []string{"agent"}},
 		{ToolDsh, ".dsh", []string{"skills", "AGENTS.md"}},
+		{ToolOi, ".config/oi", []string{"skills", "config.json", "projects.json"}},
 	} {
 		home := t.TempDir()
 		context := newContext(home)
@@ -267,15 +266,18 @@ func TestPiAndDshUseTheSharedDirectoryAndLeaveOtherHostsAlone(t *testing.T) {
 				t.Fatalf("%s/%s was written", tc.hostDir, name)
 			}
 		}
-		// Neither host asks before running the CLI, so it needs no rules,
-		// and the Claude Code and Codex files stay as they were.
+		// These clients keep their existing command permissions.
 		if !isFile(cliBinaryDest(home)) || pathExists(codexRulesPath(Local(home))) ||
 			pathExists(codexAgentsPath(Local(home))) || pathExists(hostGuardsPath(home)) || mustRead(t, settings) != "{}" {
 			t.Fatal("rules or guards were written")
 		}
 		status := tool()
+		access := AccessUnrestricted
+		if tc.id == ToolOi {
+			access = AccessPrompt
+		}
 		if !status.Detected || slices.ContainsFunc(status.Skills, func(s AgentSkillStatus) bool { return !s.Installed }) ||
-			status.CLIAccess != AccessUnrestricted || status.CLIAccessInstalled ||
+			status.CLIAccess != access || status.CLIAccessInstalled ||
 			status.Guard != GuardSkillOnly || status.GuardInstalled {
 			t.Fatalf("status = %+v", status)
 		}
@@ -338,7 +340,7 @@ func TestALaterSkillOnlyInstallKeepsTheEarlierCLIInstall(t *testing.T) {
 		}
 	}
 	codex := toolOf(Status(context), ToolCodex)
-	if slices.ContainsFunc(codex.Skills, func(s AgentSkillStatus) bool { return !s.Installed }) || !codex.CLIAccessInstalled || !codex.GuardInstalled {
+	if !codex.skill(SkillAstrlinkDebug).Installed || !codex.skill(SkillRedactionPlaceholders).Installed || codex.skill(SkillACPDelegate).Installed || !codex.CLIAccessInstalled || !codex.GuardInstalled {
 		t.Fatalf("codex = %+v", codex)
 	}
 	// Startup still keeps the CLI the earlier install copied current.
@@ -397,4 +399,39 @@ func TestStartupRefreshesEveryBundleAndKeepsUserEdits(t *testing.T) {
 		}
 	}
 	_ = os.Remove
+}
+
+func TestRelaySkillAndNativeEditorHaveIndependentInstalls(t *testing.T) {
+	home := t.TempDir()
+	allDirs(t, home)
+	ctx := newContext(home)
+	mustWrite(t, ctx.CLISource, "launcher-one")
+	editor, err := InstallACPLauncher(home, ctx.CLISource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Install(ctx, []AgentSkillID{SkillACPDelegate}, []AgentToolTarget{{ID: ToolCodex}}); err != nil {
+		t.Fatal(err)
+	}
+	installed := toolOf(Status(ctx), ToolCodex)
+	if !installed.skill(SkillACPDelegate).Installed || installed.CLIAccessInstalled || isFile(cliBinaryDest(home)) {
+		t.Fatal("delegation introduced unrelated debug access")
+	}
+	rendered := mustRead(t, filepath.Join(canonicalSkillDir(home, delegateBundle), "SKILL.md"))
+	if !strings.Contains(rendered, acpBinaryDest(home)) || strings.Contains(rendered, "{{ACP_CLI}}") {
+		t.Fatal("skill does not address the installed launcher")
+	}
+	if err := Uninstall(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if isFile(acpBinaryDest(home)) || !isFile(editor) {
+		t.Fatal("uninstall did not preserve the editor configuration")
+	}
+	mustWrite(t, ctx.CLISource, "launcher-two")
+	if err := SyncInstalledCLI(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if mustRead(t, editor) != "launcher-two" || isFile(acpBinaryDest(home)) {
+		t.Fatal("editor-only launcher was not updated independently")
+	}
 }

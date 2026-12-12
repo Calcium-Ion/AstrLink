@@ -14,7 +14,7 @@ import (
 // default model's protocol; Codewhale lists the other models from the
 // gateway. A custom table reads its key only from the file.
 
-var CodeWhale = cc.New(codeWhale{})
+var CodeWhale = cc.Register(codeWhale{})
 
 type codeWhale struct{}
 
@@ -47,8 +47,7 @@ func codeWhaleRank(name string) int {
 	return len(order)
 }
 
-func (codeWhale) ID() string   { return "codewhale" }
-func (codeWhale) Name() string { return "Codewhale" }
+func (codeWhale) ID() string { return "codewhale" }
 func (codeWhale) Protocols() []string {
 	return []string{"openai.chat", "openai.responses", "anthropic.messages"}
 }

@@ -148,7 +148,7 @@ func isBuiltinToolTest(method, path string) bool {
 // retries reports whether a transport failure of this call is sent again.
 func retries(method, path string) bool {
 	// Core may already have saved the key and scheduled a sync when a reply is lost.
-	return !isSyncPassphraseSave(method, path) && !isBuiltinToolTest(method, path) &&
+	return !(method == http.MethodPost && pathOnly(path) == "/control/v1/acp-relay") && !isSyncPassphraseSave(method, path) && !isBuiltinToolTest(method, path) &&
 		!isRequestPurge(method, path) && !IsProofRequest(method, path)
 }
 

@@ -120,6 +120,7 @@ func assertRealSkillCopy(t *testing.T, home string, bundle *skillBundle, dir str
 	hashes := managedHashes(t, dir)
 	for _, file := range bundle.files {
 		rendered := strings.ReplaceAll(file.contents, cliPlaceholder, cliCommand(Local(home)))
+		rendered = strings.ReplaceAll(rendered, "{{ACP_CLI}}", quoteCLI(acpBinaryDest(home), Local(home).Windows()))
 		if got := mustRead(t, filepath.Join(dir, file.relative)); got != rendered {
 			t.Fatalf("%s differs", file.relative)
 		}
@@ -130,7 +131,7 @@ func assertRealSkillCopy(t *testing.T, home string, bundle *skillBundle, dir str
 }
 
 func TestBundlesMatchTheRepository(t *testing.T) {
-	for _, bundle := range []*skillBundle{debugBundle, placeholderBundle} {
+	for _, bundle := range []*skillBundle{debugBundle, placeholderBundle, delegateBundle} {
 		root := filepath.Join("..", "..", "..", "..", "agent-bundle", bundle.name)
 		var onDisk []string
 		err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
@@ -148,7 +149,7 @@ func TestBundlesMatchTheRepository(t *testing.T) {
 		for _, file := range bundle.files {
 			embedded = append(embedded, file.relative)
 			if got := mustRead(t, filepath.Join(root, file.relative)); got != file.contents {
-				t.Errorf("%s/%s differs from agent-bundle; copy it into internal/agents/bundle", bundle.name, file.relative)
+				t.Errorf("%s/%s differs from agent-bundle; sync the embedded bundle", bundle.name, file.relative)
 			}
 		}
 		slices.Sort(onDisk)
@@ -456,9 +457,7 @@ func newContext(home string) *InstallContext {
 
 func TestInstallAndUninstallDetectedTools(t *testing.T) {
 	home := t.TempDir()
-	for _, dir := range []string{".cursor", ".claude", ".codex", ".grok", ".pi", ".dsh"} {
-		mustMkdir(t, filepath.Join(home, dir))
-	}
+	allDirs(t, home)
 	cursorMCP := `{"mcpServers":{"keep":{"command":"x"}}}`
 	mustWrite(t, filepath.Join(home, ".cursor", "mcp.json"), cursorMCP)
 	grokConfig := "[models]\ndefault = \"keep-model\"\n\n[mcp_servers.keep]\ncommand = \"x\"\n"
@@ -477,7 +476,7 @@ func TestInstallAndUninstallDetectedTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantSkills := []ReceiptSkill{{SkillAstrlinkDebug, debugBundle.version}, {SkillRedactionPlaceholders, placeholderBundle.version}}
+	wantSkills := []ReceiptSkill{{SkillAstrlinkDebug, debugBundle.version}, {SkillRedactionPlaceholders, placeholderBundle.version}, {SkillACPDelegate, delegateBundle.version}}
 	if !reflect.DeepEqual(receipt.Skills, wantSkills) {
 		t.Fatalf("skills = %v", receipt.Skills)
 	}
@@ -517,8 +516,7 @@ func TestInstallAndUninstallDetectedTools(t *testing.T) {
 			}
 		}
 	}
-	// Codex, Pi, and DeepSeek Harness all read the one shared copy.
-	if !slices.Equal(sharing, []AgentToolID{ToolCodex, ToolPi, ToolDsh}) {
+	if !slices.Equal(sharing, []AgentToolID{ToolCodex, ToolPi, ToolDsh, ToolOi}) {
 		t.Fatalf("sharing = %v", sharing)
 	}
 	if !after.CLIBinary {
@@ -528,7 +526,7 @@ func TestInstallAndUninstallDetectedTools(t *testing.T) {
 		want := map[AgentToolID]AgentCLIAccessKind{
 			ToolClaude: AccessAllowRules, ToolCodex: AccessExecPolicy,
 			ToolPi: AccessUnrestricted, ToolDsh: AccessUnrestricted,
-			ToolCursor: AccessPrompt, ToolGrok: AccessPrompt,
+			ToolCursor: AccessPrompt, ToolGrok: AccessPrompt, ToolOi: AccessPrompt,
 		}[tool.ID]
 		if !tool.Detected || slices.ContainsFunc(tool.Skills, func(s AgentSkillStatus) bool { return !s.Installed }) {
 			t.Fatalf("%s: %+v", tool.ID, tool)

@@ -92,6 +92,10 @@ dev: desktop-install desktop-toolchain
 start: desktop-install desktop-toolchain
 	cd apps/desktop && $(BUN) run desktop:start
 
+.PHONY: acp
+acp:
+	cd core && go build -trimpath -o bin/astrlink-acp$$(go env GOEXE) ./cmd/astrlink-cli
+
 .PHONY: web
 web:
 	cd apps/desktop && $(BUN) run build:web

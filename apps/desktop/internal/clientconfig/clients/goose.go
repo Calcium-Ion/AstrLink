@@ -20,7 +20,7 @@ import (
 // `api_key_env`; both providers share one, so the user pastes the token
 // once. Goose picks Responses for a model by its name.
 
-var Goose = cc.New(goose{})
+var Goose = cc.Register(goose{})
 
 type goose struct{}
 
@@ -95,8 +95,6 @@ func gooseRank(name string) int {
 }
 
 func (goose) ID() string        { return "goose" }
-func (goose) Name() string      { return "Goose" }
-func (goose) Kind() cc.Kind     { return cc.KindPaste }
 func (goose) ListsModels() bool { return true }
 func (goose) Protocols() []string {
 	return []string{"openai.chat", "openai.responses", "anthropic.messages"}

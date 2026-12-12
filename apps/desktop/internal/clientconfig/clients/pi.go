@@ -15,7 +15,7 @@ import (
 // line comments and trailing commas) and the model it starts with from
 // `settings.json`, both in its agent directory.
 
-var Pi = cc.New(pi{})
+var Pi = cc.Register(pi{})
 
 const (
 	PiProvider       = "astrlink"
@@ -136,8 +136,7 @@ func piEntry(id string, details *cc.ModelDetails) map[string]any {
 	return entry
 }
 
-func (pi) ID() string   { return "pi" }
-func (pi) Name() string { return "Pi" }
+func (pi) ID() string { return "pi" }
 func (pi) Protocols() []string {
 	protocols := make([]string, len(piFormats))
 	for i, f := range piFormats {

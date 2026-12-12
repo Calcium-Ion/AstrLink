@@ -14,7 +14,7 @@ import (
 // OpenCode reads a JSONC config with an `astrlink` provider listing every
 // model, from the first of its global config files that exists.
 
-var OpenCode = cc.New(openCode{})
+var OpenCode = cc.Register(openCode{})
 
 const (
 	openCodeProviderPrefix = "provider.astrlink."
@@ -54,7 +54,6 @@ func openCodeFile(home agents.Home, record *cc.Record) string {
 }
 
 func (openCode) ID() string          { return "opencode" }
-func (openCode) Name() string        { return "OpenCode" }
 func (openCode) Protocols() []string { return []string{"openai.chat"} }
 func (openCode) ListsModels() bool   { return true }
 

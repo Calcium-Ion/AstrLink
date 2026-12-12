@@ -24,6 +24,49 @@ func TestClaudeJSONSitsBesideTheDefaultDirAndInsideAMovedOne(t *testing.T) {
 	}
 }
 
+func TestToolDetectionUsesGrokBuildIdentity(t *testing.T) {
+	home := Local(t.TempDir())
+	mustWrite(t, filepath.Join(home.GrokDir(), "install.json"), `{"source":"superagent-ai/grok-cli"}`)
+	if toolDetected(home, ToolGrok) {
+		t.Fatal("community installation was offered a Grok Build skill")
+	}
+	mustWrite(t, filepath.Join(home.GrokDir(), "config.toml"), "")
+	if !toolDetected(home, ToolGrok) {
+		t.Fatal("missed Grok Build alongside a community installation")
+	}
+}
+
+func TestOiDetectionUsesOnlyTheSelectedHome(t *testing.T) {
+	home := Local(t.TempDir())
+	other := Local(t.TempDir())
+	for _, key := range []string{"HOME", "USERPROFILE"} {
+		t.Setenv(key, home.Host)
+	}
+	for _, key := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME"} {
+		dir := t.TempDir()
+		t.Setenv(key, dir)
+		mustMkdir(t, filepath.Join(dir, "oi"))
+		if !toolDetected(home, ToolOi) || toolDetected(other, ToolOi) {
+			t.Fatalf("wrong oi detection for %s", key)
+		}
+		t.Setenv(key, "")
+	}
+	mustMkdir(t, other.Join(".local", "share", "oi"))
+	if !toolDetected(other, ToolOi) {
+		t.Fatal("missing oi with only a data directory")
+	}
+	if runtime.GOOS != "windows" {
+		bin := t.TempDir()
+		t.Setenv("PATH", bin)
+		if err := os.WriteFile(filepath.Join(bin, "oi"), []byte("not executed"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if !toolDetected(home, ToolOi) || toolDetected(Local(t.TempDir()), ToolOi) {
+			t.Fatal("a PATH-only oi should match the current home only")
+		}
+	}
+}
+
 func TestToolsAreFoundInTheirDirectories(t *testing.T) {
 	home := Local(t.TempDir())
 	if home.ClaudeDetected() || home.OpenCodeDetected() || home.PiDetected() {

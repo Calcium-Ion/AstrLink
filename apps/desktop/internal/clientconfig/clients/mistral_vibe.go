@@ -16,7 +16,7 @@ import (
 // keychain, so the token goes there. AstrLink adds a provider per protocol
 // its models use, all reading one variable.
 
-var MistralVibe = cc.New(mistralVibe{})
+var MistralVibe = cc.Register(mistralVibe{})
 
 type mistralVibe struct{}
 
@@ -80,7 +80,6 @@ func vibeOwnedIn(list string) func(any) bool {
 }
 
 func (mistralVibe) ID() string        { return "mistral_vibe" }
-func (mistralVibe) Name() string      { return "Mistral Vibe" }
 func (mistralVibe) ListsModels() bool { return true }
 func (mistralVibe) Protocols() []string {
 	return []string{"openai.chat", "openai.responses", "anthropic.messages"}

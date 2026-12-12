@@ -1,3 +1,4 @@
+import { Terminal } from "@/components/icons";
 import { cn } from "@/lib/utils";
 
 import {
@@ -20,6 +21,15 @@ export function ClientMark({
   size: number;
   className?: string;
 }) {
+  if (client === "CLI")
+    return (
+      <Terminal
+        aria-hidden="true"
+        size={size}
+        className={cn("text-text-secondary", className)}
+        animateOnHover={false}
+      />
+    );
   const Mark = clientBrandMark(client);
   if (Mark) {
     return (

@@ -16,7 +16,7 @@ import (
 // from `env` in the same file. They lead each list, so a hand-written
 // entry of the same id and address cannot take their place.
 
-var QwenCode = cc.New(qwenCode{})
+var QwenCode = cc.Register(qwenCode{})
 
 type qwenCode struct{}
 
@@ -99,8 +99,7 @@ func qwenEntry(id, list, origin, wire string, details cc.Catalog) map[string]any
 	return entry
 }
 
-func (qwenCode) ID() string   { return "qwen_code" }
-func (qwenCode) Name() string { return "Qwen Code" }
+func (qwenCode) ID() string { return "qwen_code" }
 func (qwenCode) Protocols() []string {
 	return []string{"openai.chat", "openai.responses", "anthropic.messages", "google.generate_content"}
 }

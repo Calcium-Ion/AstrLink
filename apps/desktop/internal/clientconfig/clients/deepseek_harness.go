@@ -24,7 +24,7 @@ import (
 //
 // The `deepseek-official` route stays as it is: it uploads session logs.
 
-var DeepSeekHarness = cc.New(deepSeekHarness{})
+var DeepSeekHarness = cc.Register(deepSeekHarness{})
 
 type deepSeekHarness struct{}
 
@@ -406,10 +406,7 @@ func (dshCredentials) IsEmpty(document format.Document) bool {
 	return true
 }
 
-func dshDir(home agents.Home) string { return home.Join(".dsh") }
-
-func (deepSeekHarness) ID() string   { return "deepseek_harness" }
-func (deepSeekHarness) Name() string { return "DeepSeek Harness" }
+func (deepSeekHarness) ID() string { return "deepseek_harness" }
 func (deepSeekHarness) Protocols() []string {
 	return []string{"openai.chat", "anthropic.messages", "openai.responses"}
 }
@@ -422,13 +419,13 @@ func (deepSeekHarness) Dir(home agents.Home, target string) string {
 	if target == "" {
 		target = "web"
 	}
-	return filepath.Join(dshDir(home), "profiles", target)
+	return filepath.Join(home.DshDir(), "profiles", target)
 }
 
 func (deepSeekHarness) Files() []cc.File { return []cc.File{dshPatch{}, dshCredentials{}} }
 
 func (d deepSeekHarness) ConfigPaths(home agents.Home, target string, _ *cc.Record) []string {
-	return []string{filepath.Join(d.Dir(home, target), "cordis.patch.yml"), filepath.Join(dshDir(home), ".credentials.yaml")}
+	return []string{filepath.Join(d.Dir(home, target), "cordis.patch.yml"), filepath.Join(home.DshDir(), ".credentials.yaml")}
 }
 
 // ConnectionKeys is empty: the routes and the token carry the connection.
@@ -543,7 +540,7 @@ func (deepSeekHarness) SyncedKeys(config *cc.Config, record *cc.Record, origin s
 // Notes has `overridden` when a patch in `~/.dsh` itself overrides every
 // profile's routes or default model.
 func (deepSeekHarness) Notes(home agents.Home, _ string, _ *cc.Config) []string {
-	text, err := os.ReadFile(filepath.Join(dshDir(home), "cordis.patch.yml"))
+	text, err := os.ReadFile(filepath.Join(home.DshDir(), "cordis.patch.yml"))
 	if err != nil {
 		return nil
 	}

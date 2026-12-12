@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/astrlink/core/contract"
 	"github.com/QuantumNous/astrlink/core/internal/accesstoken"
 	"github.com/QuantumNous/astrlink/core/internal/accountauth"
+	"github.com/QuantumNous/astrlink/core/internal/acprelay"
 	"github.com/QuantumNous/astrlink/core/internal/buildinfo"
 	"github.com/QuantumNous/astrlink/core/internal/codingplan"
 	"github.com/QuantumNous/astrlink/core/internal/controlapi"
@@ -60,6 +61,7 @@ func installOutboundProxy(mode string) error {
 type persistentOptions struct {
 	version       contract.VersionResponse
 	dataDirectory string
+	acpInstance   string
 	controlToken  string
 	observerToken string
 	// stdinLocalKey is the key the desktop injected, or nil. It is cleared
@@ -394,7 +396,18 @@ func openPersistentCore(ctx context.Context, options persistentOptions) (*persis
 	gatewayDependencies.Plugins = pluginHost
 	gatewayTester := ingress.NewWithDependencies(gatewayDependencies)
 	serviceTester := servicetest.NewWithDependencies(gatewayDependencies, subscriptionManager.APIBaseURLFor)
+	var relay *acprelay.Relay
+	var relayManagement http.HandlerFunc
+	if options.acpInstance != "" {
+		relay, err = acprelay.StartDesktop(ctx, options.acpInstance, options.dataDirectory, store)
+		if err != nil {
+			logf("ACP Link unavailable: %v", err)
+		} else {
+			relayManagement = relay.Management
+		}
+	}
 	handler, err := controlapi.NewWithDependencies(options.version, controlapi.Dependencies{
+		ACPRelay:     relayManagement,
 		ServiceStore: store,
 		PricingStore: store, PricingManager: pricingManager,
 		ModelResolver:      resolver,
@@ -436,6 +449,9 @@ func openPersistentCore(ctx context.Context, options persistentOptions) (*persis
 		PluginTasks:        taskEngine,
 	})
 	if err != nil {
+		if relay != nil {
+			relay.Close()
+		}
 		return fail("configure persistent control API: %w", err)
 	}
 	monitorCtx, stopMonitors := context.WithCancel(ctx)
@@ -487,6 +503,9 @@ func openPersistentCore(ctx context.Context, options persistentOptions) (*persis
 		close: func() error {
 			// Zero every key an agent grant or the unlock session holds.
 			handler.RevokeRawGrants()
+			if relay != nil {
+				relay.Close()
+			}
 			rawVault.Lock()
 			claudeOfficial.close()
 			stopMonitors()

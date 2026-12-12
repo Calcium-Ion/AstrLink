@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/QuantumNous/astrlink/desktop/internal/instance"
 	"github.com/QuantumNous/astrlink/desktop/internal/keystore"
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
 )
@@ -61,6 +62,11 @@ func sidecarArgs(goos string, parentPID int, dataDirectory string, launch launch
 		"--data-dir", dataDirectory,
 		"--inference-listen", launch.inference.address(),
 	}
+	relayInstance := "default"
+	if filepath.Base(dataDirectory) == instance.IsolatedIdentifier {
+		relayInstance = "dev"
+	}
+	arguments = append(arguments, "--acp-instance", relayInstance)
 	// Other devices are configured with the saved port, so an exposed
 	// gateway never moves to a random one; Core reports the occupied port.
 	if launch.inference.listen == prefs.ListenLoopback {

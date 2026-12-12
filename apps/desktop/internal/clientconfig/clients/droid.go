@@ -17,7 +17,7 @@ import (
 // default model is `sessionDefaultSettings.model`. Droid tells the model
 // its `displayName`, so that is the bare model id.
 
-var Droid = cc.New(droid{})
+var Droid = cc.Register(droid{})
 
 type droid struct{}
 
@@ -90,8 +90,7 @@ func droidEntry(id, protocol string, connection *cc.Connection, details cc.Catal
 	return entry
 }
 
-func (droid) ID() string   { return "droid" }
-func (droid) Name() string { return "Droid" }
+func (droid) ID() string { return "droid" }
 func (droid) Protocols() []string {
 	return []string{"openai.chat", "openai.responses", "anthropic.messages"}
 }

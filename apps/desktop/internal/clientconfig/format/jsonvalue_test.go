@@ -13,6 +13,36 @@ func TestObjectsKeepTheirMemberOrder(t *testing.T) {
 	}
 }
 
+func TestMembersMayHaveDotsInTheirNames(t *testing.T) {
+	text := "{\n  // agents\n  \"agent_servers\": {\n    \"a.b\": { \"command\": \"x\" }, // kept\n  },\n}\n"
+	doc, err := ParseJSON(text, JSONFormat{Syntax: &JSONCTrailing})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parents := []string{"agent_servers"}
+	if value, ok, present := doc.Member(parents, "a.b"); !ok || !present || value.(map[string]any)["command"] != "x" {
+		t.Fatalf("member = %v %v %v", value, ok, present)
+	}
+	if _, _, present := doc.Member(parents, "a"); present {
+		t.Fatal("a dotted name was split")
+	}
+	if err := doc.SetMember(parents, "Codex · AstrLink v1.2", map[string]any{"command": "y"}, NoRank); err != nil {
+		t.Fatal(err)
+	}
+	doc.RemoveMember(parents, "a.b")
+	doc.RemoveMember(parents, "missing.name")
+	want := "{\n  // agents\n  \"agent_servers\": {\n    \"Codex · AstrLink v1.2\": {\n      \"command\": \"y\",\n    },\n  },\n}\n"
+	if got := doc.Render(); got != want {
+		t.Fatalf("rendered %q", got)
+	}
+	if err := doc.SetMember([]string{"new.parent"}, "x", true, NoRank); err != nil {
+		t.Fatal(err)
+	}
+	if value, _, _ := doc.Member([]string{"new.parent"}, "x"); value != true || doc.Has("new") {
+		t.Fatalf("a dotted parent was split: %v", value)
+	}
+}
+
 func TestInvalidJSONNamesThePositionSerdeDoes(t *testing.T) {
 	for _, tc := range []struct{ text, want string }{
 		// At the end of the text the column is the last character's.

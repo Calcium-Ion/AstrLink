@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/QuantumNous/astrlink/core/clientcatalog"
 	"github.com/QuantumNous/astrlink/desktop/internal/agents"
 	"github.com/QuantumNous/astrlink/desktop/internal/clientconfig/format"
 )
@@ -17,8 +18,6 @@ import (
 type Spec interface {
 	// ID is the id IPC and the record file name the client by.
 	ID() string
-	// Name is the product name, never translated.
-	Name() string
 	// Protocols are the gateway protocols the client can be written with,
 	// preferred first.
 	Protocols() []string
@@ -65,23 +64,47 @@ type Client struct{ spec Spec }
 // New makes a client of its Spec.
 func New(spec Spec) Client { return Client{spec} }
 
-var registered, unlisted []Client
+var writers = map[string]Client{}
+var unlisted []Client
 
-// Register lists clients, in the order the dialog lists them.
-func Register(clients ...Client) { registered = append(registered, clients...) }
+// Register binds a file writer to its stable catalog ID.
+func Register(spec Spec) Client {
+	id := spec.ID()
+	definition, ok := clientcatalog.Find(id)
+	if !ok || definition.Token == nil || (definition.Token.Kind != "file" && definition.Token.Kind != "paste") {
+		panic("missing token writer definition: " + id)
+	}
+	if _, exists := writers[id]; exists {
+		panic("duplicate token writer: " + id)
+	}
+	client := New(spec)
+	writers[id] = client
+	return client
+}
 
 // RegisterUnlisted adds clients an id may name that the catalog does not
 // list, for tests.
 func RegisterUnlisted(clients ...Client) { unlisted = append(unlisted, clients...) }
 
 // All is every registered client, in the order the dialog lists them.
-func All() []Client { return slices.Clone(registered) }
+func All() []Client {
+	clients := make([]Client, 0, len(writers))
+	for definition := range clientcatalog.All() {
+		if c, ok := writers[definition.ID]; ok {
+			clients = append(clients, c)
+		}
+	}
+	return clients
+}
 
-func known() []Client { return append(slices.Clone(registered), unlisted...) }
+func known() []Client { return append(All(), unlisted...) }
 
 // Find returns the client with this id.
 func Find(id string) (Client, bool) {
-	for _, client := range known() {
+	if c, ok := writers[id]; ok {
+		return c, true
+	}
+	for _, client := range unlisted {
 		if client.ID() == id {
 			return client, true
 		}
@@ -129,8 +152,13 @@ func (c *Client) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func (c Client) ID() string                                 { return c.spec.ID() }
-func (c Client) Name() string                               { return c.spec.Name() }
+func (c Client) ID() string { return c.spec.ID() }
+func (c Client) Name() string {
+	if named, ok := c.spec.(interface{ Name() string }); ok {
+		return named.Name()
+	}
+	return clientcatalog.Name(c.ID())
+}
 func (c Client) Protocols() []string                        { return c.spec.Protocols() }
 func (c Client) Dir(home agents.Home, target string) string { return c.spec.Dir(home, target) }
 func (c Client) Files() []File                              { return c.spec.Files() }
@@ -146,8 +174,8 @@ func (c Client) DesiredKeys(connection *Connection, details Catalog) []Setting {
 
 // Kind is how AstrLink reaches the client: KindFile by default.
 func (c Client) Kind() Kind {
-	if s, ok := c.spec.(interface{ Kind() Kind }); ok {
-		return s.Kind()
+	if def, ok := clientcatalog.Find(c.ID()); ok && def.Token != nil {
+		return Kind(def.Token.Kind)
 	}
 	return KindFile
 }

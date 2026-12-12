@@ -18,6 +18,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/QuantumNous/astrlink/core/agentskills"
+	"github.com/QuantumNous/astrlink/core/clientcatalog"
+
 	"github.com/QuantumNous/astrlink/desktop/internal/clientconfig/format"
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
 	"github.com/QuantumNous/astrlink/desktop/internal/realpath"
@@ -65,7 +68,11 @@ type skillBundle struct {
 func loadBundle(name, version string, needsCLI bool, relatives ...string) *skillBundle {
 	bundle := &skillBundle{name: name, version: version, needsCLI: needsCLI}
 	for _, relative := range relatives {
-		data, err := bundleFS.ReadFile("bundle/" + name + "/" + relative)
+		source := agentskills.Bundles
+		if name == "astrlink-debug" {
+			source = bundleFS
+		}
+		data, err := source.ReadFile("bundle/" + name + "/" + relative)
 		if err != nil {
 			panic(err)
 		}
@@ -82,6 +89,7 @@ var (
 	// placeholder.
 	placeholderBundle = loadBundle("redaction-placeholders", "0.1.0", false,
 		"SKILL.md", "references/shapes.md", "manifest.json")
+	delegateBundle = loadBundle("acp-delegate", "0.2.0", false, "SKILL.md", "manifest.json")
 )
 
 // AgentSkillID names a skill AstrLink installs.
@@ -90,14 +98,18 @@ type AgentSkillID string
 const (
 	SkillAstrlinkDebug         AgentSkillID = "astrlink-debug"
 	SkillRedactionPlaceholders AgentSkillID = "redaction-placeholders"
+	SkillACPDelegate           AgentSkillID = "acp-delegate"
 )
 
-var allSkills = []AgentSkillID{SkillAstrlinkDebug, SkillRedactionPlaceholders}
+var allSkills = []AgentSkillID{SkillAstrlinkDebug, SkillRedactionPlaceholders, SkillACPDelegate}
 
 // Valid reports whether id names a known skill.
 func (id AgentSkillID) Valid() bool { return slices.Contains(allSkills, id) }
 
 func (id AgentSkillID) bundle() *skillBundle {
+	if id == SkillACPDelegate {
+		return delegateBundle
+	}
 	if id == SkillRedactionPlaceholders {
 		return placeholderBundle
 	}
@@ -115,9 +127,16 @@ const (
 	ToolPi     AgentToolID = "pi"
 	// ToolDsh is DeepSeek Harness, whose command is `dsh`.
 	ToolDsh AgentToolID = "dsh"
+	ToolOi  AgentToolID = "oi"
 )
 
-var allTools = []AgentToolID{ToolCursor, ToolClaude, ToolCodex, ToolGrok, ToolPi, ToolDsh}
+var allTools = func() []AgentToolID {
+	var ids []AgentToolID
+	for _, client := range clientcatalog.SkillClients() {
+		ids = append(ids, AgentToolID(client.Skill.ID))
+	}
+	return ids
+}()
 
 // Valid reports whether id names a known tool.
 func (id AgentToolID) Valid() bool { return slices.Contains(allTools, id) }
@@ -130,10 +149,10 @@ func (id AgentToolID) debugName() string {
 	return strings.ToUpper(string(id[:1])) + string(id[1:])
 }
 
-// usesSharedSkills reports the tools that discover the shared
-// `~/.agents/skills` directory: Codex, Pi, and DeepSeek Harness.
+// usesSharedSkills reports whether the client discovers ~/.agents/skills.
 func (id AgentToolID) usesSharedSkills() bool {
-	return id == ToolCodex || id == ToolPi || id == ToolDsh
+	client, ok := clientcatalog.FindSkill(string(id))
+	return ok && client.Skill.Shared
 }
 
 // AgentGuardKind is how a host can be kept away from AstrLink's local files.
@@ -163,8 +182,7 @@ const (
 	// AccessExecPolicy is a Codex rules file. Codex's sandbox blocks the
 	// control socket, so the rule also runs the CLI outside it.
 	AccessExecPolicy AgentCLIAccessKind = "exec_policy"
-	// AccessPrompt is no verified host mechanism; the host asks the user on
-	// first use.
+	// AccessPrompt leaves command review to the host's permission policy.
 	AccessPrompt AgentCLIAccessKind = "prompt"
 	// AccessUnrestricted means the host runs commands without asking, so
 	// there is nothing to allow.
@@ -173,8 +191,11 @@ const (
 
 // AgentSkillStatus is one skill for one tool.
 type AgentSkillStatus struct {
-	ID        AgentSkillID `json:"id"`
-	Installed bool         `json:"installed"`
+	Approval        string       `json:"approval,omitempty"`
+	PiExtension     bool         `json:"pi_extension,omitempty"`
+	PiExtensionPath string       `json:"pi_extension_path,omitempty"`
+	ID              AgentSkillID `json:"id"`
+	Installed       bool         `json:"installed"`
 	// PreviewPaths is what installing this skill for the tool writes, apart
 	// from the status-wide shared paths.
 	PreviewPaths []string `json:"preview_paths"`
@@ -208,8 +229,10 @@ type AgentInstallStatus struct {
 // AgentToolTarget is a tool selected for install, in the desktop user's
 // home or in a WSL distribution's.
 type AgentToolTarget struct {
-	ID  AgentToolID `json:"id"`
-	WSL *string     `json:"wsl,omitempty"`
+	Approval    string      `json:"approval,omitempty"`
+	PiExtension *bool       `json:"pi_extension,omitempty"`
+	ID          AgentToolID `json:"id"`
+	WSL         *string     `json:"wsl,omitempty"`
 }
 
 func (t AgentToolTarget) distribution() string {
@@ -400,10 +423,21 @@ func Install(context *InstallContext, skillIDs []AgentSkillID, tools []AgentTool
 	if len(tools) == 0 {
 		return InstallReceipt{}, errors.New("select at least one agent tool to install")
 	}
+	policies := map[string]string{}
 	for _, tool := range tools {
 		home, ok := context.homeFor(tool.distribution())
 		if !ok {
 			return InstallReceipt{}, fmt.Errorf("WSL distribution %s is no longer available", tool.distribution())
+		}
+		if !agentskills.ValidApproval(tool.Approval) || ((tool.Approval != "" || tool.PiExtension != nil) && !slices.Contains(skillIDs, SkillACPDelegate)) || (tool.PiExtension != nil && tool.ID != ToolPi) {
+			return InstallReceipt{}, errors.New("invalid delegation skill options")
+		}
+		if tool.Approval != "" {
+			path := toolSkillDir(home, delegateBundle, tool.ID)
+			if existing := policies[path]; existing != "" && existing != tool.Approval {
+				return InstallReceipt{}, errors.New("shared clients require the same approval policy")
+			}
+			policies[path] = tool.Approval
 		}
 		if !toolDetected(home, tool.ID) {
 			return InstallReceipt{}, fmt.Errorf("selected agent tool %s is no longer detected", tool.ID.debugName())
@@ -411,12 +445,22 @@ func Install(context *InstallContext, skillIDs []AgentSkillID, tools []AgentTool
 	}
 	needsCLI := false
 	for _, id := range skillIDs {
+		if !id.Valid() {
+			return InstallReceipt{}, errors.New("unknown skill")
+		}
 		needsCLI = needsCLI || id.bundle().needsCLI
 	}
 	if needsCLI && !isFile(context.CLISource) {
 		return InstallReceipt{}, errors.New("unable to locate astrlink-cli. Build desktop sidecars first (bun run sidecar:build).")
 	}
 	files := []string{}
+	if slices.Contains(skillIDs, SkillACPDelegate) {
+		path, err := installACPLauncher(acpBinaryDest(context.Home), context.CLISource)
+		if err != nil {
+			return InstallReceipt{}, err
+		}
+		files = append(files, path)
+	}
 	var cliBinary *string
 	if needsCLI {
 		cliDest := cliBinaryDest(context.Home)
@@ -453,11 +497,29 @@ func Install(context *InstallContext, skillIDs []AgentSkillID, tools []AgentTool
 		var homeFiles []string
 		for _, id := range toolIDs {
 			for _, skill := range skills {
-				path, err := installTool(home, skill.bundle(), id)
+				policy := ""
+				if skill == SkillACPDelegate {
+					policy = policies[toolSkillDir(home, delegateBundle, id)]
+				}
+				path, err := installTool(home, skill.bundle(), id, policy)
 				if err != nil {
 					return InstallReceipt{}, err
 				}
 				homeFiles = append(homeFiles, path)
+			}
+		}
+		for _, tool := range tools {
+			if tool.distribution() != home.Distribution() || tool.PiExtension == nil {
+				continue
+			}
+			if *tool.PiExtension {
+				path, err := agentskills.InstallPiExtension(home.PiAgentDir(), home.Shown(acpBinaryDest(home.Host)))
+				if err != nil {
+					return InstallReceipt{}, err
+				}
+				homeFiles = append(homeFiles, path)
+			} else if err := removePiWatcher(home); err != nil {
+				return InstallReceipt{}, err
 			}
 		}
 		if needsCLI {
@@ -541,10 +603,23 @@ func Uninstall(context *InstallContext) error {
 	if err := RemovePath(cliBinaryDest(context.Home)); err != nil {
 		return err
 	}
+	if err := RemovePath(acpBinaryDest(context.Home)); err != nil {
+		return err
+	}
 	return RemovePath(receiptPath(context.Home))
 }
 
+func removePiWatcher(home Home) error {
+	if agentskills.PiExtensionPresent(home.PiAgentDir(), home.Shown(acpBinaryDest(home.Host))) {
+		return RemovePath(agentskills.PiExtensionPath(home.PiAgentDir()))
+	}
+	return nil
+}
+
 func uninstallHome(home Home) error {
+	if err := removePiWatcher(home); err != nil {
+		return err
+	}
 	for _, skill := range allSkills {
 		for _, id := range allTools {
 			if err := uninstallTool(home, skill.bundle(), id); err != nil {
@@ -606,6 +681,13 @@ func SyncInstalledSkills(home Home) error {
 // until a CLI exists. A skill-only install never gains a CLI here.
 func SyncInstalledCLI(context *InstallContext) error {
 	defer LockHostFiles()()
+	for _, dest := range []string{acpBinaryDest(context.Home), editorACPBinaryDest(context.Home)} {
+		if isFile(dest) && isFile(context.CLISource) {
+			if _, err := installACPLauncher(dest, context.CLISource); err != nil {
+				return err
+			}
+		}
+	}
 	receipt, ok, err := ReadOptional(receiptPath(context.Home))
 	if err != nil {
 		return err
@@ -837,6 +919,34 @@ func cliBinaryDest(home string) string {
 	return filepath.Join(AstrlinkHome(home), "bin", name)
 }
 
+func acpBinaryDest(home string) string {
+	dest := cliBinaryDest(home)
+	return filepath.Join(filepath.Dir(dest), "astrlink-acp"+filepath.Ext(dest))
+}
+
+// Editor configuration has its own lifetime. Uninstalling agent skills
+// must leave already configured native editors working.
+func editorACPBinaryDest(home string) string {
+	return filepath.Join(AstrlinkHome(home), "acp", filepath.Base(acpBinaryDest(home)))
+}
+
+// ACPLauncher is where InstallACPLauncher puts the launcher.
+func ACPLauncher(home string) string { return editorACPBinaryDest(home) }
+
+// InstallACPLauncher supplies a native editor with its stdio entry point
+// even if the user has never installed a skill.
+func InstallACPLauncher(home, source string) (string, error) {
+	defer LockHostFiles()()
+	return installACPLauncher(editorACPBinaryDest(home), source)
+}
+
+func installACPLauncher(dest, source string) (string, error) {
+	if !isFile(source) {
+		return "", errors.New("the bundled ACP launcher is unavailable")
+	}
+	return dest, copyCLIBinary(source, dest)
+}
+
 func legacyMCPBinaryDest(home string) string {
 	name := "astrlink-mcp"
 	if runtime.GOOS == "windows" {
@@ -845,30 +955,24 @@ func legacyMCPBinaryDest(home string) string {
 	return filepath.Join(AstrlinkHome(home), "bin", name)
 }
 
-// toolDir is the directory that marks id as installed in home.
-func toolDir(home Home, id AgentToolID) string {
+func toolDetected(home Home, id AgentToolID) bool {
 	switch id {
 	case ToolCursor:
-		return home.Join(".cursor")
+		return isDir(home.Join(".cursor"))
 	case ToolClaude:
-		return home.ClaudeDir()
-	case ToolCodex:
-		return home.CodexDir()
-	case ToolGrok:
-		return home.GrokDir()
-	case ToolPi:
-		return home.PiDir()
-	default:
-		return home.Join(".dsh")
-	}
-}
-
-func toolDetected(home Home, id AgentToolID) bool {
-	// Claude Code also counts when only its `.claude.json` is there.
-	if id == ToolClaude {
 		return home.ClaudeDetected()
+	case ToolCodex:
+		return isDir(home.CodexDir())
+	case ToolGrok:
+		return home.GrokDetected()
+	case ToolPi:
+		return home.PiDetected()
+	case ToolDsh:
+		return isDir(home.DshDir())
+	case ToolOi:
+		return home.OiDetected()
 	}
-	return isDir(toolDir(home, id))
+	return false
 }
 
 func toolSkillDir(home Home, bundle *skillBundle, id AgentToolID) string {
@@ -880,16 +984,14 @@ func toolSkillDir(home Home, bundle *skillBundle, id AgentToolID) string {
 	case ToolGrok:
 		return filepath.Join(home.GrokDir(), "skills", bundle.name)
 	default:
-		// Pi's own skill directory moves with PI_CODING_AGENT_DIR, which the
-		// desktop cannot see; the shared one does not. DeepSeek Harness
-		// reads both its own and the shared one, so one copy keeps it
-		// listed once.
+		// A single shared copy avoids duplicate entries in clients that
+		// also discover a private skills directory.
 		return canonicalSkillDir(home.Dir(), bundle)
 	}
 }
 
 // legacyMCPConfigPath is where the MCP-based installer registered its
-// server for each host. It never supported Pi or DeepSeek Harness.
+// server for each supported host.
 func legacyMCPConfigPath(home string, id AgentToolID) (string, bool) {
 	switch id {
 	case ToolCursor:
@@ -928,6 +1030,9 @@ func skillStatus(home Home, skill AgentSkillID, id AgentToolID, detected bool) A
 	bundle := skill.bundle()
 	dir := toolSkillDir(home, bundle, id)
 	previewPaths := []string{dir}
+	if skill == SkillACPDelegate {
+		previewPaths = append(previewPaths, acpBinaryDest(home.Host))
+	}
 	if bundle.needsCLI {
 		previewPaths = append(previewPaths, cliBinaryDest(home.Host))
 		if access, ok := toolCLIAccessPath(home, id); ok {
@@ -941,13 +1046,22 @@ func skillStatus(home Home, skill AgentSkillID, id AgentToolID, detected bool) A
 	if home.WSL != nil {
 		previewPaths = append(previewPaths, receiptPath(home.Dir()))
 	}
-	// Codex, Pi, and DeepSeek Harness share one directory, so a copy there
-	// only counts for a tool that is actually present.
-	return AgentSkillStatus{
+	// A shared installation only counts for a tool that is actually present.
+	status := AgentSkillStatus{
 		ID:           skill,
-		Installed:    detected && skillPresent(dir, canonicalSkillDir(home.Dir(), bundle)),
+		Installed:    detected && skillPresent(dir, canonicalSkillDir(home.Dir(), bundle)) && (skill != SkillACPDelegate || isFile(acpBinaryDest(home.Host))),
 		PreviewPaths: deduplicatePaths(previewPaths),
 	}
+	if skill == SkillACPDelegate {
+		if m, ok := readManagedManifest(dir); ok && m.isOurs(bundle) {
+			status.Approval = m.approval
+		}
+		if id == ToolPi {
+			status.PiExtensionPath = agentskills.PiExtensionPath(home.PiAgentDir())
+			status.PiExtension = agentskills.PiExtensionPresent(home.PiAgentDir(), home.Shown(acpBinaryDest(home.Host)))
+		}
+	}
+	return status
 }
 
 func skillPresent(path, canonical string) bool {
@@ -1021,17 +1135,15 @@ func writeCanonicalSkill(home Home, bundle *skillBundle) (string, error) {
 	return dest, writeSkillTree(home, bundle, dest)
 }
 
-func installTool(home Home, bundle *skillBundle, id AgentToolID) (string, error) {
+func installTool(home Home, bundle *skillBundle, id AgentToolID, approval string) (string, error) {
 	skill := toolSkillDir(home, bundle, id)
-	// Codex, Pi, and DeepSeek Harness discover the shared directory, so
-	// only write it when one of them is selected, and never next to a
-	// duplicate Codex copy.
+	// Never leave a duplicate Codex copy beside a shared installation.
 	if id.usesSharedSkills() {
 		if err := migrateLegacyCodexSkill(home, bundle); err != nil {
 			return "", err
 		}
 	}
-	if err := writeSkillTree(home, bundle, skill); err != nil {
+	if err := writeSkillTreeWithPolicy(home, bundle, skill, approval); err != nil {
 		return "", err
 	}
 	return skill, nil
@@ -1041,10 +1153,10 @@ func uninstallTool(home Home, bundle *skillBundle, id AgentToolID) error {
 	// The shared skill is removed once, after all tool-specific
 	// installations.
 	var skill string
-	switch id {
-	case ToolCodex:
+	switch {
+	case id == ToolCodex:
 		skill = legacyCodexSkillDir(home.Dir(), bundle)
-	case ToolPi, ToolDsh:
+	case id.usesSharedSkills():
 		return nil
 	default:
 		skill = toolSkillDir(home, bundle, id)
@@ -1056,11 +1168,18 @@ func uninstallTool(home Home, bundle *skillBundle, id AgentToolID) error {
 }
 
 func writeSkillTree(home Home, bundle *skillBundle, dest string) error {
+	return writeSkillTreeWithPolicy(home, bundle, dest, "")
+}
+
+func writeSkillTreeWithPolicy(home Home, bundle *skillBundle, dest, approval string) error {
 	cli := cliCommand(home)
+	if bundle == delegateBundle {
+		cli = quoteCLI(home.Shown(acpBinaryDest(home.Host)), home.Windows())
+	}
 	info, err := os.Lstat(dest)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return writeSkillFiles(dest, bundle, nil, cli)
+		return writeSkillFiles(dest, bundle, nil, cli, approval)
 	case err != nil:
 		return fmt.Errorf("unable to inspect %s: %v", dest, ioError(err))
 	case info.Mode()&fs.ModeSymlink != 0:
@@ -1070,16 +1189,19 @@ func writeSkillTree(home Home, bundle *skillBundle, dest string) error {
 		if err := RemovePath(dest); err != nil {
 			return err
 		}
-		return writeSkillFiles(dest, bundle, nil, cli)
+		return writeSkillFiles(dest, bundle, nil, cli, approval)
 	}
 	managed, ok := readManagedManifest(dest)
 	if !ok || !managed.isOurs(bundle) {
 		return refuseOverwrite(bundle, dest)
 	}
-	return writeSkillFiles(dest, bundle, &managed, cli)
+	if approval == "" {
+		approval = managed.approval
+	}
+	return writeSkillFiles(dest, bundle, &managed, cli, approval)
 }
 
-func writeSkillFiles(dest string, bundle *skillBundle, existing *managedManifest, cli string) error {
+func writeSkillFiles(dest string, bundle *skillBundle, existing *managedManifest, cli, approval string) error {
 	if err := os.MkdirAll(dest, 0o777); err != nil {
 		return fmt.Errorf("unable to create %s: %v", dest, ioError(err))
 	}
@@ -1087,6 +1209,9 @@ func writeSkillFiles(dest string, bundle *skillBundle, existing *managedManifest
 	for _, file := range bundle.files {
 		path := filepath.Join(dest, filepath.FromSlash(file.relative))
 		contents := strings.ReplaceAll(file.contents, cliPlaceholder, cli)
+		if bundle == delegateBundle {
+			contents = agentskills.RenderDelegate(contents, cli, approval)
+		}
 		desiredHash := sha256Hex([]byte(contents))
 		overwrite := true
 		var recorded string
@@ -1113,23 +1238,34 @@ func writeSkillFiles(dest string, bundle *skillBundle, existing *managedManifest
 			}
 			nextHashes[file.relative] = desiredHash
 		} else if hasRecorded {
+			if bundle == delegateBundle && file.relative == "SKILL.md" && existing.approval != approval {
+				return errors.New("cannot change approval policy in a locally edited delegation skill")
+			}
 			nextHashes[file.relative] = recorded
 		}
 	}
-	return writeManagedManifest(dest, bundle, nextHashes)
+	return writeManifestWithPolicy(dest, bundle, nextHashes, approval)
 }
 
 func writeManagedManifest(dest string, bundle *skillBundle, files map[string]string) error {
+	return writeManifestWithPolicy(dest, bundle, files, "")
+}
+
+func writeManifestWithPolicy(dest string, bundle *skillBundle, files map[string]string, approval string) error {
 	hashes := map[string]any{}
 	for relative, hash := range files {
 		hashes[relative] = hash
 	}
-	return writeTextFile(managedFilesPath(dest), format.EncodePretty(map[string]any{
+	manifest := map[string]any{
 		"manager": "astrlink",
 		"bundle":  bundle.name,
 		"version": bundle.version,
 		"files":   hashes,
-	})+"\n")
+	}
+	if approval != "" && bundle == delegateBundle {
+		manifest["approval"] = approval
+	}
+	return writeTextFile(managedFilesPath(dest), format.EncodePretty(manifest)+"\n")
 }
 
 func refuseOverwrite(bundle *skillBundle, dest string) error {
@@ -1190,8 +1326,9 @@ func canonicalize(path string) (string, error) {
 func managedFilesPath(dest string) string { return filepath.Join(dest, managedFilesName) }
 
 type managedManifest struct {
-	manager string
-	bundle  string
+	approval string
+	manager  string
+	bundle   string
 	// hashes is nil when the manifest lists its files without hashes.
 	hashes map[string]string
 }
@@ -1222,6 +1359,9 @@ func readManagedManifest(dest string) (managedManifest, bool) {
 		return managedManifest{}, false
 	}
 	manifest := managedManifest{manager: manager, bundle: bundle}
+	if approval, ok := object["approval"].(string); ok && agentskills.ValidApproval(approval) {
+		manifest.approval = approval
+	}
 	if files, ok := object["files"].(map[string]any); ok {
 		manifest.hashes = map[string]string{}
 		for key, item := range files {
@@ -1306,7 +1446,10 @@ func cliPath(home Home) string { return home.Shown(cliBinaryDest(home.Host)) }
 // command text literally (Codex does not expand `~`), so the skill and the
 // allow rules spell it the same way.
 func cliCommand(home Home) string {
-	path := cliPath(home)
+	return quoteCLI(cliPath(home), home.Windows())
+}
+
+func quoteCLI(path string, windows bool) string {
 	plain := true
 	for _, c := range path {
 		if !(c < 0x80 && (c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') || strings.ContainsRune(`/\:._-`, c)) {
@@ -1317,7 +1460,7 @@ func cliCommand(home Home) string {
 	switch {
 	case plain:
 		return path
-	case home.Windows():
+	case windows:
 		return `"` + path + `"`
 	default:
 		return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
@@ -1399,9 +1542,9 @@ func toolCLIAccessKind(id AgentToolID) AgentCLIAccessKind {
 		return AccessAllowRules
 	case ToolCodex:
 		return AccessExecPolicy
-	case ToolCursor, ToolGrok:
-		// Cursor keeps its command allowlist in app settings, and Grok
-		// Build documents no rule file, so both ask the user on first use.
+	case ToolCursor, ToolGrok, ToolOi:
+		// The host applies its own shell permissions. No allow rule is
+		// installed for these clients.
 		return AccessPrompt
 	default:
 		// Pi has no permission prompts: every enabled tool runs with the

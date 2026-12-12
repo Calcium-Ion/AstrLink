@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/MoeForge/moego/base64"
+	"github.com/QuantumNous/astrlink/core/internal/acprelay"
 	"github.com/QuantumNous/astrlink/core/internal/buildinfo"
 	"github.com/QuantumNous/astrlink/core/internal/console"
 	"github.com/QuantumNous/astrlink/core/internal/coreapp"
@@ -148,7 +149,13 @@ func serve(
 	if err != nil {
 		return fmt.Errorf("configure inference gate: %w", err)
 	}
+	acp, err := acprelay.OpenHub(ctx, config.dataDirectory, passwordReset)
+	if err != nil {
+		return fmt.Errorf("configure remote ACP: %w", err)
+	}
+	defer acp.Close()
 	webConsole, err := console.New(console.Config{
+		ACP:         acp,
 		RawPassword: core.rawVault, Control: core.control, Sessions: sessions, PasswordReset: passwordReset,
 	})
 	if err != nil {

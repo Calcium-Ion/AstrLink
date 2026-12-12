@@ -1,0 +1,364 @@
+import { useEffect, useRef, useState } from "react";
+import { isWebEdition } from "./edition";
+import { RemoteACPSetup } from "./RemoteACPSetup";
+import { PageHeader } from "./PageHeader";
+import { useT } from "./i18n";
+import {
+  changeRelay,
+  getAgentDebugStatus,
+  getRelayEditors,
+  getRelayStatus,
+} from "./bridge";
+import {
+  pendingPermissions,
+  type RelayAction,
+  type RelayEditorStatus,
+  type RelayStatus,
+  type RelayTurn,
+} from "./acp-relay-model";
+import type { AgentInstallStatus } from "./agent-install-model";
+import { ACPRelaySetup } from "./ACPRelaySetup";
+import {
+  ACPRelayActivity,
+  formatAgo,
+  permissionChoices,
+  RecentCall,
+  type ActivityFilter,
+} from "./ACPRelayActivity";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { FormMessage } from "@/components/FormMessage";
+import { HelpPopover } from "@/components/HelpPopover";
+import { StatusBadge } from "@/components/StatusBadge";
+import {
+  Activity,
+  BadgeAlert,
+  ChevronRight,
+  Settings,
+} from "@/components/icons";
+
+export type ACPRelayView = "setup" | "activity";
+
+const editorRefresh = 10_000;
+
+function PermissionBanner({
+  pending,
+  busy,
+  onAction,
+  onOpen,
+}: {
+  pending: RelayTurn[];
+  busy: boolean;
+  onAction: (action: RelayAction) => void;
+  onOpen: () => void;
+}) {
+  const t = useT();
+  const turn = pending[0];
+  const permission = turn?.permission;
+  if (!turn || !permission) return null;
+  return (
+    <FormMessage
+      asChild
+      tone="warning"
+      className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm"
+    >
+      <div data-slot="acp-permission-banner">
+        <BadgeAlert aria-hidden="true" className="size-4 shrink-0" />
+        <span className="max-w-[40%] truncate font-semibold">
+          {t("acpRelay.banner.title", { agent: turn.agentName })}
+        </span>
+        <span className="min-w-0 flex-1 truncate text-foreground">
+          <span title={permission.title}>{permission.title}</span>
+          <span className="text-text-secondary">
+            {" · "}
+            {t("acpRelay.banner.from", {
+              client: turn.client,
+              time: formatAgo(turn.started, t),
+            })}
+          </span>
+        </span>
+        <span className="flex shrink-0 items-center gap-1.5">
+          {permissionChoices(permission).map((option) => (
+            <Button
+              className="hidden @[720px]:inline-flex"
+              key={option.optionId}
+              type="button"
+              size="sm"
+              variant={option.kind.startsWith("allow") ? "default" : "outline"}
+              disabled={busy}
+              onClick={() =>
+                onAction({
+                  action: "permission",
+                  turn: turn.id,
+                  permission: permission.id,
+                  option: option.optionId,
+                })
+              }
+            >
+              {option.name}
+            </Button>
+          ))}
+          <Button type="button" size="sm" variant="ghost" onClick={onOpen}>
+            {pending.length > 1
+              ? t("acpRelay.banner.all", { count: pending.length })
+              : t("acpRelay.banner.open")}
+            <ChevronRight />
+          </Button>
+        </span>
+      </div>
+    </FormMessage>
+  );
+}
+
+export function ACPRelayPanel({
+  isReady,
+  request,
+  onPendingChange,
+}: {
+  isReady: boolean;
+  /** The navigation that opened the page; a new one picks its view again. */
+  request?: { view?: ACPRelayView };
+  onPendingChange?: (count: number) => void;
+}) {
+  const t = useT();
+  const [status, setStatus] = useState<RelayStatus | null>(null);
+  const [editors, setEditors] = useState<RelayEditorStatus[] | null>(null);
+  const [tools, setTools] = useState<AgentInstallStatus | null>(null);
+  const [error, setError] = useState("");
+  const [pollError, setPollError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const generation = useRef(0);
+  const [view, setView] = useState<ACPRelayView | undefined>(request?.view);
+  const [filter, setFilter] = useState<ActivityFilter>("all");
+  const [selected, setSelected] = useState<string | null>(null);
+  const activityRef = useRef<HTMLDivElement>(null);
+
+  // The target may already be selected with its approval above the viewport.
+  function revealDetail() {
+    const body = activityRef.current?.querySelector<HTMLElement>(
+      '[data-slot="acp-turn-detail"] [data-tab-scroller]',
+    );
+    if (body) body.scrollTop = 0;
+  }
+
+  useEffect(() => {
+    setView(request?.view);
+    setFilter("all");
+    setSelected(null);
+    revealDetail();
+  }, [request]);
+
+  // Choose once per visit. A first call arriving during setup must not
+  // unmount the user's editor or switch tabs under them.
+  const initialView = status && (status.turns.length ? "activity" : "setup");
+  useEffect(() => {
+    if (initialView) setView((current) => current ?? initialView);
+  }, [initialView, request]);
+
+  useEffect(() => {
+    generation.current++;
+    if (!isReady) {
+      setStatus(null);
+      setPollError("");
+      setError("");
+      return;
+    }
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    async function refresh() {
+      const epoch = generation.current;
+      try {
+        const next = await getRelayStatus();
+        if (active && epoch === generation.current) {
+          setStatus(next);
+          setPollError("");
+        }
+      } catch (cause) {
+        if (active && epoch === generation.current) setPollError(String(cause));
+      } finally {
+        if (active) timer = setTimeout(() => void refresh(), 2000);
+      }
+    }
+    void refresh();
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      generation.current++;
+    };
+  }, [isReady]);
+
+  async function refreshEditors() {
+    try {
+      setEditors(await getRelayEditors());
+    } catch (cause) {
+      setError(String(cause));
+    }
+  }
+  async function refreshTools() {
+    try {
+      setTools(await getAgentDebugStatus());
+    } catch (cause) {
+      setError(String(cause));
+    }
+  }
+  useEffect(() => {
+    if (isWebEdition) return;
+    void refreshTools();
+    void refreshEditors();
+    const timer = setInterval(() => void refreshEditors(), editorRefresh);
+    return () => clearInterval(timer);
+  }, []);
+
+  const turns = status?.turns ?? [];
+  const pending = pendingPermissions(turns);
+  useEffect(() => {
+    if (status) onPendingChange?.(pending.length);
+  }, [status, pending.length, onPendingChange]);
+
+  async function save(action: RelayAction) {
+    const epoch = ++generation.current;
+    setBusy(true);
+    setError("");
+    try {
+      const next = await changeRelay(action);
+      if (epoch === generation.current) {
+        generation.current++;
+        setStatus(next);
+        setPollError("");
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+  function change(action: RelayAction) {
+    void save(action).catch((cause) => setError(String(cause)));
+  }
+  function openActivity(
+    turn: string | null,
+    nextFilter: ActivityFilter = "all",
+  ) {
+    setFilter(nextFilter);
+    setSelected(turn);
+    setView("activity");
+  }
+  function openPending() {
+    revealDetail();
+    openActivity(pending[0].id, pending.length > 1 ? "permission" : "all");
+  }
+
+  return (
+    <Tabs
+      className="h-full min-h-0 overflow-hidden"
+      data-slot="acp-relay"
+      value={view ?? initialView ?? "setup"}
+      onValueChange={(next) =>
+        next === "activity" ? openActivity(null) : setView("setup")
+      }
+    >
+      <PageHeader
+        className="mb-0 py-1"
+        title={t("acpRelay.title")}
+        titleSuffix={
+          <>
+            <HelpPopover label={t("acpRelay.helpLabel")}>
+              {t(isWebEdition ? "remoteACP.help" : "acpRelay.help")}
+            </HelpPopover>
+            <TabsList
+              aria-label={t("acpRelay.views.label")}
+              className="ml-2"
+              variant="line"
+            >
+              <TabsTrigger value="setup">
+                <Settings aria-hidden="true" />
+                {t("acpRelay.views.setup")}
+              </TabsTrigger>
+              <TabsTrigger value="activity">
+                <Activity aria-hidden="true" />
+                {t("acpRelay.views.activity")}
+                <Badge variant="secondary" className="tabular-nums">
+                  {turns.length}
+                </Badge>
+              </TabsTrigger>
+            </TabsList>
+          </>
+        }
+        actions={
+          pending.length > 0 && view === "activity" ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={openPending}
+            >
+              <StatusBadge tone="pending">
+                {t("acpRelay.pending", { count: pending.length })}
+              </StatusBadge>
+              <ChevronRight aria-hidden="true" />
+            </Button>
+          ) : (
+            !turns.length &&
+            view === "setup" && (
+              <span className="hidden text-xs text-text-secondary @[680px]:block">
+                {t(isWebEdition ? "remoteACP.subtitle" : "acpRelay.subtitle")}
+              </span>
+            )
+          )
+        }
+      />
+      {(error || pollError) && (
+        <FormMessage tone="error">{error || pollError}</FormMessage>
+      )}
+      <TabsContent value="setup" className="flex min-h-0 flex-col gap-2">
+        {pending.length > 0 ? (
+          <PermissionBanner
+            pending={pending}
+            busy={busy}
+            onAction={change}
+            onOpen={openPending}
+          />
+        ) : turns.length > 0 ? (
+          <RecentCall turn={turns[0]} onOpen={openActivity} />
+        ) : null}
+        <div className="min-h-0 flex-1">
+          {isWebEdition ? (
+            <RemoteACPSetup
+              status={status}
+              onUpdate={(next) => {
+                generation.current++;
+                setStatus(next);
+                setPollError("");
+              }}
+            />
+          ) : (
+            <ACPRelaySetup
+              isReady={isReady}
+              status={status}
+              editors={editors}
+              tools={tools}
+              busy={busy}
+              onSave={save}
+              onChange={change}
+              onEditorsChanged={() => void refreshEditors()}
+              onToolsChanged={() => void refreshTools()}
+              onOpenActivity={openActivity}
+            />
+          )}
+        </div>
+      </TabsContent>
+      <TabsContent ref={activityRef} value="activity" className="min-h-0">
+        <ACPRelayActivity
+          isReady={isReady}
+          status={status}
+          busy={busy}
+          filter={filter}
+          onFilterChange={setFilter}
+          selected={selected}
+          onSelect={setSelected}
+          onAction={change}
+          onSetup={() => setView("setup")}
+        />
+      </TabsContent>
+    </Tabs>
+  );
+}

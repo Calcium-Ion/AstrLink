@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/QuantumNous/astrlink/core/clientcatalog"
 	"github.com/QuantumNous/astrlink/desktop/internal/clientconfig/format"
 )
 
@@ -16,33 +17,23 @@ import (
 
 // linkClient is a client that imports a connection from a link.
 type linkClient struct {
-	id, name string
+	id string
 	// scheme is the links it opens, whose handler marks it installed.
 	scheme string
-	// protocols are the protocols a link can carry, preferred first.
-	protocols []string
-	build     func(protocol, origin, token string) (string, bool)
-}
-
-func (l linkClient) entry() CatalogEntry {
-	return CatalogEntry{ID: l.id, Name: l.name, Kind: KindLink, Targets: []string{}, Protocols: l.protocols}
+	build  func(protocol, origin, token string) (string, bool)
 }
 
 // links is every link client, in rail order.
 var links = []linkClient{
 	{
-		id:        "cherry_studio",
-		name:      "Cherry Studio",
-		scheme:    "cherrystudio",
-		protocols: []string{"openai.chat", "openai.responses", "anthropic.messages", "google.generate_content"},
-		build:     cherryStudio,
+		id:     "cherry_studio",
+		scheme: "cherrystudio",
+		build:  cherryStudio,
 	},
 	{
-		id:        "aionui",
-		name:      "AionUi",
-		scheme:    "aionui",
-		protocols: []string{"openai.chat", "anthropic.messages"},
-		build:     aionUI,
+		id:     "aionui",
+		scheme: "aionui",
+		build:  aionUI,
 	},
 }
 
@@ -52,7 +43,8 @@ func ImportLink(client, protocol, origin, token string) (string, error) {
 	if i < 0 {
 		return "", fmt.Errorf("%s takes no import link", client)
 	}
-	if slices.Contains(links[i].protocols, protocol) {
+	definition, _ := clientcatalog.Find(client)
+	if definition.Token != nil && slices.Contains(definition.Token.Protocols, protocol) {
 		if link, ok := links[i].build(protocol, origin, token); ok {
 			return link, nil
 		}

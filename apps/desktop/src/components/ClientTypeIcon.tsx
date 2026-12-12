@@ -1,67 +1,18 @@
 import type { ComponentProps } from "react";
 
-import {
-  CherryStudioColor,
-  ClaudeCodeColor,
-  ClineMono,
-  CodeBuddyColor,
-  CursorMono,
-  DeepSeekHarnessMono,
-  DimAgentMono,
-  GithubCopilotMono,
-  KiloCodeMono,
-  OiColor,
-  OpenClawColor,
-  PiColor,
-  RooCodeMono,
-} from "@/components/brand-icons";
+import { requestClient } from "../client-catalog";
+import { clientBrandMark, clientIconSize } from "../client-setup-clients";
 import { Bot } from "@/components/icons";
-import { vendorMarks } from "@/components/vendor-marks";
 import { cn } from "@/lib/utils";
 import { i18n, useT } from "../i18n";
 import type { ClientType } from "../request-record-model";
 
-// Clients with their own product artwork use it; the rest draw their vendor's
-// mark from `vendorMarks`. Clients without a published mark get a monogram so
-// they stay distinct from the unknown-client fallback in icon-only rows.
-const clients: Record<
-  Exclude<ClientType, "unknown">,
-  { name: string; Mark?: typeof CursorMono }
-> = {
-  codex: { name: "Codex", Mark: vendorMarks.codex },
-  claude_code: { name: "Claude Code", Mark: ClaudeCodeColor },
-  cursor: { name: "Cursor", Mark: CursorMono },
-  grok_cli: { name: "Grok CLI", Mark: vendorMarks.grok },
-  gemini_cli: { name: "Gemini CLI", Mark: vendorMarks.gemini },
-  opencode: { name: "OpenCode", Mark: vendorMarks.opencode },
-  openclaw: { name: "OpenClaw", Mark: OpenClawColor },
-  cline: { name: "Cline", Mark: ClineMono },
-  pi: { name: "Pi", Mark: PiColor },
-  deepseek_harness: { name: "DeepSeek Harness", Mark: DeepSeekHarnessMono },
-  codewhale: { name: "Codewhale" },
-  reasonix: { name: "Reasonix" },
-  dimagent: { name: "DimAgent", Mark: DimAgentMono },
-  qwen_code: { name: "Qwen Code", Mark: vendorMarks.qwen },
-  kimi_code: { name: "Kimi Code", Mark: vendorMarks.kimi },
-  codebuddy: { name: "CodeBuddy", Mark: CodeBuddyColor },
-  copilot: { name: "GitHub Copilot", Mark: GithubCopilotMono },
-  droid: { name: "Droid" },
-  crush: { name: "Crush" },
-  kilo_code: { name: "Kilo Code", Mark: KiloCodeMono },
-  roo_code: { name: "Roo Code", Mark: RooCodeMono },
-  mistral_vibe: { name: "Mistral Vibe", Mark: vendorMarks.mistral },
-  zed: { name: "Zed" },
-  cherry_studio: { name: "Cherry Studio", Mark: CherryStudioColor },
-  goose: { name: "Goose" },
-  antigravity: { name: "Antigravity", Mark: vendorMarks.antigravity },
-  oi: { name: "oi", Mark: OiColor },
-};
-
 /** Product name of a detected client, or the unknown-client label. */
 export function clientTypeName(clientType?: ClientType | null): string {
-  return clientType && clientType !== "unknown"
-    ? clients[clientType].name
-    : i18n.t("records.unknownClient");
+  return (
+    (clientType && requestClient(clientType)?.name) ||
+    i18n.t("records.unknownClient")
+  );
 }
 
 /** Decorative marks for a group of clients whose names are shown beside them. */
@@ -144,15 +95,18 @@ export function ClientTypeIcon({
   size?: number;
 }) {
   const t = useT();
-  const client =
-    clientType && clientType !== "unknown" ? clients[clientType] : undefined;
+  const client = clientType ? requestClient(clientType) : undefined;
   const label = t("records.clientType", {
     client: client?.name ?? t("records.unknownClient"),
   });
-  const Mark = client?.Mark;
+  const Mark = client && clientBrandMark(client.id);
   // Pi's filled mark and the monogram tile reach the viewBox edges and look
   // heavier than the outline marks. Inset them while keeping every slot equal.
-  const markSize = clientType === "pi" || (client && !Mark) ? size * 0.8 : size;
+  const markSize = client
+    ? Mark
+      ? clientIconSize(client.id, size)
+      : size * 0.8
+    : size;
   return (
     <span
       {...(decorative

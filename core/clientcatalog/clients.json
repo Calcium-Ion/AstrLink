@@ -1,0 +1,622 @@
+[
+  {
+    "id": "claude",
+    "name": "Claude Code",
+    "command": "claude",
+    "npm": "@anthropic-ai/claude-code",
+    "request": {
+      "type": "claude_code",
+      "products": ["claude-code", "claude code", "claude-cli"]
+    },
+    "environment": {
+      "CLAUDECODE": []
+    },
+    "update": {
+      "order": 2,
+      "guide": "https://code.claude.com/docs/en/setup",
+      "brew": ["claude-code", "claude-code@latest"]
+    },
+    "skill": {
+      "id": "claude",
+      "order": 2
+    },
+    "acp": {
+      "command": "claude-agent-acp",
+      "package": "@agentclientprotocol/claude-agent-acp@0.117.0",
+      "clientEnv": "CLAUDE_CODE_EXECUTABLE"
+    },
+    "token": {
+      "kind": "file"
+    },
+    "editorAliases": ["claude"]
+  },
+  {
+    "id": "codex",
+    "name": "Codex",
+    "command": "codex",
+    "npm": "@openai/codex",
+    "request": {
+      "type": "codex",
+      "products": [
+        "codex",
+        "codex-tui",
+        "codex_cli_rs",
+        "codex_vscode",
+        "codex_vscode_copilot",
+        "codex_app",
+        "codex_chatgpt_desktop",
+        "codex_atlas",
+        "codex_exec",
+        "codex_sdk_ts"
+      ]
+    },
+    "environment": {
+      "CODEX_THREAD_ID": [],
+      "CODEX_SANDBOX": []
+    },
+    "update": {
+      "order": 1,
+      "name": "Codex CLI",
+      "guide": "https://developers.openai.com/codex/cli/",
+      "brew": ["codex"]
+    },
+    "skill": {
+      "id": "codex",
+      "shared": true,
+      "order": 3
+    },
+    "acp": {
+      "command": "codex-acp",
+      "package": "@agentclientprotocol/codex-acp@2.13.0",
+      "clientEnv": "CODEX_PATH",
+      "clientShim": true
+    },
+    "token": {
+      "kind": "file"
+    },
+    "editorAliases": ["codex"]
+  },
+  {
+    "id": "gemini",
+    "name": "Gemini CLI",
+    "command": "gemini",
+    "npm": "@google/gemini-cli",
+    "request": {
+      "type": "gemini_cli",
+      "products": ["gemini-cli", "geminicli"],
+      "prefixes": ["geminicli-"]
+    },
+    "acp": {
+      "args": ["--acp"]
+    },
+    "token": {
+      "kind": "file"
+    },
+    "editorAliases": ["gemini"]
+  },
+  {
+    "id": "opencode",
+    "name": "OpenCode",
+    "command": "opencode",
+    "npm": "opencode-ai",
+    "request": {
+      "type": "opencode",
+      "products": ["opencode"]
+    },
+    "acp": {
+      "args": ["acp"]
+    },
+    "token": {
+      "kind": "file"
+    }
+  },
+  {
+    "id": "openclaw",
+    "name": "OpenClaw",
+    "request": {
+      "type": "openclaw",
+      "products": ["openclaw"]
+    },
+    "token": {
+      "kind": "file"
+    }
+  },
+  {
+    "id": "pi",
+    "name": "Pi",
+    "command": "pi",
+    "npm": "@earendil-works/pi-coding-agent",
+    "request": {
+      "type": "pi",
+      "products": ["pi", "pi-coding-agent"]
+    },
+    "environment": {
+      "PI_CODING_AGENT": ["true", "1"],
+      "PI_SESSION_ID": []
+    },
+    "update": {
+      "order": 4,
+      "guide": "https://pi.dev/docs/latest/quickstart",
+      "legacyNpm": ["@mariozechner/pi-coding-agent"],
+      "brew": ["pi-coding-agent"]
+    },
+    "skill": {
+      "id": "pi",
+      "shared": true,
+      "order": 5
+    },
+    "acp": {
+      "command": "pi-acp",
+      "package": "pi-acp@0.0.36",
+      "requiresClient": true
+    },
+    "token": {
+      "kind": "file"
+    }
+  },
+  {
+    "id": "workbuddy",
+    "name": "WorkBuddy",
+    "token": {
+      "kind": "file"
+    }
+  },
+  {
+    "id": "codebuddy",
+    "name": "CodeBuddy",
+    "request": {
+      "type": "codebuddy",
+      "products": ["codebuddy"]
+    },
+    "token": {
+      "kind": "file"
+    }
+  },
+  {
+    "id": "deepseek_harness",
+    "name": "DeepSeek Harness",
+    "request": {
+      "type": "deepseek_harness",
+      "products": ["deepseek-harness"]
+    },
+    "skill": {
+      "id": "dsh",
+      "shared": true,
+      "order": 6
+    },
+    "token": {
+      "kind": "file"
+    }
+  },
+  {
+    "id": "qwen_code",
+    "name": "Qwen Code",
+    "request": {
+      "type": "qwen_code",
+      "products": ["qwencode", "qwen code"]
+    },
+    "token": {
+      "kind": "file"
+    }
+  },
+  {
+    "id": "kimi_code",
+    "name": "Kimi Code",
+    "request": {
+      "type": "kimi_code",
+      "products": [
+        "kimi-code-cli",
+        "kimi-code-vscode",
+        "kimi-code-acp",
+        "kimicli"
+      ]
+    },
+    "token": {
+      "kind": "file"
+    }
+  },
+  {
+    "id": "grok_build",
+    "name": "Grok Build",
+    "command": "grok",
+    "npm": "@xai-official/grok",
+    "request": {
+      "type": "grok_cli",
+      "name": "Grok CLI",
+      "products": ["grok-cli", "grok-shell", "xai-grok-workspace"]
+    },
+    "skill": {
+      "id": "grok",
+      "order": 4
+    },
+    "acp": {
+      "args": ["agent", "stdio"]
+    },
+    "token": {
+      "kind": "file"
+    }
+  },
+  {
+    "id": "droid",
+    "name": "Droid",
+    "request": {
+      "type": "droid",
+      "products": ["factory-cli"]
+    },
+    "token": {
+      "kind": "file"
+    }
+  },
+  {
+    "id": "copilot_cli",
+    "name": "Copilot CLI",
+    "command": "copilot",
+    "npm": "@github/copilot",
+    "request": {
+      "type": "copilot",
+      "name": "GitHub Copilot"
+    },
+    "acp": {
+      "args": ["--acp"]
+    },
+    "token": {
+      "kind": "file"
+    }
+  },
+  {
+    "id": "vscode_copilot",
+    "name": "VS Code Copilot",
+    "token": {
+      "kind": "file"
+    }
+  },
+  {
+    "id": "kilo_code",
+    "name": "Kilo Code",
+    "request": {
+      "type": "kilo_code",
+      "products": ["kilo-code", "kilo", "kilo code"]
+    },
+    "token": {
+      "kind": "file"
+    }
+  },
+  {
+    "id": "crush",
+    "name": "Crush",
+    "request": {
+      "type": "crush",
+      "products": ["charm-crush"]
+    },
+    "token": {
+      "kind": "file"
+    }
+  },
+  {
+    "id": "cline",
+    "name": "Cline",
+    "request": {
+      "type": "cline",
+      "products": ["cline"]
+    },
+    "token": {
+      "kind": "file"
+    }
+  },
+  {
+    "id": "zed",
+    "name": "Zed",
+    "request": {
+      "type": "zed",
+      "products": ["zed"]
+    },
+    "token": {
+      "kind": "paste"
+    },
+    "editorAliases": ["zed"]
+  },
+  {
+    "id": "goose",
+    "name": "Goose",
+    "request": {
+      "type": "goose"
+    },
+    "token": {
+      "kind": "paste"
+    }
+  },
+  {
+    "id": "mistral_vibe",
+    "name": "Mistral Vibe",
+    "request": {
+      "type": "mistral_vibe",
+      "products": ["mistral-vibe"]
+    },
+    "token": {
+      "kind": "file"
+    }
+  },
+  {
+    "id": "codewhale",
+    "name": "Codewhale",
+    "request": {
+      "type": "codewhale",
+      "products": ["codewhale", "deepseek-tui"]
+    },
+    "token": {
+      "kind": "file"
+    }
+  },
+  {
+    "id": "reasonix",
+    "name": "Reasonix",
+    "request": {
+      "type": "reasonix",
+      "products": ["reasonix"]
+    },
+    "token": {
+      "kind": "file"
+    }
+  },
+  {
+    "id": "dimagent",
+    "name": "DimAgent",
+    "request": {
+      "type": "dimagent",
+      "products": ["dimagent", "dimcode", "dim"]
+    },
+    "token": {
+      "kind": "file"
+    }
+  },
+  {
+    "id": "zcode",
+    "name": "ZCode",
+    "token": {
+      "kind": "file"
+    }
+  },
+  {
+    "id": "minimax_code",
+    "name": "MiniMax Code",
+    "token": {
+      "kind": "file"
+    }
+  },
+  {
+    "id": "step_code",
+    "name": "Step Code",
+    "token": {
+      "kind": "file"
+    }
+  },
+  {
+    "id": "aider",
+    "name": "Aider",
+    "token": {
+      "kind": "file"
+    }
+  },
+  {
+    "id": "chatbox",
+    "name": "Chatbox",
+    "token": {
+      "kind": "file"
+    }
+  },
+  {
+    "id": "qoder_cli",
+    "name": "Qoder CLI",
+    "token": {
+      "kind": "file"
+    }
+  },
+  {
+    "id": "trae_cli",
+    "name": "TRAE CLI",
+    "token": {
+      "kind": "file"
+    }
+  },
+  {
+    "id": "cherry_studio",
+    "name": "Cherry Studio",
+    "request": {
+      "type": "cherry_studio",
+      "products": ["cherry studio"]
+    },
+    "token": {
+      "kind": "link",
+      "protocols": [
+        "openai.chat",
+        "openai.responses",
+        "anthropic.messages",
+        "google.generate_content"
+      ]
+    }
+  },
+  {
+    "id": "aionui",
+    "name": "AionUi",
+    "token": {
+      "kind": "link",
+      "protocols": ["openai.chat", "anthropic.messages"]
+    }
+  },
+  {
+    "id": "trae",
+    "name": "TRAE",
+    "token": {
+      "kind": "guide",
+      "protocols": ["anthropic.messages", "openai.responses", "openai.chat"]
+    }
+  },
+  {
+    "id": "roo_code",
+    "name": "Roo Code",
+    "request": {
+      "type": "roo_code",
+      "products": ["roocode", "roo-code", "roo code"]
+    },
+    "token": {
+      "kind": "guide",
+      "protocols": [
+        "anthropic.messages",
+        "openai.chat",
+        "google.generate_content"
+      ]
+    }
+  },
+  {
+    "id": "lobehub",
+    "name": "LobeHub",
+    "token": {
+      "kind": "guide",
+      "protocols": [
+        "anthropic.messages",
+        "openai.chat",
+        "google.generate_content"
+      ]
+    }
+  },
+  {
+    "id": "lobsterai",
+    "name": "LobsterAI",
+    "token": {
+      "kind": "guide",
+      "protocols": [
+        "anthropic.messages",
+        "openai.responses",
+        "openai.chat",
+        "google.generate_content"
+      ]
+    }
+  },
+  {
+    "id": "chatwise",
+    "name": "ChatWise",
+    "token": {
+      "kind": "guide",
+      "protocols": ["anthropic.messages", "openai.chat"]
+    }
+  },
+  {
+    "id": "cursor",
+    "name": "Cursor",
+    "command": "cursor-agent",
+    "request": {
+      "type": "cursor",
+      "products": ["cursor", "cursor-agent"]
+    },
+    "environment": {
+      "CURSOR_TRACE_ID": []
+    },
+    "update": {
+      "order": 3,
+      "name": "Cursor CLI",
+      "guide": "https://cursor.com/docs/cli/installation",
+      "brew": ["cursor-cli"]
+    },
+    "skill": {
+      "id": "cursor",
+      "order": 1
+    },
+    "acp": {
+      "args": ["acp"]
+    },
+    "token": {
+      "kind": "unsupported",
+      "protocols": []
+    },
+    "editorAliases": ["cursor"]
+  },
+  {
+    "id": "warp",
+    "name": "Warp",
+    "token": {
+      "kind": "unsupported",
+      "protocols": []
+    }
+  },
+  {
+    "id": "amp",
+    "name": "Amp",
+    "token": {
+      "kind": "unsupported",
+      "protocols": []
+    }
+  },
+  {
+    "id": "trae_plugin",
+    "name": "TRAE Plugin",
+    "token": {
+      "kind": "unsupported",
+      "protocols": []
+    }
+  },
+  {
+    "id": "comate",
+    "name": "文心快码 Comate",
+    "token": {
+      "kind": "unsupported",
+      "protocols": []
+    }
+  },
+  {
+    "id": "qoder",
+    "name": "Qoder",
+    "token": {
+      "kind": "unsupported",
+      "protocols": []
+    }
+  },
+  {
+    "id": "antigravity",
+    "name": "Antigravity",
+    "command": "agy",
+    "request": {
+      "type": "antigravity"
+    },
+    "acp": {
+      "args": ["acp"]
+    }
+  },
+  {
+    "id": "oi",
+    "name": "oi",
+    "command": "oi",
+    "request": {
+      "type": "oi",
+      "products": ["oi"]
+    },
+    "environment": {
+      "OI_SESSION_ID": []
+    },
+    "skill": {
+      "id": "oi",
+      "shared": true,
+      "order": 7
+    },
+    "editorAliases": ["oi"],
+    "acp": {
+      "args": ["rpc"]
+    }
+  },
+  {
+    "id": "jetbrains",
+    "name": "JetBrains",
+    "editorAliases": [
+      "jetbrains",
+      "intellij",
+      "goland",
+      "pycharm",
+      "webstorm",
+      "rider",
+      "clion",
+      "phpstorm",
+      "rubymine",
+      "rustrover",
+      "android studio"
+    ]
+  }
+]

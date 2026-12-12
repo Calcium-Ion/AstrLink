@@ -1,0 +1,11 @@
+# Optional isolated worker. ASTRLINK_IMAGE must match the gateway release.
+ARG ASTRLINK_IMAGE=calciumion/astrlink:latest
+FROM ${ASTRLINK_IMAGE} AS gateway
+FROM node:22-bookworm
+COPY --from=gateway --chmod=0755 /opt/astrlink/astrlink-cli /usr/local/bin/astrlink-acp
+# Install the actual CLI here. The launcher prepares its pinned ACP adapter.
+ARG ACP_PACKAGE=@openai/codex
+RUN npm install --global --no-audit --no-fund -- "${ACP_PACKAGE}"
+USER node
+WORKDIR /home/node
+ENTRYPOINT ["astrlink-acp", "worker"]

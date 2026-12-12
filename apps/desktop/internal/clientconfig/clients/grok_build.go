@@ -1,7 +1,6 @@
 package clients
 
 import (
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -20,7 +19,7 @@ import (
 // names sessions, which otherwise asks AstrLink for a Grok model. The
 // community grok-cli shares `~/.grok` and reads none of this.
 
-var GrokBuild = cc.New(grokBuild{})
+var GrokBuild = cc.Register(grokBuild{})
 
 type grokBuild struct{}
 
@@ -170,20 +169,7 @@ func grokOwnedEntries(config *cc.Config) []grokOwned {
 	return owned
 }
 
-// grokCommunityOnly reports whether `~/.grok` holds only the community
-// grok-cli: its installer leaves `install.json` naming its repository, and
-// its settings file is `user-settings.json`.
-func grokCommunityOnly(dir string) bool {
-	if isFile(filepath.Join(dir, "config.toml")) || cc.IsDir(filepath.Join(dir, "downloads")) {
-		return false
-	}
-	install, err := os.ReadFile(filepath.Join(dir, "install.json"))
-	return err == nil && strings.Contains(string(install), "superagent-ai/grok-cli") ||
-		isFile(filepath.Join(dir, "user-settings.json"))
-}
-
-func (grokBuild) ID() string   { return "grok_build" }
-func (grokBuild) Name() string { return "Grok Build" }
+func (grokBuild) ID() string { return "grok_build" }
 func (grokBuild) Protocols() []string {
 	return []string{"openai.chat", "openai.responses", "anthropic.messages"}
 }
@@ -193,10 +179,7 @@ func (grokBuild) ListsModels() bool { return true }
 // a shell is out of reach.
 func (grokBuild) Dir(home agents.Home, _ string) string { return home.GrokDir() }
 
-func (g grokBuild) Detected(home agents.Home, target string) bool {
-	dir := g.Dir(home, target)
-	return cc.IsDir(dir) && !grokCommunityOnly(dir)
-}
+func (grokBuild) Detected(home agents.Home, _ string) bool { return home.GrokDetected() }
 
 func (grokBuild) Files() []cc.File { return []cc.File{grokConfig{}} }
 

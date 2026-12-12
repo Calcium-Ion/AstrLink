@@ -16,7 +16,7 @@ import (
 // one JSON document (see dimAgentStore) and writes one provider per
 // protocol.
 
-var DimAgent = cc.New(dimAgent{})
+var DimAgent = cc.Register(dimAgent{})
 
 type dimAgent struct{}
 
@@ -44,8 +44,7 @@ func dimAgentAddress(protocol, origin string) string {
 	return origin + "/v1"
 }
 
-func (dimAgent) ID() string   { return "dimagent" }
-func (dimAgent) Name() string { return "DimAgent" }
+func (dimAgent) ID() string { return "dimagent" }
 func (dimAgent) Protocols() []string {
 	return []string{"openai.chat", "openai.responses", "anthropic.messages", "google.generate_content"}
 }

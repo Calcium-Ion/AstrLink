@@ -14,7 +14,7 @@ import (
 // table per protocol its models use, an `astrlink/<model>` alias table for
 // each model, and picks the default with `default_model`.
 
-var KimiCode = cc.New(kimiCode{})
+var KimiCode = cc.Register(kimiCode{})
 
 type kimiCode struct{}
 
@@ -142,8 +142,7 @@ func (kimiConfig) Remove(document format.Document, key string) {
 	}
 }
 
-func (kimiCode) ID() string   { return "kimi_code" }
-func (kimiCode) Name() string { return "Kimi Code" }
+func (kimiCode) ID() string { return "kimi_code" }
 func (kimiCode) Protocols() []string {
 	return []string{"openai.chat", "anthropic.messages", "openai.responses", "google.generate_content"}
 }

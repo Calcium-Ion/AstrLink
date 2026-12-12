@@ -14,6 +14,7 @@ import {
   GithubCopilotMono,
   GooseMono,
   GrokMono,
+  JetBrainsColor,
   KiloCodeMono,
   KimiMono,
   LobeHubColor,
@@ -21,6 +22,8 @@ import {
   MistralColor,
   OpenCodeMono,
   OpenClawColor,
+  AntigravityColor,
+  OiColor,
   PiColor,
   QoderColor,
   QwenColor,
@@ -28,30 +31,18 @@ import {
   StepfunMono,
   TencentColor,
   TraeColor,
+  ZedMono,
   ZhipuColor,
 } from "@/components/brand-icons";
 
 import type {
-  BuiltinClient,
   ClientCatalog,
   ClientConfigClient,
   ClientConfigStatus,
 } from "./client-config-model";
+import { catalogClientName } from "./client-catalog";
+import { clientConfigClients } from "./client-config-model";
 import { i18n } from "./i18n";
-
-/** The six clients AstrLink wrote first, for the views that list only them. */
-export const clientSetupClients = [
-  { id: "claude", label: "Claude Code", Icon: ClaudeCodeColor },
-  { id: "codex", label: "Codex", Icon: CodexColor },
-  { id: "gemini", label: "Gemini CLI", Icon: GeminiColor },
-  { id: "opencode", label: "OpenCode", Icon: OpenCodeMono },
-  { id: "openclaw", label: "OpenClaw", Icon: OpenClawColor },
-  { id: "pi", label: "Pi", Icon: PiColor },
-] as const satisfies readonly {
-  id: BuiltinClient;
-  label: string;
-  Icon: unknown;
-}[];
 
 export type ClientBrandMark = typeof CursorMono;
 
@@ -60,7 +51,14 @@ export type ClientBrandMark = typeof CursorMono;
  * `ClientMark`.
  */
 const brandMarks: Record<string, ClientBrandMark> = {
-  ...Object.fromEntries(clientSetupClients.map(({ id, Icon }) => [id, Icon])),
+  claude: ClaudeCodeColor,
+  codex: CodexColor,
+  gemini: GeminiColor,
+  opencode: OpenCodeMono,
+  openclaw: OpenClawColor,
+  pi: PiColor,
+  antigravity: AntigravityColor,
+  oi: OiColor,
   workbuddy: TencentColor,
   codebuddy: CodeBuddyColor,
   deepseek_harness: DeepSeekHarnessMono,
@@ -88,12 +86,21 @@ const brandMarks: Record<string, ClientBrandMark> = {
   trae_plugin: TraeColor,
   comate: BaiduColor,
   qoder: QoderColor,
+  zed: ZedMono,
+  // ACP Link writes the agent settings JetBrains IDEs share.
+  jetbrains: JetBrainsColor,
 };
+
+export const clientSetupClients = clientConfigClients.map((id) => ({
+  id,
+  label: catalogClientName(id),
+  Icon: brandMarks[id],
+}));
 
 export function clientBrandMark(
   client: ClientConfigClient,
 ): ClientBrandMark | undefined {
-  return brandMarks[client];
+  return Object.hasOwn(brandMarks, client) ? brandMarks[client] : undefined;
 }
 
 /** Up to two letters for a client without a mark: ChatWise → CW, Warp → WA. */
@@ -113,11 +120,7 @@ export function rememberClientNames(catalog: ClientCatalog): void {
 }
 
 export function clientLabel(client: ClientConfigClient): string {
-  return (
-    catalogNames.get(client) ??
-    clientSetupClients.find(({ id }) => id === client)?.label ??
-    client
-  );
+  return catalogNames.get(client) ?? catalogClientName(client);
 }
 
 /** Pi's filled mark reaches the edges; this insets it to match the others. */

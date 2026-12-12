@@ -1,26 +1,9 @@
-import {
-  ClaudeCodeColor,
-  CodexColor,
-  CursorMono,
-  DeepSeekHarnessMono,
-  GrokMono,
-  PiColor,
-} from "@/components/brand-icons";
+import { ClientMark } from "@/components/ClientMark";
+import { skillClientId } from "../client-catalog";
+import type { AgentToolId } from "../agent-install-model";
 import { cn } from "@/lib/utils";
 
-import type { AgentToolId } from "../agent-install-model";
-
-const marks = {
-  cursor: CursorMono,
-  claude: ClaudeCodeColor,
-  codex: CodexColor,
-  grok: GrokMono,
-  pi: PiColor,
-  dsh: DeepSeekHarnessMono,
-} satisfies Record<AgentToolId | "pi", typeof CursorMono>;
-export type AgentToolIconId = keyof typeof marks;
-
-/** Decorative brand mark; pair it with the tool's visible name. */
+export type AgentToolIconId = AgentToolId;
 export function AgentToolIcon({
   className,
   id,
@@ -30,9 +13,6 @@ export function AgentToolIcon({
   id: AgentToolIconId;
   size?: number;
 }) {
-  const Mark = marks[id];
-  // Pi's filled mark reaches the viewBox edges; inset it to match the others.
-  const markSize = id === "pi" ? size * 0.8 : size;
   return (
     <span
       aria-hidden="true"
@@ -42,7 +22,7 @@ export function AgentToolIcon({
       )}
       style={{ height: size, width: size }}
     >
-      <Mark size={markSize} />
+      <ClientMark client={skillClientId(id)} size={size} />
     </span>
   );
 }

@@ -15,7 +15,7 @@ import (
 // model is `model` in `~/.codebuddy/settings.json`. The IDE and plugins
 // post every model to the Chat API, so every entry is a Chat one.
 
-var CodeBuddy = cc.New(codeBuddy{})
+var CodeBuddy = cc.Register(codeBuddy{})
 
 const (
 	codeBuddyModelKey = "model"
@@ -34,7 +34,6 @@ type codeBuddySettings struct{}
 func codeBuddyRoute(origin string) string { return origin + "/v1/chat/completions" }
 
 func (codeBuddy) ID() string          { return "codebuddy" }
-func (codeBuddy) Name() string        { return "CodeBuddy" }
 func (codeBuddy) Protocols() []string { return []string{"openai.chat"} }
 func (codeBuddy) ListsModels() bool   { return true }
 

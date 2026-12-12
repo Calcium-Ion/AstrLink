@@ -1,3 +1,4 @@
+import { tokenClientIds } from "./client-catalog";
 import type { CodexModelReasoning } from "./mygo";
 import type { ModelRedirect } from "./failure-policy-model";
 import { serviceBuiltinRedirects, type ServiceKind } from "./service-model";
@@ -6,24 +7,6 @@ import { serviceBuiltinRedirects, type ServiceKind } from "./service-model";
  * host lists which clients exist; the UI keys icons and copy by id.
  */
 export type ClientConfigClient = string;
-
-/**
- * The six clients AstrLink wrote first. They keep their own settings (Claude
- * Code's tiers, Codex's reasoning effort, Pi's limits) and manual snippets.
- */
-export const clientConfigClients = [
-  "claude",
-  "codex",
-  "gemini",
-  "opencode",
-  "openclaw",
-  "pi",
-] as const;
-export type BuiltinClient = (typeof clientConfigClients)[number];
-
-export function isBuiltinClient(client: string): client is BuiltinClient {
-  return (clientConfigClients as readonly string[]).includes(client);
-}
 
 /** How AstrLink reaches a client. */
 export const clientKinds = [
@@ -170,10 +153,7 @@ const claudeFields = [
   "subagentModel",
 ] as const satisfies readonly (keyof ClientConfigModels)[];
 
-const builtinModelFields: Record<
-  BuiltinClient,
-  readonly (keyof ClientConfigModels)[]
-> = {
+const builtinModelFields = {
   claude: claudeFields,
   codex: ["model", "models", "reasoningEffort"],
   gemini: ["model"],
@@ -187,7 +167,14 @@ const builtinModelFields: Record<
     "defaultProtocol",
     "modelProtocols",
   ],
-};
+} satisfies Record<string, readonly (keyof ClientConfigModels)[]>;
+
+/** Clients with custom model fields and manual snippets, in token catalog order. */
+export type BuiltinClient = keyof typeof builtinModelFields;
+export function isBuiltinClient(client: string): client is BuiltinClient {
+  return Object.hasOwn(builtinModelFields, client);
+}
+export const clientConfigClients = tokenClientIds.filter(isBuiltinClient);
 
 /** The model fields a client's config holds. */
 export function clientModelFields(

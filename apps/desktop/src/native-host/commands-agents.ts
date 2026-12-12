@@ -5,10 +5,11 @@ import {
   ProviderImport,
   Terminal,
   type AgentSkillID,
-  type AgentToolID,
   type ClientTarget,
+  type EditorID,
   type ServiceTerminalRequest,
 } from "../mygo";
+import type { AgentToolTarget } from "../agent-install-model";
 import type { CommandTable } from "./types";
 
 // Commands bound in commands_agents.go: agent tool installs, link and local
@@ -16,14 +17,27 @@ import type { CommandTable } from "./types";
 // arguments the frontend leaves out arrive as null.
 export const agentsCommands = {
   agent_debug_status: () => AgentTools.agentDebugStatus(),
+  pick_relay_executable: () => AgentTools.pickRelayExecutable(),
+  acp_relay_status: () => AgentTools.relayStatus(),
+  acp_relay_action: (a: { action: unknown }) =>
+    AgentTools.relayAction(a.action),
+  acp_relay_launcher: () => AgentTools.relayLauncher(),
+  acp_relay_editors: () => AgentTools.relayEditors(),
+  apply_acp_relay_editor: (a: {
+    editor: EditorID;
+    routes: string[];
+    write: boolean;
+  }) => AgentTools.applyRelayEditor(a.editor, a.routes, a.write),
   install_agent_debug: (a: {
     skillIds: AgentSkillID[];
-    tools: { id: AgentToolID; wsl: string | null }[];
+    tools: AgentToolTarget[];
   }) =>
     AgentTools.installAgentDebug(
       a.skillIds,
       // The desktop user's home is a target without a distribution.
-      a.tools.map(({ id, wsl }) => (wsl === null ? { id } : { id, wsl })),
+      a.tools.map(({ wsl, ...target }) =>
+        wsl === null ? target : { ...target, wsl },
+      ),
     ),
   uninstall_agent_debug: () => AgentTools.uninstallAgentDebug(),
 

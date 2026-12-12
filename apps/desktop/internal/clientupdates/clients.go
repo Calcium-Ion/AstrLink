@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/QuantumNous/astrlink/core/clientcatalog"
 	"github.com/QuantumNous/astrlink/desktop/internal/clientconfig/format"
 	"github.com/QuantumNous/astrlink/desktop/internal/realpath"
 )
@@ -41,7 +42,13 @@ const (
 	ClientPi     ClientID = "pi"
 )
 
-var allClients = []ClientID{ClientCodex, ClientClaude, ClientCursor, ClientPi}
+var allClients = func() []ClientID {
+	var ids []ClientID
+	for _, c := range clientcatalog.UpdateClients() {
+		ids = append(ids, ClientID(c.ID))
+	}
+	return ids
+}()
 
 // UnmarshalJSON accepts only the known clients.
 func (id *ClientID) UnmarshalJSON(data []byte) error {
@@ -58,8 +65,8 @@ func (id *ClientID) UnmarshalJSON(data []byte) error {
 
 // name is the client's command.
 func (id ClientID) name() string {
-	if id == ClientCursor {
-		return "cursor-agent"
+	if client, ok := clientcatalog.Find(string(id)); ok && client.Command != "" {
+		return client.Command
 	}
 	return string(id)
 }
@@ -67,27 +74,19 @@ func (id ClientID) name() string {
 // packages are the npm packages that provide the command, current name
 // first.
 func (id ClientID) packages() []string {
-	switch id {
-	case ClientCodex:
-		return []string{"@openai/codex"}
-	case ClientClaude:
-		return []string{"@anthropic-ai/claude-code"}
-	case ClientPi:
-		return []string{"@earendil-works/pi-coding-agent", "@mariozechner/pi-coding-agent"}
+	c, ok := clientcatalog.Find(string(id))
+	if !ok || c.Update == nil || c.Npm == "" {
+		return nil
 	}
-	return nil
+	return append([]string{c.Npm}, c.Update.LegacyNpm...)
 }
 
 func (id ClientID) brewPackages() []string {
-	switch id {
-	case ClientCodex:
-		return []string{"codex"}
-	case ClientClaude:
-		return []string{"claude-code", "claude-code@latest"}
-	case ClientCursor:
-		return []string{"cursor-cli"}
+	c, ok := clientcatalog.Find(string(id))
+	if !ok || c.Update == nil {
+		return nil
 	}
-	return []string{"pi-coding-agent"}
+	return c.Update.Brew
 }
 
 type methodKind int
@@ -840,20 +839,6 @@ func npmCommand(env *Environment, id ClientID, prefix, target string, latest cli
 	return command(node.path, args...), nil
 }
 
-// usualDirectories are where clients install that a PATH may miss: a GUI
-// app's on macOS, or one a login shell could not report.
-func usualDirectories(home string) []string {
-	return []string{
-		filepath.Join(home, ".local", "bin"),
-		filepath.Join(home, ".npm-global", "bin"),
-		filepath.Join(home, ".volta", "bin"),
-		"/opt/homebrew/bin",
-		"/usr/local/bin",
-		"/usr/bin",
-		"/bin",
-	}
-}
-
 // loadEnvironment is this computer's environment for client checks: the
 // PATH a terminal gets, and with the system proxy on macOS, its settings
 // for command-line installers.
@@ -889,19 +874,13 @@ func loadEnvironment(home string, useSystemProxy bool) (*Environment, *clientErr
 			paths = append(paths, path)
 		}
 	}
-	for _, path := range usualDirectories(home) {
+	for _, path := range clientcatalog.UnixBinDirectories(home) {
 		if filepath.IsAbs(path) && !slices.Contains(paths, path) {
 			paths = append(paths, path)
 		}
 	}
 	if runtime.GOOS == "windows" {
-		if appData := os.Getenv("APPDATA"); appData != "" {
-			paths = append(paths, filepath.Join(appData, "npm"))
-		}
-		// The Codex standalone installer's default command folder.
-		if local := os.Getenv("LOCALAPPDATA"); local != "" {
-			paths = append(paths, filepath.Join(local, "Programs", "OpenAI", "Codex", "bin"))
-		}
+		paths = append(paths, clientcatalog.WindowsBinDirectories(os.Getenv("APPDATA"), os.Getenv("LOCALAPPDATA"))...)
 	}
 	if joinable(paths) {
 		env.path = strings.Join(paths, string(os.PathListSeparator))

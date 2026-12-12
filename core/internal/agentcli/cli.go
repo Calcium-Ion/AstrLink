@@ -10,6 +10,8 @@ import (
 	"io"
 	"os"
 	"strings"
+
+	"github.com/QuantumNous/astrlink/core/clientcatalog"
 )
 
 // Run executes one CLI invocation and returns the process exit code. Results
@@ -119,7 +121,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "astrlink: %v\n", err)
 		return 1
 	}
-	client.Agent = detectAgent(os.Getenv)
+	client.Agent = clientcatalog.ShellHost(os.Getenv).Name
 	client.Progress = stderr
 	payload, err := found.Call(ctx, client, arguments)
 	if err != nil {
@@ -152,18 +154,6 @@ func parseInterspersed(flags *flag.FlagSet, args []string) ([]string, error) {
 		positional = append(positional, rest[0])
 		args = rest[1:]
 	}
-}
-
-// detectAgent names the agent host from the environment it sets for the
-// shell commands it runs; an explicit --agent flag takes precedence.
-func detectAgent(getenv func(string) string) string {
-	switch {
-	case getenv("CLAUDECODE") != "":
-		return "Claude Code"
-	case getenv("CODEX_SANDBOX") != "":
-		return "Codex"
-	}
-	return ""
 }
 
 func printJSON(output io.Writer, payload json.RawMessage, indent bool) error {

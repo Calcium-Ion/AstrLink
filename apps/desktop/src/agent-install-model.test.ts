@@ -218,3 +218,28 @@ describe("agent-install-model", () => {
     ).toThrow(/unexpected field/);
   });
 });
+
+it("accepts optional delegation settings and validates approval modes", () => {
+  const parse = (approval: string) =>
+    parseAgentInstallStatus({
+      ...status,
+      tools: [
+        {
+          ...status.tools[0],
+          id: "pi",
+          skills: [
+            {
+              id: "acp-delegate",
+              installed: true,
+              preview_paths: ["/skills"],
+              approval,
+              pi_extension: true,
+              pi_extension_path: "/example/extensions/astrlink-acp.js",
+            },
+          ],
+        },
+      ],
+    });
+  expect(parse("manual").tools[0].skills[0].pi_extension).toBe(true);
+  expect(() => parse("always")).toThrow(/approval/);
+});

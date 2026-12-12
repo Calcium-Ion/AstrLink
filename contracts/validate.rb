@@ -338,6 +338,7 @@ public_operations = %w[/control/v1/health /control/v1/version /control/v1/capabi
 # Host addresses tell a client where to reach the gateway from another
 # machine; only the operator who exposes the gateway needs them.
 operator_reads = %w[
+  /control/v1/acp-relay
   /control/v1/access-tokens/{token_id}/secret
   /control/v1/services/{service_id}/authorization
   /control/v1/builtin-tools/{kind}/credential

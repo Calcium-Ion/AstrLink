@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/QuantumNous/astrlink/core/clientcatalog"
 	"github.com/QuantumNous/astrlink/desktop/internal/wsl"
 )
 
@@ -133,7 +134,7 @@ func wslEnvironment(w *wslTarget, useSystemProxy bool) (*Environment, *clientErr
 	}
 	env.home = home
 	directories := strings.Split(path, ":")
-	for _, directory := range usualDirectories(home) {
+	for _, directory := range clientcatalog.UnixBinDirectories(home) {
 		if directory = linux(directory); !slices.Contains(directories, directory) {
 			directories = append(directories, directory)
 		}

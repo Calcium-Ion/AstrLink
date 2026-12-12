@@ -1,5 +1,7 @@
 package clientconfig
 
+import "github.com/QuantumNous/astrlink/core/clientcatalog"
+
 // The clients the dialog lists: the ones AstrLink writes, and the ones it
 // can only explain. Icons and copy stay in the frontend, keyed by id.
 
@@ -42,56 +44,25 @@ type ClientCatalog struct {
 	Clients []CatalogEntry `json:"clients"`
 }
 
-func listed(id, name string, kind Kind, protocols ...string) CatalogEntry {
-	if protocols == nil {
-		protocols = []string{}
-	}
-	return CatalogEntry{ID: id, Name: name, Kind: kind, Targets: []string{}, Protocols: protocols}
-}
-
-// guides are clients set up by hand in their own settings, with the
-// protocols they take there.
-var guides = []CatalogEntry{
-	listed("trae", "TRAE", KindGuide, "anthropic.messages", "openai.responses", "openai.chat"),
-	listed("roo_code", "Roo Code", KindGuide, "anthropic.messages", "openai.chat", "google.generate_content"),
-	listed("lobehub", "LobeHub", KindGuide, "anthropic.messages", "openai.chat", "google.generate_content"),
-	listed("lobsterai", "LobsterAI", KindGuide, "anthropic.messages", "openai.responses", "openai.chat", "google.generate_content"),
-	listed("chatwise", "ChatWise", KindGuide, "anthropic.messages", "openai.chat"),
-}
-
-// unsupported are clients that send requests from their own servers, or
-// whose personal editions take no address.
-var unsupported = []CatalogEntry{
-	listed("cursor", "Cursor", KindUnsupported),
-	listed("warp", "Warp", KindUnsupported),
-	listed("amp", "Amp", KindUnsupported),
-	listed("trae_plugin", "TRAE Plugin", KindUnsupported),
-	listed("comate", "文心快码 Comate", KindUnsupported),
-	listed("qoder", "Qoder", KindUnsupported),
-}
-
-// CatalogOf is every client the dialog lists, by kind, in rail order.
+// CatalogOf lists token setup capabilities in catalog order. File writers
+// supply their protocols and targets because these depend on the file format.
 func CatalogOf() ClientCatalog {
-	var entries []CatalogEntry
-	for _, client := range All() {
-		targets := client.Targets()
-		if targets == nil {
-			targets = []string{}
+	var catalog ClientCatalog
+	for client := range clientcatalog.All() {
+		if client.Token == nil {
+			continue
 		}
-		entries = append(entries, CatalogEntry{
-			ID:        client.ID(),
-			Name:      client.Name(),
-			Kind:      client.Kind(),
-			Targets:   targets,
-			Protocols: client.Protocols(),
-			List:      client.ListsModels(),
-		})
+		entry := CatalogEntry{ID: client.ID, Name: client.Name, Kind: Kind(client.Token.Kind), Targets: []string{}, Protocols: append([]string{}, client.Token.Protocols...)}
+		if writer, ok := writers[client.ID]; ok {
+			entry.Targets = append(entry.Targets, writer.Targets()...)
+			entry.Protocols = writer.Protocols()
+			entry.List = writer.ListsModels()
+		} else if entry.Kind == KindFile || entry.Kind == KindPaste {
+			continue
+		}
+		catalog.Clients = append(catalog.Clients, entry)
 	}
-	for _, link := range links {
-		entries = append(entries, link.entry())
-	}
-	entries = append(entries, guides...)
-	return ClientCatalog{Clients: append(entries, unsupported...)}
+	return catalog
 }
 
 // Installed lists the link clients installed on this computer: those

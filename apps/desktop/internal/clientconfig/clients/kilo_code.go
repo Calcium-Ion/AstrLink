@@ -17,7 +17,7 @@ import (
 // Kilo tells the model `<provider>/<model>`, so the provider id carries no
 // product name; its display name is local.
 
-var KiloCode = cc.New(kiloCode{})
+var KiloCode = cc.Register(kiloCode{})
 
 type kiloCode struct{}
 
@@ -65,8 +65,7 @@ func kiloConfigFile(home agents.Home, record *cc.Record) string {
 	return filepath.Join(dir, kiloFiles[0])
 }
 
-func (kiloCode) ID() string   { return "kilo_code" }
-func (kiloCode) Name() string { return "Kilo Code" }
+func (kiloCode) ID() string { return "kilo_code" }
 func (kiloCode) Protocols() []string {
 	return []string{"openai.chat", "openai.responses", "anthropic.messages"}
 }

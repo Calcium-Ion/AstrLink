@@ -11,10 +11,9 @@ description: >-
 
 # Redaction placeholders
 
-A local privacy filter replaced some values in this conversation before the
-request left the user's machine. The mapping from each placeholder to its
-original value stays on that machine. You never see it, and nothing you write
-can reveal it.
+A privacy gateway replaced some values before forwarding this request to the
+model. The gateway may run locally or on a server. It keeps the mapping from
+each placeholder to the original value. Treat each placeholder as opaque.
 
 Two shapes appear. [references/shapes.md](references/shapes.md) lists every
 kind.

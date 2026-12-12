@@ -15,7 +15,7 @@ import (
 // format, and the model it starts with from `~/.stepcode/config.toml`. A
 // provider has one `api`, so AstrLink adds one per protocol its models use.
 
-var StepCode = cc.New(stepCode{})
+var StepCode = cc.Register(stepCode{})
 
 type stepCode struct{}
 
@@ -63,7 +63,6 @@ func stepRank(name string) int {
 }
 
 func (stepCode) ID() string        { return "step_code" }
-func (stepCode) Name() string      { return "Step Code" }
 func (stepCode) ListsModels() bool { return true }
 func (stepCode) Protocols() []string {
 	return []string{"openai.chat", "openai.responses", "anthropic.messages"}

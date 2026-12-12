@@ -2,7 +2,7 @@ import { useEffect, useId, useState } from "react";
 import { isDesktopHost } from "./native-host/core";
 import { Panel, PanelHeader } from "@/components/Panel";
 import { DataField } from "@/components/DataRow";
-import { AgentToolIcon } from "@/components/AgentToolIcon";
+import { ClientMark } from "@/components/ClientMark";
 import { StatusBadge } from "@/components/StatusBadge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -222,7 +222,7 @@ export function LocalClientUpdates({ compact = false }: { compact?: boolean }) {
                 data-wsl={client.wsl ?? undefined}
               >
                 <div className="flex flex-wrap items-center gap-2">
-                  <AgentToolIcon id={client.id} size={20} />
+                  <ClientMark client={client.id} size={20} />
                   <h3 className="text-sm font-medium">
                     {localClientLabel(client.id)}
                   </h3>

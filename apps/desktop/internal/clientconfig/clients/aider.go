@@ -15,7 +15,7 @@ import (
 // exports from taking the token elsewhere. Aider gives its helper models
 // AstrLink's model too, since its own picks may not be on the gateway.
 
-var Aider = cc.New(aider{})
+var Aider = cc.Register(aider{})
 
 type aider struct{}
 
@@ -36,7 +36,6 @@ const (
 var aiderModelKeys = []string{"model", "weak-model", "editor-model"}
 
 func (aider) ID() string          { return "aider" }
-func (aider) Name() string        { return "Aider" }
 func (aider) Protocols() []string { return []string{"openai.chat"} }
 
 func (aider) Dir(home agents.Home, _ string) string { return home.Dir() }

@@ -1,0 +1,5 @@
+{
+  "name": "acp-delegate",
+  "version": "0.2.0",
+  "adapters": ["cursor", "claude", "codex", "grok", "pi", "dsh", "oi"]
+}

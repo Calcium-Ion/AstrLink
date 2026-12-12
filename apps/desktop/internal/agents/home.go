@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/QuantumNous/astrlink/core/clientcatalog"
 	"github.com/QuantumNous/astrlink/desktop/internal/wsl"
 )
 
@@ -230,6 +231,47 @@ func (h Home) ClaudeDetected() bool { return isDir(h.ClaudeDir()) || isFile(h.Cl
 func (h Home) CodexDir() string { return h.dir(h.Dirs.Codex, ".codex") }
 
 func (h Home) GrokDir() string { return h.dir(h.Dirs.Grok, ".grok") }
+
+// GrokDetected distinguishes Grok Build from the community grok-cli, which
+// uses the same folder but cannot use the same configuration or skills.
+func (h Home) GrokDetected() bool {
+	dir := h.GrokDir()
+	if !isDir(dir) {
+		return false
+	}
+	if isFile(filepath.Join(dir, "config.toml")) || isDir(filepath.Join(dir, "downloads")) {
+		return true
+	}
+	if isFile(filepath.Join(dir, "user-settings.json")) {
+		return false
+	}
+	install, err := os.ReadFile(filepath.Join(dir, "install.json"))
+	return err != nil || !strings.Contains(string(install), "superagent-ai/grok-cli")
+}
+
+func (h Home) DshDir() string { return h.Join(".dsh") }
+
+// oi can run without a config file. Look for its data directory or native
+// binary as well. Only the desktop user's own home inherits PATH and XDG.
+func (h Home) OiDetected() bool {
+	user, err := os.UserHomeDir()
+	local := h.WSL == nil && err == nil && samePath(user, h.Host)
+	root := func(key string, fallback ...string) string {
+		if path := os.Getenv(key); local && filepath.IsAbs(path) {
+			return path
+		}
+		return h.Join(fallback...)
+	}
+	if isDir(filepath.Join(root("XDG_CONFIG_HOME", ".config"), "oi")) ||
+		isDir(filepath.Join(root("XDG_DATA_HOME", ".local", "share"), "oi")) {
+		return true
+	}
+	client, _ := clientcatalog.FindSkill(string(ToolOi))
+	if local {
+		return clientcatalog.FindExecutable(client.Command, clientcatalog.ExecutableDirectories()) != ""
+	}
+	return isFile(h.Join(".local", "bin", client.Command))
+}
 
 func (h Home) GeminiDir() string { return h.dir(h.Dirs.Gemini, ".gemini") }
 

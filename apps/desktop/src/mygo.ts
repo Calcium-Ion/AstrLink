@@ -33,10 +33,13 @@ export interface AgentInstallStatus {
 }
 
 /** AgentSkillID names a skill AstrLink installs. */
-export type AgentSkillID = "astrlink-debug" | "redaction-placeholders";
+export type AgentSkillID = "astrlink-debug" | "redaction-placeholders" | "acp-delegate";
 
 /** AgentSkillStatus is one skill for one tool. */
 export interface AgentSkillStatus {
+  approval?: string;
+  pi_extension?: boolean;
+  pi_extension_path?: string;
   id: AgentSkillID;
   installed: boolean;
   /**
@@ -47,7 +50,7 @@ export interface AgentSkillStatus {
 }
 
 /** AgentToolID names an agent tool skills install into. */
-export type AgentToolID = "cursor" | "claude" | "codex" | "grok" | "pi" | "dsh";
+export type AgentToolID = "cursor" | "claude" | "codex" | "grok" | "pi" | "dsh" | "oi";
 
 /**
  * AgentToolStatus is one tool in one home. CLI access and guards come with
@@ -73,6 +76,8 @@ export interface AgentToolStatus {
  * home or in a WSL distribution's.
  */
 export interface AgentToolTarget {
+  approval?: string;
+  pi_extension?: boolean;
   id: AgentToolID;
   wsl?: string;
 }
@@ -429,6 +434,56 @@ export interface Display {
 
 /** DownloadSource is where an update downloads from. */
 export type DownloadSource = "github" | "download_site";
+
+/** EditorChange is what Apply did, or would do. */
+export interface EditorChange {
+  path: string;
+  /** Launcher is what the added and updated entries start. */
+  launcher: StdioLauncher;
+  lines: EditorLine[];
+  changed: boolean;
+  /** Backup is the copy of the replaced file; empty when none was taken. */
+  backup?: string;
+}
+
+/**
+ * EditorEntry is an agent_servers entry that starts a route of this
+ * instance.
+ */
+export interface EditorEntry {
+  name: string;
+  route: string;
+  /**
+   * Stale is true when the entry starts a launcher that is not the
+   * installed one, so writing again repairs it.
+   */
+  stale: boolean;
+}
+
+/** EditorID is an editor whose agent_servers settings ACP Link writes. */
+export type EditorID = "zed" | "jetbrains";
+
+/**
+ * EditorLine is an agent_servers entry as a change shows it: "context"
+ * for one that is not this instance's, then "keep", "update", "add" or
+ * "remove".
+ */
+export interface EditorLine {
+  kind: string;
+  name: string;
+  route?: string;
+}
+
+/** EditorStatus is what an editor's settings hold for this instance. */
+export interface EditorStatus {
+  editor: EditorID;
+  path: string;
+  /** Detected is whether the editor is installed for this user. */
+  detected: boolean;
+  /** Invalid is why the file cannot be edited. */
+  invalid?: string;
+  entries: EditorEntry[];
+}
 
 /** Feed is the activity every toy window reads. */
 export interface Feed {
@@ -957,6 +1012,15 @@ export interface SourceView {
 
 /** State is a place's config as the dialog shows it. */
 export type State = "not_configured" | "configured" | "outdated" | "elsewhere" | "modified" | "invalid" | "manual";
+
+/**
+ * StdioLauncher is how an entry starts its route: the installed launcher
+ * and the desktop instance ("default" or "dev") it reaches.
+ */
+export interface StdioLauncher {
+  path: string;
+  instance: string;
+}
 
 export interface SubscriptionDigest {
   name: string;
@@ -2143,9 +2207,38 @@ export const AgentTools = {
   agentDebugStatus(): Promise<AgentInstallStatus> {
     return call("AgentTools.AgentDebugStatus");
   },
+  /**
+   * ApplyRelayEditor makes editor start exactly routes through ACP Link.
+   * Without write it only previews the change; writing installs the
+   * launcher first.
+   */
+  applyRelayEditor(editor: EditorID, routes: string[], write: boolean): Promise<EditorChange> {
+    return call("AgentTools.ApplyRelayEditor", editor, routes, write);
+  },
   /** InstallAgentDebug installs skillIDs for tools. */
   installAgentDebug(skillIDs: AgentSkillID[], tools: AgentToolTarget[]): Promise<InstallReceipt> {
     return call("AgentTools.InstallAgentDebug", skillIDs, tools);
+  },
+  /** PickRelayExecutable lets the operator register a local ACP program outside PATH. */
+  pickRelayExecutable(): Promise<string | null> {
+    return call("AgentTools.PickRelayExecutable");
+  },
+  relayAction(action: unknown): Promise<unknown> {
+    return call("AgentTools.RelayAction", action);
+  },
+  /** RelayEditors reports the routes each editor starts through ACP Link. */
+  relayEditors(): Promise<EditorStatus[]> {
+    return call("AgentTools.RelayEditors");
+  },
+  /**
+   * RelayLauncher installs the launcher another ACP client starts as
+   * `<path> --instance <instance> stdio <route>`.
+   */
+  relayLauncher(): Promise<StdioLauncher> {
+    return call("AgentTools.RelayLauncher");
+  },
+  relayStatus(): Promise<unknown> {
+    return call("AgentTools.RelayStatus");
   },
   /**
    * UninstallAgentDebug removes every install. It also reaches recorded WSL
@@ -2323,6 +2416,8 @@ export const events = {
   rawSealingChanged: event<{}>("raw-sealing-changed"),
   /** LocalClientStatus carries the local AI clients' version snapshot. */
   localClientStatus: event<unknown>("local-client-status"),
+  /** ACPPermissions carries how many permission requests wait in ACP Link. */
+  acpPermissions: event<number>("acp-permissions"),
   /** DisplayCurrencyChanged carries the currency amounts are shown in. */
   displayCurrencyChanged: event<unknown>("display-currency-changed"),
   /**

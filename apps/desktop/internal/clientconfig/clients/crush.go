@@ -17,7 +17,7 @@ import (
 // the large and small models. A model picked in Crush is kept in its data
 // file, which overrides this one.
 
-var Crush = cc.New(crush{})
+var Crush = cc.Register(crush{})
 
 type crush struct{}
 
@@ -81,8 +81,7 @@ func crushDataFile(home agents.Home) string {
 	return home.Join(".local", "share", "crush", "crush.json")
 }
 
-func (crush) ID() string   { return "crush" }
-func (crush) Name() string { return "Crush" }
+func (crush) ID() string { return "crush" }
 func (crush) Protocols() []string {
 	return []string{"openai.chat", "openai.responses", "anthropic.messages"}
 }

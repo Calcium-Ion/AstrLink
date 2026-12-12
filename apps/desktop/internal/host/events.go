@@ -31,6 +31,8 @@ var (
 	RawSealingChanged = mygo.NewEvent[struct{}]("raw-sealing-changed")
 	// LocalClientStatus carries the local AI clients' version snapshot.
 	LocalClientStatus = mygo.NewEvent[any]("local-client-status")
+	// ACPPermissions carries how many permission requests wait in ACP Link.
+	ACPPermissions = mygo.NewEvent[int]("acp-permissions")
 	// DisplayCurrencyChanged carries the currency amounts are shown in.
 	DisplayCurrencyChanged = mygo.NewEvent[any]("display-currency-changed")
 	// QuotaDisplayModeChanged carries whether quotas show what is used or

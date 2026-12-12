@@ -1,6 +1,6 @@
 ---
 name: astrlink-debug
-description:
+description: >-
   Debug AstrLink local gateway requests using request records, sessions, and
   trajectory events. Use when an IDE or agent call through AstrLink fails,
   routes to the wrong model, is blocked by privacy policy, retries, or

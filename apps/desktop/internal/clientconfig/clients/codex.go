@@ -14,7 +14,7 @@ import (
 // Codex reads its provider, model, and reasoning effort from
 // `config.toml`. `auth.json`, its login, is never touched.
 
-var Codex = cc.New(codex{})
+var Codex = cc.Register(codex{})
 
 const (
 	CodexProvider       = "astrlink"
@@ -67,7 +67,6 @@ func setCodexToolsHeader(provider *format.TOMLTable, value string) {
 }
 
 func (codex) ID() string          { return "codex" }
-func (codex) Name() string        { return "Codex" }
 func (codex) Protocols() []string { return []string{"openai.responses"} }
 
 func (codex) ListsModels() bool { return true }

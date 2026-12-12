@@ -17,7 +17,7 @@ import (
 // `protocol`, so AstrLink adds one per protocol its models use. Qoder uses
 // them only for an account signed in with custom models allowed.
 
-var QoderCLI = cc.New(qoderCLI{})
+var QoderCLI = cc.Register(qoderCLI{})
 
 type qoderCLI struct{}
 
@@ -86,7 +86,6 @@ func qoderModel(id string, details cc.Catalog) map[string]any {
 }
 
 func (qoderCLI) ID() string        { return "qoder_cli" }
-func (qoderCLI) Name() string      { return "Qoder CLI" }
 func (qoderCLI) ListsModels() bool { return true }
 func (qoderCLI) Protocols() []string {
 	return []string{"openai.chat", "openai.responses", "anthropic.messages"}

@@ -18,7 +18,7 @@ import (
 // once per provider, and again after the port moves. Zed tells the model
 // only the model's name.
 
-var Zed = cc.New(zed{})
+var Zed = cc.Register(zed{})
 
 type zed struct{}
 
@@ -120,8 +120,6 @@ func zedSettingsFile(home agents.Home) string {
 }
 
 func (zed) ID() string        { return "zed" }
-func (zed) Name() string      { return "Zed" }
-func (zed) Kind() cc.Kind     { return cc.KindPaste }
 func (zed) ListsModels() bool { return true }
 func (zed) Protocols() []string {
 	return []string{"openai.chat", "openai.responses", "anthropic.messages"}

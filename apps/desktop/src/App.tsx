@@ -19,6 +19,7 @@ import {
   Settings,
   ShieldCheck,
   Smile,
+  Waypoints,
   type AnimatedIcon,
 } from "@/components/icons";
 
@@ -37,7 +38,10 @@ import { cn } from "@/lib/utils";
 import {
   getCoreStatus,
   listAccessTokens,
+  getRelayStatus,
+  getWebPendingCount,
   getUsageSummary,
+  listenACPPermissions,
   listServices,
   restartCore,
   setMainWindowUnsaved,
@@ -66,6 +70,9 @@ import { RequestRecords } from "./RequestRecords";
 import { RouteManager } from "./RouteManager";
 import { SafetyPolicy } from "./SafetyPolicy";
 import { AgentDebugSettings } from "./AgentDebugSettings";
+import { WebAgentTools } from "./WebAgentTools";
+import { ACPRelayPanel, type ACPRelayView } from "./ACPRelayPanel";
+import { pendingPermissions } from "./acp-relay-model";
 import type { AgentSkillId } from "./agent-install-model";
 import { RawKeyReplacedGate } from "./RawSealingControls";
 import { useRawSealingStatus } from "./use-raw-sealing-status";
@@ -115,6 +122,7 @@ type WorkspacePage =
   | { kind: "records"; target?: RecordsTarget }
   | { kind: "routing" }
   | { kind: "agentTools"; preselectSkill?: AgentSkillId }
+  | { kind: "acpRelay"; view?: ACPRelayView }
   /** The plugins; `plugin` opens one, e.g. from the overview's star map. */
   | { kind: "plugins"; plugin?: string }
   /** A page a plugin's interface registered, by its registration. */
@@ -132,6 +140,7 @@ type IconName =
   | "home"
   | "key"
   | "route"
+  | "relay"
   | "server"
   | "settings"
   | "shield"
@@ -219,6 +228,9 @@ export function followTrayNavigation(
   };
 }
 
+/** The page a waiting ACP permission notification opens; see acp_permissions.go. */
+export const ACP_ACTIVITY_PAGE = "acpActivity";
+
 export function trayNavigationTarget(
   kind: unknown,
   now = new Date(),
@@ -234,12 +246,15 @@ export function trayNavigationTarget(
     }
     case TRAY_PRIVACY_OVERVIEW_PAGE:
       return { kind: "safety", view: "overview" };
+    case ACP_ACTIVITY_PAGE:
+      return { kind: "acpRelay", view: "activity" };
     case "overview":
     case "tokens":
     case "safety":
     case "records":
     case "routing":
     case "agentTools":
+    case "acpRelay":
     case "settings":
     case "about":
     case "list":
@@ -259,6 +274,7 @@ const icons: Record<IconName, AnimatedIcon> = {
   home: House,
   key: KeyRound,
   route: Route,
+  relay: Waypoints,
   server: Server,
   settings: Settings,
   shield: ShieldCheck,
@@ -280,13 +296,16 @@ function NavButton({
   active = false,
   disabled = false,
   badge,
+  count = 0,
   icon,
   label,
   onClick,
 }: {
   active?: boolean;
   disabled?: boolean;
+  /** Announced by a dot, or with `count` by a pill holding the number. */
   badge?: string;
+  count?: number;
   icon: IconName;
   label: string;
   onClick?: () => void;
@@ -309,7 +328,7 @@ function NavButton({
       variant="ghost"
     >
       <Icon className="size-5" name={icon} />
-      {badge ? (
+      {badge && !count ? (
         <span
           className="absolute top-1/2 right-3 size-2 -translate-y-1/2 rounded-full bg-primary sidebar-collapsed:top-1 sidebar-collapsed:right-1 sidebar-collapsed:translate-y-0"
           role="status"
@@ -320,6 +339,18 @@ function NavButton({
       <span className="overflow-hidden text-ellipsis whitespace-nowrap sidebar-collapsed:hidden">
         {label}
       </span>
+      {badge && count ? (
+        <span
+          className="ml-auto min-w-5 rounded-full bg-warning-wash px-1.5 text-center text-xs leading-5 font-semibold text-warning-foreground tabular-nums sidebar-collapsed:absolute sidebar-collapsed:top-1 sidebar-collapsed:right-1 sidebar-collapsed:size-2 sidebar-collapsed:min-w-0 sidebar-collapsed:bg-warning sidebar-collapsed:p-0"
+          role="status"
+          aria-label={badge}
+          title={badge}
+        >
+          <span aria-hidden="true" className="sidebar-collapsed:hidden">
+            {count}
+          </span>
+        </span>
+      ) : null}
       {disabled ? (
         <Badge className="ml-auto sidebar-collapsed:hidden" variant="secondary">
           {i18n.t("common.comingSoonBadge")}
@@ -471,6 +502,47 @@ export default function App() {
   const isReady = snapshot?.phase === "ready";
   const isNativeApp =
     !isWebEdition && snapshot !== null && snapshot.phase !== "unavailable";
+  const [acpPending, setACPPending] = useState(0);
+  useEffect(() => {
+    if (isWebEdition) return;
+    let stop: (() => void) | null = null;
+    let cancelled = false;
+    listenACPPermissions(setACPPending)
+      .then((unlisten) => {
+        if (cancelled) unlisten();
+        else stop = unlisten;
+      })
+      .catch((error) =>
+        console.error("Unable to observe ACP Link permissions", error),
+      );
+    return () => {
+      cancelled = true;
+      stop?.();
+    };
+  }, []);
+  useEffect(() => {
+    if (!isReady || (isWebEdition && page.kind === "acpRelay")) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = async () => {
+      try {
+        const count = isWebEdition
+          ? await getWebPendingCount()
+          : pendingPermissions((await getRelayStatus()).turns).length;
+        if (!cancelled) setACPPending(count);
+      } catch (error) {
+        console.error("Unable to read ACP Link permissions", error);
+      } finally {
+        if (!cancelled && isWebEdition)
+          timer = setTimeout(() => void refresh(), 10000);
+      }
+    };
+    void refresh();
+    return () => {
+      clearTimeout(timer);
+      cancelled = true;
+    };
+  }, [isReady, page.kind]);
   const coreSessionKey =
     isReady && snapshot?.ready
       ? `${snapshot.pid ?? "none"}|${snapshot.ready.control_url}|${snapshot.ready.inference_url}`
@@ -1013,14 +1085,24 @@ export default function App() {
               role="group"
               aria-label={t("nav.system")}
             >
-              {!isWebEdition && (
-                <NavButton
-                  active={page.kind === "agentTools"}
-                  icon="bot"
-                  label={t("nav.agentTools")}
-                  onClick={() => navigate({ kind: "agentTools" })}
-                />
-              )}
+              <NavButton
+                active={page.kind === "agentTools"}
+                icon="bot"
+                label={t("nav.agentTools")}
+                onClick={() => navigate({ kind: "agentTools" })}
+              />
+              <NavButton
+                active={page.kind === "acpRelay"}
+                icon="relay"
+                label={t("acpRelay.title")}
+                badge={
+                  acpPending
+                    ? t("acpRelay.pending", { count: acpPending })
+                    : undefined
+                }
+                count={acpPending}
+                onClick={() => navigate({ kind: "acpRelay" })}
+              />
               <NavButton
                 active={page.kind === "plugins"}
                 icon="blocks"
@@ -1132,6 +1214,7 @@ export default function App() {
                 "safety",
                 "routing",
                 "agentTools",
+                "acpRelay",
                 "plugins",
                 "pluginPage",
                 "settings",
@@ -1245,14 +1328,11 @@ export default function App() {
                 coreSessionKey={coreSessionKey}
                 initialView={page.view}
                 isReady={isReady}
-                onInstallPlaceholderSkill={
-                  isWebEdition
-                    ? undefined
-                    : () =>
-                        navigate({
-                          kind: "agentTools",
-                          preselectSkill: "redaction-placeholders",
-                        })
+                onInstallPlaceholderSkill={() =>
+                  navigate({
+                    kind: "agentTools",
+                    preselectSkill: "redaction-placeholders",
+                  })
                 }
               />
             ) : page.kind === "records" ? (
@@ -1271,7 +1351,19 @@ export default function App() {
                 onDirtyChange={handleEditorDirtyChange}
               />
             ) : page.kind === "agentTools" ? (
-              <AgentDebugSettings preselectSkill={page.preselectSkill} />
+              isWebEdition ? (
+                <WebAgentTools
+                  onACP={() => navigate({ kind: "acpRelay", view: "setup" })}
+                />
+              ) : (
+                <AgentDebugSettings preselectSkill={page.preselectSkill} />
+              )
+            ) : page.kind === "acpRelay" ? (
+              <ACPRelayPanel
+                isReady={isReady}
+                request={page}
+                onPendingChange={setACPPending}
+              />
             ) : page.kind === "plugins" ? (
               <PluginManager
                 coreSessionKey={coreSessionKey}

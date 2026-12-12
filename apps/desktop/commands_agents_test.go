@@ -26,11 +26,14 @@ func TestEveryAgentCommandIsABoundMethod(t *testing.T) {
 		"pending_provider_import", "dismiss_provider_import", "confirm_provider_import",
 		"local_client_status", "refresh_local_clients", "update_local_clients", "repair_local_clients",
 		"list_terminal_apps", "pick_terminal_directory", "open_service_terminal",
+		"pick_relay_executable", "acp_relay_status", "acp_relay_action",
+		"acp_relay_launcher", "acp_relay_editors", "apply_acp_relay_editor",
 	}
 	var methods []string
 	for _, command := range commands {
 		var method strings.Builder
-		for _, word := range strings.Split(command, "_") {
+		// ACP Link commands carry an acp_ prefix their methods leave out.
+		for _, word := range strings.Split(strings.Replace(command, "acp_", "", 1), "_") {
 			method.WriteString(strings.ToUpper(word[:1]) + word[1:])
 		}
 		methods = append(methods, method.String())

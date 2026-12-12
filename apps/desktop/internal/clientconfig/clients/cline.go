@@ -19,7 +19,7 @@ import (
 // file on every run, stamping `updatedAt`, so only the provider's
 // `settings` and the choice are AstrLink's.
 
-var Cline = cc.New(cline{})
+var Cline = cc.Register(cline{})
 
 type cline struct{}
 
@@ -73,8 +73,7 @@ func clineRank(name string) int {
 	return len(order)
 }
 
-func (cline) ID() string   { return "cline" }
-func (cline) Name() string { return "Cline" }
+func (cline) ID() string { return "cline" }
 func (cline) Protocols() []string {
 	return []string{"openai.chat", "openai.responses", "anthropic.messages"}
 }

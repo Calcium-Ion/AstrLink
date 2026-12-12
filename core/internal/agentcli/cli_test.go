@@ -194,20 +194,6 @@ func TestParseInterspersedAcceptsFlagsAfterArguments(t *testing.T) {
 	}
 }
 
-func TestDetectAgentFromHostEnvironment(t *testing.T) {
-	for env, want := range map[string]string{"CLAUDECODE": "Claude Code", "CODEX_SANDBOX": "Codex", "": ""} {
-		getenv := func(name string) string {
-			if name == env {
-				return "1"
-			}
-			return ""
-		}
-		if got := detectAgent(getenv); got != want {
-			t.Fatalf("detectAgent(%s) = %q, want %q", env, got, want)
-		}
-	}
-}
-
 func TestRunReportsAMissingControlSession(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := Run(context.Background(), []string{

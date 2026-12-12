@@ -18,7 +18,7 @@ import (
 // and lists them in the desktop app's provider list when the user keeps
 // one.
 
-var Reasonix = cc.New(reasonix{})
+var Reasonix = cc.Register(reasonix{})
 
 type reasonix struct{}
 
@@ -82,7 +82,6 @@ func reasonixOursIn(names []string) []any {
 }
 
 func (reasonix) ID() string        { return "reasonix" }
-func (reasonix) Name() string      { return "Reasonix" }
 func (reasonix) ListsModels() bool { return true }
 func (reasonix) Protocols() []string {
 	return []string{"openai.chat", "openai.responses", "anthropic.messages"}

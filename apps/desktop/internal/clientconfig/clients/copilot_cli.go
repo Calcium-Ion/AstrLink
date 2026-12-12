@@ -15,7 +15,7 @@ import (
 // models use, and a model entry for each model. Copilot tells the model
 // `<provider>/<id>`, so the providers are named `local-<protocol>`.
 
-var CopilotCLI = cc.New(copilotCLI{})
+var CopilotCLI = cc.Register(copilotCLI{})
 
 type copilotCLI struct{}
 
@@ -81,8 +81,7 @@ func copilotOwnedIn(list string) func(any) bool {
 	}
 }
 
-func (copilotCLI) ID() string   { return "copilot_cli" }
-func (copilotCLI) Name() string { return "Copilot CLI" }
+func (copilotCLI) ID() string { return "copilot_cli" }
 func (copilotCLI) Protocols() []string {
 	return []string{"openai.chat", "openai.responses", "anthropic.messages"}
 }

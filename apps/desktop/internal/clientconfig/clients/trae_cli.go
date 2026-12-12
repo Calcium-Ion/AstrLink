@@ -18,7 +18,7 @@ import (
 // a gateway on this computer, after the user's. `model_provider = "custom"`
 // with `model` picks one.
 
-var TraeCLI = cc.New(traeCLI{})
+var TraeCLI = cc.Register(traeCLI{})
 
 type traeCLI struct{}
 
@@ -88,7 +88,6 @@ func traeEntry(id, protocol string, connection *cc.Connection, details cc.Catalo
 }
 
 func (traeCLI) ID() string        { return "trae_cli" }
-func (traeCLI) Name() string      { return "TRAE CLI" }
 func (traeCLI) ListsModels() bool { return true }
 func (traeCLI) Protocols() []string {
 	return []string{"openai.chat", "openai.responses", "anthropic.messages"}

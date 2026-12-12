@@ -1,0 +1,46 @@
+# Optional overlay for the stock docker-compose.yml. Supply an isolated,
+# signed-in agent home, a project directory and the worker credential from
+# the web console. Do not mount the gateway's /data or the Docker socket.
+services:
+  astrlink:
+    image: ${ASTRLINK_IMAGE:-calciumion/astrlink:latest}
+  acp-worker:
+    build:
+      context: ./docker
+      dockerfile: Dockerfile.acp
+      args:
+        ASTRLINK_IMAGE: ${ASTRLINK_IMAGE:-calciumion/astrlink:latest}
+        ACP_PACKAGE: ${ACP_PACKAGE:-@openai/codex}
+    init: true
+    restart: unless-stopped
+    network_mode: service:astrlink
+    depends_on:
+      astrlink:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    volumes:
+      - type: bind
+        source: ${ACP_PROJECT_DIR:?Set ACP_PROJECT_DIR to a dedicated project directory}
+        target: /workspace/project
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ACP_AGENT_HOME:?Set ACP_AGENT_HOME to a dedicated home for the agent}
+        target: /home/node
+        bind:
+          create_host_path: false
+    secrets: [acp_worker_token]
+    command:
+      - --server
+      - http://127.0.0.1:8317
+      - --token-file
+      - /run/secrets/acp_worker_token
+      - --project
+      - "${ACP_PROJECT_ID:-project}=/workspace/project"
+      - --agent
+      - "${ACP_AGENT:-codex}"
+secrets:
+  acp_worker_token:
+    file: ${ACP_WORKER_TOKEN_FILE:?Set ACP_WORKER_TOKEN_FILE to the downloaded worker credential}

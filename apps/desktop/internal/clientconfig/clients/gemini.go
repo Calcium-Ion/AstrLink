@@ -14,7 +14,7 @@ import (
 // Gemini CLI reads its endpoint, key, and model from `~/.gemini/.env`, and
 // its login from `settings.json`.
 
-var Gemini = cc.New(gemini{})
+var Gemini = cc.Register(gemini{})
 
 const (
 	geminiBaseURLKey = "GOOGLE_GEMINI_BASE_URL"
@@ -42,7 +42,6 @@ type geminiEnv struct{}
 type geminiSettings struct{}
 
 func (gemini) ID() string          { return "gemini" }
-func (gemini) Name() string        { return "Gemini CLI" }
 func (gemini) Protocols() []string { return []string{"google.generate_content"} }
 
 func (gemini) Dir(home agents.Home, _ string) string { return home.GeminiDir() }

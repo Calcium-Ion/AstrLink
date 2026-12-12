@@ -26,6 +26,7 @@ func TestSidecarArgsCarryPIDAndDataPathButNoToken(t *testing.T) {
 		"--parent-pid", "4242",
 		"--data-dir", "/tmp/astrlink-data",
 		"--inference-listen", "127.0.0.1:8317",
+		"--acp-instance", "default",
 		"--inference-port-fallback",
 		"--control-listen", "127.0.0.1:0",
 		"--control-token-stdin",

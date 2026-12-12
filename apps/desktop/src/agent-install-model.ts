@@ -1,10 +1,15 @@
-export type AgentToolId = "cursor" | "claude" | "codex" | "grok" | "pi" | "dsh";
+import type { AgentToolID } from "./mygo";
+import { skillToolIds } from "./client-catalog";
+export type AgentToolId = AgentToolID;
 
 /**
  * A skill AstrLink can install. Only `astrlink-debug` drives the AstrLink CLI,
  * so only it brings the CLI, its access rules, and the host guards.
  */
-export type AgentSkillId = "astrlink-debug" | "redaction-placeholders";
+export type AgentSkillId =
+  | "astrlink-debug"
+  | "redaction-placeholders"
+  | "acp-delegate";
 
 /**
  * How the host is kept away from AstrLink's local files: enforced deny rules
@@ -26,7 +31,13 @@ export type AgentCliAccessKind =
   | "prompt"
   | "unrestricted";
 
+export type ApprovalPolicy = "ask" | "caller" | "manual";
+export const defaultDelegateApproval: ApprovalPolicy = "caller";
+
 export interface AgentSkillStatus {
+  approval?: ApprovalPolicy;
+  pi_extension?: boolean;
+  pi_extension_path?: string;
   id: AgentSkillId;
   installed: boolean;
   /** What installing this skill for the tool writes, apart from `shared_paths`. */
@@ -47,7 +58,7 @@ export interface AgentToolStatus {
 
 export interface AgentInstallStatus {
   cli_binary: boolean;
-  /** This computer's six tools, then the tools found in WSL distributions. */
+  /** This computer's supported tools, then the tools found in WSL distributions. */
   tools: AgentToolStatus[];
   shared_paths: string[];
   /** WSL distributions whose tools went unchecked because they were stopped. */
@@ -56,6 +67,8 @@ export interface AgentInstallStatus {
 
 /** A tool selected for install, on this computer or in a WSL distribution. */
 export interface AgentToolTarget {
+  approval?: ApprovalPolicy;
+  pi_extension?: boolean;
   id: AgentToolId;
   wsl: string | null;
 }
@@ -79,14 +92,7 @@ export interface AgentInstallReceipt {
 export const SKILL_IDS: readonly AgentSkillId[] = [
   "astrlink-debug",
   "redaction-placeholders",
-];
-const TOOL_IDS: readonly AgentToolId[] = [
-  "cursor",
-  "claude",
-  "codex",
-  "grok",
-  "pi",
-  "dsh",
+  "acp-delegate",
 ];
 const GUARD_KINDS: readonly AgentGuardKind[] = [
   "deny_rules",
@@ -144,9 +150,32 @@ function skillIdAt(value: unknown, path: string): AgentSkillId {
 }
 
 function parseSkill(value: unknown, path: string): AgentSkillStatus {
-  const root = objectAt(value, path);
+  const { approval, pi_extension, pi_extension_path, ...root } = objectAt(
+    value,
+    path,
+  );
   exactKeys(root, ["id", "installed", "preview_paths"], path);
+  if (
+    approval !== undefined &&
+    approval !== "manual" &&
+    approval !== "caller" &&
+    approval !== "ask"
+  )
+    invalid(path + ".approval", "unknown approval policy");
   return {
+    ...(approval === undefined ? {} : { approval }),
+    ...(pi_extension === undefined
+      ? {}
+      : { pi_extension: booleanAt(pi_extension, path + ".pi_extension") }),
+    ...(pi_extension_path === undefined
+      ? {}
+      : {
+          pi_extension_path: boundedString(
+            pi_extension_path,
+            path + ".pi_extension_path",
+            8192,
+          ),
+        }),
     id: skillIdAt(root.id, `${path}.id`),
     installed: booleanAt(root.installed, `${path}.installed`),
     preview_paths: parsePaths(root.preview_paths, `${path}.preview_paths`),
@@ -171,7 +200,7 @@ function parseTool(value: unknown, path: string): AgentToolStatus {
   );
   if (!Array.isArray(root.skills))
     invalid(`${path}.skills`, "expected an array");
-  if (!TOOL_IDS.includes(root.id as AgentToolId)) {
+  if (!skillToolIds.includes(root.id as AgentToolId)) {
     invalid(`${path}.id`, "unknown tool");
   }
   if (!CLI_ACCESS_KINDS.includes(root.cli_access as AgentCliAccessKind)) {
@@ -270,8 +299,6 @@ export function parseAgentInstallReceipt(value: unknown): AgentInstallReceipt {
   };
 }
 
-export function toolLabelKey(
-  id: AgentToolId,
-): "cursor" | "claude" | "codex" | "grok" | "pi" | "dsh" {
+export function toolLabelKey(id: AgentToolId): AgentToolId {
   return id;
 }

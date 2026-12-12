@@ -47,6 +47,7 @@ func main() {
 	config := coreapp.DefaultConfig(buildinfo.Version, buildinfo.Commit)
 	parentPID := 0
 	dataDirectory := ""
+	var acpInstance string
 	privacyWorkerPath := ""
 	classifierWorkerPath := ""
 	controlTokenStdin := false
@@ -63,6 +64,7 @@ func main() {
 	flag.StringVar(&config.ControlListen, "control-listen", config.ControlListen, "loopback control listen address")
 	flag.IntVar(&parentPID, "parent-pid", 0, "optional desktop parent PID to watch on Unix")
 	flag.StringVar(&dataDirectory, "data-dir", "", "optional persistent application data directory")
+	flag.StringVar(&acpInstance, "acp-instance", "", "local desktop ACP Link instance (default or dev)")
 	flag.StringVar(&privacyWorkerPath, "privacy-worker", "", "optional bundled privacy worker executable")
 	flag.StringVar(&classifierWorkerPath, "classifier-worker", "", "optional bundled classifier worker executable")
 	flag.BoolVar(&controlTokenStdin, "control-token-stdin", false, "read the per-start control token from stdin")
@@ -130,6 +132,7 @@ func main() {
 		core, err := openPersistentCore(ctx, persistentOptions{
 			version:                  config.Version,
 			dataDirectory:            dataDirectory,
+			acpInstance:              acpInstance,
 			controlToken:             tokens.control,
 			observerToken:            tokens.observer,
 			stdinLocalKey:            tokens.localKey,

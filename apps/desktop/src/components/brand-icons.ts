@@ -25,6 +25,7 @@ export { default as GithubMono } from "@lobehub/icons/es/Github/components/Mono"
 export { default as GooseMono } from "@lobehub/icons/es/Goose/components/Mono";
 export { default as GrokMono } from "@lobehub/icons/es/Grok/components/Mono";
 export { default as HunyuanColor } from "@lobehub/icons/es/Hunyuan/components/Color";
+export { JetBrainsColor } from "./JetBrainsColor";
 export { default as KiloCodeMono } from "@lobehub/icons/es/KiloCode/components/Mono";
 export { default as KimiMono } from "@lobehub/icons/es/Kimi/components/Mono";
 export { default as LobeHubColor } from "@lobehub/icons/es/LobeHub/components/Color";
@@ -45,4 +46,5 @@ export { default as TraeColor } from "@lobehub/icons/es/Trae/components/Color";
 export { default as VertexAIColor } from "@lobehub/icons/es/VertexAI/components/Color";
 export { default as WenxinColor } from "@lobehub/icons/es/Wenxin/components/Color";
 export { default as XiaomiMiMoMono } from "@lobehub/icons/es/XiaomiMiMo/components/Mono";
+export { ZedMono } from "./ZedMono";
 export { default as ZhipuColor } from "@lobehub/icons/es/Zhipu/components/Color";

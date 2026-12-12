@@ -148,12 +148,42 @@ func ParseJSON(text string, format JSONFormat) (*JSONDocument, error) {
 func (d *JSONDocument) IsList() bool { return d.object == nil }
 
 func (d *JSONDocument) property(path string) *cstNode {
-	parents, name := JSONKey(path)
+	return d.member(JSONKey(path))
+}
+
+func (d *JSONDocument) member(parents []string, name string) *cstNode {
 	parent := jsonParent(d.object, parents)
 	if parent == nil {
 		return nil
 	}
 	return parent.get(name)
+}
+
+// Member is GetJSON for the property name of the object at parents; unlike
+// a key, a segment may contain dots.
+func (d *JSONDocument) Member(parents []string, name string) (value any, ok, present bool) {
+	prop := d.member(parents, name)
+	if prop == nil {
+		return nil, false, false
+	}
+	node := prop.propValue()
+	if node == nil {
+		return nil, false, true
+	}
+	value, ok = cstValue(node)
+	return value, ok, true
+}
+
+// SetMember is SetJSON for the property name of the object at parents.
+func (d *JSONDocument) SetMember(parents []string, name string, value any, rank Rank) error {
+	return d.setProp(parents, name, cstInputOf(value, rank))
+}
+
+// RemoveMember drops the property name of the object at parents.
+func (d *JSONDocument) RemoveMember(parents []string, name string) {
+	if prop := d.member(parents, name); prop != nil {
+		prop.remove()
+	}
 }
 
 // Has reports whether the file has a property at path.
@@ -282,6 +312,10 @@ func (d *JSONDocument) setInput(path string, value cstInput) error {
 		return d.setEntry(path, list, value)
 	}
 	parents, name := JSONKey(path)
+	return d.setProp(parents, name, value)
+}
+
+func (d *JSONDocument) setProp(parents []string, name string, value cstInput) error {
 	parent := d.object
 	if parent == nil {
 		return fmt.Errorf("is a list where an object is expected")

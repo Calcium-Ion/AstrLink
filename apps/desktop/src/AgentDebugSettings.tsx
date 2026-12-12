@@ -34,19 +34,22 @@ import {
   SKILL_IDS,
   type AgentInstallStatus,
   type AgentSkillId,
-  type AgentToolId,
   type AgentToolStatus,
   type AgentToolTarget,
 } from "./agent-install-model";
 import { i18n, useT } from "./i18n";
 import { notify } from "./notify";
 import { PageHeader } from "./PageHeader";
+import {
+  catalogClientName,
+  skillClientId,
+  skillToolIds,
+  sharedSkillTools,
+  sharedSkillNames,
+  supportedSkillNames,
+} from "./client-catalog";
 
-const toolIds = ["cursor", "claude", "codex", "grok", "pi", "dsh"] as const;
-
-// Codex, Pi, and DeepSeek Harness all read ~/.agents/skills, so installing for
-// one installs for the others in the same home.
-const sharedSkillTools: readonly AgentToolId[] = ["codex", "pi", "dsh"];
+const debugSkills = SKILL_IDS.filter((id) => id !== "acp-delegate");
 
 /** Identifies a tool by where it runs: this computer or a WSL distribution. */
 type ToolKey = string;
@@ -58,7 +61,7 @@ function toolKey(tool: AgentToolTarget): ToolKey {
 /** This computer's tools always show; a WSL distribution lists what it has. */
 function toolRows(status: AgentInstallStatus | null): AgentToolTarget[] {
   return [
-    ...toolIds.map((id) => ({ id, wsl: null })),
+    ...skillToolIds.map((id) => ({ id, wsl: null })),
     ...(status?.tools
       .filter((tool) => tool.wsl !== null)
       .map(({ id, wsl }) => ({ id, wsl })) ?? []),
@@ -88,7 +91,7 @@ type ToolPart = AgentSkillId | "cliAccess" | "guard";
 // that let it run the CLI and keep agents out of AstrLink's files. Hosts that
 // ask on first run, never ask, or have no guard location need no rule.
 function missingParts(tool: AgentToolStatus): ToolPart[] {
-  const missing: ToolPart[] = SKILL_IDS.filter(
+  const missing: ToolPart[] = debugSkills.filter(
     (id) => !skillInstalled(tool, id),
   );
   if (skillInstalled(tool, "astrlink-debug")) {
@@ -332,7 +335,9 @@ export function AgentDebugSettings({
               <AgentToolIcon id={id} />
             </span>
             <span className="flex min-w-0 items-center gap-0.5">
-              <span className="font-medium">{t(`agentDebug.tools.${id}`)}</span>
+              <span className="font-medium">
+                {catalogClientName(skillClientId(id))}
+              </span>
               {row.wsl !== null ? (
                 <span className="ml-1.5 text-xs text-muted-foreground">
                   {t("agentDebug.wslPlace", { name: row.wsl })}
@@ -386,10 +391,10 @@ export function AgentDebugSettings({
             {shared
               ? t("agentDebug.sharedTools", {
                   names: members
-                    .map((item) => t(`agentDebug.tools.${item.id}`))
+                    .map((item) => catalogClientName(skillClientId(item.id)))
                     .join(" / "),
                 })
-              : t(`agentDebug.tools.${id}`)}
+              : catalogClientName(skillClientId(id))}
             {row.wsl !== null ? (
               <span className="ml-1.5 text-xs font-normal text-muted-foreground">
                 {t("agentDebug.wslPlace", { name: row.wsl })}
@@ -400,7 +405,8 @@ export function AgentDebugSettings({
             {shared
               ? members.map((item) => (
                   <span key={toolKey(item)}>
-                    {t(`agentDebug.tools.${item.id}`)} · {toolStatusLabel(item)}
+                    {catalogClientName(skillClientId(item.id))} ·{" "}
+                    {toolStatusLabel(item)}
                   </span>
                 ))
               : toolStatusLabel(tool)}
@@ -428,7 +434,7 @@ export function AgentDebugSettings({
   // install records only the tools it ran for, so leaving one out would drop
   // it from what uninstall removes, and reinstalling brings it up to date.
   const openInstall = (skill?: AgentSkillId): void => {
-    setSelectedSkills(skill ? [skill] : [...SKILL_IDS]);
+    setSelectedSkills(skill ? [skill] : [...debugSkills]);
     setSelectedTools(withShared(detected.map(toolKey)));
     setConfirm("install");
   };
@@ -557,7 +563,9 @@ export function AgentDebugSettings({
             ) : null}
             {status && detected.length === 0 ? (
               <FormMessage className="mx-4 mb-3">
-                {t("agentDebug.noTools")}
+                {t("agentDebug.noTools", {
+                  names: supportedSkillNames(i18n.language),
+                })}
               </FormMessage>
             ) : status &&
               !status.cli_binary &&
@@ -697,7 +705,7 @@ export function AgentDebugSettings({
                   {t("agentDebug.selectSkills")}
                 </legend>
                 <div className="grid gap-3">
-                  {SKILL_IDS.map((id) => (
+                  {debugSkills.map((id) => (
                     <Label
                       className="min-w-0 items-start gap-2"
                       htmlFor={`agent-skill-${id}`}
@@ -739,11 +747,15 @@ export function AgentDebugSettings({
                     {detectedInstallRows.map(renderInstallRow)}
                   </div>
                 ) : (
-                  <FormMessage>{t("agentDebug.noTools")}</FormMessage>
+                  <FormMessage>
+                    {t("agentDebug.noTools", {
+                      names: supportedSkillNames(i18n.language),
+                    })}
+                  </FormMessage>
                 )}
                 {sharesSkills ? (
                   <p className="text-xs text-muted-foreground">
-                    {t("agentDebug.sharedSkills")}
+                    {t("agentDebug.sharedSkills", { names: sharedSkillNames })}
                   </p>
                 ) : null}
                 {undetectedInstallRows.length > 0 ? (

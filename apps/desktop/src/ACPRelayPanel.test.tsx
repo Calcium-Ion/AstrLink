@@ -1,0 +1,755 @@
+// @vitest-environment happy-dom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ACPRelayPanel, type ACPRelayView } from "./ACPRelayPanel";
+import type {
+  RelayCandidate,
+  RelayEditorStatus,
+  RelayRoute,
+  RelayStatus,
+  RelayTurn,
+} from "./acp-relay-model";
+import type { AgentInstallStatus } from "./agent-install-model";
+import { applyLocale } from "./i18n";
+import { settleClosedLayer } from "./lib/test-layer-settle";
+
+const bridge = vi.hoisted(() => ({
+  getRelayStatus: vi.fn(),
+  changeRelay: vi.fn(),
+  getRelayEditors: vi.fn(),
+  applyRelayEditor: vi.fn(),
+  getRelayLauncher: vi.fn(),
+  getAgentDebugStatus: vi.fn(),
+  installAgentDebug: vi.fn(),
+  pickRelayExecutable: vi.fn(),
+}));
+vi.mock("./bridge", () => bridge);
+
+const launcher = {
+  path: "/Users/me/.astrlink/acp/astrlink-acp",
+  instance: "default",
+};
+const reviewer: RelayRoute = {
+  id: "team-review",
+  name: "Team reviewer",
+  command: "/bin/team",
+  args: ["--acp"],
+  path: "/bin/team",
+  envKeys: ["PRIVATE_KEY"],
+  enabled: true,
+  available: true,
+  revision: "revision-1",
+  probe: { state: "ok" },
+};
+const claude: RelayCandidate = {
+  clientId: "claude",
+  id: "claude",
+  name: "Claude Code",
+  command: "claude-agent-acp",
+  args: [],
+  path: "",
+  envKeys: [],
+  enabled: false,
+  managed: true,
+  available: true,
+  revision: "",
+  clientCommand: "claude",
+  clientPath: "/tools/claude",
+  needsAdapter: true,
+};
+const zedPath = "/Users/me/.config/zed/settings.json";
+const editors: RelayEditorStatus[] = [
+  { editor: "zed", path: zedPath, detected: true, entries: [] },
+  {
+    editor: "jetbrains",
+    path: "/Users/me/.jetbrains/acp.json",
+    detected: false,
+    entries: [],
+  },
+];
+const tools: AgentInstallStatus = {
+  cli_binary: true,
+  tools: [
+    {
+      id: "claude",
+      wsl: null,
+      detected: true,
+      skills: [
+        {
+          id: "acp-delegate",
+          installed: false,
+          preview_paths: ["/Users/me/.claude/skills/acp-delegate/SKILL.md"],
+        },
+      ],
+      cli_access: "allow_rules",
+      cli_access_installed: false,
+      guard: "deny_rules",
+      guard_installed: false,
+    },
+  ],
+  shared_paths: [],
+  wsl_unchecked: [],
+};
+const waiting: RelayTurn = {
+  id: "turn-1",
+  agent: "team-review",
+  agentName: "Team reviewer",
+  client: "Claude Code",
+  directory: "/work/astrlink",
+  task: "Review the relay change",
+  state: "permission",
+  started: new Date().toISOString(),
+  steps: [
+    {
+      id: "call-1",
+      title: "Read relay.go",
+      kind: "read",
+      status: "completed",
+      time: new Date().toISOString(),
+    },
+  ],
+  permission: {
+    id: "permission-1",
+    title: "go test ./internal/acprelay",
+    options: [
+      { optionId: "allow", name: "Allow once", kind: "allow_once" },
+      { optionId: "reject", name: "Reject", kind: "reject_once" },
+    ],
+  },
+};
+const completed: RelayTurn = {
+  ...waiting,
+  id: "turn-2",
+  task: "Summarize this week’s changes",
+  state: "completed",
+  ended: new Date().toISOString(),
+  permission: undefined,
+};
+
+function relay(change: Partial<RelayStatus> = {}): RelayStatus {
+  return {
+    instance: "default",
+    agents: [reviewer],
+    candidates: [],
+    turns: [],
+    ...change,
+  };
+}
+
+let container: HTMLDivElement, root: Root;
+const onPendingChange = vi.fn();
+async function render(ready: boolean, view?: ACPRelayView) {
+  await act(async () =>
+    root.render(
+      <ACPRelayPanel
+        isReady={ready}
+        request={view ? { view } : undefined}
+        onPendingChange={onPendingChange}
+      />,
+    ),
+  );
+}
+function buttonIn(scope: ParentNode, text: string) {
+  const el = [...scope.querySelectorAll("button")].find(
+    (b) => b.textContent?.trim() === text,
+  );
+  if (!el) throw new Error("Missing button " + text);
+  return el;
+}
+const button = (text: string) => buttonIn(document, text);
+const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
+const detail = () =>
+  container.querySelector<HTMLElement>('[data-slot="acp-turn-detail"]')!;
+async function openTab(label: string) {
+  const tab = [...container.querySelectorAll('[role="tab"]')].find((el) =>
+    el.textContent?.startsWith(label),
+  )!;
+  await act(async () => {
+    tab.dispatchEvent(
+      new MouseEvent("mousedown", { bubbles: true, button: 0 }),
+    );
+  });
+}
+
+beforeEach(async () => {
+  vi.clearAllMocks();
+  await applyLocale("en");
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  bridge.getRelayStatus.mockResolvedValue(relay());
+  bridge.getRelayEditors.mockResolvedValue(editors);
+  bridge.getAgentDebugStatus.mockResolvedValue(tools);
+  bridge.getRelayLauncher.mockResolvedValue(launcher);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  container.remove();
+  await settleClosedLayer();
+});
+
+it("waits for Core, then shares a detected agent with its switch", async () => {
+  const discovered = relay({ agents: [], candidates: [claude] });
+  bridge.getRelayStatus.mockResolvedValue(discovered);
+  bridge.changeRelay.mockResolvedValue({
+    ...discovered,
+    agents: [
+      {
+        ...claude,
+        enabled: true,
+        revision: "r1",
+        probe: { state: "preparing" },
+      },
+    ],
+  });
+  await render(false);
+  expect(bridge.getRelayStatus).not.toHaveBeenCalled();
+  await render(true);
+  expect(container.textContent).toContain("downloads its connector");
+  expect(container.textContent).toContain("Share an agent");
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>('[aria-label="Share Claude Code"]')!
+      .click(),
+  );
+  expect(bridge.changeRelay).toHaveBeenCalledExactlyOnceWith({
+    action: "addLocal",
+    agent: "claude",
+  });
+  expect(container.textContent).toContain("Preparing the connector");
+  expect(container.textContent).toContain("Claude Code is getting ready");
+});
+
+it("previews the Zed settings change and writes it on request", async () => {
+  bridge.applyRelayEditor.mockResolvedValue({
+    path: zedPath,
+    launcher,
+    lines: [
+      { kind: "context", name: "Ollama" },
+      { kind: "add", name: "Team reviewer · AstrLink", route: "team-review" },
+    ],
+    changed: true,
+  });
+  await render(true);
+  expect(container.textContent).toContain("Not connected");
+  await act(async () => button("Connect").click());
+  expect(bridge.applyRelayEditor).toHaveBeenCalledExactlyOnceWith(
+    "zed",
+    ["team-review"],
+    false,
+  );
+  const preview = dialog()!;
+  expect(preview.textContent).toContain("Connect Zed");
+  expect(preview.textContent).toContain("~/.config/zed/settings.json");
+  expect(preview.textContent).toContain('"Ollama": { … },');
+  expect(preview.textContent).toContain(
+    '"command": "~/.astrlink/acp/astrlink-acp",',
+  );
+  expect(preview.textContent).toContain(
+    '"args": ["--instance", "default", "stdio", "team-review"]',
+  );
+  expect(preview.textContent).toContain("settings.json.astrlink.bak");
+  await act(async () => buttonIn(preview, "Write to Zed").click());
+  expect(bridge.applyRelayEditor).toHaveBeenLastCalledWith(
+    "zed",
+    ["team-review"],
+    true,
+  );
+  await settleClosedLayer();
+  expect(dialog()).toBeNull();
+  expect(bridge.getRelayEditors).toHaveBeenCalledTimes(2);
+});
+
+it("leaves an unchecked agent out of the editor preview", async () => {
+  bridge.applyRelayEditor.mockResolvedValue({
+    path: zedPath,
+    launcher,
+    lines: [],
+    changed: false,
+  });
+  await render(true);
+  await act(async () => button("Connect").click());
+  await act(async () =>
+    dialog()!.querySelector<HTMLButtonElement>('[role="checkbox"]')!.click(),
+  );
+  expect(bridge.applyRelayEditor).toHaveBeenLastCalledWith("zed", [], false);
+  expect(dialog()!.textContent).toContain("Up to date");
+  expect(buttonIn(dialog()!, "Write to Zed").disabled).toBe(true);
+});
+
+it("installs the delegation skill only for the chosen tool", async () => {
+  bridge.installAgentDebug.mockResolvedValue(undefined);
+  await render(true);
+  expect(container.textContent).toContain("Delegation skill not installed");
+  await act(async () => button("Install").click());
+  const confirm = document.querySelector<HTMLElement>('[role="alertdialog"]')!;
+  expect(confirm.textContent).toContain(
+    "Install the delegation skill for Claude Code",
+  );
+  expect(confirm.textContent).toContain("Monitor");
+  expect(buttonIn(confirm, "Caller AI").getAttribute("aria-checked")).toBe(
+    "true",
+  );
+  expect(confirm.querySelector('[role="checkbox"]')).toBeNull();
+  await act(async () => buttonIn(confirm, "Install").click());
+  expect(bridge.installAgentDebug).toHaveBeenCalledExactlyOnceWith(
+    ["acp-delegate"],
+    [{ id: "claude", wsl: null, approval: "caller" }],
+  );
+  expect(bridge.getAgentDebugStatus).toHaveBeenCalledTimes(2);
+});
+
+it("persists an explicit ask-per-task choice on the first install", async () => {
+  bridge.installAgentDebug.mockResolvedValue(undefined);
+  await render(true);
+  await act(async () => button("Install").click());
+  const confirm = document.querySelector<HTMLElement>('[role="alertdialog"]')!;
+  await act(async () => buttonIn(confirm, "Ask per task").click());
+  await act(async () => buttonIn(confirm, "Install").click());
+  expect(bridge.installAgentDebug).toHaveBeenCalledWith(
+    ["acp-delegate"],
+    [{ id: "claude", wsl: null, approval: "ask" }],
+  );
+});
+
+function withInstalledSkill(...ids: ("codex" | "pi" | "oi")[]) {
+  bridge.getAgentDebugStatus.mockResolvedValue({
+    ...tools,
+    tools: ids.map((id) => ({
+      ...tools.tools[0],
+      id,
+      skills: [{ ...tools.tools[0].skills[0], installed: true }],
+    })),
+  });
+}
+
+const codexRoute = {
+  ...reviewer,
+  id: "codex",
+  clientId: "codex",
+  name: "Codex",
+};
+const piRoute = { ...reviewer, id: "pi", clientId: "pi", name: "Pi" };
+
+it("names the caller reviewing a different agent's tool requests in Chinese", async () => {
+  await applyLocale("zh-CN");
+  withInstalledSkill("pi");
+  bridge.getRelayStatus.mockResolvedValue(relay({ agents: [codexRoute] }));
+  await render(true);
+  await act(async () => button("已安装").click());
+  expect(container.textContent).toContain("让 Codex 在后台检查当前改动");
+  expect(container.textContent).toContain("让 Pi 自行判断");
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>('[aria-label="Pi 的委派设置"]')!
+      .click(),
+  );
+  const dialog = document.querySelector<HTMLElement>('[role="alertdialog"]')!;
+  expect(buttonIn(dialog, "AI自行判断").getAttribute("aria-checked")).toBe(
+    "true",
+  );
+  expect(dialog.textContent).toContain("由 Pi 决定是否允许本次操作");
+  expect(dialog.textContent).toContain("1 分钟");
+  expect(dialog.textContent).toContain("调用记录");
+  expect(dialog.textContent).not.toContain("{{tool}}");
+});
+
+it("lets each caller choose its own target and copies the selected dev example", async () => {
+  withInstalledSkill("codex", "pi");
+  bridge.getRelayStatus.mockResolvedValue(
+    relay({
+      instance: "dev",
+      agents: [{ ...claude, enabled: true }, codexRoute, piRoute],
+    }),
+  );
+  await render(true);
+  const [codex, pi] = [
+    ...container.querySelectorAll<HTMLButtonElement>(
+      '[data-slot="acp-callers"] button[aria-expanded]',
+    ),
+  ];
+  await act(async () => {
+    codex.click();
+    pi.click();
+  });
+  const fromCodex = codex.closest("li")!;
+  const fromPi = pi.closest("li")!;
+  expect(fromCodex.querySelector('[aria-label="Codex"]')).toBeNull();
+  expect(fromPi.querySelector('[aria-label="Pi"]')).toBeNull();
+  expect(fromCodex.querySelector('[aria-label="Copy example"]')).toBeNull();
+  await act(async () => {
+    fromCodex.querySelector<HTMLButtonElement>('[aria-label="Pi"]')!.click();
+    fromPi.querySelector<HTMLButtonElement>('[aria-label="Codex"]')!.click();
+  });
+  expect(fromCodex.textContent).toContain("have Pi review");
+  expect(fromPi.textContent).toContain("have Codex review");
+  expect(fromPi.textContent).toContain("--approval caller");
+  expect(fromCodex.textContent).toContain("--approval caller");
+  const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  try {
+    await act(async () => buttonIn(fromPi, "Copy example").click());
+    expect(copy).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(
+        /\(--instance dev\) to have Codex review.*\nUse --approval caller/,
+      ),
+    );
+  } finally {
+    copy.mockRestore();
+  }
+  await act(async () =>
+    fromPi.querySelector<HTMLButtonElement>('[role="checkbox"]')!.click(),
+  );
+  expect(fromPi.textContent).not.toContain("--approval caller");
+  expect(fromCodex.textContent).toContain("--approval caller");
+  await act(async () =>
+    fromPi
+      .querySelector<HTMLButtonElement>('[aria-label="Claude Code"]')!
+      .click(),
+  );
+  expect(fromPi.textContent).toContain("have Claude Code review");
+  expect(fromPi.textContent).toContain("--approval caller");
+});
+
+it("uses a sole other agent but never suggests delegating to the caller itself", async () => {
+  withInstalledSkill("codex", "pi");
+  bridge.getRelayStatus.mockResolvedValue(relay({ agents: [codexRoute] }));
+  await render(true);
+  expect(container.textContent).toContain(
+    "Share another agent to delegate tasks",
+  );
+  await act(async () => button("Installed").click());
+  expect(container.textContent).toContain("Paste into a new Pi chat");
+  expect(container.textContent).toContain("have Codex review");
+});
+
+it("offers oi as a caller, excludes its own route and defaults to caller review", async () => {
+  withInstalledSkill("oi");
+  bridge.getRelayStatus.mockResolvedValue(
+    relay({
+      agents: [
+        { ...reviewer, id: "oi", clientId: "oi", name: "oi" },
+        codexRoute,
+      ],
+    }),
+  );
+  await render(true);
+  await act(async () => button("Installed").click());
+  const callers = container.querySelector('[data-slot="acp-callers"]')!;
+  expect(callers.textContent).toContain("Paste into a new oi chat");
+  expect(callers.textContent).toContain("have Codex review");
+  expect(callers.textContent).toContain("--approval caller");
+  await act(async () =>
+    callers
+      .querySelector<HTMLButtonElement>(
+        '[aria-label="Delegation settings for oi"]',
+      )!
+      .click(),
+  );
+  const confirm = document.querySelector<HTMLElement>('[role="alertdialog"]')!;
+  expect(confirm.textContent).toContain("/reload");
+  expect(confirm.querySelector('[role="checkbox"]')).toBeNull();
+});
+
+it("keeps Codex examples on manual approval when configured and explains how Codex waits", async () => {
+  bridge.getAgentDebugStatus.mockResolvedValue({
+    ...tools,
+    tools: [
+      {
+        ...tools.tools[0],
+        id: "codex",
+        skills: [
+          { ...tools.tools[0].skills[0], installed: true, approval: "manual" },
+        ],
+      },
+    ],
+  });
+  bridge.getRelayStatus.mockResolvedValue(relay({ agents: [piRoute] }));
+  await render(true);
+  await act(async () => button("Installed").click());
+  const callers = container.querySelector('[data-slot="acp-callers"]')!;
+  expect(callers.textContent).toContain("--async");
+  expect(callers.textContent).not.toContain("--approval caller");
+  expect(callers.querySelector('[role="checkbox"]')).toBeNull();
+  await act(async () =>
+    callers
+      .querySelector<HTMLButtonElement>(
+        '[aria-label="Delegation settings for Codex"]',
+      )!
+      .click(),
+  );
+  const confirm = document.querySelector<HTMLElement>('[role="alertdialog"]')!;
+  expect(confirm.textContent).toContain("active turn");
+  expect(buttonIn(confirm, "Manual").getAttribute("aria-checked")).toBe("true");
+  expect(confirm.querySelector('[role="checkbox"]')).toBeNull();
+});
+
+it("lists stdio commands for other ACP clients", async () => {
+  await render(true);
+  await act(async () => button("Show commands").click());
+  expect(bridge.getRelayLauncher).toHaveBeenCalledOnce();
+  expect(dialog()!.textContent).toContain(
+    "/Users/me/.astrlink/acp/astrlink-acp --instance default stdio team-review",
+  );
+});
+
+it("starts in setup before the first call and links the empty activity view back to setup", async () => {
+  await render(true);
+  expect(
+    container.querySelector('[role="tab"][aria-selected="true"]')?.textContent,
+  ).toBe("Sharing & setup");
+  await openTab("Activity");
+  const empty = container.querySelector('[data-slot="empty-state"]')!;
+  expect(empty.textContent).toContain("No calls yet");
+  await act(async () => buttonIn(empty, "Sharing & setup").click());
+  expect(container.querySelector('[data-slot="acp-agents"]')).not.toBeNull();
+});
+
+it("surfaces a call that finished between polls without switching away from setup", async () => {
+  vi.useFakeTimers();
+  try {
+    await render(true);
+    bridge.getRelayStatus.mockResolvedValue(relay({ turns: [completed] }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(container.querySelector('[data-slot="acp-agents"]')).not.toBeNull();
+    const latest = container.querySelector<HTMLButtonElement>(
+      '[data-slot="acp-recent-call"]',
+    )!;
+    expect(latest.textContent).toContain(completed.task);
+    expect(latest.textContent).toContain("Completed");
+    await act(async () => latest.click());
+    expect(detail().textContent).toContain(completed.task);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("opens recent calls on return and jumps from agent details to that agent's latest call", async () => {
+  const newer = {
+    ...completed,
+    id: "turn-3",
+    agent: "other",
+    agentName: "Other",
+    task: "Newer task",
+  };
+  bridge.getRelayStatus.mockResolvedValue(relay({ turns: [newer, completed] }));
+  await render(true);
+  expect(detail().textContent).toContain(newer.task);
+  await openTab("Sharing & setup");
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>('[aria-label="Team reviewer details"]')!
+      .click(),
+  );
+  await act(async () => buttonIn(dialog()!, "View latest call").click());
+  await settleClosedLayer();
+  expect(detail().textContent).toContain(completed.task);
+  expect(detail().textContent).not.toContain(newer.task);
+});
+
+it.each(["Pi", "DeepSeek Harness", "Grok Build", "CLI"])(
+  "shows %s as the caller of Codex in the list and details without ambiguous initials",
+  async (client) => {
+    const turn = {
+      ...completed,
+      client,
+      agent: "codex",
+      agentName: "Codex",
+      task: "hi",
+    };
+    bridge.getRelayStatus.mockResolvedValue(relay({ turns: [turn] }));
+    await render(true);
+    const pair = `${client} → Codex`;
+    expect(container.querySelector("li")?.textContent).toContain(pair);
+    expect(detail().querySelector("h2")?.textContent).toBe(pair);
+    expect(container.querySelector('[data-slot="client-initials"]')).toBeNull();
+    expect(
+      container.querySelectorAll('[data-animated-icon="terminal"]'),
+    ).toHaveLength(client === "CLI" ? 2 : 0);
+  },
+);
+
+it("sends editor tool requests back to the client without any desktop approval controls", async () => {
+  const editor = {
+    ...waiting,
+    client: "Zed",
+    permission: { ...waiting.permission!, options: [] },
+  };
+  bridge.getRelayStatus.mockResolvedValue(relay({ turns: [editor] }));
+  await render(true);
+  expect(onPendingChange).toHaveBeenLastCalledWith(0);
+  const card = detail().querySelector('[data-slot="acp-permission"]')!;
+  expect(card.textContent).toContain("Return to Zed");
+  expect(card.querySelector("button")).toBeNull();
+  await openTab("Sharing & setup");
+  expect(
+    container.querySelector('[data-slot="acp-permission-banner"]'),
+  ).toBeNull();
+  expect(
+    container.querySelector('[data-slot="acp-recent-call"]')?.textContent,
+  ).toContain("Waiting on client");
+});
+
+it("waits for the caller without prompting the user until desktop handoff", async () => {
+  vi.useFakeTimers();
+  try {
+    const reviewing = {
+      ...waiting,
+      permission: { ...waiting.permission!, caller: true, options: [] },
+    };
+    bridge.getRelayStatus.mockResolvedValue(relay({ turns: [reviewing] }));
+    await render(true);
+    expect(onPendingChange).toHaveBeenLastCalledWith(0);
+    expect(detail().textContent).toContain(
+      "Claude Code is reviewing this operation",
+    );
+    expect(
+      detail().querySelector('[data-slot="acp-permission"] button'),
+    ).toBeNull();
+    bridge.getRelayStatus.mockResolvedValue(relay({ turns: [waiting] }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(onPendingChange).toHaveBeenLastCalledWith(1);
+    expect(buttonIn(detail(), "Allow once").disabled).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("answers a delegated permission from the banner", async () => {
+  bridge.getRelayStatus.mockResolvedValue(relay({ turns: [waiting] }));
+  bridge.changeRelay.mockResolvedValue(
+    relay({ turns: [{ ...waiting, state: "running", permission: undefined }] }),
+  );
+  await render(true, "setup");
+  expect(onPendingChange).toHaveBeenLastCalledWith(1);
+  const banner = container.querySelector<HTMLElement>(
+    '[data-slot="acp-permission-banner"]',
+  )!;
+  expect(banner.textContent).toContain("Team reviewer needs permission");
+  expect(banner.textContent).toContain("go test ./internal/acprelay");
+  await act(async () => buttonIn(banner, "Allow once").click());
+  expect(bridge.changeRelay).toHaveBeenCalledExactlyOnceWith({
+    action: "permission",
+    turn: "turn-1",
+    permission: "permission-1",
+    option: "allow",
+  });
+  expect(onPendingChange).toHaveBeenLastCalledWith(0);
+  expect(
+    container.querySelector('[data-slot="acp-permission-banner"]'),
+  ).toBeNull();
+});
+
+it("keeps the call count and opens a pending request even when a filter hides it", async () => {
+  bridge.getRelayStatus.mockResolvedValue(
+    relay({ turns: [completed, waiting] }),
+  );
+  await render(true);
+  expect(
+    container.querySelector('[role="tab"][aria-selected="true"]')?.textContent,
+  ).toBe("Activity2");
+  await act(async () => button("Failed0").click());
+  expect(detail()).toBeNull();
+  await act(async () => button("1 needs approval").click());
+  expect(detail().textContent).toContain(waiting.task);
+  const body = detail().querySelector<HTMLElement>("[data-tab-scroller]")!;
+  body.scrollTop = 480;
+  await act(async () => button("1 needs approval").click());
+  expect(body.scrollTop).toBe(0);
+});
+
+it("opens the activity view a notification asks for", async () => {
+  bridge.getRelayStatus.mockResolvedValue(
+    relay({ turns: [completed, waiting] }),
+  );
+  await render(true);
+  expect(detail().textContent).toContain(waiting.task);
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>('[data-slot="acp-turns"] li button')!
+      .click(),
+  );
+  expect(detail().textContent).toContain(completed.task);
+  await render(true, "activity");
+  expect(container.querySelector('[data-slot="acp-turns"]')).not.toBeNull();
+  expect(container.textContent).toContain("Review the relay change");
+  expect(container.textContent).toContain("Read relay.go");
+  const card = container.querySelector<HTMLElement>(
+    '[data-slot="acp-permission"]',
+  )!;
+  expect(card.textContent).toContain(
+    "through the CLI without an editor prompt",
+  );
+  expect(card.parentElement?.firstElementChild).toBe(card);
+  expect(buttonIn(card, "Allow once").disabled).toBe(false);
+  await render(true, "setup");
+  expect(container.querySelector('[data-slot="acp-agents"]')).not.toBeNull();
+});
+
+it("tests again and removes an agent from its details", async () => {
+  bridge.changeRelay.mockResolvedValue(relay());
+  await render(true);
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>('[aria-label="Team reviewer details"]')!
+      .click(),
+  );
+  const details = dialog()!;
+  expect(details.textContent).toContain("team-review");
+  expect(details.textContent).toContain("/bin/team --acp");
+  await act(async () => buttonIn(details, "Test again").click());
+  expect(bridge.changeRelay).toHaveBeenLastCalledWith({
+    action: "probe",
+    agent: "team-review",
+  });
+  await act(async () => buttonIn(details, "Stop sharing and remove").click());
+  const confirm = document.querySelector<HTMLElement>('[role="alertdialog"]')!;
+  await act(async () => buttonIn(confirm, "Remove").click());
+  expect(bridge.changeRelay).toHaveBeenLastCalledWith({
+    action: "remove",
+    agent: "team-review",
+    revision: "revision-1",
+  });
+  await settleClosedLayer();
+  expect(dialog()).toBeNull();
+});
+
+it("adds a custom agent from an empty command", async () => {
+  bridge.getRelayStatus.mockResolvedValue(relay({ agents: [] }));
+  await render(true);
+  await act(async () => button("Custom agent").click());
+  expect(
+    document.querySelector<HTMLInputElement>("#route-command")?.value,
+  ).toBe("");
+  expect(bridge.changeRelay).not.toHaveBeenCalled();
+});
+
+it("keeps Pi notification consent specific to Pi when the skill is shared", async () => {
+  withInstalledSkill("codex", "pi");
+  await render(true);
+  bridge.installAgentDebug.mockResolvedValue(undefined);
+  const setup = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Delegation settings for Pi"]',
+  )!;
+  await act(async () => setup.click());
+  const confirm = document.querySelector<HTMLElement>('[role="alertdialog"]')!;
+  expect(confirm.textContent).toContain("share this skill");
+  expect(buttonIn(confirm, "Caller AI").getAttribute("aria-checked")).toBe(
+    "true",
+  );
+  await act(async () =>
+    confirm.querySelector<HTMLButtonElement>('[role="checkbox"]')!.click(),
+  );
+  await act(async () => buttonIn(confirm, "Save").click());
+  expect(bridge.installAgentDebug).toHaveBeenCalledWith(
+    ["acp-delegate"],
+    [
+      { id: "codex", wsl: null, approval: "caller" },
+      { id: "pi", wsl: null, approval: "caller", pi_extension: true },
+    ],
+  );
+});

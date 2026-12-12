@@ -111,6 +111,13 @@ const bridgeMocks = vi.hoisted(() => ({
   probeServiceModels: vi.fn(),
   getRawSealingStatus: vi.fn(),
   listenRawSealingChanged: vi.fn(async () => () => {}),
+  listenACPPermissions: vi.fn(async () => () => {}),
+  getRelayStatus: vi.fn().mockResolvedValue({
+    instance: "default",
+    agents: [],
+    candidates: [],
+    turns: [],
+  }),
   lockRaw: vi.fn(),
   setRawPassword: vi.fn(),
   unlockRaw: vi.fn(),
@@ -475,6 +482,10 @@ describe("tray navigation targets", () => {
     expect(trayNavigationTarget("privacyOverview")).toEqual({
       kind: "safety",
       view: "overview",
+    });
+    expect(trayNavigationTarget("acpActivity")).toEqual({
+      kind: "acpRelay",
+      view: "activity",
     });
     const now = new Date(2026, 9, 12, 15, 30);
     expect(trayNavigationTarget("failedToday", now)).toEqual({

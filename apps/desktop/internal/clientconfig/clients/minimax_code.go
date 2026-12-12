@@ -16,7 +16,7 @@ import (
 // models use under `custom_provider`, and picks the default in
 // `defaultModel`. Changes apply on the next start.
 
-var MiniMaxCode = cc.New(miniMaxCode{})
+var MiniMaxCode = cc.Register(miniMaxCode{})
 
 type miniMaxCode struct{}
 
@@ -102,7 +102,6 @@ func miniMaxModel(id string, details cc.Catalog) map[string]any {
 }
 
 func (miniMaxCode) ID() string        { return "minimax_code" }
-func (miniMaxCode) Name() string      { return "MiniMax Code" }
 func (miniMaxCode) ListsModels() bool { return true }
 func (miniMaxCode) Protocols() []string {
 	return []string{"openai.chat", "openai.responses", "anthropic.messages"}
