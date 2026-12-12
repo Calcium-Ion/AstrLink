@@ -86,26 +86,37 @@ func TestTheProcessTreeWaitReturnsOnceEveryProcessExited(t *testing.T) {
 	m.s.retiredTrees = []processTree{tree}
 	m.unlock()
 
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- m.WaitForProcessTreeExit(context.Background(), time.Hour) }()
-	tick <- time.Time{}
-	select {
-	case err := <-done:
-		t.Fatalf("the wait ended with processes left: %v", err)
-	default:
+	go func() { done <- m.WaitForProcessTreeExit(ctx, time.Hour) }()
+	// The wait takes a tick only after looking again, so taking the second
+	// one means it saw the processes and kept waiting.
+	for range 2 {
+		select {
+		case tick <- time.Time{}:
+		case err := <-done:
+			t.Fatalf("the wait ended with processes left: %v", err)
+		}
 	}
 	tree.set(0)
-	tick <- time.Time{}
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
+	// The look after the last tick may have seen the exit already; if not,
+	// the next one does, so the wait never takes two more ticks.
+	for taken := 0; ; taken++ {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tree.closed {
+				t.Fatal("the empty tree was not closed")
+			}
+			return
+		case tick <- time.Time{}:
+			if taken == 1 {
+				t.Fatal("the wait did not end once the processes exited")
+			}
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the wait did not end once the processes exited")
-	}
-	if !tree.closed {
-		t.Fatal("the empty tree was not closed")
 	}
 }
 

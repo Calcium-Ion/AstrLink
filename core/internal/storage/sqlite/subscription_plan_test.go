@@ -149,3 +149,32 @@ func TestSyncCarriesNoSubscriptionPlan(t *testing.T) {
 		t.Fatalf("plan after another account arrived = %q", plan)
 	}
 }
+
+func TestUpstreamRevisionSurvivesSameAccountTokenRefresh(t *testing.T) {
+	store := openTestStore(t, filepath.Join(t.TempDir(), "refresh.db"))
+	defer store.Close()
+	now := time.Now().UTC()
+	account := planTestAccount(now)
+	put := func() string {
+		t.Helper()
+		if err := store.PutSubscriptionAccount(t.Context(), account); err != nil {
+			t.Fatal(err)
+		}
+		stored, err := store.GetService(t.Context(), account.ID)
+		if err != nil || stored.Service.UpstreamRevision == "" {
+			t.Fatalf("read revision: %v", err)
+		}
+		return stored.Service.UpstreamRevision
+	}
+	initial := put()
+	refresh := now.Add(time.Hour)
+	expires := refresh.Add(time.Hour)
+	account.LastRefreshAt, account.TokenExpiresAt = &refresh, &expires
+	if put() != initial {
+		t.Fatal("refresh of the same account lost its tool history")
+	}
+	account.ProviderAccountID = "acct_replacement"
+	if put() == initial {
+		t.Fatal("a replacement account inherited its predecessor's tool history")
+	}
+}

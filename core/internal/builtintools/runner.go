@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -61,6 +62,30 @@ func toolKind(kind string) string {
 	return ""
 }
 
+// Function names are part of the model's prompt prefix. Use the same name
+// across turns, including when a client declares the preferred name itself.
+func toolFunctionName(kind string, tools []any) string {
+	taken := make(map[string]bool, len(tools))
+	for _, raw := range tools {
+		tool := Map(raw)
+		taken[String(tool["name"])] = true
+		if tool["type"] == "namespace" {
+			for _, member := range Array(tool["tools"]) {
+				taken[String(Map(member)["name"])] = true
+			}
+		}
+	}
+	return availableName("tool_"+kind, taken)
+}
+
+func availableName(base string, taken map[string]bool) string {
+	name := base
+	for suffix := 1; taken[name]; suffix++ {
+		name = base + "_" + strconv.Itoa(suffix)
+	}
+	return name
+}
+
 func prepareTools(body Object, settings *contract.BuiltinTools) (map[string]definition, error) {
 	definitions := map[string]definition{}
 	tools := []any{}
@@ -79,7 +104,7 @@ func prepareTools(body Object, settings *contract.BuiltinTools) (map[string]defi
 		if err := config.Validate(kind); err != nil {
 			return nil, err
 		}
-		name := ID("tool_")
+		name := toolFunctionName(kind, Array(body["tools"]))
 		selected[kind] = name
 		definitions[name] = definition{kind, Clone(item), config}
 		properties := Object{}

@@ -733,7 +733,7 @@ func discoveryStatusError(recorder *discoveryResponseRecorder) error {
 		strings.Join(recorder.Header().Values("Content-Encoding"), ","),
 	)
 	capture.observe(recorder.body.Bytes())
-	if message := nativeErrorMessage(capture.response()); message != "" {
+	if message := capture.response().Message(); message != "" {
 		return fmt.Errorf("%w: %s", err, message)
 	}
 	return err

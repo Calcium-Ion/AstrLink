@@ -88,7 +88,10 @@ func New(h *host.Host) *App {
 	app.OnOpenURL(a.openURL)
 	// A click can also launch the app from a previous run's reminder.
 	app.OnNotificationClick(func(id string) {
-		if strings.HasPrefix(id, acpPermissionPrefix) {
+		switch {
+		case strings.HasPrefix(id, resetCreditNotificationPrefix):
+			app.WhenReady(func() { a.tray.navigate("list") })
+		case strings.HasPrefix(id, acpPermissionPrefix):
 			app.WhenReady(func() { a.tray.navigate(acpActivityPage) })
 		}
 	})
@@ -124,6 +127,7 @@ func (a *App) start() {
 	go a.removeLegacyAutostart()
 	a.startCurrency(ctx)
 	a.tray.start(ctx)
+	go a.watchResetCredits(ctx)
 	go a.watchACPPermissions(ctx)
 	a.startToys(ctx)
 	lock := a.sessionLock()

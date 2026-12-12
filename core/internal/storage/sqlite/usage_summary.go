@@ -14,6 +14,19 @@ import (
 	"github.com/QuantumNous/astrlink/core/internal/storage"
 )
 
+// builtinResultRecord identifies an outer turn whose model calls have their
+// own records. Older successful turns can be recognized by the local response
+// ID. Keep local failures (e.g. expired tool state) as outcomes in their own
+// right, and never treat a provider's response ID as a local one.
+func builtinResultRecord(table string) string {
+	return fmt.Sprintf(`(CASE WHEN %[1]s.service_id IS NULL AND %[1]s.attempt_index = 0
+AND %[1]s.input_protocol = 'openai.responses' THEN
+    json_extract(NULLIF(%[1]s.routing_decision_json, ''), '$.result_request_id') IS NOT NULL
+    OR (%[1]s.status = 'succeeded' AND COALESCE(%[1]s.http_status, 200) < 400
+        AND COALESCE(%[1]s.output_response_id, '') GLOB 'resp_tool_*')
+ELSE 0 END)`, table)
+}
+
 // GetUsageSummary streams only the fields used by inference statistics. Detailed
 // plans, events, audit data, cursors, discovery and retry children stay in the database.
 func (store *Store) GetUsageSummary(ctx context.Context, options storage.UsageSummaryOptions) (storage.UsageSummary, error) {
@@ -57,7 +70,7 @@ func getUsageSummary(ctx context.Context, reader historyReader, options storage.
         NULLIF(json_extract(NULLIF(recovery_json, ''), '$.upstream_model'), ''),
         NULLIF(json_extract(NULLIF(model_redirect_json, ''), '$.to'), ''),
         requested_model), local_access_token_id, usage_json, latency_ms, client_type, plugin_records_json,
-    `+routeColumns+`
+    `+builtinResultRecord("request_records")+`, `+routeColumns+`
 FROM request_records
 WHERE parent_request_id IS NULL AND started_at >= ? AND started_at < ?
   AND input_protocol NOT IN (?, ?)`,
@@ -82,9 +95,13 @@ WHERE parent_request_id IS NULL AND started_at >= ? AND started_at < ?
 	var pluginRecords []byte
 	var rewritten gatewayRewriteRow
 	for rows.Next() {
-		if err := rows.Scan(append([]any{&startedAt, &status, &httpStatus, &service, &model, &localAccessTokenID, &usageJSON, &latency, &clientType, &pluginRecords},
+		var wrapper bool
+		if err := rows.Scan(append([]any{&startedAt, &status, &httpStatus, &service, &model, &localAccessTokenID, &usageJSON, &latency, &clientType, &pluginRecords, &wrapper},
 			rewritten.targets()...)...); err != nil {
 			return result, fmt.Errorf("scan usage summary: %w", err)
+		}
+		if wrapper && status != "succeeded" && status != "failed" {
+			continue
 		}
 		switch contract.RequestStatus(status) {
 		case contract.RequestStatusSucceeded, contract.RequestStatusFailed:
@@ -109,6 +126,14 @@ WHERE parent_request_id IS NULL AND started_at >= ? AND started_at < ?
 		}
 		local := started.In(zone)
 		date := local.Format("2006-01-02")
+		// Entry plugins can act on the outer request itself.
+		var readable bool
+		if outcomes, readable = readPluginOutcomes(pluginRecords, outcomes[:0]); readable {
+			countPluginOutcomes(plugins, outcomes, date)
+		}
+		if wrapper {
+			continue
+		}
 		if days[date] == nil {
 			days[date] = &storage.UsageTimeBucket{Date: date}
 		}
@@ -136,12 +161,6 @@ WHERE parent_request_id IS NULL AND started_at >= ? AND started_at < ?
 		}
 
 		result.ScannedRecords++
-		// Records the summary cannot read are left out, as in the plugin
-		// statistics.
-		var readable bool
-		if outcomes, readable = readPluginOutcomes(pluginRecords, outcomes[:0]); readable {
-			countPluginOutcomes(plugins, outcomes, date)
-		}
 		// The same definition the desktop shows per call: an explicit failure,
 		// or a call stored as succeeded that came back 4xx/5xx. A failure
 		// consumes no tokens and is not a request here, so it only ever adds to
@@ -181,8 +200,11 @@ WHERE parent_request_id IS NULL AND started_at >= ? AND started_at < ?
 			bucket.Requests++
 			bucket.TotalTokens += int64(usage.TotalTokens)
 		}
+		sampleInput, sampleRead := cacheSample(usage)
 		for _, target := range targets {
 			target.Requests++
+			target.CacheSampleInputTokens += sampleInput
+			target.CacheSampleReadTokens += sampleRead
 			target.InputTokens += int64(usage.InputTokens)
 			target.OutputTokens += int64(usage.OutputTokens)
 			target.TotalTokens += int64(usage.TotalTokens)

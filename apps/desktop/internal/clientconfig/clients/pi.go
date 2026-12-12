@@ -241,6 +241,9 @@ func (pi) DesiredKeys(connection *cc.Connection, details cc.Catalog) []cc.Settin
 				d = &found
 			}
 			entry := piEntry(id, d)
+			if d != nil && d.GeminiValidatedRejected && connection.Protocol(Pi, id) == "google.generate_content" {
+				entry["compat"] = map[string]any{"supportsStrictMode": false}
+			}
 			if protocol, pinned := connection.Protocols[id]; pinned {
 				override := piFormatFor(protocol)
 				entry["api"] = override.api

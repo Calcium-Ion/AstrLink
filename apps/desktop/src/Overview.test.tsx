@@ -1008,6 +1008,8 @@ describe("Overview", () => {
             output_tokens: 20,
             total_tokens: 120,
             cache_read_tokens: 40,
+            cache_sample_read_tokens: 40,
+            cache_sample_input_tokens: 100,
           },
           by_service: [
             group("service_gateway_01", {
@@ -1807,6 +1809,8 @@ describe("Overview", () => {
       output_tokens: 30_000_000,
       total_tokens: 1_230_000_000,
       cache_read_tokens: 1_200_000_000,
+      cache_sample_read_tokens: 1_200_000_000,
+      cache_sample_input_tokens: 1_200_000_000,
     };
     summary.by_model = [
       group("gpt-5.5", { requests: 1_000_000, total_tokens: 987_000_000 }),
@@ -2309,6 +2313,8 @@ describe("Overview", () => {
             input_tokens: 2_117_100,
             output_tokens: 15_700,
             cache_read_tokens: 1_905_390,
+            cache_sample_read_tokens: 1_905_390,
+            cache_sample_input_tokens: 2_117_100,
             cache_write_tokens: 8_000,
             total_tokens: 2_132_800,
           }
@@ -2328,6 +2334,8 @@ describe("Overview", () => {
             output_tokens: 15_700,
             cache_read_tokens: 1_905_390,
             cache_write_tokens: 8_000,
+            cache_sample_read_tokens: 1_905_390,
+            cache_sample_input_tokens: 2_117_100,
             total_tokens: 2_132_800,
           },
           by_hour: hours,
@@ -2381,6 +2389,8 @@ describe("Overview", () => {
             input_tokens: 46_350_581,
             output_tokens: 296_114,
             cache_read_tokens: 18_540_232,
+            cache_sample_read_tokens: 18_540_232,
+            cache_sample_input_tokens: 46_350_581,
             cache_write_tokens: 800_000,
             total_tokens: 46_646_695,
           }

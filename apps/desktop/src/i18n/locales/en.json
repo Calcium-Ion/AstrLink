@@ -3677,6 +3677,12 @@
       "title": "{{agent}} needs permission",
       "body": "{{title}} · requested from {{client}}. Click to answer in ACP Link."
     },
+    "resetCredits": {
+      "title": "Codex reset credits expire soon",
+      "body_one": "“{{name}}” has {{count}} quota reset credit expiring at {{time}}.",
+      "body_other": "“{{name}}” has {{count}} quota reset credits expiring within 3 days. The first expires at {{time}}.",
+      "bodyAccounts": "{{count}} reset credits across {{accounts}} accounts expire within 3 days. The first expires at {{time}} ({{name}})."
+    },
     "privacyWarning": {
       "title": "Sent to the model as is: {{kinds}}",
       "body": "Privacy protection is set to “Warn and continue”. “Redact and continue” replaces this content before sending, and “Block the request” stops such requests.",

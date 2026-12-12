@@ -407,7 +407,8 @@ SELECT COALESCE(SUM(json_extract(call.usage_json, '$.input_tokens')), 0),
        COALESCE(SUM(json_extract(call.usage_json, '$.output_tokens')), 0)
 FROM request_records root INDEXED BY request_records_session_turns_idx
 JOIN request_records call ON call.id = root.id OR call.parent_request_id = root.id
-WHERE root.parent_request_id IS NULL AND COALESCE(root.session_id, root.id) IN (`+sessionPlaceholders(len(args))+`)`, args...)
+WHERE root.parent_request_id IS NULL AND COALESCE(root.session_id, root.id) IN (`+sessionPlaceholders(len(args))+`)
+AND NOT `+builtinResultRecord("call"), args...)
 	if err != nil {
 		return 0, 0, fmt.Errorf("sum session tokens: %w", err)
 	}
@@ -774,7 +775,8 @@ SELECT COALESCE(root.session_id, root.id), call.started_at, call.completed_at,
             THEN json_extract(root.context_json, '$.helper', '$.summary', '$.compacted', '$.failed_repeats') END
 FROM request_records root INDEXED BY request_records_session_turns_idx
 JOIN request_records call ON call.id = root.id OR call.parent_request_id = root.id
-WHERE root.parent_request_id IS NULL AND COALESCE(root.session_id, root.id) IN (` + sessionPlaceholders(sessions) + `)`
+WHERE root.parent_request_id IS NULL AND COALESCE(root.session_id, root.id) IN (` + sessionPlaceholders(sessions) + `)
+AND NOT ` + builtinResultRecord("call")
 }
 
 func sessionPlaceholders(count int) string {

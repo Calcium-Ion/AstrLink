@@ -213,6 +213,7 @@ type recordSession struct {
 	hasHTTPStatus         bool
 	upstreamHTTPStatus    int
 	hasUpstreamHTTPStatus bool
+	geminiToolRoute       string
 	endpointID            *contract.ServiceID
 	// codexOfficial is set when the current attempt forwarded a Codex
 	// subscription request with the Codex client's own identity.
@@ -326,7 +327,9 @@ type recordSession struct {
 	sessionLink *contract.SessionLink
 	// routing explains the provider choice. All attempts share it, so
 	// resetAttemptLocal keeps it; nil when the resolver cannot rank providers.
-	routing *routingTrace
+	routing                *routingTrace
+	builtinResultRequestID contract.RequestID
+	builtinResultStatus    contract.RequestStatus
 	// inboundCursors are the explicit cursors the request named; they are
 	// stored so sibling requests naming the same conversation can link.
 	inboundCursors []contract.SessionCursor
@@ -614,6 +617,9 @@ func (session *recordSession) recordSnapshot(
 		httpStatus = &status
 	}
 	record := contract.RequestRecord{
+		GeminiToolRoute: session.geminiToolRoute,
+		GeminiValidatedAccepted: session.geminiToolRoute != "" && session.status == contract.RequestStatusSucceeded &&
+			session.hasUpstreamHTTPStatus && session.upstreamHTTPStatus >= 200 && session.upstreamHTTPStatus < 300,
 		ClientType:         session.clientType,
 		ID:                 session.id,
 		ParentRequestID:    session.delegatedParent,
@@ -1525,6 +1531,7 @@ func (session *recordSession) resetAttemptLocal() {
 	session.outputResponseID = ""
 	session.outputCursors = nil
 	session.hasHTTPStatus = false
+	session.geminiToolRoute = ""
 	session.upstreamHTTPStatus = 0
 	session.hasUpstreamHTTPStatus = false
 	session.upstreamError = nil

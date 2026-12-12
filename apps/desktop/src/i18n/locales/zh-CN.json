@@ -3677,6 +3677,12 @@
       "title": "{{agent}} 需要你确认",
       "body": "{{title}} · {{client}} 发起。点击前往 ACP Link 确认。"
     },
+    "resetCredits": {
+      "title": "Codex 额度重置卡即将到期",
+      "body_one": "「{{name}}」有 {{count}} 张额度重置卡将于 {{time}} 到期。",
+      "body_other": "「{{name}}」有 {{count}} 张额度重置卡将在 3 天内到期，最早一张于 {{time}} 到期。",
+      "bodyAccounts": "{{accounts}} 个账户共 {{count}} 张卡将在 3 天内到期。最早到期时间为 {{time}}（{{name}}）。"
+    },
     "privacyWarning": {
       "title": "已按原文发给模型：{{kinds}}",
       "body": "隐私保护当前设为「警告并继续」。设为「脱敏后继续」会在发送前替换这些内容，设为「阻止请求」会拦下这类请求。",

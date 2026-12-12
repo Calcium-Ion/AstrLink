@@ -302,6 +302,12 @@ func inspectConversationBestEffort(result *Request, request *http.Request, maxBo
 	if json.Unmarshal(raw, &fields) != nil || fields == nil {
 		return raw, nil
 	}
+	if result.Protocol == contract.ProtocolGoogleGenerateContent && result.Streaming {
+		// This body can be forwarded once, without a GetBody factory.
+		if replay, ok := request.Body.(*replayReadCloser); ok {
+			replay.geminiValidated = geminiToolConfigValidated(ojson.ParseBytes(fields["toolConfig"])) || geminiToolConfigValidated(ojson.ParseBytes(fields["tool_config"]))
+		}
+	}
 	result.ReasoningEffort = extractReasoningEffort(result.Protocol, fields)
 	result.ReasoningUpdate = extractReasoningUpdate(result.Protocol, fields)
 	summary, err := conversationPolicyFor(detectClientType(request.Header)).InspectFields(convoProto, fields)
@@ -448,11 +454,12 @@ func conversationCursor(summary convo.RequestSummary, previousResponseID string)
 }
 
 type replayReadCloser struct {
-	mu        sync.Mutex
-	reader    io.Reader
-	closer    io.Closer
-	closeOnce sync.Once
-	closeErr  error
+	geminiValidated bool
+	mu              sync.Mutex
+	reader          io.Reader
+	closer          io.Closer
+	closeOnce       sync.Once
+	closeErr        error
 }
 
 func (body *replayReadCloser) Read(buffer []byte) (int, error) {

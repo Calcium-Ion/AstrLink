@@ -71,6 +71,9 @@ func (store *Store) CreateService(
 	if err = store.putProxyCredentialTx(ctx, transaction, service, credential); err != nil {
 		return record, err
 	}
+	if err = transaction.QueryRowContext(ctx, `SELECT revision FROM service_upstream_revisions WHERE service_id = ?`, service.ID).Scan(&service.UpstreamRevision); err != nil {
+		return record, err
+	}
 	if err = transaction.Commit(); err != nil {
 		return record, fmt.Errorf("commit service create: %w", err)
 	}
@@ -81,14 +84,17 @@ func (store *Store) GetService(ctx context.Context, id contract.ServiceID) (stor
 	if err := id.Validate(); err != nil {
 		return storagecontract.ServiceRecord{}, fmt.Errorf("%w: %v", storagecontract.ErrInvalidArgument, err)
 	}
-	var document string
-	if err := store.db.QueryRowContext(ctx, `SELECT document_json FROM services WHERE id = ?`, id).Scan(&document); err != nil {
+	var document, revision string
+	if err := store.db.QueryRowContext(ctx, `SELECT document_json, revision FROM services
+JOIN service_upstream_revisions ON service_id = id WHERE id = ?`, id).Scan(&document, &revision); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return storagecontract.ServiceRecord{}, fmt.Errorf("%w: service %q", storagecontract.ErrNotFound, id)
 		}
 		return storagecontract.ServiceRecord{}, fmt.Errorf("read service: %w", err)
 	}
-	return store.serviceDocuments.decode(string(id), document)
+	record, err := store.serviceDocuments.decode(string(id), document)
+	record.Service.UpstreamRevision = revision
+	return record, err
 }
 
 func (store *Store) ListServices(ctx context.Context, options storagecontract.ServiceListOptions) (storagecontract.ServicePage, error) {
@@ -103,15 +109,16 @@ func (store *Store) ListServices(ctx context.Context, options storagecontract.Se
 	if err != nil {
 		return storagecontract.ServicePage{}, err
 	}
-	rows, err := store.db.QueryContext(ctx, `SELECT id, document_json FROM services WHERE id > ? ORDER BY id`, after)
+	rows, err := store.db.QueryContext(ctx, `SELECT id, document_json, revision FROM services
+JOIN service_upstream_revisions ON service_id = id WHERE id > ? ORDER BY id`, after)
 	if err != nil {
 		return storagecontract.ServicePage{}, fmt.Errorf("list services: %w", err)
 	}
 	defer rows.Close()
 	matched := make([]storagecontract.ServiceRecord, 0, limit+1)
 	for rows.Next() {
-		var id, document string
-		if err := rows.Scan(&id, &document); err != nil {
+		var id, document, revision string
+		if err := rows.Scan(&id, &document, &revision); err != nil {
 			return storagecontract.ServicePage{}, fmt.Errorf("scan service: %w", err)
 		}
 		record, err := store.serviceDocuments.decode(id, document)
@@ -124,6 +131,7 @@ func (store *Store) ListServices(ctx context.Context, options storagecontract.Se
 		if options.Kind != nil && record.Service.Kind != *options.Kind {
 			continue
 		}
+		record.Service.UpstreamRevision = revision
 		matched = append(matched, record)
 		if len(matched) == limit+1 {
 			break
@@ -213,6 +221,9 @@ func (store *Store) UpdateService(
 		}
 	}
 	if err = store.putProxyCredentialTx(ctx, transaction, service, credential); err != nil {
+		return record, err
+	}
+	if err = transaction.QueryRowContext(ctx, `SELECT revision FROM service_upstream_revisions WHERE service_id = ?`, service.ID).Scan(&service.UpstreamRevision); err != nil {
 		return record, err
 	}
 	if err = transaction.Commit(); err != nil {

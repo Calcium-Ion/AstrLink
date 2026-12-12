@@ -58,7 +58,11 @@ export const GATEWAY_REWRITES = [
 export type GatewayRewrite = (typeof GATEWAY_REWRITES)[number];
 
 export type RequestStatus =
-  "pending" | "succeeded" | "failed" | "cancelled" | "blocked";
+  | "pending"
+  | "succeeded"
+  | "failed"
+  | "cancelled"
+  | "blocked";
 
 /**
  * Outcome of a whole conversation. `interrupted` has no record-level
@@ -117,7 +121,13 @@ export interface PrivacyHitCount {
  * decisions existed.
  */
 export type PrivacyDecision =
-  "none" | "trusted" | "allow" | "warn" | "redact" | "block" | "fail_open";
+  | "none"
+  | "trusted"
+  | "allow"
+  | "warn"
+  | "redact"
+  | "block"
+  | "fail_open";
 
 /** One privacy hit, by kind and structural path only. Never a value. */
 export interface PrivacyFinding {
@@ -231,6 +241,7 @@ export interface RoutingSkip {
  * selected); providers tried and rejected show up as events or retry children.
  */
 export interface RequestRoutingDecision {
+  result_request_id?: string;
   selected?: RoutingSelection;
   skipped: RoutingSkip[];
 }
@@ -1456,6 +1467,12 @@ function optionalRoutingDecision(
       invalid(`${path}.selected`, "unknownReason");
     }
     parsed.selected = decision.selected as RoutingSelection;
+  }
+  if (decision.result_request_id !== undefined) {
+    parsed.result_request_id = stringAt(
+      decision.result_request_id,
+      `${path}.result_request_id`,
+    );
   }
   return { routing_decision: parsed };
 }

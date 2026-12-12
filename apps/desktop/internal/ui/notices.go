@@ -5,8 +5,11 @@ import (
 	"errors"
 	"io/fs"
 	"log"
+	"maps"
 	"os"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 
@@ -34,23 +37,68 @@ type notices struct {
 	seen map[string]bool
 }
 
-// Seen reports whether the notice name was shown.
-func (n *notices) Seen(path, name string) bool {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	return n.load(path)[name]
-}
-
-// Record keeps that the notice name was shown. An error is the file's; the
-// run keeps it all the same.
-func (n *notices) Record(path, name string) error {
+// Seen reports whether all the named notices were shown.
+func (n *notices) Seen(path string, names ...string) bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	seen := n.load(path)
-	if seen[name] {
+	for _, name := range names {
+		if !seen[name] {
+			return false
+		}
+	}
+	return true
+}
+
+// datedNotice identifies one occurrence of a notice. After its deadline
+// the record can be dropped on the next write.
+func datedNotice(name string, deadline time.Time) string {
+	return deadline.UTC().Format(time.RFC3339Nano) + "/" + name
+}
+
+func noticeDeadline(key string) (string, time.Time) {
+	stamp, name, dated := strings.Cut(key, "/")
+	if !dated {
+		return "", time.Time{}
+	}
+	deadline, _ := time.Parse(time.RFC3339Nano, stamp)
+	return name, deadline
+}
+
+// HasUnexpired reports whether a dated notice with this name is still active.
+// The caller needs only its name, even after a restart.
+func (n *notices) HasUnexpired(path, name string, now time.Time) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for key := range n.load(path) {
+		if label, deadline := noticeDeadline(key); label == name && deadline.After(now) {
+			return true
+		}
+	}
+	return false
+}
+
+// Record keeps the notices shown together in one write. An error is the
+// file's; the run keeps them all the same.
+func (n *notices) Record(path string, names ...string) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	seen := n.load(path)
+	changed := false
+	for _, name := range names {
+		if !seen[name] {
+			seen[name] = true
+			changed = true
+		}
+	}
+	if !changed {
 		return nil
 	}
-	seen[name] = true
+	now := time.Now()
+	maps.DeleteFunc(seen, func(key string, _ bool) bool {
+		_, deadline := noticeDeadline(key)
+		return !deadline.IsZero() && !deadline.After(now)
+	})
 	if path == "" {
 		return nil
 	}

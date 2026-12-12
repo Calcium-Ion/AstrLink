@@ -87,6 +87,10 @@ func (g clientGateway) ModelMetadataForModels(ctx context.Context, tokenID strin
 	return g.pricing.ResolveCodexModels(ctx, tokenID, models)
 }
 
+func (g clientGateway) GeminiValidatedRejections(ctx context.Context, tokenID string, models []string) ([]string, error) {
+	return g.pricing.GeminiValidatedRejections(ctx, tokenID, models)
+}
+
 func (g clientGateway) CodexModels(ctx context.Context, tokenID, inferenceURL string, models []string) (cc.Catalog, error) {
 	return g.catalog.Load(ctx, g, tokenID, inferenceURL, models)
 }

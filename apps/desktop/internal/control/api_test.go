@@ -252,7 +252,7 @@ func (b *bridge) cases() []bridgeCase {
 		}, method: get, path: "/control/v1/services/service_a/usage?refresh=1", timeout: usage, limit: normal, reply: `{"windows":[]}`},
 		{name: "get_service_reset_credits", call: func(ctx context.Context) (any, error) {
 			return s.GetServiceResetCredits(ctx, "service_a")
-		}, method: get, path: "/control/v1/services/service_a/usage/reset-credits", timeout: short, limit: normal, reply: `{"credits":1}`},
+		}, method: get, path: "/control/v1/services/service_a/usage/reset-credits", timeout: usage, limit: normal, reply: `{"credits":1}`},
 		{name: "reset_service_usage", call: func(ctx context.Context) (any, error) { return s.ResetServiceUsage(ctx, "service_a") },
 			method: post, path: "/control/v1/services/service_a/usage/reset", timeout: usage, limit: normal, reply: `{"ok":true}`},
 		{name: "test_service", call: func(ctx context.Context) (any, error) {

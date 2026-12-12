@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -12,7 +13,10 @@ import (
 )
 
 // snippetGateway is a ready gateway with one access token.
-type snippetGateway struct{ inferenceURL string }
+type snippetGateway struct {
+	inferenceURL     string
+	geminiRejections func(string, []string) ([]string, error)
+}
 
 func (g snippetGateway) Session() (string, string, bool) { return g.inferenceURL, "session", true }
 
@@ -28,11 +32,58 @@ func (snippetGateway) ModelMetadataForModels(context.Context, string, []string) 
 	return nil, nil
 }
 
+func (g snippetGateway) GeminiValidatedRejections(_ context.Context, token string, models []string) ([]string, error) {
+	return g.geminiRejections(token, models)
+}
+
 func (snippetGateway) CodexModels(context.Context, string, string, []string) (cc.Catalog, error) {
 	return cc.Catalog{}, nil
 }
 func (snippetGateway) ModelMetadata(context.Context, string) (json.RawMessage, error) {
 	return json.RawMessage(`null`), nil
+}
+
+func TestPiSnippetChecksOnlyGeminiModelsForTheSelectedToken(t *testing.T) {
+	t.Setenv("ASTRLINK_AGENT_HOME", t.TempDir())
+	pi, _ := cc.Find("pi")
+	models := cc.Models{Model: cc.Some("chat"), Models: []string{"chat", "alias", "unknown"}, DefaultProtocol: "openai.chat",
+		ModelProtocols: map[string]string{"alias": "google.generate_content", "unknown": "google.generate_content"}}
+	for _, unavailable := range []bool{false, true} {
+		gateway := snippetGateway{inferenceURL: "http://127.0.0.1:1", geminiRejections: func(token string, ids []string) ([]string, error) {
+			if token != "tok_a" || !slices.Equal(ids, []string{"alias", "unknown"}) {
+				t.Fatalf("wrong lookup %s %v", token, ids)
+			}
+			if unavailable {
+				return nil, errors.New("history unavailable")
+			}
+			return []string{"alias"}, nil
+		}}
+		files, err := cc.SnippetFiles(t.Context(), gateway, "", "tok_a", pi, &models, gateway.inferenceURL, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var config struct {
+			Providers map[string]struct {
+				Models []struct {
+					ID     string
+					Compat map[string]bool
+				}
+			}
+		}
+		if err := json.Unmarshal([]byte(files[0].Contents), &config); err != nil {
+			t.Fatal(err)
+		}
+		entries := config.Providers["astrlink"].Models
+		if len(entries) != 3 {
+			t.Fatalf("got %d model entries", len(entries))
+		}
+		for _, entry := range entries {
+			value, written := entry.Compat["supportsStrictMode"]
+			if value || written != (!unavailable && entry.ID == "alias") {
+				t.Fatalf("unexpected compatibility for %s: %v", entry.ID, entry.Compat)
+			}
+		}
+	}
 }
 
 func TestCopyClientConfigSnippetIsFalseWhenTheClipboardRefuses(t *testing.T) {

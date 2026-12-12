@@ -12,13 +12,20 @@ type servicePerformance struct {
 	cacheSamples, speedSamples                int64
 }
 
+func cacheSample(usage contract.Usage) (input, read int64) {
+	if usage.BillingIncomplete || usage.InputTokens <= 0 || usage.CacheReadTokens == nil || *usage.CacheReadTokens > usage.InputTokens {
+		return 0, 0
+	}
+	return int64(usage.InputTokens), int64(*usage.CacheReadTokens)
+}
+
 func (stats *servicePerformance) observe(usage contract.Usage, latency sql.NullInt64) {
 	if usage.BillingIncomplete {
 		return
 	}
-	if usage.InputTokens > 0 && usage.CacheReadTokens != nil && *usage.CacheReadTokens <= usage.InputTokens {
-		stats.cacheInput += int64(usage.InputTokens)
-		stats.cacheRead += int64(*usage.CacheReadTokens)
+	if input, read := cacheSample(usage); input > 0 {
+		stats.cacheInput += input
+		stats.cacheRead += read
 		stats.cacheSamples++
 	}
 	// Whole call duration, TTFT included, as sessionPerformance measures it.

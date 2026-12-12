@@ -93,11 +93,19 @@ type RoutingSkip struct {
 // provider when none was selected) that routing excluded; providers that were
 // tried and rejected appear as routed events instead.
 type RequestRoutingDecision struct {
-	Selected RoutingSelection `json:"selected,omitempty"`
-	Skipped  []RoutingSkip    `json:"skipped"`
+	// ResultRequestID is the separately recorded model call whose outcome a
+	// built-in tool turn returned. Each model call accounts for its own usage.
+	ResultRequestID RequestID        `json:"result_request_id,omitempty"`
+	Selected        RoutingSelection `json:"selected,omitempty"`
+	Skipped         []RoutingSkip    `json:"skipped"`
 }
 
 func (decision RequestRoutingDecision) Validate() error {
+	if decision.ResultRequestID != "" {
+		if err := decision.ResultRequestID.Validate(); err != nil {
+			return fmt.Errorf("routing_decision.result_request_id: %w", err)
+		}
+	}
 	if decision.Selected != "" && !decision.Selected.Valid() {
 		return fmt.Errorf("unknown routing_decision.selected %q", decision.Selected)
 	}

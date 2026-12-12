@@ -627,6 +627,16 @@ func (p Pricing) ResolveCodexModels(ctx context.Context, tokenID string, models 
 	return entries, err
 }
 
+func (p Pricing) GeminiValidatedRejections(ctx context.Context, tokenID string, models []string) ([]string, error) {
+	response, err := p.send(ctx, http.MethodPost, "/control/v1/model-metadata/gemini-validated-rejections", map[string]any{"token_id": tokenID, "models": models}, "")
+	if err != nil {
+		return nil, err
+	}
+	var rejected []string
+	err = json.Unmarshal(response.Body, &rejected)
+	return rejected, err
+}
+
 // Pricing runs one pricing operation: status, catalog, estimates, model,
 // sync, summary, report, configure or backfill.
 func (p Pricing) Pricing(ctx context.Context, operation string, serviceID *string, input json.RawMessage) (json.RawMessage, error) {

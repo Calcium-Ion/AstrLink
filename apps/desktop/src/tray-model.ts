@@ -13,6 +13,7 @@ import {
   subscriptionKinds as subscriptionServiceKinds,
   type ServiceKind,
 } from "./service-model";
+import { cacheHitRate } from "./usage-range";
 
 /**
  * What the tray popover renders. Mirrors `TrayStateSnapshot` in
@@ -74,6 +75,8 @@ export interface TrayUsageTotals {
   total_tokens: number;
   input_tokens: number;
   cache_read_tokens: number;
+  cache_sample_input_tokens: number;
+  cache_sample_read_tokens: number;
 }
 
 export interface TrayShare {
@@ -442,6 +445,11 @@ function parseDigest(value: unknown, path: string): TrayUsageDigest {
   );
   const today = nullable(digest.today, `${path}.today`, (raw, rawPath) => {
     const totals = objectAt(raw, rawPath);
+    const sampleKeys = [
+      "cache_sample_input_tokens",
+      "cache_sample_read_tokens",
+    ];
+    const hasSample = sampleKeys.some((key) => Object.hasOwn(totals, key));
     exactKeys(
       totals,
       [
@@ -450,10 +458,11 @@ function parseDigest(value: unknown, path: string): TrayUsageDigest {
         "total_tokens",
         "input_tokens",
         "cache_read_tokens",
+        ...(hasSample ? sampleKeys : []),
       ],
       rawPath,
     );
-    return {
+    const today: TrayUsageTotals = {
       requests: countAt(totals.requests, `${rawPath}.requests`),
       failed: countAt(totals.failed, `${rawPath}.failed`),
       total_tokens: countAt(totals.total_tokens, `${rawPath}.total_tokens`),
@@ -462,7 +471,26 @@ function parseDigest(value: unknown, path: string): TrayUsageDigest {
         totals.cache_read_tokens,
         `${rawPath}.cache_read_tokens`,
       ),
+      cache_sample_input_tokens: hasSample
+        ? countAt(
+            totals.cache_sample_input_tokens,
+            `${rawPath}.cache_sample_input_tokens`,
+          )
+        : 0,
+      cache_sample_read_tokens: hasSample
+        ? countAt(
+            totals.cache_sample_read_tokens,
+            `${rawPath}.cache_sample_read_tokens`,
+          )
+        : 0,
     };
+    if (
+      today.cache_sample_read_tokens > today.cache_sample_input_tokens ||
+      today.cache_sample_input_tokens > today.input_tokens
+    ) {
+      invalid(rawPath, "invalid cache usage sample");
+    }
+    return today;
   });
   if (
     !Array.isArray(digest.hourly_tokens) ||
@@ -663,6 +691,6 @@ export function percentChange(today: number, yesterday: number): number | null {
 }
 
 export function cacheHitPercent(totals: TrayUsageTotals): number | null {
-  if (totals.input_tokens <= 0) return null;
-  return Math.round((totals.cache_read_tokens * 100) / totals.input_tokens);
+  const rate = cacheHitRate(totals);
+  return rate === null ? null : Math.round(rate * 100);
 }

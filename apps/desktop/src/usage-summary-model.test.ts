@@ -69,6 +69,32 @@ const response = {
 };
 
 describe("usage summary contract", () => {
+  it("keeps older totals readable and rejects incomplete sample counters", () => {
+    const {
+      cache_sample_read_tokens: _read,
+      cache_sample_input_tokens: _input,
+      ...old
+    } = totals;
+    const legacy = { ...old, input_tokens: 100, cache_read_tokens: 40 };
+    const summary = parseUsageSummary(
+      {
+        ...response,
+        totals: legacy,
+        by_model: [{ id: "model_a", ...legacy }],
+        by_day: [{ date, ...legacy }],
+      },
+      window,
+    );
+    expect(summary.totals.input_tokens).toBe(100);
+    expect(summary.totals.cache_sample_input_tokens).toBe(0);
+    expect(summary.by_model[0].cache_read_tokens).toBe(40);
+    expect(() =>
+      parseUsageSummary(
+        { ...response, totals: { ...legacy, cache_sample_input_tokens: 100 } },
+        window,
+      ),
+    ).toThrow();
+  });
   it("accepts nullable service performance and validates sample coverage", () => {
     const performance = {
       cache_hit_rate: 0.26,

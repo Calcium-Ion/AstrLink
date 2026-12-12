@@ -41,6 +41,9 @@ type UsageTotals struct {
 	TotalTokens      int64 `json:"total_tokens"`
 	CacheReadTokens  int64 `json:"cache_read_tokens"`
 	CacheWriteTokens int64 `json:"cache_write_tokens"`
+	// Cache hit rates use the same complete samples as service performance.
+	CacheSampleInputTokens int64 `json:"cache_sample_input_tokens"`
+	CacheSampleReadTokens  int64 `json:"cache_sample_read_tokens"`
 }
 
 type UsageGroup struct {

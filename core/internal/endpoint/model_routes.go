@@ -81,3 +81,47 @@ func CodexModelRoutes(ctx context.Context, resolver Resolver, models []string, p
 	}
 	return routes, ctx.Err()
 }
+
+// RelayProtocols resolves a plugin route's on-wire protocol for the client path and model.
+type RelayProtocols interface {
+	RelayUpstreamProtocol(contract.Service, string, string) (contract.ProtocolID, bool)
+}
+
+// ConversionTarget applies the model format, plugin route or entry capability
+// used by ingress, in that order. An empty protocol keeps the ingress protocol.
+func ConversionTarget(service contract.Service, input contract.ProtocolID, mode contract.CapabilityMode, model string, format contract.ProtocolID, path string, relays RelayProtocols) (contract.ProtocolID, bool) {
+	if format != "" && input.IsModelFormat() {
+		if format == input {
+			return "", false
+		}
+		return format, false
+	}
+	if relays != nil {
+		if upstream, ok := relays.RelayUpstreamProtocol(service, path, model); ok {
+			if upstream == input {
+				return "", true
+			}
+			return upstream, true
+		}
+	}
+	for _, row := range service.Capabilities {
+		if row.Protocol == input && row.Mode == mode && row.ConvertTo != "" {
+			return row.ConvertTo, false
+		}
+	}
+	return "", false
+}
+
+// ModelRouteProtocol reports whether this service can serve the resolved model
+// and which protocol it receives, independently of temporary cooldowns.
+func ModelRouteProtocol(service contract.Service, req ResolveRequest, model string, format contract.ProtocolID, path string, runtime contract.RuntimeProfile, relays RelayProtocols) (contract.ProtocolID, bool) {
+	candidate, skip := planModel(service, req, model, format, runtime)
+	if skip != "" {
+		return "", false
+	}
+	upstream, _ := ConversionTarget(service, req.Protocol, candidate.Mode, model, format, path, relays)
+	if upstream == "" {
+		return req.Protocol, true
+	}
+	return upstream, supportsModelConversion(runtime, req.Protocol, upstream, req.Streaming)
+}

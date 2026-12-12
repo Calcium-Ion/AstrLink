@@ -108,11 +108,13 @@ func (m TrayModel) equal(other TrayModel) bool {
 }
 
 type UsageTotals struct {
-	Requests        int64 `json:"requests"`
-	Failed          int64 `json:"failed"`
-	TotalTokens     int64 `json:"total_tokens"`
-	InputTokens     int64 `json:"input_tokens"`
-	CacheReadTokens int64 `json:"cache_read_tokens"`
+	Requests               int64 `json:"requests"`
+	Failed                 int64 `json:"failed"`
+	TotalTokens            int64 `json:"total_tokens"`
+	InputTokens            int64 `json:"input_tokens"`
+	CacheReadTokens        int64 `json:"cache_read_tokens"`
+	CacheSampleInputTokens int64 `json:"cache_sample_input_tokens"`
+	CacheSampleReadTokens  int64 `json:"cache_sample_read_tokens"`
 }
 
 type Share struct {
@@ -554,6 +556,17 @@ func totalsFrom(summary object) *UsageTotals {
 			return nil
 		}
 		*target = value
+	}
+	// An older core has no cache sample, but its other totals are usable.
+	_, hasInput := totals["cache_sample_input_tokens"]
+	_, hasRead := totals["cache_sample_read_tokens"]
+	if hasInput || hasRead {
+		input, inputOK := field[int64](totals, "cache_sample_input_tokens")
+		read, readOK := field[int64](totals, "cache_sample_read_tokens")
+		if !inputOK || !readOK || read < 0 || read > input || input > t.InputTokens {
+			return nil
+		}
+		t.CacheSampleInputTokens, t.CacheSampleReadTokens = input, read
 	}
 	return &t
 }

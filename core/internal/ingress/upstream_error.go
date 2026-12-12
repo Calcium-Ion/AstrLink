@@ -1,9 +1,7 @@
 package ingress
 
 import (
-	"bufio"
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"unicode/utf8"
@@ -87,79 +85,8 @@ func (session *recordSession) upstreamHTTPErrorSummary(status int) contract.Erro
 	}
 	upstream := session.upstreamError.response()
 	summary.Upstream = &upstream
-	if message := nativeErrorMessage(upstream); message != "" {
+	if message := upstream.Message(); message != "" {
 		summary.Message = contract.ClampRunes(message, 1024)
 	}
 	return summary
-}
-
-// nativeErrorMessage extracts the human-readable message from a provider error
-// body, prefixed with the provider's error type or code when it gives one.
-func nativeErrorMessage(response contract.UpstreamErrorResponse) string {
-	body := strings.TrimSpace(response.Body)
-	if body == "" {
-		return ""
-	}
-	if message := jsonErrorMessage([]byte(body)); message != "" {
-		return message
-	}
-	if strings.HasPrefix(body, "event:") || strings.HasPrefix(body, "data:") {
-		scanner := bufio.NewScanner(strings.NewReader(body))
-		scanner.Buffer(make([]byte, 0, 4096), contract.MaxUpstreamErrorBodyBytes)
-		for scanner.Scan() {
-			data, ok := strings.CutPrefix(strings.TrimSpace(scanner.Text()), "data:")
-			if !ok {
-				continue
-			}
-			if message := jsonErrorMessage([]byte(strings.TrimSpace(data))); message != "" {
-				return message
-			}
-		}
-	}
-	if strings.Contains(strings.ToLower(response.ContentType), "html") || strings.HasPrefix(body, "<") {
-		// The page stays in Upstream.Body; its markup is no message.
-		return ""
-	}
-	return strings.Join(strings.Fields(body), " ")
-}
-
-func jsonErrorMessage(raw []byte) string {
-	var envelope map[string]any
-	if json.Unmarshal(raw, &envelope) != nil {
-		// Gemini can wrap the error object in an array.
-		var list []map[string]any
-		if json.Unmarshal(raw, &list) != nil || len(list) == 0 {
-			return ""
-		}
-		envelope = list[0]
-	}
-	if text, ok := envelope["error"].(string); ok && strings.TrimSpace(text) != "" {
-		return strings.TrimSpace(text)
-	}
-	object, _ := envelope["error"].(map[string]any)
-	if object == nil {
-		object = envelope
-	}
-	message := ""
-	for _, key := range []string{"message", "detail", "msg", "error_description"} {
-		if text, ok := object[key].(string); ok && strings.TrimSpace(text) != "" {
-			message = strings.TrimSpace(text)
-			break
-		}
-	}
-	if message == "" {
-		return ""
-	}
-	for _, key := range []string{"type", "code", "status"} {
-		label, _ := object[key].(string)
-		label = strings.TrimSpace(label)
-		if label == "" || label == "<nil>" {
-			continue
-		}
-		if !strings.Contains(message, label) {
-			return label + ": " + message
-		}
-		break
-	}
-	return message
 }

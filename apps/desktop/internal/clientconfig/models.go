@@ -327,6 +327,8 @@ func Some[T any](value T) *T { return &value }
 // ModelDetails is what AstrLink writes into a client's entry for a model
 // besides its id.
 type ModelDetails struct {
+	// GeminiValidatedRejected is scoped to the selected token's routes.
+	GeminiValidatedRejected bool
 	// CodexCatalog is the upstream declaration for this routed model, when available.
 	CodexCatalog   json.RawMessage
 	ReasoningKnown bool
@@ -419,5 +421,28 @@ func selectionDetails(ctx context.Context, gateway Gateway, client Client, selec
 	if client.ListsModels() {
 		officialDetails(ctx, gateway, selection.List, known)
 	}
-	return catalogFor(selection, known), nil
+	catalog := catalogFor(selection, known)
+	if client.ID() != "pi" {
+		return catalog, nil
+	}
+	var gemini []string
+	for _, id := range selection.List {
+		if cmp.Or(selection.Protocols[id], selection.DefaultProtocol) == "google.generate_content" {
+			gemini = append(gemini, id)
+		}
+	}
+	if len(gemini) == 0 {
+		return catalog, nil
+	}
+	rejected, err := gateway.GeminiValidatedRejections(ctx, tokenID, gemini)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Gemini tool compatibility is unavailable: %v\n", err)
+		return catalog, ctx.Err()
+	}
+	for _, id := range rejected {
+		entry := catalog[id]
+		entry.GeminiValidatedRejected = true
+		catalog[id] = entry
+	}
+	return catalog, nil
 }

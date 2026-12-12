@@ -400,16 +400,7 @@ paths:
         content:
           application/json:
             schema:
-              type: object
-              additionalProperties: false
-              required: [token_id, models]
-              properties:
-                token_id: { type: string, minLength: 1 }
-                models:
-                  type: array
-                  minItems: 1
-                  maxItems: 500
-                  items: { type: string, minLength: 1, maxLength: 256 }
+              $ref: "#/components/schemas/TokenModelQuery"
       responses:
         "200":
           description: Known entries keyed by the requested model ID.
@@ -422,6 +413,28 @@ paths:
         "400": { description: Invalid input. }
         "401": { description: Local control authentication required. }
         "404": { description: Unknown access token. }
+  /control/v1/model-metadata/gemini-validated-rejections:
+    post:
+      x-astrlink-role: observer
+      x-astrlink-implementation-status: implemented
+      tags: [Services]
+      operationId: resolveGeminiValidatedRejections
+      summary: List models whose Gemini routes have all rejected VALIDATED tool calls.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TokenModelQuery" }
+      responses:
+        "200":
+          description: Requested model IDs whose latest conclusive observation on every eligible route is a rejection of VALIDATED.
+          content:
+            application/json:
+              schema: { type: array, items: { type: string } }
+        "400": { description: Invalid input. }
+        "401": { description: Local control authentication required. }
+        "404": { description: Unknown access token. }
+        "503": { description: Model routing or request history is unavailable. }
   /control/v1/health:
     get:
       x-astrlink-role: public
@@ -4358,6 +4371,17 @@ components:
             description: Restricted tiered expression with USD per million token coefficients.,
           }
       additionalProperties: false
+    TokenModelQuery:
+      type: object
+      additionalProperties: false
+      required: [token_id, models]
+      properties:
+        token_id: { type: string, minLength: 1 }
+        models:
+          type: array
+          minItems: 1
+          maxItems: 500
+          items: { type: string, minLength: 1, maxLength: 256 }
     ModelMetadata:
       type: object
       required:
@@ -4650,6 +4674,8 @@ components:
           total_tokens,
           cache_read_tokens,
           cache_write_tokens,
+          cache_sample_input_tokens,
+          cache_sample_read_tokens,
         ]
       properties:
         requests: { type: integer, minimum: 0 }
@@ -4659,6 +4685,14 @@ components:
         total_tokens: { type: integer, minimum: 0 }
         cache_read_tokens: { type: integer, minimum: 0 }
         cache_write_tokens: { type: integer, minimum: 0 }
+        cache_sample_input_tokens:
+          type: integer
+          minimum: 0
+          description: Input tokens of complete requests with valid, explicitly reported cache reads.
+        cache_sample_read_tokens:
+          type: integer
+          minimum: 0
+          description: Cache reads from those same requests. Divide by cache_sample_input_tokens for the hit rate.
     UsageStatusCounts:
       type: object
       additionalProperties: false
@@ -8084,6 +8118,9 @@ components:
       required: [skipped]
       description: Why routing chose service_id for this attempt. Omitted for historical records, model discovery, requests still waiting for a provider, and resolvers that cannot rank providers.
       properties:
+        result_request_id:
+          type: string
+          description: The separately recorded model call whose outcome this built-in tool turn returned.
         selected:
           $ref: "#/components/schemas/RoutingSelection"
         skipped:

@@ -29,9 +29,10 @@ type builtinInternal struct {
 	Model         string
 	Target        contract.ServiceID
 	Native        bool
-	// Status and Error are how the last model call's own record ended.
-	Status contract.RequestStatus
-	Error  *contract.ErrorSummary
+	// The last model call's own record and its outcome.
+	RecordID contract.RequestID
+	Status   contract.RequestStatus
+	Error    *contract.ErrorSummary
 }
 
 func builtinInternalFrom(ctx context.Context) *builtinInternal {
@@ -123,6 +124,10 @@ func (handler *Handler) tryBuiltinTools(writer http.ResponseWriter, request *htt
 	} else if session.status == contract.RequestStatusPending {
 		session.noteSucceeded()
 	}
+	// A model result (including rejection or cancellation) was already
+	// recorded on its call. A failure preparing or executing a local tool
+	// has its own outcome even if earlier model rounds succeeded.
+	session.builtinResultRequestID, session.builtinResultStatus = mainMode.RecordID, mainMode.Status
 	return true
 }
 
@@ -203,7 +208,7 @@ func (handler *Handler) builtinModel(ctx context.Context, original *http.Request
 	// the client's Accept-Encoding would invite.
 	request.Header.Del("Accept-Encoding")
 	capture := &builtinCapture{header: make(http.Header), onEvent: mode.OnEvent}
-	mode.Status, mode.Error = "", nil
+	mode.RecordID, mode.Status, mode.Error = "", "", nil
 	handler.ServeHTTP(capture, request)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()

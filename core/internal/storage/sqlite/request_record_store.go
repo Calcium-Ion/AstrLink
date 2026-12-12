@@ -28,7 +28,7 @@ const requestRecordSelectColumns = `
            ORDER BY kind, direction, value)) AS cursors_json, first_token_ms, model_redirect_json,
     routing_decision_json, client_type, privacy_decision, privacy_findings_json, conversion_diagnostics_json,
     first_answer_ms, privacy_ignored_json, metadata_json, plugin_records_json, output_json, parent_session_id, context_json,
-    input_text, mid_turn_json, reasoning_effort_update,
+    input_text, mid_turn_json, reasoning_effort_update, gemini_tool_route, gemini_validated_accepted,
     (SELECT project FROM context_sets WHERE context_sets.id = request_records.context_set_id) AS context_project,
     (SELECT items_json FROM context_sets WHERE context_sets.id = request_records.context_set_id) AS context_items`
 
@@ -40,9 +40,9 @@ const requestRecordInsertColumns = `
     turn_index, session_link_json, turn_user_messages, turn_user_fingerprint, recovery_json, first_token_ms,
     model_redirect_json, routing_decision_json, client_type, privacy_decision, privacy_findings_json,
     conversion_diagnostics_json, first_answer_ms, privacy_ignored_json, metadata_json, plugin_records_json, output_json,
-    parent_session_id, context_json, context_set_id, input_text, mid_turn_json, reasoning_effort_update`
+    parent_session_id, context_json, context_set_id, input_text, mid_turn_json, reasoning_effort_update, gemini_tool_route, gemini_validated_accepted`
 
-const requestRecordInsertValues = `(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+const requestRecordInsertValues = `(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
 func (row requestRecordRow) insertArgs() []any {
 	return []any{
@@ -54,7 +54,7 @@ func (row requestRecordRow) insertArgs() []any {
 		row.turnIndex, row.sessionLinkJSON, row.turnUserMessages, row.turnUserFingerprint, row.recoveryJSON, row.firstTokenMs,
 		row.modelRedirectJSON, row.routingDecisionJSON, row.clientType, row.privacyDecision, row.privacyFindingsJSON,
 		row.conversionDiagnosticsJSON, row.firstAnswerMs, row.privacyIgnoredJSON, row.metadataJSON, row.pluginRecordsJSON, row.outputJSON,
-		row.parentSessionID, row.contextJSON, row.contextSetID, row.inputText, row.midTurnJSON, row.reasoningEffortUpdate,
+		row.parentSessionID, row.contextJSON, row.contextSetID, row.inputText, row.midTurnJSON, row.reasoningEffortUpdate, row.geminiToolRoute, row.geminiValidatedAccepted,
 	}
 }
 
@@ -144,6 +144,8 @@ ON CONFLICT(id) DO UPDATE SET
     input_text = excluded.input_text,
     mid_turn_json = excluded.mid_turn_json,
     reasoning_effort_update = excluded.reasoning_effort_update,
+    gemini_tool_route = excluded.gemini_tool_route,
+    gemini_validated_accepted = excluded.gemini_validated_accepted,
     events_json = excluded.events_json,
     turn_index = excluded.turn_index,
     session_link_json = excluded.session_link_json,
@@ -787,6 +789,8 @@ func withSubagentSessions(ctx context.Context, transaction *sql.Tx, sessionIDs [
 }
 
 type requestRecordRow struct {
+	geminiToolRoute           any
+	geminiValidatedAccepted   bool
 	clientType                any
 	recoveryJSON              any
 	modelRedirectJSON         any
@@ -852,6 +856,17 @@ func encodeRequestRecordRow(record contract.RequestRecord, createdAt time.Time) 
 		streaming:     boolToInt(record.Streaming),
 		auditJSON:     string(auditJSON),
 		createdAt:     createdAt.Format(time.RFC3339Nano),
+	}
+	if record.GeminiToolRoute != "" && record.CompletedAt != nil && record.InputProtocol == contract.ProtocolGoogleGenerateContent &&
+		record.Streaming && record.Plan != nil && record.Plan.UpstreamProtocol == record.InputProtocol {
+		switch {
+		case record.Status == contract.RequestStatusSucceeded && record.GeminiValidatedAccepted:
+			row.geminiToolRoute = record.GeminiToolRoute
+			row.geminiValidatedAccepted = true
+		case record.Status == contract.RequestStatusFailed && record.Error != nil && record.Error.Code == "upstream_http_error" &&
+			record.Error.Upstream != nil && record.Error.Upstream.RejectsGeminiValidated():
+			row.geminiToolRoute = record.GeminiToolRoute
+		}
 	}
 	if record.ClientType != "" {
 		row.clientType = string(record.ClientType)
@@ -1052,7 +1067,8 @@ func scanRequestRecord(row scannable) (contract.RequestRecord, error) {
 	var recoveryJSON, modelRedirectJSON, routingDecisionJSON, clientType sql.NullString
 	var privacyDecision, privacyFindingsJSON, privacyIgnoredJSON, conversionDiagnosticsJSON sql.NullString
 	var metadataJSON, pluginRecordsJSON, outputJSON, parentSessionID, contextJSON, contextProject, contextItems sql.NullString
-	var inputText, midTurnJSON, reasoningUpdate sql.NullString
+	var inputText, midTurnJSON, reasoningUpdate, geminiToolRoute sql.NullString
+	var geminiValidatedAccepted bool
 	var firstTokenMs, firstAnswerMs sql.NullInt64
 	var (
 		id, startedAt, status, inputProtocol, auditJSON, createdAt        string
@@ -1074,7 +1090,7 @@ func scanRequestRecord(row scannable) (contract.RequestRecord, error) {
 		&createdAt, &turnIndex, &sessionLinkJSON, &turnUserMessages, &turnUserFingerprint, &recoveryJSON, &childCount, &cursorsJSON, &firstTokenMs,
 		&modelRedirectJSON, &routingDecisionJSON, &clientType, &privacyDecision, &privacyFindingsJSON,
 		&conversionDiagnosticsJSON, &firstAnswerMs, &privacyIgnoredJSON, &metadataJSON, &pluginRecordsJSON, &outputJSON,
-		&parentSessionID, &contextJSON, &inputText, &midTurnJSON, &reasoningUpdate, &contextProject, &contextItems,
+		&parentSessionID, &contextJSON, &inputText, &midTurnJSON, &reasoningUpdate, &geminiToolRoute, &geminiValidatedAccepted, &contextProject, &contextItems,
 	); err != nil {
 		return contract.RequestRecord{}, err
 	}
@@ -1083,6 +1099,7 @@ func scanRequestRecord(row scannable) (contract.RequestRecord, error) {
 		return contract.RequestRecord{}, fmt.Errorf("%w: request %q started_at", storagecontract.ErrInvalidRecord, id)
 	}
 	record := contract.RequestRecord{
+		GeminiToolRoute: geminiToolRoute.String, GeminiValidatedAccepted: geminiValidatedAccepted,
 		ClientType:    contract.ClientType(clientType.String),
 		ID:            contract.RequestID(id),
 		AttemptIndex:  attemptIndex,

@@ -2,6 +2,7 @@ package builtintools
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -166,6 +167,8 @@ func (store *Store) Prepare(principal string, body Object) (State, error) {
 		input = []any{Object{"role": "user", "content": text}}
 	}
 	var publicSources []Object
+	var replayName string
+	var callIDs map[string]bool
 	for _, raw := range input {
 		item := Map(raw)
 		id := String(item["id"])
@@ -175,7 +178,16 @@ func (store *Store) Prepare(principal string, body Object) (State, error) {
 				return state, err
 			}
 			if err != nil || owner.Model != state.Model || (state.ServiceID != "" && owner.ServiceID != state.ServiceID) {
-				if sources, ok := state.replayPublicSearch(id, item); ok {
+				if callIDs == nil {
+					replayName = toolFunctionName("web_search", Array(body["tools"]))
+					callIDs = map[string]bool{}
+					for _, items := range [][]any{state.History, input} {
+						for _, raw := range items {
+							callIDs[String(Map(raw)["call_id"])] = true
+						}
+					}
+				}
+				if sources, ok := state.replayPublicSearch(id, item, replayName, callIDs); ok {
 					publicSources = append(publicSources, sources...)
 					continue
 				}
@@ -192,6 +204,11 @@ func (store *Store) Prepare(principal string, body Object) (State, error) {
 				return state, fmt.Errorf("unknown tool output item")
 			}
 			state.History = append(state.History, replacement...)
+			if callIDs != nil {
+				for _, raw := range replacement {
+					callIDs[String(Map(raw)["call_id"])] = true
+				}
+			}
 			for key, value := range owner.Replacements {
 				state.Replacements[key] = value
 			}
@@ -214,7 +231,7 @@ func (store *Store) Prepare(principal string, body Object) (State, error) {
 
 // replayPublicSearch rebuilds the historical call from the completed search
 // the client sent when private state is missing or belongs to another route.
-func (state *State) replayPublicSearch(id string, item Object) ([]Object, bool) {
+func (state *State) replayPublicSearch(id string, item Object, name string, callIDs map[string]bool) ([]Object, bool) {
 	if !strings.HasPrefix(id, "ws_tool_") || item["type"] != "web_search_call" || item["status"] != "completed" {
 		return nil, false
 	}
@@ -245,11 +262,13 @@ func (state *State) replayPublicSearch(id string, item Object) ([]Object, bool) 
 		result["sources"] = sources
 		delete(args, "sources")
 	}
-	callID := ID("call_")
+	digest := sha256.Sum256([]byte(id))
+	callID := availableName(fmt.Sprintf("call_%x", digest[:16]), callIDs)
+	callIDs[callID] = true
 	// A subsequent previous_response_id retains this history. Keep the
 	// caller-supplied ID out of the index of locally executed tools.
 	state.History = append(state.History,
-		Object{"type": "function_call", "name": ID("tool_"), "status": "completed", "call_id": callID, "arguments": Text(args)},
+		Object{"type": "function_call", "name": name, "status": "completed", "call_id": callID, "arguments": Text(args)},
 		Object{"type": "function_call_output", "call_id": callID, "output": Text(result)},
 	)
 	sources := appendSearchSources(nil, action)

@@ -47,50 +47,64 @@ func (h *Handler) getModelMetadata(w http.ResponseWriter, r *http.Request) {
 // resolveModelMetadata looks up a batch with one snapshot of the price
 // catalog, restricted to providers the selected token can reach.
 func (h *Handler) resolveModelMetadata(w http.ResponseWriter, r *http.Request) {
+	models, scope := h.readModelQuery(w, r, h.pricingStore != nil && h.modelResolver != nil)
+	if scope == nil {
+		return
+	}
+	values, err := h.officialModels(r.Context(), models, scope)
+	if err != nil {
+		h.writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, 200, values)
+}
+
+func (h *Handler) readModelQuery(w http.ResponseWriter, r *http.Request, available bool) ([]string, *contract.AccessTokenServices) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")
 		writeError(w, 405, "method_not_allowed", "only POST is allowed")
-		return
+		return nil, nil
 	}
 	var input struct {
 		TokenID contract.AccessTokenID `json:"token_id"`
 		Models  []string               `json:"models"`
 	}
 	if !requireMediaType(w, r) || !decodeControlJSON(w, r, &input) {
-		return
+		return nil, nil
 	}
 	if input.TokenID == "" || len(input.Models) == 0 || len(input.Models) > 500 {
 		writeError(w, 400, "invalid_input", "a token and 1 to 500 models are required")
-		return
+		return nil, nil
 	}
 	for _, model := range input.Models {
 		if model == "" || utf8.RuneCountInString(model) > 256 || strings.TrimSpace(model) != model || strings.IndexFunc(model, unicode.IsControl) >= 0 {
 			writeError(w, 400, "invalid_input", "invalid model name")
-			return
+			return nil, nil
 		}
 	}
-	if h.pricingStore == nil || h.accessTokens == nil || h.modelResolver == nil || h.serviceStore == nil {
+	if !available || h.accessTokens == nil || h.serviceStore == nil {
 		writeError(w, 503, "model_metadata_unavailable", "model metadata is unavailable")
-		return
+		return nil, nil
 	}
 	tokens, err := h.accessTokens.List(r.Context())
 	if err != nil {
 		h.writeStoreError(w, err)
-		return
+		return nil, nil
 	}
 	for _, token := range tokens {
-		if token.ID != input.TokenID {
-			continue
+		if token.ID == input.TokenID {
+			return input.Models, &token.Services
 		}
-		values, err := h.officialModels(r.Context(), input.Models, &token.Services)
-		if err != nil {
-			h.writeStoreError(w, err)
-			return
-		}
-		writeJSON(w, 200, values)
-		return
 	}
 	h.writeStoreError(w, storage.ErrNotFound)
+	return nil, nil
+}
+
+func (h *Handler) modelRoutingSettings(ctx context.Context) (contract.RoutingSettings, error) {
+	if h.routingSettings != nil {
+		return h.routingSettings.GetRoutingSettings(ctx)
+	}
+	return contract.DefaultRoutingSettings(), nil
 }
 
 func (h *Handler) officialModels(ctx context.Context, models []string, scope *contract.AccessTokenServices) (map[string]modelmeta.Model, error) {
@@ -98,12 +112,9 @@ func (h *Handler) officialModels(ctx context.Context, models []string, scope *co
 	if err != nil {
 		return nil, err
 	}
-	settings := contract.DefaultRoutingSettings()
-	if h.routingSettings != nil {
-		settings, err = h.routingSettings.GetRoutingSettings(ctx)
-		if err != nil {
-			return nil, err
-		}
+	settings, err := h.modelRoutingSettings(ctx)
+	if err != nil {
+		return nil, err
 	}
 	found := make(map[string]modelmeta.Model)
 	if scope != nil {
@@ -133,23 +144,9 @@ func (h *Handler) officialModels(ctx context.Context, models []string, scope *co
 		// a Responses conversion. Input capabilities require an active route.
 		models = unrouted
 	}
-	var services []contract.Service
-	options := storage.ServiceListOptions{Limit: 200}
-	for {
-		page, err := h.serviceStore.ListServices(ctx, options)
-		if err != nil {
-			return nil, err
-		}
-		for _, record := range page.Items {
-			service := record.Service
-			if service.Enabled && (scope == nil || scope.Allows(service.ID) && (service.Subscription == nil || service.Subscription.Status == contract.SubscriptionStatusConnected)) {
-				services = append(services, service)
-			}
-		}
-		if page.NextCursor == "" || page.NextCursor == options.Cursor {
-			break
-		}
-		options.Cursor = page.NextCursor
+	services, err := h.modelServices(ctx, scope)
+	if err != nil {
+		return nil, err
 	}
 	if scope != nil {
 		// Prefer an existing Responses entry, then a provider for which the
@@ -214,4 +211,25 @@ func (h *Handler) officialModels(ctx context.Context, models []string, scope *co
 		}
 	}
 	return found, nil
+}
+
+func (h *Handler) modelServices(ctx context.Context, scope *contract.AccessTokenServices) ([]contract.Service, error) {
+	var services []contract.Service
+	options := storage.ServiceListOptions{Limit: 200}
+	for {
+		page, err := h.serviceStore.ListServices(ctx, options)
+		if err != nil {
+			return nil, err
+		}
+		for _, record := range page.Items {
+			service := record.Service
+			if service.Enabled && (scope == nil || scope.Allows(service.ID) && (service.Subscription == nil || service.Subscription.Status == contract.SubscriptionStatusConnected)) {
+				services = append(services, service)
+			}
+		}
+		if page.NextCursor == "" || page.NextCursor == options.Cursor {
+			return services, nil
+		}
+		options.Cursor = page.NextCursor
+	}
 }

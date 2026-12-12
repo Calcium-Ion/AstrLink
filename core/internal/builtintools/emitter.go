@@ -3,6 +3,7 @@ package builtintools
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -188,9 +189,35 @@ func (e *emitter) liveEvent(event Object, sources []Object) error {
 }
 func (e *emitter) addUsage(usage Object) {
 	for _, key := range []string{"input_tokens", "output_tokens", "total_tokens"} {
-		if n, ok := usage[key].(float64); ok {
-			old, _ := e.usage[key].(float64)
-			e.usage[key] = old + n
+		addTokenCount(e.usage, key, usage[key])
+	}
+	for _, key := range []string{"input_tokens_details", "output_tokens_details"} {
+		if details := Map(usage[key]); details != nil {
+			addTokenDetails(e.usage, key, details)
+		}
+	}
+}
+
+func addTokenCount(total Object, key string, value any) {
+	if n, ok := value.(float64); ok {
+		old, _ := total[key].(float64)
+		total[key] = old + n
+	}
+}
+
+func addTokenDetails(parent Object, key string, details Object) {
+	total := Map(parent[key])
+	if total == nil {
+		total = Object{}
+		parent[key] = total
+	}
+	for field, value := range details {
+		if strings.HasSuffix(field, "_tokens") {
+			addTokenCount(total, field, value)
+		} else if key == "input_tokens_details" && field == "cache_write_tokens_details" {
+			if byTTL := Map(value); byTTL != nil {
+				addTokenDetails(total, field, byTTL)
+			}
 		}
 	}
 }

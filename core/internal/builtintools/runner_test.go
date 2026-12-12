@@ -99,6 +99,46 @@ func TestWebSearchCitationTitles(t *testing.T) {
 	}
 }
 
+func TestToolDefinitionsStableWithClientNameCollisions(t *testing.T) {
+	settings := &contract.BuiltinTools{WebSearch: contract.BuiltinTool{Enabled: true, Backend: "upstream", ServiceID: "service_search", Model: "search"}, ImageGeneration: toolConfig()}
+	tools := []any{
+		Object{"type": "web_search_preview"}, Object{"type": "image_generation"},
+		Object{"type": "function", "name": "tool_web_search"},
+		Object{"type": "custom", "name": "tool_web_search_1"},
+		Object{"type": "namespace", "name": "client", "tools": []any{Object{"type": "function", "name": "tool_web_search_2"}}},
+	}
+	input := Object{"model": "main", "input": "hello", "tools": tools, "tool_choice": Object{
+		"type": "allowed_tools", "tools": []any{Object{"type": "web_search_preview"}, tools[2]},
+	}}
+	var previous string
+	runner := Runner{Store: &Store{}, Model: func(_ context.Context, body Object) (Object, error) {
+		current := Text(body)
+		if previous != "" && current != previous {
+			t.Fatal("identical client turns produced different upstream requests")
+		}
+		previous = current
+		defs := Array(body["tools"])
+		choice := Array(Map(body["tool_choice"])["tools"])
+		if Map(defs[0])["name"] != "tool_web_search_3" || Map(defs[1])["name"] != "tool_image_generation" ||
+			Map(choice[0])["name"] != Map(defs[0])["name"] || Text(choice[1]) != Text(tools[2]) {
+			t.Fatal(defs, choice)
+		}
+		// These calls belong to the client even though their names look local.
+		return modelResponse(Object{"type": "function_call", "name": "tool_web_search", "call_id": "call_client"},
+			Object{"type": "function_call", "namespace": "client", "name": "tool_web_search_2", "call_id": "call_namespaced"}), nil
+	}}
+	for range 2 {
+		w := httptest.NewRecorder()
+		if err := runner.Run(t.Context(), w, "p", input, settings); err != nil {
+			t.Fatal(err)
+		}
+		resp := decode(t, w.Body.String())
+		if Text(resp["tools"]) != Text(tools) || len(Array(resp["output"])) != 2 {
+			t.Fatal(resp)
+		}
+	}
+}
+
 func TestSearchLoopAndContinuation(t *testing.T) {
 	settings := &contract.BuiltinTools{WebSearch: toolConfig()}
 	var requests int
@@ -472,6 +512,16 @@ func TestReplayPublicSearchWithoutPrivateState(t *testing.T) {
 			t.Fatalf("public replay: state=%v err=%v", state, err)
 		}
 		call, output := Map(state.History[0]), Map(state.History[1])
+		again, err := store.Prepare("reader", Object{"model": "main", "input": []any{item}})
+		if err != nil || Text(again.History) != Text(state.History) {
+			t.Fatalf("public replay changed across turns: %v", err)
+		}
+		conflict, err := store.Prepare("reader", Object{"model": "main",
+			"tools": []any{Object{"type": "function", "name": "tool_web_search"}},
+			"input": []any{item, Object{"type": "function_call", "name": "client", "call_id": call["call_id"]}}})
+		if err != nil || Map(conflict.History[0])["name"] != "tool_web_search_1" || Map(conflict.History[0])["call_id"] == call["call_id"] {
+			t.Fatalf("public replay collided with a client call: %v %v", conflict.History, err)
+		}
 		args := decode(t, String(call["arguments"]))
 		result := decode(t, String(output["output"]))
 		if call["type"] != "function_call" || output["type"] != "function_call_output" || String(call["call_id"]) == "" ||

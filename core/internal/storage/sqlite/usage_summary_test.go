@@ -10,8 +10,75 @@ import (
 	"time"
 
 	"github.com/QuantumNous/astrlink/core/contract"
+	"github.com/QuantumNous/astrlink/core/internal/pricing"
 	"github.com/QuantumNous/astrlink/core/internal/storage"
 )
+
+func TestBuiltinToolAccountingKeepsModelCallsAndLocalFailures(t *testing.T) {
+	ctx := t.Context()
+	store := openTestStore(t, filepath.Join(t.TempDir(), "tool-usage.db"))
+	defer store.Close()
+	from := time.Now().UTC().Truncate(time.Second)
+	to := from.Add(time.Hour)
+	main, search := contract.ServiceID("service_main"), contract.ServiceID("service_search")
+	for _, id := range []contract.ServiceID{main, search} {
+		if _, err := store.CreateService(ctx, pathTestService(id), storage.CredentialMutation{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prices := []pricing.Price{{Provider: "openai", Model: "model_a", Expression: `tier("main", p * 2 + cr)`},
+		{Provider: "openai", Model: "model_b", Expression: `tier("search", p * 3 + cr)`}}
+	if err := store.SavePricingCatalog(ctx, pricing.Catalog{Version: "test", ActivatedAt: from, Prices: prices}); err != nil {
+		t.Fatal(err)
+	}
+	tokens, err := store.ListAccessTokens(ctx)
+	if err != nil || len(tokens) == 0 {
+		t.Fatal("test access token", err)
+	}
+	session := contract.SessionID("session_tool_usage")
+	usage := &contract.Usage{InputTokens: 100, CacheReadTokens: ptrInt(80), TotalTokens: 100}
+	delegated := &contract.RequestRoutingDecision{ResultRequestID: "request_main", Skipped: []contract.RoutingSkip{}}
+	// A provider can also choose a resp_tool_ ID. Local failures can occur
+	// after the stream already published that ID, or before any model call.
+	publicID := ptrString("resp_tool_example")
+	records := []contract.RequestRecord{
+		{ID: "request_main", AttemptIndex: 1, ServiceID: &main, RequestedModel: ptrString("model_a"), Usage: usage, OutputResponseID: publicID},
+		{ID: "request_search", AttemptIndex: 1, ServiceID: &search, RequestedModel: ptrString("model_b"), Usage: usage},
+		{ID: "request_wrapped", RoutingDecision: delegated, Usage: usage},
+		{ID: "request_older_wrapper", OutputResponseID: publicID, Usage: usage},
+		{ID: "request_no_route", Status: contract.RequestStatusFailed},
+		{ID: "request_rejected", Status: contract.RequestStatusFailed, RoutingDecision: &contract.RequestRoutingDecision{ResultRequestID: "request_no_route"}},
+		{ID: "request_local_failure", Status: contract.RequestStatusFailed, OutputResponseID: publicID},
+	}
+	for i, record := range records {
+		record.InputProtocol = contract.ProtocolOpenAIResponses
+		record.StartedAt = from.Add(time.Duration(i) * time.Second)
+		record.LocalAccessTokenID, record.SessionID = &tokens[0].ID, &session
+		if record.Status == "" {
+			record.Status = contract.RequestStatusSucceeded
+		}
+		if err := store.UpsertRequestRecord(ctx, record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	summary, err := store.GetUsageSummary(ctx, storage.UsageSummaryOptions{From: from, To: to, TimeZone: "UTC", Bucket: "hour"})
+	if err != nil || summary.Totals.Requests != 2 || summary.Totals.FailedRequests != 2 || summary.Totals.InputTokens != 200 ||
+		summary.Totals.CacheSampleReadTokens != 160 || summary.Totals.CacheSampleInputTokens != 200 || len(summary.ByHourModel) != 2 {
+		t.Fatalf("model usage = %+v, %v", summary, err)
+	}
+	byToken, err := store.ListAccessTokenUsage(ctx, from)
+	if err != nil || len(byToken) != 1 || byToken[0].TodayTokens != 200 || byToken[0].TotalTokens != 200 {
+		t.Fatalf("token usage = %+v, %v", byToken, err)
+	}
+	bill, err := store.BillingSummary(ctx, "", "", from, to, pricing.BillingSummaryOptions{})
+	if err != nil || bill.Requests != 2 || bill.Priced != 2 || bill.AmountUSD != "0.000260000" || len(bill.ByService) != 2 {
+		t.Fatalf("model billing = %+v, %v", bill, err)
+	}
+	detail, err := store.GetRequestSession(ctx, string(session))
+	if err != nil || len(detail.Turns) != len(records) || detail.Usage == nil || detail.Usage.InputTokens != 200 {
+		t.Fatalf("session turns=%d usage=%v err=%v", len(detail.Turns), detail.Usage, err)
+	}
+}
 
 func TestUsageSummaryCompleteWindowAndOutcomeSemantics(t *testing.T) {
 	store := openTestStore(t, filepath.Join(t.TempDir(), "usage.db"))
@@ -73,7 +140,7 @@ func TestUsageSummaryCompleteWindowAndOutcomeSemantics(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := storage.UsageTotals{Requests: 4006, FailedRequests: 2, InputTokens: 4005 * 5, OutputTokens: 4005 * 2, TotalTokens: 4005 * 7, CacheReadTokens: 4005, CacheWriteTokens: 4005 * 2}
+	want := storage.UsageTotals{Requests: 4006, FailedRequests: 2, InputTokens: 4005 * 5, OutputTokens: 4005 * 2, TotalTokens: 4005 * 7, CacheReadTokens: 4005, CacheWriteTokens: 4005 * 2, CacheSampleInputTokens: 4005 * 5, CacheSampleReadTokens: 4005}
 	if summary.Totals != want || summary.ScannedRecords != 4008 {
 		t.Fatalf("totals=%+v scanned=%d", summary.Totals, summary.ScannedRecords)
 	}

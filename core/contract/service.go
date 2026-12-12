@@ -216,7 +216,9 @@ func (connection SubscriptionConnection) Validate(serviceID ServiceID) error {
 // Service is the canonical configured API-service aggregate. Exactly one
 // variant payload is present, determined by Kind.
 type Service struct {
-	Proxy *ServiceProxy `json:"proxy,omitempty"`
+	// UpstreamRevision identifies this local connection for observations made in flight.
+	UpstreamRevision string        `json:"-"`
+	Proxy            *ServiceProxy `json:"proxy,omitempty"`
 	// Nil preserves the provider default for existing documents; explicit false is retained.
 	ResponsesWebSocketEnabled *bool `json:"responses_websocket_enabled,omitempty"`
 	// PrivacyTrusted forwards requests to this provider as the client wrote

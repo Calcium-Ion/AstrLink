@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
 )
@@ -32,6 +33,19 @@ func TestNoticesShowOnce(t *testing.T) {
 	}
 	if next.Seen(path, "another") {
 		t.Fatal("another notice counts as seen")
+	}
+}
+
+func TestRecordingNoticesDropsExpiredDeadlines(t *testing.T) {
+	path := filepath.Join(t.TempDir(), noticesFile)
+	now := time.Now()
+	past, future := datedNotice("credit", now.Add(-time.Hour)), datedNotice("credit", now.Add(time.Hour))
+	var run, next notices
+	if err := run.Record(path, past, future, noticeHiddenToTray); err != nil {
+		t.Fatal(err)
+	}
+	if next.Seen(path, past) || !next.Seen(path, future, noticeHiddenToTray) {
+		t.Fatal("unexpected notices after reloading the file")
 	}
 }
 

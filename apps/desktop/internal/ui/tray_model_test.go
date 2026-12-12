@@ -281,7 +281,8 @@ func obj(t *testing.T, text string) object {
 func TestDigestsParseControlAPIPayloads(t *testing.T) {
 	summary := obj(t, `{
 		"totals": {"requests": 10, "failed_requests": 1, "input_tokens": 500, "output_tokens": 100,
-		           "total_tokens": 600, "cache_read_tokens": 200, "cache_write_tokens": 0},
+		           "total_tokens": 600, "cache_read_tokens": 200, "cache_write_tokens": 0,
+		           "cache_sample_input_tokens": 300, "cache_sample_read_tokens": 190},
 		"by_hour": [
 			{"date": "2026-09-22", "hour": 9, "total_tokens": 250},
 			{"date": "2026-09-22", "hour": 14, "total_tokens": 350}
@@ -292,7 +293,7 @@ func TestDigestsParseControlAPIPayloads(t *testing.T) {
 		]
 	}`)
 	totals := totalsFrom(summary)
-	if totals == nil || totals.Requests != 10 || totals.CacheReadTokens != 200 {
+	if totals == nil || totals.Requests != 10 || totals.CacheReadTokens != 200 || totals.CacheSampleInputTokens != 300 || totals.CacheSampleReadTokens != 190 {
 		t.Fatalf("totals = %+v", totals)
 	}
 	hourly := hourlyFrom(summary)

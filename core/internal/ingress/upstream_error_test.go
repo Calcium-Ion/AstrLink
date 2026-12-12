@@ -195,7 +195,7 @@ func TestNativeErrorMessage(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got := nativeErrorMessage(contract.UpstreamErrorResponse{Status: 500, ContentType: test.contentType, Body: test.body})
+			got := (contract.UpstreamErrorResponse{Status: 500, ContentType: test.contentType, Body: test.body}).Message()
 			if got != test.want {
 				t.Fatalf("nativeErrorMessage = %q, want %q", got, test.want)
 			}

@@ -133,6 +133,9 @@ type ProjectMemoryOptions struct {
 }
 
 type RequestRecordStore interface {
+	// GeminiValidatedRejections returns upstream model IDs with an explicit
+	// rejection as the latest conclusive observation on this connection.
+	GeminiValidatedRejections(ctx context.Context, service contract.ServiceID, revision string, models []string) (map[string]bool, error)
 	InsertRequestRecord(context.Context, contract.RequestRecord) error
 	UpsertRequestRecord(context.Context, contract.RequestRecord) error
 	ListRequestRecords(context.Context, RequestRecordListOptions) (RequestRecordPage, error)

@@ -499,7 +499,7 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		session.pluginsPersisted()
 		session.reportRequestPlugins()
 		if mode := builtinInternalFrom(request.Context()); mode != nil {
-			mode.Status, mode.Error = session.status, session.errorSummary
+			mode.RecordID, mode.Status, mode.Error = session.id, session.status, session.errorSummary
 		}
 	}()
 

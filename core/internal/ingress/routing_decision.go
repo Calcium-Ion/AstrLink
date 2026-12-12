@@ -57,6 +57,9 @@ func (session *recordSession) noteRoutingTried(id contract.ServiceID) {
 // routingDecision explains the current attempt's provider. Until a provider
 // is chosen only a finished request has one, listing every exclusion.
 func (session *recordSession) routingDecision() *contract.RequestRoutingDecision {
+	if session.builtinResultRequestID != "" && session.builtinResultStatus == session.status {
+		return &contract.RequestRoutingDecision{ResultRequestID: session.builtinResultRequestID, Skipped: []contract.RoutingSkip{}}
+	}
 	trace := session.routing
 	if trace == nil {
 		return nil

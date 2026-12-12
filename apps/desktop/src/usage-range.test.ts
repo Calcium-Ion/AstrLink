@@ -373,6 +373,8 @@ describe("usage aggregation", () => {
       total_tokens: 33,
       cache_read_tokens: 4,
       cache_write_tokens: 1,
+      cache_sample_read_tokens: 4,
+      cache_sample_input_tokens: 11,
     });
     expect(aggregate.scanned_records).toBe(3);
     expect(aggregate.by_service).toEqual([
@@ -385,9 +387,61 @@ describe("usage aggregation", () => {
         total_tokens: 33,
         cache_read_tokens: 4,
         cache_write_tokens: 1,
+        cache_sample_read_tokens: 4,
+        cache_sample_input_tokens: 11,
       },
     ]);
     expect(aggregate.by_model).toEqual(aggregate.by_service);
+  });
+
+  it("counts model calls once and weights only complete cache samples", () => {
+    const input = { input_tokens: 100, output_tokens: 5, total_tokens: 105 };
+    const turn = {
+      input_protocol: "openai.responses",
+      attempt_index: 0,
+      service_id: null,
+    } as const;
+    const reported = { ...input, cache_read_tokens: 80 };
+    const records = [
+      record(reported, {
+        ...turn,
+        service_id: "service_a",
+        output_response_id: "resp_tool_provider",
+      }),
+      record(reported, { ...turn, output_response_id: "resp_tool_legacy" }),
+      record(reported, {
+        ...turn,
+        routing_decision: { skipped: [], result_request_id: "request_main" },
+      }),
+      record(input, { ...turn, service_id: "service_a" }),
+      record(
+        { ...reported, billing_incomplete: true },
+        { ...turn, service_id: "service_a" },
+      ),
+      record(
+        { ...input, cache_read_tokens: 101 },
+        { ...turn, service_id: "service_a" },
+      ),
+      record(
+        { ...input, cache_read_tokens: 0 },
+        { ...turn, service_id: "service_a" },
+      ),
+      record(null, {
+        ...turn,
+        status: "failed",
+        output_response_id: "resp_tool_failed",
+      }),
+    ];
+    const aggregate = aggregateUsageRecords(records);
+    expect(aggregate.totals).toMatchObject({
+      requests: 5,
+      failed_requests: 1,
+      input_tokens: 500,
+      cache_read_tokens: 261,
+      cache_sample_input_tokens: 200,
+      cache_sample_read_tokens: 80,
+    });
+    expect(cacheHitRate(aggregate.totals)).toBe(0.4);
   });
 
   it("counts only successful root records toward usage", () => {
@@ -774,14 +828,16 @@ describe("usage aggregation", () => {
     expect(aggregateUsage([], window, false).capped).toBe(false);
   });
 
-  it("computes cache hit rate from normalized input", () => {
+  it("computes cache hit rate from complete reporting samples", () => {
     const withCache = {
       ...emptyUsageTotals(),
       requests: 1,
-      input_tokens: 100,
+      input_tokens: 1000,
       output_tokens: 10,
       total_tokens: 110,
       cache_read_tokens: 40,
+      cache_sample_read_tokens: 40,
+      cache_sample_input_tokens: 100,
     };
     expect(cacheHitRate(withCache)).toBe(0.4);
     expect(formatCacheHitPercent(withCache)).toBe("40%");

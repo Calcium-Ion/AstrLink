@@ -156,7 +156,10 @@ func TestBuiltinToolsGatewayHTTPAndWebSocket(t *testing.T) {
 					}
 				}
 				w.Header().Set("Content-Type", "text/event-stream")
-				response := builtintools.Object{"id": builtintools.ID("resp_"), "object": "response", "model": body["model"], "status": "completed", "output": output, "usage": builtintools.Object{"input_tokens": 2, "output_tokens": 1, "total_tokens": 3}}
+				response := builtintools.Object{"id": builtintools.ID("resp_"), "object": "response", "model": body["model"], "status": "completed", "output": output,
+					"usage": builtintools.Object{"input_tokens": 4, "output_tokens": 2, "total_tokens": 6,
+						"input_tokens_details":  builtintools.Object{"cached_tokens": 2, "cache_write_tokens": 1, "cache_write_tokens_details": builtintools.Object{"ttl_12h_tokens": 1}, "audio_tokens": 0},
+						"output_tokens_details": builtintools.Object{"reasoning_tokens": 1}}}
 				_, _ = fmt.Fprintf(w, "event: response.completed\ndata: %s\n\n", builtintools.Text(builtintools.Object{"type": "response.completed", "response": response}))
 			}))
 			defer upstream.Close()
@@ -204,6 +207,11 @@ func TestBuiltinToolsGatewayHTTPAndWebSocket(t *testing.T) {
 				if w.Code != 200 || !strings.Contains(w.Body.String(), "web_search_call") || strings.Contains(w.Body.String(), `"name":"tool_`) {
 					t.Fatal(w.Code, w.Body.String())
 				}
+				for _, detail := range []string{`"input_tokens":8`, `"cached_tokens":4`, `"cache_write_tokens":2`, `"ttl_12h_tokens":2`, `"reasoning_tokens":2`, `"audio_tokens":0`} {
+					if !strings.Contains(w.Body.String(), detail) {
+						t.Fatalf("client response lacks two main rounds' %s", detail)
+					}
+				}
 				if !strings.Contains(w.Body.String(), `"title":"Example"`) || strings.Contains(w.Body.String(), `"title":null`) {
 					t.Fatal("invalid citation title", w.Body.String())
 				}
@@ -220,6 +228,19 @@ func TestBuiltinToolsGatewayHTTPAndWebSocket(t *testing.T) {
 			}
 			if mainCalls.Load() != want || nativeCalls.Load() != 1 {
 				t.Fatal(mainCalls.Load(), nativeCalls.Load())
+			}
+			records := store.snapshot()
+			modelCalls := map[contract.RequestID]bool{}
+			for _, record := range records {
+				if record.ServiceID != nil && *record.ServiceID == main.Service.ID {
+					modelCalls[record.ID] = true
+				}
+			}
+			for _, record := range records {
+				if record.ServiceID == nil && record.Status == contract.RequestStatusSucceeded &&
+					(record.RoutingDecision == nil || !modelCalls[record.RoutingDecision.ResultRequestID]) {
+					t.Fatalf("missing main model record for successful tool turn %s", record.ID)
+				}
 			}
 		})
 	}
@@ -372,12 +393,22 @@ func TestBuiltinToolsPassARejectedTurnThrough(t *testing.T) {
 				t.Fatal(check.name, stream, nativeRecords, records)
 			}
 			want := nativeRecords[0]
+			var delegated int
 			for _, record := range records {
+				if decision := record.RoutingDecision; decision != nil && decision.ResultRequestID != "" {
+					delegated++
+					if decision.ResultRequestID == record.ID || (decision.ResultRequestID != records[0].ID && decision.ResultRequestID != records[1].ID) {
+						t.Fatal("rejected turn did not reference its model call", decision)
+					}
+				}
 				if record.Status != want.Status || record.HTTPStatus == nil || *record.HTTPStatus != w.Code ||
 					record.Error == nil || want.Error == nil || record.Error.Code != want.Error.Code || record.Error.Category != want.Error.Category ||
 					(check.calls > 0 && record.Error.Message != want.Error.Message) {
 					t.Fatalf("%s stream=%v record %+v error %+v, want %+v", check.name, stream, record, record.Error, want.Error)
 				}
+			}
+			if delegated != 1 {
+				t.Fatalf("got %d wrappers for one rejected model call", delegated)
 			}
 			if check.calls > 0 && (!strings.Contains(want.Error.Message, "input_schema does not support") || records[0].Error.Upstream == nil || records[1].Error.Upstream == nil) {
 				t.Fatal(check.name, want.Error)
@@ -388,6 +419,41 @@ func TestBuiltinToolsPassARejectedTurnThrough(t *testing.T) {
 
 func builtinMessage(text string) builtintools.Object {
 	return builtintools.Object{"type": "message", "id": builtintools.ID("msg_"), "role": "assistant", "status": "completed", "content": []any{builtintools.Object{"type": "output_text", "text": text, "annotations": []any{}}}}
+}
+
+func TestBuiltinCancelledTurnReferencesItsModelCall(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	store := newRedirectSettingsStore()
+	candidate := wsCandidate("https://example.invalid")
+	store.settings.BuiltinTools = &contract.BuiltinTools{WebSearch: contract.BuiltinTool{Enabled: true, Backend: "upstream", ServiceID: candidate.Service.ID, Model: "main"}}
+	handler := NewWithDependencies(Dependencies{
+		Resolver: candidateResolver{candidates: []endpoint.Resolved{candidate}}, RequestRecords: store,
+		Forwarder: transport.New(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			cancel()
+			return nil, r.Context().Err()
+		})),
+	})
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"main","input":"hello","tools":[{"type":"web_search"}]}`))
+	handler.ServeHTTP(httptest.NewRecorder(), r)
+	records := store.snapshot()
+	if len(records) != 2 {
+		t.Fatalf("recorded %d calls", len(records))
+	}
+	var modelID, delegatedID contract.RequestID
+	for _, record := range records {
+		if record.Status != contract.RequestStatusCancelled {
+			t.Fatalf("record %s ended as %s", record.ID, record.Status)
+		}
+		if record.ServiceID != nil {
+			modelID = record.ID
+		} else if record.RoutingDecision != nil {
+			delegatedID = record.RoutingDecision.ResultRequestID
+		}
+	}
+	if modelID == "" || delegatedID != modelID {
+		t.Fatalf("model=%s result=%s", modelID, delegatedID)
+	}
 }
 
 func TestBuiltinToolsDisabledPreservesBody(t *testing.T) {

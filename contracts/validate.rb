@@ -350,6 +350,7 @@ operator_reads = %w[
 observer_writes = %w[/control/v1/requests/{request_id}/audit/raw-access /control/v1/audit/raw-grant]
 # A lookup that needs a request body but changes nothing.
 observer_writes << "/control/v1/model-metadata/resolve"
+observer_writes << "/control/v1/model-metadata/gemini-validated-rejections"
 openapi.fetch("paths").each do |path, item|
   item.slice("get", "head", "post", "put", "patch", "delete").each do |method, operation|
     role = operation["x-astrlink-role"]

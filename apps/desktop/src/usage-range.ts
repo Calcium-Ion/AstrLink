@@ -140,6 +140,8 @@ export interface UsageTotals {
   total_tokens: number;
   cache_read_tokens: number;
   cache_write_tokens: number;
+  cache_sample_input_tokens: number;
+  cache_sample_read_tokens: number;
 }
 
 /**
@@ -298,6 +300,8 @@ export function emptyUsageTotals(): UsageTotals {
     total_tokens: 0,
     cache_read_tokens: 0,
     cache_write_tokens: 0,
+    cache_sample_input_tokens: 0,
+    cache_sample_read_tokens: 0,
   };
 }
 
@@ -604,6 +608,18 @@ export function aggregateUsageRecords(
   for (const record of records) {
     const status = rootCallStatus(record);
     if (status == null) continue;
+    if (
+      record.plugin_records?.length &&
+      (status === "succeeded" || status === "failed")
+    ) {
+      const started = new Date(record.started_at);
+      addPluginRecords(
+        pluginMap,
+        record.plugin_records,
+        Number.isNaN(started.getTime()) ? undefined : localDayKey(started),
+      );
+    }
+    if (isBuiltinResultRecord(record, status)) continue;
     status_counts[status] += 1;
     if (status !== "failed" && status !== "succeeded") continue;
     scanned_records += 1;
@@ -631,7 +647,6 @@ export function aggregateUsageRecords(
       status === "failed",
       false,
     );
-    addPluginRecords(pluginMap, record.plugin_records ?? [], day?.date);
 
     if (status === "failed") {
       totals.failed_requests += 1;
@@ -700,13 +715,27 @@ function rootCallStatus(record: RequestRecord): RequestStatus | null {
   return displayRequestStatus(record.status, record.http_status);
 }
 
+function isBuiltinResultRecord(
+  record: RequestRecord,
+  status: RequestStatus,
+): boolean {
+  return (
+    record.input_protocol === "openai.responses" &&
+    record.service_id === null &&
+    record.attempt_index === 0 &&
+    (!!record.routing_decision?.result_request_id ||
+      (status === "succeeded" &&
+        record.output_response_id?.startsWith("resp_tool_") === true))
+  );
+}
+
 /** Failed and succeeded inference roots only; discovery and retries never count. */
 function usageRecordStatus(
   record: RequestRecord,
 ): "failed" | "succeeded" | null {
   const status = rootCallStatus(record);
   if (status !== "failed" && status !== "succeeded") return null;
-  return status;
+  return isBuiltinResultRecord(record, status) ? null : status;
 }
 
 /** Core's hour-by-model buckets, from records, for windows Core fills them. */
@@ -796,10 +825,15 @@ function padHourBuckets(
   return hours;
 }
 
-/** Cache hit rate as a 0–1 fraction; null when input is zero. */
-export function cacheHitRate(totals: UsageTotals): number | null {
-  if (totals.input_tokens <= 0) return null;
-  return totals.cache_read_tokens / totals.input_tokens;
+/** Fraction of sampled input read from cache. An explicit zero is a sample. */
+export function cacheHitRate(
+  totals: Pick<
+    UsageTotals,
+    "cache_sample_input_tokens" | "cache_sample_read_tokens"
+  >,
+): number | null {
+  if (totals.cache_sample_input_tokens <= 0) return null;
+  return totals.cache_sample_read_tokens / totals.cache_sample_input_tokens;
 }
 
 export function formatCacheHitPercent(totals: UsageTotals): string {
@@ -922,6 +956,16 @@ function addUsage(
   totals.total_tokens += usage.total_tokens;
   totals.cache_read_tokens += usage.cache_read_tokens ?? 0;
   totals.cache_write_tokens += usage.cache_write_tokens ?? 0;
+  const read = usage.cache_read_tokens;
+  if (
+    !usage.billing_incomplete &&
+    usage.input_tokens > 0 &&
+    read != null &&
+    read <= usage.input_tokens
+  ) {
+    totals.cache_sample_input_tokens += usage.input_tokens;
+    totals.cache_sample_read_tokens += read;
+  }
 }
 
 /** The day bucket a record belongs to; null when `started_at` is unusable. */

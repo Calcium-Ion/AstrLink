@@ -99,7 +99,13 @@ func TestPiProviderAndModelProtocolsSurviveWriteReadAndPortSync(t *testing.T) {
 		if table["api"] != "anthropic-messages" || table["baseUrl"] != address {
 			t.Fatal("wrong provider endpoint")
 		}
-		wantList := decode(t, `[{"id":"inherited"},{"id":"responses","api":"openai-responses","baseUrl":"`+address+`/v1"},{"id":"chat","api":"openai-completions","baseUrl":"`+address+`/v1"},{"id":"gemini","api":"google-generative-ai","baseUrl":"`+address+`/v1beta"},{"id":"pinned","api":"anthropic-messages"}]`)
+		wantList := decode(t, `[
+			{"id":"inherited"},
+			{"id":"responses","api":"openai-responses","baseUrl":"`+address+`/v1"},
+			{"id":"chat","api":"openai-completions","baseUrl":"`+address+`/v1"},
+			{"id":"gemini","api":"google-generative-ai","baseUrl":"`+address+`/v1beta"},
+			{"id":"pinned","api":"anthropic-messages"}
+		]`)
 		if !reflect.DeepEqual(table["models"], wantList) {
 			t.Fatalf("model entries: %v", table["models"])
 		}
@@ -138,6 +144,27 @@ func TestPiProtocolSelection(t *testing.T) {
 	}
 	if _, err := cc.Select(&cc.Models{Model: some("vendor/m"), DefaultProtocol: "google.generate_content", ModelProtocols: map[string]string{"vendor/m": "openai.chat"}}, Pi); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPiDisablesStrictToolsOnlyForRejectedGeminiRoutes(t *testing.T) {
+	conn := listed(piRoute(), "pi-route", "unknown", "gemini-4-neon")
+	conn.DefaultProtocol = "google.generate_content"
+	conn.Protocols["gemini-4-neon"] = "openai.chat"
+	details := cc.Catalog{"pi-route": {GeminiValidatedRejected: true}, "gemini-4-neon": {GeminiValidatedRejected: true}}
+	plan := planWriteWith(t, Pi, texts(missing, missing), conn, details, nil)
+	sameJSON(t, plan.Contents[0], `{"providers":{"astrlink":{
+		"name":"AstrLink","api":"google-generative-ai","baseUrl":"`+origin+`/v1beta","apiKey":"`+token+`",
+		"models":[
+			{"id":"pi-route","compat":{"supportsStrictMode":false}},
+			{"id":"unknown"},
+			{"id":"gemini-4-neon","api":"openai-completions","baseUrl":"`+origin+`/v1"}
+		]
+	}}}`)
+	rewrite := planWriteWith(t, Pi, texts(plan.Contents...), conn, nil, plan.Record)
+	sameStrings(t, rewrite.Conflicts)
+	if strings.Contains(rewrite.Contents[0], "supportsStrictMode") {
+		t.Fatal("rewriting a model with no rejection kept the override")
 	}
 }
 

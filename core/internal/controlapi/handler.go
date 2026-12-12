@@ -317,12 +317,14 @@ func newHandler(version contract.VersionResponse, dependencies Dependencies) (*H
 	}
 	handler.mux.HandleFunc(PricingPath+"/", handler.authenticated(handler.pricingResource, RoleObserver))
 	handler.mux.HandleFunc(ModelMetadataPath, handler.authenticated(handler.getOnly(handler.getModelMetadata), RoleObserver))
-	handler.mux.HandleFunc(ModelMetadataPath+"/resolve", handler.authenticatedBy(handler.resolveModelMetadata, func(r *http.Request) Role {
+	modelQueryRole := func(r *http.Request) Role {
 		if r.Method == http.MethodPost {
 			return RoleObserver
 		}
 		return RoleOperator
-	}))
+	}
+	handler.mux.HandleFunc(ModelMetadataPath+"/resolve", handler.authenticatedBy(handler.resolveModelMetadata, modelQueryRole))
+	handler.mux.HandleFunc(ModelMetadataPath+"/gemini-validated-rejections", handler.authenticatedBy(handler.resolveGeminiValidatedRejections, modelQueryRole))
 	handler.mux.HandleFunc(BuiltinToolsPath, handler.authenticated(handler.builtinToolResource, RoleOperator))
 	handler.mux.HandleFunc(PluginsPath, handler.authenticatedBy(handler.pluginsResource, pluginsRequiredRole))
 	handler.mux.HandleFunc(PluginsPath+"/", handler.authenticatedBy(handler.pluginsResource, pluginsRequiredRole))

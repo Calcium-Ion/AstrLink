@@ -60,7 +60,8 @@ SELECT local_access_token_id, started_at >= ?,
        usage_json, input_protocol, latency_ms
 FROM request_records
 WHERE parent_request_id IS NULL AND status = 'succeeded' AND local_access_token_id IS NOT NULL
-  AND (http_status IS NULL OR http_status < 400)`, boundary)
+  AND (http_status IS NULL OR http_status < 400)
+  AND NOT `+builtinResultRecord("request_records"), boundary)
 	if err != nil {
 		return nil, fmt.Errorf("aggregate access token usage: %w", err)
 	}

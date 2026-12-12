@@ -89,6 +89,9 @@ func TestServicePerformanceUsesEligibleWeightedSamples(t *testing.T) {
 	if len(summary.ByToken) != 1 {
 		t.Fatalf("token groups=%+v", summary.ByToken)
 	}
+	if summary.Totals.CacheSampleInputTokens != 1100 || summary.Totals.CacheSampleReadTokens != 260 || summary.Totals.CacheReadTokens <= 260 {
+		t.Fatalf("overview cache samples and raw usage = %+v", summary.Totals)
+	}
 	tokenStats := summary.ByToken[0].Performance
 	if tokenStats == nil || tokenStats.CacheSamples != 3 || tokenStats.SpeedSamples != 7 ||
 		tokenStats.CacheHitRate == nil || math.Abs(*tokenStats.CacheHitRate-260.0/1100) > 1e-9 ||

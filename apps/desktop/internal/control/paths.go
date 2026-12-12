@@ -99,7 +99,8 @@ func IsProofRequest(method, path string) bool {
 
 func isSubscriptionUsagePath(path string) bool {
 	return strings.HasPrefix(path, ServicesPath+"/") &&
-		(strings.HasSuffix(path, "/usage") || strings.HasSuffix(path, "/usage/reset"))
+		(strings.HasSuffix(path, "/usage") || strings.HasSuffix(path, "/usage/reset") ||
+			strings.HasSuffix(path, "/usage/reset-credits"))
 }
 
 // isRequestAuditReadPath reports the reads that decrypt a call's captured

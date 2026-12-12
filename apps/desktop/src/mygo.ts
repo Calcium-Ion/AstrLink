@@ -1216,6 +1216,8 @@ export interface UsageTotals {
   total_tokens: number;
   input_tokens: number;
   cache_read_tokens: number;
+  cache_sample_input_tokens: number;
+  cache_sample_read_tokens: number;
 }
 
 export interface VersionResponse {
@@ -1501,6 +1503,9 @@ export const Services = {
  * provider.
  */
 export const Pricing = {
+  geminiValidatedRejections(tokenID: string, models: string[]): Promise<string[]> {
+    return call("Pricing.GeminiValidatedRejections", tokenID, models);
+  },
   /**
    * Pricing runs one pricing operation: status, catalog, estimates, model,
    * sync, summary, report, configure or backfill.

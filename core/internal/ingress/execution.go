@@ -210,26 +210,12 @@ func (handler *Handler) executeCandidatesWithTest(
 		}
 		var plan contract.ExecutionPlan
 		var planErr error
-		convertTo := declaredConvertTo(candidate.Service, classified.Protocol, mode)
-		routed := false
 		upstreamModel := candidate.UpstreamModel
 		if upstreamModel == "" {
 			upstreamModel = classified.routingModel()
 		}
-		if format := candidate.Service.ModelProtocol(upstreamModel); format != "" && classified.Protocol.IsModelFormat() {
-			// The model's format replaces the entry row's own conversion.
-			convertTo = ""
-			if format != classified.Protocol {
-				convertTo = format
-			}
-		} else if upstream, ok := handler.plugins.RelayUpstreamProtocol(candidate.Service, request.URL.Path, upstreamModel); ok {
-			// The route of the plugin that serves the model says whether
-			// the request is converted, and into what.
-			convertTo, routed = "", true
-			if upstream != classified.Protocol {
-				convertTo = upstream
-			}
-		}
+		convertTo, routed := endpoint.ConversionTarget(candidate.Service, classified.Protocol, mode,
+			upstreamModel, candidate.Service.ModelProtocol(upstreamModel), request.URL.Path, handler.plugins)
 		if test != nil {
 			// Control-plane tests validate the directly declared capability and
 			// deliberately bypass enabled/model-list gates and conversion.
@@ -724,6 +710,11 @@ func (handler *Handler) executeCandidatesWithTest(
 					handler.requestRecords,
 					handler.recordLogger,
 				)
+				if handler.requestRecords != nil && candidate.Service.UpstreamRevision != "" && plan.Streaming &&
+					plan.InputProtocol == contract.ProtocolGoogleGenerateContent && plan.UpstreamProtocol == plan.InputProtocol &&
+					outboundGeminiValidated(outbound, candidate.Service.Kind == contract.ServiceKindAntigravitySubscription) {
+					recordSession.geminiToolRoute = candidate.Service.UpstreamRevision
+				}
 				// Rewrites go first so a long conversion report cannot crowd
 				// them out of the diagnostics limit.
 				recordSession.noteGatewayRewrites(reasoning, identity)
@@ -1303,19 +1294,6 @@ func (handler *Handler) writeExecutionFailure(
 		}})
 		session.noteFailed(errorSummaryFromInference(code, message, true))
 	}
-}
-
-func declaredConvertTo(
-	service contract.Service,
-	protocol contract.ProtocolID,
-	mode contract.CapabilityMode,
-) contract.ProtocolID {
-	for _, capability := range service.Capabilities {
-		if capability.Protocol == protocol && capability.Mode == mode && capability.ConvertTo != "" {
-			return capability.ConvertTo
-		}
-	}
-	return ""
 }
 
 func requiresInspectedJSON(protocol contract.ProtocolID) bool {

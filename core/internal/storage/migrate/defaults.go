@@ -1515,6 +1515,57 @@ END`,
 		{Version: 62, Name: "request_reasoning_effort_update", Statements: []string{
 			`ALTER TABLE request_records ADD COLUMN reasoning_effort_update TEXT`,
 		}},
+		{Version: 63, Name: "gemini_validated_tool_observations", Statements: []string{
+			// Local connection identity stays outside the synchronized service document.
+			`CREATE TABLE service_upstream_revisions (
+    service_id TEXT PRIMARY KEY REFERENCES services(id) ON DELETE CASCADE,
+    revision TEXT NOT NULL DEFAULT (hex(randomblob(16)))
+)`,
+			`INSERT INTO service_upstream_revisions (service_id) SELECT id FROM services`,
+			`CREATE TRIGGER service_initial_upstream_revision AFTER INSERT ON services BEGIN
+    INSERT OR REPLACE INTO service_upstream_revisions (service_id) VALUES (NEW.id);
+END`,
+			// The model and wire protocol are matched separately on each attempt.
+			// Keep the connection revision through renames, catalog edits and OAuth refreshes.
+			`CREATE TRIGGER service_upstream_changed AFTER UPDATE OF document_json ON services
+WHEN CASE WHEN json_valid(OLD.document_json) AND json_valid(NEW.document_json) THEN
+     json_extract(OLD.document_json, '$.kind', '$.http.base_url', '$.http.auth', '$.http.vertex', '$.proxy', '$.plugin',
+        '$.subscription.provider', '$.subscription.provider_account_id', '$.subscription.mode') IS NOT
+     json_extract(NEW.document_json, '$.kind', '$.http.base_url', '$.http.auth', '$.http.vertex', '$.proxy', '$.plugin',
+        '$.subscription.provider', '$.subscription.provider_account_id', '$.subscription.mode')
+     ELSE 1 END
+BEGIN
+    UPDATE service_upstream_revisions SET revision = hex(randomblob(16)) WHERE service_id = NEW.id;
+END`,
+			`CREATE TRIGGER service_upstream_key_added AFTER INSERT ON service_credentials BEGIN
+    UPDATE service_upstream_revisions SET revision = hex(randomblob(16)) WHERE service_id = NEW.service_id;
+END`,
+			`CREATE TRIGGER service_upstream_key_changed AFTER UPDATE OF updated_at ON service_credentials
+WHEN OLD.credential_value IS NOT NEW.credential_value BEGIN
+    UPDATE service_upstream_revisions SET revision = hex(randomblob(16)) WHERE service_id = NEW.service_id;
+END`,
+			`CREATE TRIGGER service_upstream_key_removed AFTER DELETE ON service_credentials BEGIN
+    UPDATE service_upstream_revisions SET revision = hex(randomblob(16)) WHERE service_id = OLD.service_id;
+END`,
+			`ALTER TABLE request_records ADD COLUMN gemini_tool_route TEXT`,
+			`ALTER TABLE request_records ADD COLUMN gemini_validated_accepted INTEGER NOT NULL DEFAULT 0`,
+			// Older requests did not record their outbound mode or connection revision.
+			// Bind only errors attributable to the service configuration at upgrade.
+			`UPDATE request_records AS r SET gemini_tool_route = u.revision
+FROM services AS s JOIN service_upstream_revisions AS u ON u.service_id = s.id
+WHERE r.service_id = s.id AND rtrim(r.started_at, 'Z') >= rtrim(s.updated_at, 'Z')
+    AND r.status = 'failed' AND r.completed_at IS NOT NULL
+    AND r.streaming = 1 AND r.input_protocol = 'google.generate_content'
+    AND CASE WHEN json_valid(r.plan_json) AND json_valid(r.error_json)
+                  AND (r.recovery_json IS NULL OR json_valid(r.recovery_json)) THEN
+        r.plan_json ->> 'upstream_protocol' = r.input_protocol
+        AND r.error_json ->> 'code' = 'upstream_http_error' AND r.error_json ->> '$.upstream.status' = 400
+        AND coalesce(r.error_json ->> '$.upstream.truncated', 0) = 0
+    ELSE 0 END`,
+			`CREATE INDEX request_records_gemini_tools_idx ON request_records
+    (service_id, gemini_tool_route, recovery_json ->> 'upstream_model',
+     rtrim(completed_at, 'Z') DESC, gemini_validated_accepted DESC, id DESC) WHERE gemini_tool_route IS NOT NULL`,
+		}},
 	}
 }
 

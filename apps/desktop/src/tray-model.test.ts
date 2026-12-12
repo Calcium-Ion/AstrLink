@@ -35,6 +35,8 @@ export const readyTrayState = {
       total_tokens: 1_230_000,
       input_tokens: 1_000_000,
       cache_read_tokens: 410_000,
+      cache_sample_input_tokens: 1_000_000,
+      cache_sample_read_tokens: 410_000,
     },
     hourly_tokens: Array.from({ length: 24 }, (_, hour) =>
       hour === 14 ? 400_000 : hour < 14 ? 50_000 : 0,
@@ -307,15 +309,19 @@ describe("tray state IPC contract", () => {
         total_tokens: 1,
         input_tokens: 1_000_000,
         cache_read_tokens: 410_000,
+        cache_sample_input_tokens: 500_000,
+        cache_sample_read_tokens: 410_000,
       }),
-    ).toBe(41);
+    ).toBe(82);
     expect(
       cacheHitPercent({
         requests: 1,
         failed: 0,
         total_tokens: 1,
-        input_tokens: 0,
+        input_tokens: 100,
         cache_read_tokens: 0,
+        cache_sample_input_tokens: 0,
+        cache_sample_read_tokens: 0,
       }),
     ).toBeNull();
   });

@@ -569,6 +569,9 @@ func (link SessionLink) Validate() error {
 }
 
 type RequestRecord struct {
+	// Local evidence for a Gemini tool capability, scoped to the actual outbound attempt.
+	GeminiToolRoute         string `json:"-"`
+	GeminiValidatedAccepted bool   `json:"-"`
 	// ClientType is absent on historical records.
 	ClientType      ClientType       `json:"client_type,omitempty"`
 	Recovery        *RequestRecovery `json:"recovery,omitempty"`
