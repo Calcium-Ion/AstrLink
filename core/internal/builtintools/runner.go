@@ -225,6 +225,7 @@ func (runner Runner) Run(ctx context.Context, writer http.ResponseWriter, princi
 		}
 		body["input"] = state.History
 		body["stream"] = true
+		roundStart := len(emitter.output)
 		emitter.beginRound()
 		var response Object
 		var err error
@@ -343,6 +344,7 @@ func (runner Runner) Run(ctx context.Context, writer http.ResponseWriter, princi
 		state.History = append(state.History, toolResults...)
 		emitter.addUsage(Map(response["usage"]))
 		if used {
+			state.rememberRound(emitter.output[roundStart:])
 			if choice := Map(body["tool_choice"]); choice != nil && choice["type"] == "allowed_tools" {
 				choice = Clone(choice)
 				choice["mode"] = "auto"

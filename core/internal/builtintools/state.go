@@ -26,6 +26,7 @@ type State struct {
 	RoutingModel               string              `json:"routing_model,omitempty"`
 	History                    []any               `json:"history"`
 	Replacements               map[string][]any    `json:"replacements"`
+	RoundTails                 map[string][]string `json:"round_tails,omitempty"`
 	Images                     map[string][]string `json:"images"`
 	Sources                    []Object            `json:"sources"`
 	Model                      string              `json:"model"`
@@ -149,6 +150,61 @@ func (store *Store) Get(principal, id string) (State, error) {
 	return state, err
 }
 
+// The model receives its whole output before any tool results. A client
+// replaying the public items may send several such rounds back to back.
+// Remember which items followed the first local call in each round.
+func (state *State) rememberRound(items []any) {
+	for i, raw := range items {
+		id := String(Map(raw)["id"])
+		if _, local := state.Replacements[id]; !local || i == len(items)-1 {
+			continue
+		}
+		tail := make([]string, 0, len(items)-i-1)
+		for _, next := range items[i+1:] {
+			tail = append(tail, replayItemKey(next))
+		}
+		state.RoundTails[id] = tail
+		return
+	}
+}
+
+func replayItemKey(raw any) string {
+	if id := String(Map(raw)["id"]); id != "" {
+		return "id:" + id
+	}
+	// Some client tool calls and messages have no item ID.
+	return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(Text(raw))))
+}
+
+// Expand only an intact round. An edited or partial replay must still be
+// able to reference one tool without pulling in any omitted private results.
+func (owner State) expandRound(id string, input []any) ([]any, int) {
+	pair, ok := owner.Replacements[id]
+	if !ok {
+		return nil, 0
+	}
+	tail := owner.RoundTails[id]
+	if len(tail) == 0 || len(tail) >= len(input) {
+		return pair, 1
+	}
+	for i, key := range tail {
+		if replayItemKey(input[i+1]) != key {
+			return pair, 1
+		}
+	}
+	var items, results []any
+	for _, raw := range input[:1+len(tail)] {
+		replacement, local := owner.Replacements[String(Map(raw)["id"])]
+		if !local {
+			items = append(items, raw)
+		} else if len(replacement) != 0 {
+			items = append(items, replacement[0])
+			results = append(results, replacement[1:]...)
+		}
+	}
+	return append(items, results...), 1 + len(tail)
+}
+
 func (store *Store) Prepare(principal string, body Object) (State, error) {
 	state := State{UpstreamPreviousResponseID: String(body["previous_response_id"]), Replacements: map[string][]any{}, Images: map[string][]string{}, Model: String(body["model"])}
 	if previous := String(body["previous_response_id"]); strings.HasPrefix(previous, "resp_tool_") {
@@ -162,6 +218,9 @@ func (store *Store) Prepare(principal string, body Object) (State, error) {
 		}
 		delete(body, "previous_response_id")
 	}
+	if state.RoundTails == nil {
+		state.RoundTails = make(map[string][]string)
+	}
 	input := Array(body["input"])
 	if text, ok := body["input"].(string); ok {
 		input = []any{Object{"role": "user", "content": text}}
@@ -169,7 +228,8 @@ func (store *Store) Prepare(principal string, body Object) (State, error) {
 	var publicSources []Object
 	var replayName string
 	var callIDs map[string]bool
-	for _, raw := range input {
+	for i := 0; i < len(input); i++ {
+		raw := input[i]
 		item := Map(raw)
 		id := String(item["id"])
 		if isLocalItemID(id) {
@@ -199,22 +259,20 @@ func (store *Store) Prepare(principal string, body Object) (State, error) {
 			state.ServiceID = owner.ServiceID
 			state.RoutingModel = owner.RoutingModel
 			state.Sources = owner.Sources
-			replacement, ok := owner.Replacements[id]
-			if !ok {
+			replacement, consumed := owner.expandRound(id, input[i:])
+			if consumed == 0 {
 				return state, fmt.Errorf("unknown tool output item")
 			}
+			i += consumed - 1
 			state.History = append(state.History, replacement...)
 			if callIDs != nil {
 				for _, raw := range replacement {
 					callIDs[String(Map(raw)["call_id"])] = true
 				}
 			}
-			for key, value := range owner.Replacements {
-				state.Replacements[key] = value
-			}
-			for key, value := range owner.Images {
-				state.Images[key] = value
-			}
+			maps.Copy(state.Replacements, owner.Replacements)
+			maps.Copy(state.RoundTails, owner.RoundTails)
+			maps.Copy(state.Images, owner.Images)
 		} else {
 			state.History = append(state.History, raw)
 		}

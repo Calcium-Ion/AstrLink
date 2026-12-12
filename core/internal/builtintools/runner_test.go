@@ -199,6 +199,79 @@ func TestSearchLoopAndContinuation(t *testing.T) {
 	}
 }
 
+func TestReplayPreservesParallelToolRounds(t *testing.T) {
+	settings := &contract.BuiltinTools{WebSearch: toolConfig()}
+	searches := 0
+	runner := Runner{Store: &Store{}, Executor: Executor{Secrets: testSecrets{}, Client: testClient(t, func(*http.Request) Object {
+		searches++
+		return Object{"results": []any{Object{"url": "https://example.com", "content": fmt.Sprintf("result %d", searches)}}}
+	})}}
+	var requests []Object
+	runner.Model = func(_ context.Context, body Object) (Object, error) {
+		requests = append(requests, Clone(body))
+		search := func(query string) Object {
+			return generatedCall(body, Object{"action": "search", "query": query})
+		}
+		switch len(requests) {
+		case 1:
+			return modelResponse(search("one"), search("two")), nil
+		case 2:
+			// No public message separates this round from the previous two calls.
+			return modelResponse(search("three")), nil
+		default:
+			return modelResponse(message("done")), nil
+		}
+	}
+	run := func(previous string, input ...any) Object {
+		body := Object{"model": "main", "input": input, "prompt_cache_key": "session", "tools": []any{Object{"type": "web_search"}}}
+		if previous != "" {
+			body["previous_response_id"] = previous
+		}
+		w := httptest.NewRecorder()
+		if err := runner.Run(t.Context(), w, "p", body, settings); err != nil {
+			t.Fatal(err)
+		}
+		return decode(t, w.Body.String())
+	}
+	start := Object{"role": "user", "content": "search"}
+	next := Object{"role": "user", "content": "explain"}
+	first := run("", start)
+	output := Array(first["output"])
+	if len(requests) != 3 || len(output) != 4 {
+		t.Fatalf("model calls = %d, output = %v", len(requests), output)
+	}
+	want := Array(requests[2]["input"])
+	if len(want) != 7 || Map(want[2])["type"] != "function_call" || Map(want[3])["type"] != "function_call_output" {
+		t.Fatalf("expected both parallel calls before their results: %v", want)
+	}
+	run(String(first["id"]), next)
+	history := append([]any{start}, output...)
+	history = append(history, next)
+	run("", history...)
+	run("", history...) // the replayed response now owns the item index
+	for i, body := range requests[3:] {
+		items := Array(body["input"])
+		if len(items) != len(want)+2 || Text(items[:len(want)]) != Text(want) {
+			t.Fatalf("continuation %d changed the original prefix: %s", i, Text(items))
+		}
+		if Text(body) != Text(requests[3]) {
+			t.Fatalf("continuation %d differed from previous_response_id", i)
+		}
+	}
+	// A single item reference must not recover its omitted sibling's private data.
+	run("", Object{"type": "item_reference", "id": Map(output[0])["id"]}, next)
+	if got := requests[len(requests)-1]["input"]; Text(got) != Text([]any{want[1], want[3], next}) {
+		t.Fatalf("partial replay = %v", got)
+	}
+	run("", output[0], next, output[1])
+	if got := requests[len(requests)-1]["input"]; Text(got) != Text([]any{want[1], want[3], next, want[2], want[4]}) {
+		t.Fatalf("tool result moved past an inserted user message: %v", got)
+	}
+	if searches != 3 {
+		t.Fatalf("replay executed additional searches: %d", searches)
+	}
+}
+
 func TestMixedClientToolAndSSE(t *testing.T) {
 	rounds := 0
 	executorCalls := 0
@@ -223,16 +296,30 @@ func TestMixedClientToolAndSSE(t *testing.T) {
 		t.Fatal("private function leaked or client function disappeared")
 	}
 	previous := -1
+	var response Object
 	for _, line := range strings.Split(w.Body.String(), "\n") {
 		if !strings.HasPrefix(line, "data: ") {
 			continue
 		}
 		event := decode(t, strings.TrimPrefix(line, "data: "))
+		if event["type"] == "response.completed" {
+			response = Map(event["response"])
+		}
 		n := int(event["sequence_number"].(float64))
 		if n != previous+1 {
 			t.Fatal("event sequence", n, previous)
 		}
 		previous = n
+	}
+	result := Object{"type": "function_call_output", "call_id": "call_client", "output": "file contents"}
+	continuation, err := runner.Store.Prepare("p", Object{"model": "main", "previous_response_id": response["id"], "input": []any{result}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	history := append([]any{Object{"role": "user", "content": input["input"]}}, Array(response["output"])...)
+	replay, err := runner.Store.Prepare("p", Object{"model": "main", "input": append(history, result)})
+	if err != nil || Text(replay.History) != Text(continuation.History) {
+		t.Fatalf("mixed tool replay = %v, want %v, error = %v", replay.History, continuation.History, err)
 	}
 }
 
