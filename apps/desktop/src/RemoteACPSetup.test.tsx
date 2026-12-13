@@ -127,6 +127,16 @@ it("uses the shared directory for oi on remote clients", () => {
   );
 });
 
+it("uses the Antigravity CLI skill directory on both platforms", () => {
+  const dir = ".gemini/antigravity-cli/skills";
+  expect(skillDirectory("agy")).toBe(dir);
+  for (const shell of ["posix", "windows"] as const) {
+    expect(skillCommand("https://gateway.example", "agy", shell)).toContain(
+      dir,
+    );
+  }
+});
+
 it("separates editor launch settings from optional caller approvals", () => {
   expect(remoteCall(grant)).toBe(
     "astrlink-acp --remote my-pi run linux/codex --project api --async --approval caller -- 'hi'",
@@ -213,6 +223,23 @@ it("only offers online workers and shows device-specific instructions, never a s
   await act(async () => button("Manual").click());
   expect(dialog?.textContent).toContain("--approval manual --pi-extension");
   expect(dialog?.textContent).not.toContain("--approval caller");
+  await act(async () => {
+    dialog!.querySelector('[role="combobox"]')!.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        bubbles: true,
+        button: 0,
+        pointerType: "mouse",
+      }),
+    );
+  });
+  const agy = [
+    ...document.querySelectorAll<HTMLElement>('[role="option"]'),
+  ].find((option) => option.textContent?.trim() === "Antigravity");
+  await act(async () => agy!.click());
+  await settleClosedLayer();
+  expect(dialog?.textContent).toContain("--client agy --approval manual");
+  expect(dialog?.textContent).toContain("/skills reload");
+  expect(dialog?.textContent).not.toContain("--pi-extension");
 });
 
 it("does not deliver issued secrets to the shared status or expose them in command text", async () => {

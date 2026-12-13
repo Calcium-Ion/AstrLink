@@ -1,8 +1,4 @@
-import {
-  sharedSkillTools,
-  skillClientId,
-  requestClient,
-} from "./client-catalog";
+import { skillHome, skillClientId, requestClient } from "./client-catalog";
 import type { AgentToolId } from "./agent-install-model";
 import type { RequestRecord } from "./request-record-model";
 import { parsePolicySummary } from "./request-trajectory-model";
@@ -34,7 +30,7 @@ export const skillZip = "/console/v1/skills/redaction-placeholders.zip";
 export const validAlias = (id: string) => /^[a-z0-9][a-z0-9_-]{0,63}$/.test(id);
 
 export function skillDirectory(id: AgentToolId) {
-  return (sharedSkillTools.includes(id) ? ".agents" : "." + id) + "/skills";
+  return skillHome(id) + "/skills";
 }
 export type SkillShell = "posix" | "windows";
 

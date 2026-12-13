@@ -577,6 +577,12 @@
     "request": {
       "type": "antigravity"
     },
+    "skill": {
+      "id": "agy",
+      "home": ".gemini/antigravity-cli",
+      "order": 8
+    },
+    "editorAliases": ["antigravity", "agy"],
     "acp": {
       "args": ["acp"]
     }

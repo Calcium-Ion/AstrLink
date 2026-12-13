@@ -10,7 +10,7 @@ import type {
   RelayStatus,
   RelayTurn,
 } from "./acp-relay-model";
-import type { AgentInstallStatus } from "./agent-install-model";
+import type { AgentInstallStatus, AgentToolId } from "./agent-install-model";
 import { applyLocale } from "./i18n";
 import { settleClosedLayer } from "./lib/test-layer-settle";
 
@@ -208,6 +208,7 @@ it("waits for Core, then shares a detected agent with its switch", async () => {
   await render(true);
   expect(container.textContent).toContain("downloads its connector");
   expect(container.textContent).toContain("Share an agent");
+  expect(container.textContent).toContain("acpl ask Claude Code");
   await act(async () =>
     container
       .querySelector<HTMLButtonElement>('[aria-label="Share Claude Code"]')!
@@ -313,7 +314,7 @@ it("persists an explicit ask-per-task choice on the first install", async () => 
   );
 });
 
-function withInstalledSkill(...ids: ("codex" | "pi" | "oi")[]) {
+function withInstalledSkill(...ids: AgentToolId[]) {
   bridge.getAgentDebugStatus.mockResolvedValue({
     ...tools,
     tools: ids.map((id) => ({
@@ -338,7 +339,7 @@ it("names the caller reviewing a different agent's tool requests in Chinese", as
   bridge.getRelayStatus.mockResolvedValue(relay({ agents: [codexRoute] }));
   await render(true);
   await act(async () => button("已安装").click());
-  expect(container.textContent).toContain("让 Codex 在后台检查当前改动");
+  expect(container.textContent).toContain("acpl 让 Codex 在后台检查当前改动");
   expect(container.textContent).toContain("让 Pi 自行判断");
   await act(async () =>
     container
@@ -375,8 +376,8 @@ it("lets each caller choose its own target and copies the selected dev example",
   });
   const fromCodex = codex.closest("li")!;
   const fromPi = pi.closest("li")!;
-  expect(fromCodex.querySelector('[aria-label="Codex"]')).toBeNull();
-  expect(fromPi.querySelector('[aria-label="Pi"]')).toBeNull();
+  expect(fromCodex.querySelector('[aria-label="Codex"]')).not.toBeNull();
+  expect(fromPi.querySelector('[aria-label="Pi"]')).not.toBeNull();
   expect(fromCodex.querySelector('[aria-label="Copy example"]')).toBeNull();
   await act(async () => {
     fromCodex.querySelector<HTMLButtonElement>('[aria-label="Pi"]')!.click();
@@ -391,7 +392,7 @@ it("lets each caller choose its own target and copies the selected dev example",
     await act(async () => buttonIn(fromPi, "Copy example").click());
     expect(copy).toHaveBeenCalledExactlyOnceWith(
       expect.stringMatching(
-        /\(--instance dev\) to have Codex review.*\nUse --approval caller/,
+        /^acpl .*\(--instance dev\) to have Codex review.*\nUse --approval caller/,
       ),
     );
   } finally {
@@ -411,19 +412,54 @@ it("lets each caller choose its own target and copies the selected dev example",
   expect(fromPi.textContent).toContain("--approval caller");
 });
 
-it("uses a sole other agent but never suggests delegating to the caller itself", async () => {
+it("allows delegating to a sole shared agent including the caller itself", async () => {
   withInstalledSkill("codex", "pi");
   bridge.getRelayStatus.mockResolvedValue(relay({ agents: [codexRoute] }));
   await render(true);
-  expect(container.textContent).toContain(
-    "Share another agent to delegate tasks",
+  const [codex, pi] = [
+    ...container.querySelectorAll<HTMLButtonElement>(
+      '[data-slot="acp-callers"] button[aria-expanded]',
+    ),
+  ];
+  await act(async () => {
+    codex.click();
+    pi.click();
+  });
+  expect(codex.closest("li")!.textContent).toContain(
+    "Paste into a new Codex chat",
   );
-  await act(async () => button("Installed").click());
-  expect(container.textContent).toContain("Paste into a new Pi chat");
-  expect(container.textContent).toContain("have Codex review");
+  expect(codex.closest("li")!.textContent).toContain("have Codex review");
+  expect(pi.closest("li")!.textContent).toContain("Paste into a new Pi chat");
+  expect(pi.closest("li")!.textContent).toContain("have Codex review");
 });
 
-it("offers oi as a caller, excludes its own route and defaults to caller review", async () => {
+it("maps the agy caller to Antigravity and includes its own managed route", async () => {
+  withInstalledSkill("agy");
+  bridge.getRelayStatus.mockResolvedValue(
+    relay({
+      agents: [
+        {
+          ...reviewer,
+          id: "antigravity-2",
+          clientId: "antigravity",
+          name: "My agy",
+        },
+        codexRoute,
+      ],
+    }),
+  );
+  await render(true);
+  await act(async () => button("Installed").click());
+  const callers = container.querySelector('[data-slot="acp-callers"]')!;
+  expect(callers.querySelector('[aria-label="My agy"]')).not.toBeNull();
+  await act(async () =>
+    callers.querySelector<HTMLButtonElement>('[aria-label="My agy"]')!.click(),
+  );
+  expect(callers.textContent).toContain("Paste into a new Antigravity chat");
+  expect(callers.textContent).toContain("have My agy review");
+});
+
+it("offers oi as a caller, includes its own route and defaults to caller review", async () => {
   withInstalledSkill("oi");
   bridge.getRelayStatus.mockResolvedValue(
     relay({
@@ -436,6 +472,10 @@ it("offers oi as a caller, excludes its own route and defaults to caller review"
   await render(true);
   await act(async () => button("Installed").click());
   const callers = container.querySelector('[data-slot="acp-callers"]')!;
+  expect(callers.querySelector('[aria-label="oi"]')).not.toBeNull();
+  await act(async () =>
+    callers.querySelector<HTMLButtonElement>('[aria-label="Codex"]')!.click(),
+  );
   expect(callers.textContent).toContain("Paste into a new oi chat");
   expect(callers.textContent).toContain("have Codex review");
   expect(callers.textContent).toContain("--approval caller");

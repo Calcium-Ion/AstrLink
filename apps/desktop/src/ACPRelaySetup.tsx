@@ -430,14 +430,10 @@ function DelegateRow({
   const labelId = useId();
   const installed = delegateInstalled(tool);
   const name = toolName(tool, t);
-  const caller = skillClientId(tool.id);
-  const others = shared.filter(
-    (route) => (route.clientId ?? route.id) !== caller,
-  );
   const example =
-    others.length === 1
-      ? others[0]
-      : others.find((route) => route.id === target);
+    shared.length === 1
+      ? shared[0]
+      : shared.find((route) => route.id === target);
   const callerReview =
     policy !== "manual" && (reviewOverride ?? policy === "caller");
   useLayoutEffect(() => {
@@ -469,21 +465,15 @@ function DelegateRow({
       line={
         <p className="truncate text-xs text-text-secondary">
           {t(
-            !installed
-              ? "acpRelay.delegate.notInstalled"
-              : others.length
-                ? "acpRelay.delegate.installedLine"
-                : "acpRelay.delegate.noTarget",
+            installed
+              ? "acpRelay.delegate.installedLine"
+              : "acpRelay.delegate.notInstalled",
           )}
         </p>
       }
       action={
         <div className="flex items-center gap-1">
-          {installed && !others.length ? (
-            <StatusBadge tone="positive">
-              {t("acpRelay.delegate.installed")}
-            </StatusBadge>
-          ) : installed ? (
+          {installed ? (
             <Button
               type="button"
               size="sm"
@@ -525,12 +515,12 @@ function DelegateRow({
         </div>
       }
     >
-      {installed && open && others.length > 0 && (
+      {installed && open && shared.length > 0 && (
         <div
           ref={preview}
           className="grid w-full min-w-0 grid-cols-1 gap-2 rounded-md bg-muted p-3 [&_strong]:truncate"
         >
-          {others.length > 1 && (
+          {shared.length > 1 && (
             <>
               <p id={labelId} className="text-xs text-text-secondary">
                 {t("acpRelay.delegate.tryHint", { tool: name })}
@@ -542,7 +532,7 @@ function DelegateRow({
                   setTarget(id);
                   setReviewOverride(undefined);
                 }}
-                options={others.map((route) => ({
+                options={shared.map((route) => ({
                   value: route.id,
                   id: `${labelId}-${route.id}`,
                   label: targetName(route),

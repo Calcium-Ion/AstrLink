@@ -1,15 +1,22 @@
 ---
 name: acp-delegate
 description: >
-  Delegate a coding task to an ACP Link agent, follow its progress, review
-  one-time tool requests when authorized, and report the result.
+  Delegate coding tasks through ACP Link, including requests prefixed with
+  "acpl" (e.g. "acpl 让 Claude 审核改动"). Follow progress, review one-time tool
+  requests when authorized, and report the result. Skip delegation through Paseo
+  and questions about the ACP protocol itself.
 ---
 
 # Delegate a coding task
 
-Use ACP Link when the user asks another agent to carry out a task. The target
-uses its own login and tools. Keep the same launcher, instance and remote
-profile for the whole task, including approvals. For a local development
+A leading `acpl` (case-insensitive) selects ACP Link for this delegation. Leave
+the prefix out of the task you send to the agent. If the user selects `paseo` or
+another service, use that service's skill instead. If several services can
+handle the task and the choice is unclear, ask which to use before starting.
+Never silently switch services.
+
+The target uses its own login and tools. Keep the same launcher, instance and
+remote profile for the whole task, including approvals. For a local development
 instance put `--instance dev` before each command.
 
 1. Run `{{ACP_CLI}} list`. Match the requested agent by name or ID. Use an
@@ -51,6 +58,8 @@ plain text, tool progress, or an earlier notice.
   final outcome. Associate the monitor with this TASK. If it expires, check
   status before resuming the watch with `--after CURSOR` for the last handled
   event.
+- In Antigravity CLI, pass `--caller agy` when starting the task. Keep the
+  conversation active and use the wait loop below until the task ends.
 - In oi, pass `--caller oi` when starting the task. Use the wait loop below. To
   do other work in parallel, start `{{ACP_CLI}} watch TASK --once` with the bash
   tool's `run_in_background` option and read that job with `bash_output` in the

@@ -91,11 +91,7 @@ func InstallWithPolicy(home, name, tool, profile, policy string) (string, error)
 	if !ok || (name != Placeholder && name != Delegate) || home == "" || !filepath.IsAbs(home) {
 		return "", fmt.Errorf("unknown skill, home or client")
 	}
-	dir := "." + c.Skill.ID
-	if c.Skill.Shared {
-		dir = ".agents"
-	}
-	parent := filepath.Join(home, dir, "skills")
+	parent := filepath.Join(c.Skill.BaseDir(home), "skills")
 	installName := name
 	launcher := "astrlink-acp"
 	if name == Delegate && profile != "" {

@@ -128,6 +128,7 @@ const (
 	// ToolDsh is DeepSeek Harness, whose command is `dsh`.
 	ToolDsh AgentToolID = "dsh"
 	ToolOi  AgentToolID = "oi"
+	ToolAgy AgentToolID = "agy"
 )
 
 var allTools = func() []AgentToolID {
@@ -971,22 +972,24 @@ func toolDetected(home Home, id AgentToolID) bool {
 		return isDir(home.DshDir())
 	case ToolOi:
 		return home.OiDetected()
+	case ToolAgy:
+		return home.AgyDetected()
 	}
 	return false
 }
 
 func toolSkillDir(home Home, bundle *skillBundle, id AgentToolID) string {
 	switch id {
-	case ToolCursor:
-		return home.Join(".cursor", "skills", bundle.name)
 	case ToolClaude:
 		return filepath.Join(home.ClaudeDir(), "skills", bundle.name)
 	case ToolGrok:
 		return filepath.Join(home.GrokDir(), "skills", bundle.name)
 	default:
-		// A single shared copy avoids duplicate entries in clients that
-		// also discover a private skills directory.
-		return canonicalSkillDir(home.Dir(), bundle)
+		client, ok := clientcatalog.FindSkill(string(id))
+		if !ok {
+			return ""
+		}
+		return filepath.Join(client.Skill.BaseDir(home.Dir()), "skills", bundle.name)
 	}
 }
 
@@ -1542,7 +1545,7 @@ func toolCLIAccessKind(id AgentToolID) AgentCLIAccessKind {
 		return AccessAllowRules
 	case ToolCodex:
 		return AccessExecPolicy
-	case ToolCursor, ToolGrok, ToolOi:
+	case ToolCursor, ToolGrok, ToolOi, ToolAgy:
 		// The host applies its own shell permissions. No allow rule is
 		// installed for these clients.
 		return AccessPrompt

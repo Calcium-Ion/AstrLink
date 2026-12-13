@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -35,6 +36,44 @@ func TestInstalledOiSkillsOffline(t *testing.T) {
 	out, err := cmd.CombinedOutput()
 	if err != nil || !strings.Contains(strings.Join(strings.Fields(string(out)), " "), "skills 3 loaded") || strings.Contains(string(out), "issue(s)") {
 		t.Fatalf("oi failed to discover installed skills: %v, %s", err, out)
+	}
+}
+
+func TestAntigravityDelegationUsesPrivateSkills(t *testing.T) {
+	home := t.TempDir()
+	ctx := newContext(home)
+	mustWrite(t, ctx.CLISource, "cli")
+	mustMkdir(t, filepath.Join(home, ".gemini", "antigravity-cli"), filepath.Join(home, ".codex"))
+	dir := filepath.Join(home, ".gemini", "antigravity-cli", "skills", "acp-delegate")
+	gemini := filepath.Join(home, ".gemini", "skills", "acp-delegate", "SKILL.md")
+	mustWrite(t, gemini, "user skill")
+	before := toolOf(Status(ctx), ToolAgy).skill(SkillACPDelegate)
+	if before.Installed || !slices.Contains(before.PreviewPaths, dir) {
+		t.Fatalf("wrong agy preview: %+v", before)
+	}
+	targets := []AgentToolTarget{{ID: ToolAgy, Approval: "manual"}, {ID: ToolCodex, Approval: "ask"}}
+	if _, err := Install(ctx, []AgentSkillID{SkillACPDelegate}, targets); err != nil {
+		t.Fatal(err)
+	}
+	if err := SyncInstalledSkills(ctx.local()); err != nil {
+		t.Fatal(err)
+	}
+	status := Status(ctx)
+	for _, target := range targets {
+		skill := toolOf(status, target.ID).skill(SkillACPDelegate)
+		if !skill.Installed || skill.Approval != target.Approval {
+			t.Fatalf("wrong policy for %s: %+v", target.ID, skill)
+		}
+	}
+	text := mustRead(t, filepath.Join(dir, "SKILL.md"))
+	if !strings.Contains(text, "--caller agy") || !strings.Contains(text, "Use the `manual` approval policy.") {
+		t.Fatal("missing Antigravity delegation instructions")
+	}
+	if err := Uninstall(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if pathExists(dir) || mustRead(t, gemini) != "user skill" {
+		t.Fatal("uninstall did not respect Antigravity's private directory")
 	}
 }
 

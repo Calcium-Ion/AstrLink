@@ -57,8 +57,8 @@ export const updateClientIds = [...updates.keys()].sort(
   (a, b) => updateClient(a).order - updateClient(b).order,
 );
 
-// Skill receipts use grok and dsh, while the token catalog uses the product
-// IDs grok_build and deepseek_harness. Resolve that relationship here.
+// Skill receipts use tool IDs such as agy, while ACP uses product IDs
+// such as antigravity. Resolve that relationship here.
 const hosts = definitions
   .flatMap(({ id, skill }) =>
     skill
@@ -67,19 +67,24 @@ const hosts = definitions
             client: id,
             tool: skill.id as AgentToolID,
             shared: skill.shared,
+            home: skill.shared ? ".agents" : (skill.home ?? "." + skill.id),
             order: skill.order,
           },
         ]
       : [],
   )
   .sort((a, b) => a.order - b.order);
-const clientsByTool = new Map(hosts.map(({ tool, client }) => [tool, client]));
+const hostsByTool = new Map(hosts.map((host) => [host.tool, host]));
 export const skillToolIds = hosts.map(({ tool }) => tool);
 export const sharedSkillTools = hosts
   .filter(({ shared }) => shared)
   .map(({ tool }) => tool);
 export function skillClientId(tool: AgentToolID) {
-  return clientsByTool.get(tool) ?? tool;
+  return hostsByTool.get(tool)?.client ?? tool;
+}
+
+export function skillHome(tool: AgentToolID) {
+  return hostsByTool.get(tool)?.home ?? "." + tool;
 }
 
 export const sharedSkillNames = sharedSkillTools

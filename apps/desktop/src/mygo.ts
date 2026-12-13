@@ -50,7 +50,7 @@ export interface AgentSkillStatus {
 }
 
 /** AgentToolID names an agent tool skills install into. */
-export type AgentToolID = "cursor" | "claude" | "codex" | "grok" | "pi" | "dsh" | "oi";
+export type AgentToolID = "cursor" | "claude" | "codex" | "grok" | "pi" | "dsh" | "oi" | "agy";
 
 /**
  * AgentToolStatus is one tool in one home. CLI access and guards come with

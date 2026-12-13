@@ -10,7 +10,7 @@ import (
 
 func allDirs(t *testing.T, home string) {
 	t.Helper()
-	for _, dir := range []string{".cursor", ".claude", ".codex", ".grok", ".pi", ".dsh", ".config/oi"} {
+	for _, dir := range []string{".cursor", ".claude", ".codex", ".grok", ".pi", ".dsh", ".config/oi", ".gemini/antigravity-cli"} {
 		mustMkdir(t, filepath.Join(home, dir))
 	}
 }

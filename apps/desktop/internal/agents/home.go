@@ -251,11 +251,30 @@ func (h Home) GrokDetected() bool {
 
 func (h Home) DshDir() string { return h.Join(".dsh") }
 
-// oi can run without a config file. Look for its data directory or native
-// binary as well. Only the desktop user's own home inherits PATH and XDG.
-func (h Home) OiDetected() bool {
+// Only the desktop user's own home inherits PATH and XDG.
+func (h Home) currentUser() bool {
 	user, err := os.UserHomeDir()
-	local := h.WSL == nil && err == nil && samePath(user, h.Host)
+	return h.WSL == nil && err == nil && samePath(user, h.Host)
+}
+
+func (h Home) hasNativeCommand(command string) bool {
+	if h.currentUser() {
+		return clientcatalog.FindExecutable(command, clientcatalog.ExecutableDirectories()) != ""
+	}
+	return isFile(h.Join(".local", "bin", command))
+}
+
+// Antigravity CLI has its own directory under .gemini. Gemini CLI alone
+// must not make Antigravity appear as a delegation client.
+func (h Home) AgyDetected() bool {
+	client, _ := clientcatalog.FindSkill(string(ToolAgy))
+	return isDir(client.Skill.BaseDir(h.Dir())) || h.hasNativeCommand(client.Command)
+}
+
+// oi can run without a config file. Look for its data directory or native
+// binary as well.
+func (h Home) OiDetected() bool {
+	local := h.currentUser()
 	root := func(key string, fallback ...string) string {
 		if path := os.Getenv(key); local && filepath.IsAbs(path) {
 			return path
@@ -267,10 +286,7 @@ func (h Home) OiDetected() bool {
 		return true
 	}
 	client, _ := clientcatalog.FindSkill(string(ToolOi))
-	if local {
-		return clientcatalog.FindExecutable(client.Command, clientcatalog.ExecutableDirectories()) != ""
-	}
-	return isFile(h.Join(".local", "bin", client.Command))
+	return h.hasNativeCommand(client.Command)
 }
 
 func (h Home) GeminiDir() string { return h.dir(h.Dirs.Gemini, ".gemini") }

@@ -124,8 +124,8 @@ func TestAsyncRoundTrip(t *testing.T) {
 
 func TestAsyncNotificationClients(t *testing.T) {
 	for _, tc := range []struct{ caller, profile string }{
-		{"claude", ""}, {"codex", ""}, {"pi", ""}, {"cursor", ""},
-		{"claude", "work"}, {"codex", "work"}, {"oi", "work"},
+		{"claude", ""}, {"codex", ""}, {"pi", ""}, {"cursor", ""}, {"agy", ""},
+		{"claude", "work"}, {"codex", "work"}, {"oi", "work"}, {"agy", "work"},
 	} {
 		caller := tc.caller
 		t.Run(caller+"/"+tc.profile, func(t *testing.T) {
@@ -157,7 +157,11 @@ func TestAsyncNotificationClients(t *testing.T) {
 				t.Fatal("invalid monitor event")
 			}
 			turn := cli.relay.turns()[0]
-			if turn.ClientID != caller {
+			wantID := caller
+			if caller == "agy" {
+				wantID = "antigravity"
+			}
+			if turn.ClientID != wantID {
 				t.Fatal("wrong caller", turn.ClientID)
 			}
 			event := cli.must("status", receipt.ID)

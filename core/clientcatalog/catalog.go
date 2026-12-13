@@ -8,6 +8,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"iter"
+	"path/filepath"
 	"slices"
 	"strings"
 	"unicode"
@@ -58,6 +59,19 @@ type Skill struct {
 	// ID preserves the identifiers in installed skill receipts.
 	ID     string `json:"id"`
 	Shared bool   `json:"shared"`
+	// Home overrides the default .<id> directory relative to the user's home.
+	Home string `json:"home"`
+}
+
+// BaseDir is the directory containing this client's global skills directory.
+func (s Skill) BaseDir(home string) string {
+	if s.Shared {
+		return filepath.Join(home, ".agents")
+	}
+	if s.Home != "" {
+		return filepath.Join(home, filepath.FromSlash(s.Home))
+	}
+	return filepath.Join(home, "."+s.ID)
 }
 
 type ACP struct {

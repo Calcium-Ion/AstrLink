@@ -9,6 +9,13 @@ import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
 import { SegmentedControl } from "@/components/SegmentedControl";
 
+const clientHints: Partial<Record<AgentToolId, string>> = {
+  claude: "acpRelay.delegate.claudeHint",
+  codex: "acpRelay.delegate.codexHint",
+  oi: "acpRelay.delegate.oiHint",
+  agy: "acpRelay.delegate.agyHint",
+};
+
 export function ACPDelegateOptions({
   policy,
   onPolicy,
@@ -67,15 +74,7 @@ export function ACPDelegateOptions({
       )}
       {client !== "pi" && (
         <p className="text-xs leading-relaxed text-muted-foreground">
-          {t(
-            client === "claude"
-              ? "acpRelay.delegate.claudeHint"
-              : client === "codex"
-                ? "acpRelay.delegate.codexHint"
-                : client === "oi"
-                  ? "acpRelay.delegate.oiHint"
-                  : "acpRelay.delegate.genericHint",
-          )}
+          {t(clientHints[client] ?? "acpRelay.delegate.genericHint")}
         </p>
       )}
       {client === "pi" && (

@@ -1,6 +1,7 @@
 package clientcatalog
 
 import (
+	"io/fs"
 	"strings"
 	"testing"
 
@@ -17,6 +18,9 @@ func TestCanonicalClientCapabilities(t *testing.T) {
 		if c.Skill != nil {
 			if c.Skill.ID == "" || skills[c.Skill.ID] || c.Skill.Order < 1 || orders[c.Skill.Order] {
 				t.Fatalf("%s: invalid skill identity/order", c.ID)
+			}
+			if dir := c.Skill.Home; dir != "" && (c.Skill.Shared || !fs.ValidPath(dir) || dir == "." || strings.ContainsAny(dir, "\\:$`\"")) {
+				t.Fatalf("%s: invalid private skill directory %q", c.ID, dir)
 			}
 			skills[c.Skill.ID] = true
 			orders[c.Skill.Order] = true
@@ -39,6 +43,7 @@ func TestReportedID(t *testing.T) {
 		"Zed/0.2": "zed", "JetBrains GoLand": "jetbrains", "IntelliJ IDEA": "jetbrains",
 		"Claude Code": "claude", "pi": "pi", "PI-CODING-AGENT": "pi",
 		"oi/0.1.22": "oi", "OI": "oi", "coin": "",
+		"agy/1.5.30": "antigravity", "Antigravity CLI": "antigravity", "agyles": "",
 		"unrecognized": "", "CLI": "", "Copilot plugin": "", "piñata": "",
 	} {
 		if got := ReportedID(name); got != want {
@@ -61,6 +66,7 @@ func TestShellHost(t *testing.T) {
 		{map[string]string{"AI_AGENT": "pi-coding-agent"}, "Pi"},
 		{map[string]string{"AI_AGENT": "dsh"}, "DeepSeek Harness"},
 		{map[string]string{"AI_AGENT": "oi"}, "oi"},
+		{map[string]string{"AI_AGENT": "agy"}, "Antigravity"},
 		{map[string]string{"OI_SESSION_ID": "current"}, "oi"},
 		{map[string]string{"OI_OFFLINE": "1", "OI_MODEL": "my-default"}, ""},
 		{map[string]string{"CLAUDECODE": "1"}, "Claude Code"},
@@ -74,7 +80,7 @@ func TestShellHost(t *testing.T) {
 	}
 	for id, want := range map[string]string{
 		"pi": "Pi", "codex": "Codex", "claude": "Claude Code", "cursor": "Cursor",
-		"dsh": "DeepSeek Harness", "grok": "Grok Build",
+		"dsh": "DeepSeek Harness", "grok": "Grok Build", "agy": "Antigravity",
 	} {
 		if got, ok := FindSkill(id); !ok || got.Name != want {
 			t.Errorf("FindSkill(%q) = %q, want %q", id, got.Name, want)

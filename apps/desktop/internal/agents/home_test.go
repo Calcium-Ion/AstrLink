@@ -36,6 +36,30 @@ func TestToolDetectionUsesGrokBuildIdentity(t *testing.T) {
 	}
 }
 
+func TestAgyDetectionIsIndependentOfGeminiAndOtherHomes(t *testing.T) {
+	home, other := Local(t.TempDir()), Local(t.TempDir())
+	for _, key := range []string{"HOME", "USERPROFILE"} {
+		t.Setenv(key, home.Host)
+	}
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	name := "agy"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	if err := os.WriteFile(filepath.Join(bin, name), []byte("not executed"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	mustMkdir(t, other.Join(".gemini", "skills"))
+	if !toolDetected(home, ToolAgy) || toolDetected(other, ToolAgy) {
+		t.Fatal("a PATH-only agy should match the current home only, even with Gemini CLI installed elsewhere")
+	}
+	mustMkdir(t, other.Join(".gemini", "antigravity-cli"))
+	if !toolDetected(other, ToolAgy) {
+		t.Fatal("missed the Antigravity CLI config directory")
+	}
+}
+
 func TestOiDetectionUsesOnlyTheSelectedHome(t *testing.T) {
 	home := Local(t.TempDir())
 	other := Local(t.TempDir())

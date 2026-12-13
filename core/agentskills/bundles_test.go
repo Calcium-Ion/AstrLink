@@ -71,6 +71,24 @@ func TestOiDelegationAndPrivacySkills(t *testing.T) {
 	}
 }
 
+func TestAntigravityPortableDelegate(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, ".gemini", "antigravity-cli", "skills")
+	path, err := InstallWithPolicy(home, Delegate, "agy", "lab", "manual")
+	if err != nil || path != filepath.Join(root, "acp-delegate-lab") {
+		t.Fatalf("remote agy install: %s %v", path, err)
+	}
+	data, err := os.ReadFile(filepath.Join(path, "SKILL.md"))
+	if err != nil || !strings.Contains(string(data), "--caller agy") ||
+		!strings.Contains(string(data), "astrlink-acp --remote lab wait TASK") ||
+		!strings.Contains(string(data), "Use the `manual` approval policy.") {
+		t.Fatalf("missing agy delegation instructions: %v", err)
+	}
+	if dir, err := Install(home, Placeholder, "agy", ""); err != nil || dir != filepath.Join(root, Placeholder) {
+		t.Fatalf("agy privacy skill: %s %v", dir, err)
+	}
+}
+
 func TestSharedPortableDelegate(t *testing.T) {
 	home := t.TempDir()
 	path, err := InstallWithPolicy(home, Delegate, "codex", "team", "caller")
