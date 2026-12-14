@@ -46,6 +46,7 @@ import {
 } from "./failure-policy-model";
 import { ModelRedirectEditor } from "./components/ModelRedirectEditor";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ClipboardEvent as ReactClipboardEvent } from "react";
 import {
   BadgeAlert,
   Boxes,
@@ -167,6 +168,13 @@ import {
 import { decodeModelEditorValue, encodeModelEditorValue } from "./model-editor";
 import { modelDiscoveryFailureReason } from "./model-discovery-error";
 import { filterModels } from "./model-groups";
+import {
+  newAPIChannelConnectionFilledFields,
+  nextNameForNewAPIChannelConnection,
+  parseNewAPIChannelConnection,
+  type NewAPIChannelConnection,
+  type NewAPIChannelConnectionErrorReason,
+} from "./newapi-connection-model";
 import { PluginSlot } from "./plugin-ui";
 import { PluginLoginField } from "./PluginLogin";
 import { PluginProviderStateField } from "./PluginProviderState";
@@ -276,7 +284,13 @@ export function pluginProviderChoices(
 export type ServiceManagerView =
   | { kind: "list" }
   /** The provider type is picked in a dialog before the editor opens. */
-  | { kind: "create"; serviceKind: ServiceKind; plugin?: PluginProviderChoice }
+  | {
+      kind: "create";
+      serviceKind: ServiceKind;
+      plugin?: PluginProviderChoice;
+      /** Pre-filled from a pasted New API channel connection payload. */
+      initialConnection?: NewAPIChannelConnection;
+    }
   | {
       kind: "edit";
       serviceId: string;
@@ -436,6 +450,73 @@ function pluginChoiceValue(choice: PluginProviderChoice): string {
   return `plugin:${choice.plugin}/${choice.provider.id}`;
 }
 
+function newAPIConnectionFillNotice(
+  connection: NewAPIChannelConnection,
+): string {
+  const filled = newAPIChannelConnectionFilledFields(connection);
+  if (filled === "both") return i18n.t("services.newapiQuickFillFilledBoth");
+  return filled === "url"
+    ? i18n.t("services.newapiQuickFillFilledUrl")
+    : i18n.t("services.newapiQuickFillFilledKey");
+}
+
+function newAPIConnectionErrorNotice(
+  reason: NewAPIChannelConnectionErrorReason,
+): string {
+  if (reason === "invalid_url") {
+    return i18n.t("services.newapiQuickFillInvalidUrl");
+  }
+  if (reason === "invalid_key") {
+    return i18n.t("services.newapiQuickFillInvalidKey");
+  }
+  if (reason === "too_long") {
+    return i18n.t("services.newapiQuickFillTooLong");
+  }
+  return i18n.t("services.newapiQuickFillEmpty");
+}
+
+function isEditablePasteTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  if (target instanceof HTMLElement && target.isContentEditable) return true;
+  return Boolean(
+    target.closest(
+      'input, textarea, select, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]',
+    ),
+  );
+}
+
+function hasOpenModalDialog(): boolean {
+  return (
+    document.querySelector(
+      '[data-slot="dialog-content"], [data-slot="alert-dialog-content"], [role="alertdialog"]',
+    ) !== null
+  );
+}
+
+function applyNewAPIConnectionToDraft(
+  current: Draft,
+  connection: NewAPIChannelConnection,
+  options: { allowAutoName: boolean },
+): Draft {
+  const defaultName = isSubscriptionKind(current.kind)
+    ? ""
+    : httpServicePreset(current.kind as HTTPServicePresetID).defaultName;
+  return {
+    ...current,
+    name: nextNameForNewAPIChannelConnection({
+      allowAutoName: options.allowAutoName,
+      connection,
+      currentBaseURL: current.baseURL,
+      currentName: current.name,
+      defaultName,
+    }),
+    ...(connection.url ? { baseURL: connection.url } : {}),
+    ...(connection.key
+      ? { secret: connection.key, removeCredential: false }
+      : {}),
+  };
+}
+
 /** Asks for the provider type before the add-provider editor opens. */
 export function ServiceKindPickerDialog({
   onLocalImport,
@@ -447,7 +528,11 @@ export function ServiceKindPickerDialog({
   onLocalImport?: () => void;
   onOpenChange: (open: boolean) => void;
   /** plugin is set for a provider a plugin adapts. */
-  onSelect: (kind: ServiceKind, plugin?: PluginProviderChoice) => void;
+  onSelect: (
+    kind: ServiceKind,
+    plugin?: PluginProviderChoice,
+    initialConnection?: NewAPIChannelConnection,
+  ) => void;
   open: boolean;
 }) {
   const t = useT();
@@ -469,6 +554,26 @@ export function ServiceKindPickerDialog({
       current = false;
     };
   }, [open]);
+  useEffect(() => {
+    if (!open) return;
+    const onPaste = (event: ClipboardEvent) => {
+      if (event.defaultPrevented || isEditablePasteTarget(event.target)) return;
+      const parsed = parseNewAPIChannelConnection(
+        event.clipboardData?.getData("text") ?? "",
+      );
+      if (!parsed.matched) return;
+      event.preventDefault();
+      if (!parsed.ok) {
+        notify.error(newAPIConnectionErrorNotice(parsed.reason));
+        return;
+      }
+      onOpenChange(false);
+      onSelect("newapi", undefined, parsed.connection);
+      notify.success(newAPIConnectionFillNotice(parsed.connection));
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [onOpenChange, onSelect, open]);
   const groups: DialogPickerGroup<string>[] = serviceKindPickerGroups();
   if (choices.length > 0)
     groups.push({
@@ -1603,6 +1708,8 @@ export function ServiceManager({
   const createPluginKey = createPlugin
     ? `${createPlugin.plugin}/${createPlugin.provider.id}`
     : "";
+  const createInitialConnection =
+    view.kind === "create" ? view.initialConnection : undefined;
   const editingServiceID = view.kind === "edit" ? view.serviceId : null;
   const requestedEditorTab =
     view.kind === "edit" ? (view.tab ?? "connection") : "connection";
@@ -1726,7 +1833,7 @@ export function ServiceManager({
       return;
     }
     if (view.kind === "create") {
-      const next =
+      const base =
         view.serviceKind === "plugin" && view.plugin
           ? pluginProviderDraft(view.plugin, conversionEngineRef.current)
           : draftForKind(
@@ -1734,9 +1841,14 @@ export function ServiceManager({
               protocolsRef.current,
               conversionEngineRef.current,
             );
+      const next = view.initialConnection
+        ? applyNewAPIConnectionToDraft(base, view.initialConnection, {
+            allowAutoName: view.serviceKind === "newapi",
+          })
+        : base;
       setDraft(next);
       setEditing(null);
-      setBaseline(draftSignature(next));
+      setBaseline(draftSignature(base));
       setLoadingRecord(false);
       return;
     }
@@ -1759,6 +1871,7 @@ export function ServiceManager({
         if (loadGeneration.current === generation) setLoadingRecord(false);
       });
   }, [
+    createInitialConnection,
     createServiceKind,
     createPluginKey,
     editingServiceID,
@@ -2558,6 +2671,119 @@ export function ServiceManager({
     }
   };
 
+  const supportsNewAPIChannelConn =
+    draft.kind === "newapi" || draft.plugin?.upstream === "new_api";
+  const acceptsNewAPIChannelConnInFields =
+    supportsNewAPIChannelConn ||
+    ((draft.kind === "openai_compatible" || draft.kind === "custom") &&
+      draft.authScheme !== "none");
+  const editorAllowAutoName =
+    editing === null &&
+    (draft.kind === "newapi" ||
+      draft.kind === "openai_compatible" ||
+      draft.kind === "custom");
+
+  const applyNewAPIConnection = useCallback(
+    (connection: NewAPIChannelConnection) => {
+      setDraft((current) =>
+        applyNewAPIConnectionToDraft(current, connection, {
+          allowAutoName: editorAllowAutoName,
+        }),
+      );
+      setError(null);
+      notify.success(newAPIConnectionFillNotice(connection));
+    },
+    [editorAllowAutoName],
+  );
+
+  const tryQuickFillFromPaste = (
+    event: ReactClipboardEvent,
+    enabled: boolean,
+  ) => {
+    if (!enabled) return;
+    const parsed = parseNewAPIChannelConnection(
+      event.clipboardData?.getData("text") ?? "",
+    );
+    if (!parsed.matched) return;
+    event.preventDefault();
+    if (!parsed.ok) {
+      notify.error(newAPIConnectionErrorNotice(parsed.reason));
+      return;
+    }
+    applyNewAPIConnection(parsed.connection);
+  };
+
+  const tryQuickFillFromValue = (raw: string, enabled: boolean): boolean => {
+    if (!enabled) return false;
+    const parsed = parseNewAPIChannelConnection(raw);
+    if (!parsed.matched || !parsed.ok) return false;
+    applyNewAPIConnection(parsed.connection);
+    return true;
+  };
+
+  const canPasteNewAPIInList =
+    view.kind === "list" &&
+    isReady &&
+    catalogStatus !== "loading" &&
+    billingService === null &&
+    testingService === null &&
+    terminalService === null &&
+    confirmAction === null &&
+    loginChoice === null &&
+    authorizationDialog === null &&
+    riskStart === null &&
+    !kindPickerOpen;
+
+  const canPasteNewAPIInEditor =
+    view.kind !== "list" &&
+    editorTab === "connection" &&
+    supportsNewAPIChannelConn &&
+    isReady &&
+    !saving &&
+    !fetchingOnSave &&
+    !loadingRecord &&
+    !(view.kind === "edit" && !editing) &&
+    riskStart === null;
+
+  useEffect(() => {
+    if (!canPasteNewAPIInList && !canPasteNewAPIInEditor) return;
+    const onPaste = (event: ClipboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        isEditablePasteTarget(event.target) ||
+        hasOpenModalDialog()
+      ) {
+        return;
+      }
+      const parsed = parseNewAPIChannelConnection(
+        event.clipboardData?.getData("text") ?? "",
+      );
+      if (!parsed.matched) return;
+      event.preventDefault();
+      if (!parsed.ok) {
+        notify.error(newAPIConnectionErrorNotice(parsed.reason));
+        return;
+      }
+      if (canPasteNewAPIInList) {
+        onViewChange({
+          kind: "create",
+          serviceKind: "newapi",
+          initialConnection: parsed.connection,
+        });
+        notify.success(newAPIConnectionFillNotice(parsed.connection));
+        return;
+      }
+      applyNewAPIConnection(parsed.connection);
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [
+    applyNewAPIConnection,
+    canPasteNewAPIInEditor,
+    canPasteNewAPIInList,
+    onViewChange,
+  ]);
+
   // Both the editor ("Add and sign in") and the list ("Sign in") start a
   // sign-in, so either view can show the risk confirmation.
   const riskNotice = riskNoticeCopy(
@@ -2732,11 +2958,12 @@ export function ServiceManager({
         <ServiceKindPickerDialog
           onLocalImport={onLocalImport}
           onOpenChange={setKindPickerOpen}
-          onSelect={(serviceKind, plugin) =>
+          onSelect={(serviceKind, plugin, initialConnection) =>
             onViewChange({
               kind: "create",
               serviceKind,
               ...(plugin ? { plugin } : {}),
+              ...(initialConnection ? { initialConnection } : {}),
             })
           }
           open={kindPickerOpen}
@@ -3387,12 +3614,19 @@ export function ServiceManager({
       required
       type="url"
       value={draft.baseURL}
-      onChange={(event) =>
+      onPaste={(event) =>
+        tryQuickFillFromPaste(event, acceptsNewAPIChannelConnInFields)
+      }
+      onChange={(event) => {
+        const value = event.target.value;
+        if (tryQuickFillFromValue(value, acceptsNewAPIChannelConnInFields)) {
+          return;
+        }
         setDraft((current) => ({
           ...current,
-          baseURL: event.target.value,
-        }))
-      }
+          baseURL: value,
+        }));
+      }}
     />
   );
   const modelsEditor = (
@@ -3747,6 +3981,9 @@ export function ServiceManager({
               }
               required
               value={draft.name}
+              onPaste={(event) =>
+                tryQuickFillFromPaste(event, supportsNewAPIChannelConn)
+              }
               onChange={(event) =>
                 setDraft((current) => ({
                   ...current,
@@ -3813,7 +4050,9 @@ export function ServiceManager({
           <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
             {isSubscriptionKind(draft.kind)
               ? t("services.independentAccounts")
-              : t("services.connectionAuthenticationHint")}
+              : supportsNewAPIChannelConn
+                ? t("services.connectionAuthenticationHintNewapi")
+                : t("services.connectionAuthenticationHint")}
           </p>
         </PanelHeader>
         <div className="grid min-w-0 gap-4 p-4">
@@ -4222,12 +4461,27 @@ export function ServiceManager({
                     }
                     type="password"
                     value={draft.secret}
-                    onChange={(event) =>
+                    onPaste={(event) =>
+                      tryQuickFillFromPaste(
+                        event,
+                        acceptsNewAPIChannelConnInFields,
+                      )
+                    }
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      if (
+                        tryQuickFillFromValue(
+                          value,
+                          acceptsNewAPIChannelConnInFields,
+                        )
+                      ) {
+                        return;
+                      }
                       setDraft((current) => ({
                         ...current,
-                        secret: event.target.value,
-                      }))
-                    }
+                        secret: value,
+                      }));
+                    }}
                   />
                 </Field>
               ) : null}

@@ -1435,11 +1435,12 @@ export default function App() {
       <ServiceKindPickerDialog
         onLocalImport={startLocalImport}
         onOpenChange={setServiceKindPickerOpen}
-        onSelect={(serviceKind, plugin) =>
+        onSelect={(serviceKind, plugin, initialConnection) =>
           navigate({
             kind: "create",
             serviceKind,
             ...(plugin ? { plugin } : {}),
+            ...(initialConnection ? { initialConnection } : {}),
           })
         }
         open={serviceKindPickerOpen}
