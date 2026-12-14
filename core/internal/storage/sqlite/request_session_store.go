@@ -49,11 +49,11 @@ func (store *Store) FindSessionLink(
 	query, args := sessionLinkQuery(kind, cleaned, scope)
 
 	var (
-		sessionID, turnUserFingerprint, value, status, parentSessionID sql.NullString
-		turnIndex, turnUserMessages                                    sql.NullInt64
+		sessionID, turnUserFingerprint, value, status, parentSessionID, clientHost sql.NullString
+		turnIndex, turnUserMessages                                                sql.NullInt64
 	)
 	err := store.db.QueryRowContext(ctx, query, args...).Scan(
-		&sessionID, &turnIndex, &turnUserMessages, &turnUserFingerprint, &value, &status, &parentSessionID,
+		&sessionID, &turnIndex, &turnUserMessages, &turnUserFingerprint, &value, &status, &parentSessionID, &clientHost,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -68,7 +68,10 @@ func (store *Store) FindSessionLink(
 	if err := id.Validate(); err != nil {
 		return storagecontract.SessionLinkMatch{}, false, fmt.Errorf("%w: session %q", storagecontract.ErrInvalidRecord, sessionID.String)
 	}
-	match := storagecontract.SessionLinkMatch{SessionID: id, Value: value.String, Status: contract.RequestStatus(status.String)}
+	match := storagecontract.SessionLinkMatch{
+		SessionID: id, Value: value.String, Status: contract.RequestStatus(status.String),
+		ClientHost: contract.ClientHost(clientHost.String),
+	}
 	if parentSessionID.Valid && parentSessionID.String != "" && parentSessionID.String != sessionID.String {
 		parent := contract.SessionID(parentSessionID.String)
 		match.ParentSessionID = &parent
@@ -98,14 +101,14 @@ func (store *Store) FindSessionTurn(
 		return storagecontract.SessionLinkMatch{}, false, fmt.Errorf("%w: %v", storagecontract.ErrInvalidArgument, err)
 	}
 	var (
-		turnUserFingerprint, status, parentSessionID sql.NullString
-		turnIndex, turnUserMessages                  sql.NullInt64
+		turnUserFingerprint, status, parentSessionID, clientHost sql.NullString
+		turnIndex, turnUserMessages                              sql.NullInt64
 	)
-	err := store.db.QueryRowContext(ctx, `SELECT turn_index, turn_user_messages, turn_user_fingerprint, status, parent_session_id
+	err := store.db.QueryRowContext(ctx, `SELECT turn_index, turn_user_messages, turn_user_fingerprint, status, parent_session_id, client_host
 FROM request_records INDEXED BY request_records_session_turns_idx
 WHERE parent_request_id IS NULL AND COALESCE(session_id, id) = ?
 ORDER BY started_at DESC, id DESC LIMIT 1`, string(sessionID)).Scan(
-		&turnIndex, &turnUserMessages, &turnUserFingerprint, &status, &parentSessionID,
+		&turnIndex, &turnUserMessages, &turnUserFingerprint, &status, &parentSessionID, &clientHost,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return storagecontract.SessionLinkMatch{}, false, nil
@@ -113,7 +116,10 @@ ORDER BY started_at DESC, id DESC LIMIT 1`, string(sessionID)).Scan(
 	if err != nil {
 		return storagecontract.SessionLinkMatch{}, false, fmt.Errorf("find session turn: %w", err)
 	}
-	match := storagecontract.SessionLinkMatch{SessionID: sessionID, Status: contract.RequestStatus(status.String)}
+	match := storagecontract.SessionLinkMatch{
+		SessionID: sessionID, Status: contract.RequestStatus(status.String),
+		ClientHost: contract.ClientHost(clientHost.String),
+	}
 	if turnIndex.Valid && turnIndex.Int64 >= 1 {
 		turn := int(turnIndex.Int64)
 		match.TurnIndex = &turn
@@ -746,7 +752,7 @@ const requestSessionSummaryColumns = `
     requested_model, reasoning_effort, service_id, local_access_token_id,
     http_status, turn_index, input_preview,
     (SELECT COUNT(*) FROM request_records children
-     WHERE children.parent_request_id = request_records.id), model_redirect_json, client_type, privacy_decision,
+     WHERE children.parent_request_id = request_records.id), model_redirect_json, client_type, client_host, privacy_decision,
     output_json, parent_session_id, reasoning_effort_update`
 
 // sessionSummaryQuery reads the root turns of sessions, each session's in
@@ -798,7 +804,7 @@ func loadSessionSummaries(ctx context.Context, reader historyReader, items []ses
 	}
 	defer rows.Close()
 	var id, sessionID, startedAt, status, protocol string
-	var completedAt, model, reasoning, service, token, preview, redirect, client, decision, output, parent, reasoningUpdate sql.NullString
+	var completedAt, model, reasoning, service, token, preview, redirect, client, clientHost, decision, output, parent, reasoningUpdate sql.NullString
 	// The latest call's output, decoded once per session rather than per call.
 	var latestOutput string
 	var httpStatus, turn sql.NullInt64
@@ -831,7 +837,7 @@ func loadSessionSummaries(ctx context.Context, reader historyReader, items []ses
 	for rows.Next() {
 		if err := rows.Scan(&id, &sessionID, &startedAt, &completedAt, &status, &protocol,
 			&model, &reasoning, &service, &token, &httpStatus, &turn, &preview,
-			&children, &redirect, &client, &decision, &output, &parent, &reasoningUpdate); err != nil {
+			&children, &redirect, &client, &clientHost, &decision, &output, &parent, &reasoningUpdate); err != nil {
 			return nil, err
 		}
 		if string(current.ID) != sessionID {
@@ -847,7 +853,8 @@ func loadSessionSummaries(ctx context.Context, reader historyReader, items []ses
 		}
 		record := contract.RequestRecord{ID: contract.RequestID(id), StartedAt: started,
 			Status: contract.RequestStatus(status), InputProtocol: contract.ProtocolID(protocol),
-			Audit: contract.NotCapturedAuditSummary(), ClientType: contract.ClientType(client.String)}
+			Audit: contract.NotCapturedAuditSummary(), ClientType: contract.ClientType(client.String),
+			ClientHost: contract.ClientHost(clientHost.String)}
 		if completedAt.Valid {
 			completed, err := time.Parse(time.RFC3339Nano, completedAt.String)
 			if err != nil {
@@ -908,6 +915,9 @@ func loadSessionSummaries(ctx context.Context, reader historyReader, items []ses
 		current.Status = contract.SessionStatusFromRequest(record.EffectiveStatus())
 		hadSuccess = hadSuccess || record.EffectiveStatus() == contract.RequestStatusSucceeded
 		current.InputProtocol, current.ClientType = record.InputProtocol, record.ClientType
+		if record.ClientHost != "" {
+			current.ClientHost = record.ClientHost
+		}
 		current.RequestedModel, current.ReasoningEffort, current.ReasoningUpdate = nil, nil, nil
 		// NullString is reused by Scan; retain independent values only for the
 		// latest row instead of allocating and retaining every historical call.
@@ -989,10 +999,14 @@ func sessionFromTurns(turns []contract.RequestRecord) (contract.RequestSession, 
 	callCount := 0
 	warned := false
 	var parent *contract.SessionID
+	var clientHost contract.ClientHost
 	for _, turn := range turns {
 		callCount += 1 + turn.ChildCount
 		if turn.PrivacyDecision != nil && *turn.PrivacyDecision == contract.PrivacyDecisionWarn {
 			warned = true
+		}
+		if turn.ClientHost != "" {
+			clientHost = turn.ClientHost
 		}
 		if parent == nil && turn.ParentSessionID != nil && *turn.ParentSessionID != id {
 			value := *turn.ParentSessionID
@@ -1001,6 +1015,7 @@ func sessionFromTurns(turns []contract.RequestRecord) (contract.RequestSession, 
 	}
 	session := contract.RequestSession{
 		ClientType:         latest.ClientType,
+		ClientHost:         clientHost,
 		ID:                 id,
 		Title:              title,
 		StartedAt:          first.StartedAt,

@@ -10,3 +10,7 @@ import (
 func detectClientType(headers http.Header) contract.ClientType {
 	return clientcatalog.DetectRequest(headers)
 }
+
+func detectClientHostFromHeaders(headers http.Header) contract.ClientHost {
+	return clientcatalog.DetectRequestHost(headers)
+}

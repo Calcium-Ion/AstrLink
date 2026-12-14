@@ -560,6 +560,7 @@ export function RequestConversation({
                     )}
                     onTurnElement={setTurnElement}
                     services={services}
+                    sessionClientHost={session.client_host}
                     sessionClientType={session.client_type}
                     showAll={showAllTurns.has(turn.id)}
                     turn={turn}
@@ -729,6 +730,7 @@ function Dots({ children }: { children: ReactNode[] }) {
 
 const TurnView = memo(function TurnView({
   turn,
+  sessionClientHost,
   sessionClientType,
   services,
   open,
@@ -747,6 +749,7 @@ const TurnView = memo(function TurnView({
 }: {
   turn: ConversationTurn;
   /** A primitive: the session object is refetched every second. */
+  sessionClientHost: RequestSession["client_host"];
   sessionClientType: RequestSession["client_type"];
   services: RequestServiceMap;
   open: boolean;
@@ -800,6 +803,7 @@ const TurnView = memo(function TurnView({
     >
       <div className="mb-2 flex items-center gap-2 text-xs text-muted-foreground">
         <ClientTypeIcon
+          clientHost={first.record.client_host ?? sessionClientHost}
           clientType={first.record.client_type ?? sessionClientType}
           decorative
           size={14}

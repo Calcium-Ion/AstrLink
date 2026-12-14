@@ -1091,6 +1091,10 @@ func (handler *Handler) startRecordSession(request *http.Request, classified Req
 	accessTokenID, _ := AccessTokenIDFromContext(request.Context())
 	session := newRecordSession(classified, accessTokenID, handler.loadAuditSettings(request.Context()))
 	session.clientType = detectClientType(request.Header)
+	session.clientHost = classified.clientHost
+	if session.clientHost == "" {
+		session.clientHost = detectClientHostFromHeaders(request.Header)
+	}
 	session.privacyGated = handler.privacyFilter != nil
 	session.bindPersistence(handler.requestRecords, handler.auditBlobs, handler.recordLogger)
 	if handler.requestRecords != nil {
@@ -1098,8 +1102,8 @@ func (handler *Handler) startRecordSession(request *http.Request, classified Req
 		session.fingerprinter, session.linkFingerprinter = fingerprinter, linkFingerprinter
 		session.observeContext(classified.context, contextFingerprinter)
 		if session.linkFingerprinter != nil {
-			// Paseo and DeepSeek Harness subagents carry no thread ids;
-			// the prompts this conversation gives them are how they find it.
+			// Paseo, T3 Code, and DeepSeek Harness subagents carry no thread
+			// ids; the prompts this conversation gives them are how they find it.
 			session.scanner.watchSpawns(session.clientType == contract.ClientDeepSeekHarness)
 		}
 	}

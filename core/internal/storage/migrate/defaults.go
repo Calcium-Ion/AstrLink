@@ -1566,6 +1566,9 @@ WHERE r.service_id = s.id AND rtrim(r.started_at, 'Z') >= rtrim(s.updated_at, 'Z
     (service_id, gemini_tool_route, recovery_json ->> 'upstream_model',
      rtrim(completed_at, 'Z') DESC, gemini_validated_accepted DESC, id DESC) WHERE gemini_tool_route IS NOT NULL`,
 		}},
+		{Version: 64, Name: "request_client_host", Statements: []string{
+			`ALTER TABLE request_records ADD COLUMN client_host TEXT`,
+		}},
 	}
 }
 

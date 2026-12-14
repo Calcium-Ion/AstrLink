@@ -33,7 +33,7 @@ func (store *Store) ListRequestActivity(
 	// next one only when this read could list it. The model is the one usage
 	// groups by: served upstream, then a redirect's target, then requested.
 	rows, err := store.db.QueryContext(ctx, `
-SELECT COALESCE(root.session_id, root.id), root.client_type, COALESCE(
+SELECT COALESCE(root.session_id, root.id), root.client_type, root.client_host, COALESCE(
          NULLIF(json_extract(NULLIF(root.recovery_json, ''), '$.upstream_model'), ''),
          NULLIF(json_extract(NULLIF(root.model_redirect_json, ''), '$.to'), ''),
          root.requested_model),
@@ -74,19 +74,20 @@ ORDER BY root.started_at DESC, root.id DESC`,
 	calls := make([]contract.RequestActivityCall, 0)
 	for rows.Next() {
 		var sessionID, startedAt, status string
-		var clientType, model, completedAt, output, parent sql.NullString
+		var clientType, clientHost, model, completedAt, output, parent sql.NullString
 		var httpStatus, outputTokens sql.NullInt64
 		var incomplete sql.NullBool
 		var service sql.NullString
 		var side bool
 		var rewritten gatewayRewriteRow
-		if err := rows.Scan(append([]any{&sessionID, &clientType, &model, &startedAt, &completedAt, &status, &httpStatus, &output, &parent,
+		if err := rows.Scan(append([]any{&sessionID, &clientType, &clientHost, &model, &startedAt, &completedAt, &status, &httpStatus, &output, &parent,
 			&outputTokens, &incomplete, &service, &side}, rewritten.targets()...)...); err != nil {
 			return nil, fmt.Errorf("scan request activity: %w", err)
 		}
 		call := contract.RequestActivityCall{
 			SessionID:  contract.SessionID(sessionID),
 			ClientType: contract.ClientType(clientType.String),
+			ClientHost: contract.ClientHost(clientHost.String),
 			Model:      model.String,
 			Side:       side,
 		}

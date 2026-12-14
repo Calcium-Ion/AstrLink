@@ -1635,4 +1635,67 @@ describe("project memory", () => {
       parseRequestContextTexts({ ...texts, reads: [{ name: "a.md" }] }),
     ).toThrow(/reads\[0\]\.content/);
   });
+
+  it("parses known client_host labels and omits unknown future ones", () => {
+    const baseRecord = {
+      id: "req_1",
+      parent_request_id: null,
+      attempt_index: 1,
+      child_count: 0,
+      started_at: "2026-12-14T15:00:00Z",
+      completed_at: "2026-12-14T15:00:01Z",
+      status: "succeeded",
+      input_protocol: "openai.responses",
+      requested_model: "gpt-5.4",
+      streaming: true,
+      route_id: null,
+      service_id: null,
+      local_access_token_id: null,
+      http_status: 200,
+      latency_ms: 1000,
+      usage: null,
+      error: null,
+      audit: {
+        request_body_captured: false,
+        response_content_captured: false,
+        request_body_truncated: false,
+        response_content_truncated: false,
+        upstream_request_body_captured: false,
+        upstream_response_content_captured: false,
+        upstream_request_body_truncated: false,
+        upstream_response_content_truncated: false,
+        http_meta_captured: false,
+        upstream_http_meta_captured: false,
+      },
+      privacy_restore: null,
+      session_id: "session_1",
+      previous_response_id: null,
+      output_response_id: null,
+      input_preview: "hi",
+      turn_index: 1,
+      session_link: null,
+      events: [],
+    };
+    expect(
+      parseRequestRecord({
+        ...baseRecord,
+        client_type: "codex",
+        client_host: "t3_code",
+      }).client_host,
+    ).toBe("t3_code");
+    expect(
+      parseRequestRecord({
+        ...baseRecord,
+        client_type: "claude_code",
+        client_host: "paseo",
+      }).client_host,
+    ).toBe("paseo");
+    expect(
+      parseRequestRecord({
+        ...baseRecord,
+        client_type: "claude_code",
+        client_host: "future_host",
+      }).client_host,
+    ).toBeUndefined();
+  });
 });

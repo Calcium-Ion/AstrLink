@@ -40,6 +40,10 @@ export const CLIENT_TYPES = [
 
 export type ClientType = (typeof CLIENT_TYPES)[number];
 
+export const CLIENT_HOSTS = ["paseo", "t3_code"] as const;
+
+export type ClientHost = (typeof CLIENT_HOSTS)[number];
+
 /**
  * Changes the gateway makes before a request leaves for the provider, in the
  * order it applies them: the first five before routing, the last two for the
@@ -309,6 +313,8 @@ export interface RequestRecovery {
 export interface RequestRecord {
   /** Original inbound client; absent on historical records. */
   client_type?: ClientType;
+  /** Orchestrator that launched the client, when known. */
+  client_host?: ClientHost;
   recovery?: RequestRecovery;
   id: string;
   parent_request_id: string | null;
@@ -636,6 +642,8 @@ export const emptyTrajectoryFields = {
 export interface RequestSession {
   /** Original inbound client; absent on historical records. */
   client_type?: ClientType;
+  /** Orchestrator that launched the session, when known. */
+  client_host?: ClientHost;
   id: string;
   title: string;
   started_at: string;
@@ -785,6 +793,8 @@ export interface RequestActivityCall {
   parent_session_id?: string;
   /** Original inbound client; absent on historical records. */
   client_type?: ClientType;
+  /** Orchestrator that launched the client, when known. */
+  client_host?: ClientHost;
   /**
    * The model the call ran with, as usage counts it: served, else a
    * redirect's target, else the client's; absent when none is known.
@@ -1532,6 +1542,16 @@ function optionalClientType(value: unknown): { client_type?: ClientType } {
   };
 }
 
+function optionalClientHost(value: unknown): { client_host?: ClientHost } {
+  if (
+    typeof value === "string" &&
+    (CLIENT_HOSTS as readonly string[]).includes(value)
+  ) {
+    return { client_host: value as ClientHost };
+  }
+  return {};
+}
+
 export function parseRequestRecord(value: unknown): RequestRecord {
   return parseRequestRecordAt(value, "$");
 }
@@ -1560,6 +1580,7 @@ function parseRequestRecordAt(value: unknown, path: string): RequestRecord {
       ? {}
       : { recovery: parseRecovery(record.recovery, `${path}.recovery`) }),
     ...optionalClientType(record.client_type),
+    ...optionalClientHost(record.client_host),
     id: stringAt(record.id, `${path}.id`),
     parent_request_id: Object.hasOwn(record, "parent_request_id")
       ? nullableStringAt(record.parent_request_id, `${path}.parent_request_id`)
@@ -1832,6 +1853,7 @@ function parseRequestSessionAt(value: unknown, path: string): RequestSession {
   );
   return {
     ...optionalClientType(session.client_type),
+    ...optionalClientHost(session.client_host),
     id: stringAt(session.id, `${path}.id`),
     title: stringAt(session.title, `${path}.title`),
     started_at: stringAt(session.started_at, `${path}.started_at`),
@@ -2293,6 +2315,7 @@ export function parseRequestActivity(value: unknown): RequestActivity {
         session_id: stringAt(call.session_id, `${path}.session_id`),
         ...optionalParentSession(call.parent_session_id, path),
         ...optionalClientType(call.client_type),
+        ...optionalClientHost(call.client_host),
         ...(call.model == null
           ? {}
           : { model: stringAt(call.model, `${path}.model`) }),

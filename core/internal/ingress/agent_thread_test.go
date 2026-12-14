@@ -505,6 +505,160 @@ func TestPaseoSubagentOverResponsesLinksByItsTask(t *testing.T) {
 	}}), codexTestReply)
 	assertNewSession(t, parent, child)
 	assertParent(t, child, parent)
+	if child.ClientHost != contract.ClientHostPaseo {
+		t.Fatalf("paseo child client_host = %q, want %q", child.ClientHost, contract.ClientHostPaseo)
+	}
+}
+
+func TestT3CodeSubagentLinksOverMessagesWithRole(t *testing.T) {
+	const task = "Review the router changes for race conditions."
+	harness := newSessionHarness(t, contract.ProtocolAnthropicMessages, "/v1/messages", sessionHarnessOptions{auditBlobs: &memoryAuditBlobs{}, streaming: true})
+	harness.headers = http.Header{}
+	harness.headers.Set("User-Agent", "claude-cli/2.1.346 (external, t3-code)")
+	arguments, _ := json.Marshal(map[string]any{"task": task, "role": "reviewer"})
+	encodedArgs, _ := json.Marshal(string(arguments))
+	spawnStream := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_01T3\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"usage\":{\"input_tokens\":10,\"output_tokens\":0}}}\n\n" +
+		"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_01T3\",\"name\":\"mcp__t3-code__delegate_task\",\"input\":{}}}\n\n" +
+		"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":" + string(encodedArgs) + "}}\n\n" +
+		"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
+		"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":20}}\n\n" +
+		"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+
+	parentBody := func(sessionID string, messages ...any) string {
+		userID, _ := json.Marshal(map[string]string{"device_id": "d", "account_uuid": "", "session_id": sessionID})
+		raw, _ := json.Marshal(map[string]any{
+			"model": "public-alias", "max_tokens": 1024, "stream": true, "messages": messages,
+			"metadata": map[string]any{"user_id": string(userID)},
+			"tools":    []any{map[string]any{"name": "mcp__t3-code__delegate_task", "input_schema": map[string]any{"type": "object"}}},
+		})
+		return string(raw)
+	}
+	parent := harness.serve(parentBody(claudeCodeTestSession, textMessage("user", "Delegate a review")), spawnStream)
+	if parent.ClientType != contract.ClientClaudeCode || parent.ClientHost != contract.ClientHostT3Code {
+		t.Fatalf("parent client=%q host=%q", parent.ClientType, parent.ClientHost)
+	}
+
+	const childSession = "9a3b5c7d-2e4f-4a6b-8c0d-1e2f3a4b5c6d"
+	expectedPrompt := "Act as the reviewer sub-agent for this task.\n\n" + task
+	childOpener := map[string]any{"role": "user", "content": []any{
+		map[string]any{"type": "text", "text": "<system-reminder>\nProject instructions.\n</system-reminder>"},
+		map[string]any{"type": "text", "text": expectedPrompt},
+	}}
+	child := harness.serve(parentBody(childSession, childOpener), "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_02T3\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"usage\":{\"input_tokens\":10,\"output_tokens\":2}}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+	assertNewSession(t, parent, child)
+	assertParent(t, child, parent)
+	if child.ClientHost != contract.ClientHostT3Code {
+		t.Fatalf("child host=%q", child.ClientHost)
+	}
+
+	// A non-T3 conversation with the same opening text must not link under the T3 parent.
+	harness.headers.Set("User-Agent", "claude-cli/2.1.346 (external, cli)")
+	nonT3UserID, _ := json.Marshal(map[string]string{"device_id": "d", "account_uuid": "", "session_id": "11111111-2222-4333-8444-555555555555"})
+	nonT3Body, _ := json.Marshal(map[string]any{
+		"model": "public-alias", "max_tokens": 1024, "stream": true,
+		"messages": []any{textMessage("user", expectedPrompt)},
+		"metadata": map[string]any{"user_id": string(nonT3UserID)},
+		"tools":    []any{map[string]any{"name": "Agent", "input_schema": map[string]any{"type": "object"}}},
+	})
+	nonT3 := harness.serve(string(nonT3Body), "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_03NonT3\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"usage\":{\"input_tokens\":10,\"output_tokens\":2}}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+	if nonT3.ClientHost != "" {
+		t.Fatalf("non-T3 host=%q, want empty", nonT3.ClientHost)
+	}
+	if nonT3.ParentSessionID != nil {
+		t.Fatalf("non-T3 conversation got parent %v", *nonT3.ParentSessionID)
+	}
+}
+
+func TestT3CodeCodexDirectDelegatesCrossModelChild(t *testing.T) {
+	const task = "Audit the SQLite migration ordering."
+	blobs := &memoryAuditBlobs{}
+	responses := newSessionHarness(t, contract.ProtocolOpenAIResponses, "/v1/responses", sessionHarnessOptions{auditBlobs: blobs, streaming: true})
+	responses.headers = http.Header{}
+	responses.headers.Set("Originator", "T3 Code")
+	responses.headers.Set("User-Agent", "T3 Code/0.177.3 (Mac OS 27.2.0; arm64) (T3 Code; 0.1.0)")
+	arguments, _ := json.Marshal(map[string]any{"task": task, "role": "general"})
+	event := func(value map[string]any) string {
+		raw, _ := json.Marshal(value)
+		return "event: " + value["type"].(string) + "\ndata: " + string(raw) + "\n\n"
+	}
+	// Codex registers delegate_task under the t3-code-direct MCP server.
+	call := map[string]any{"type": "function_call", "id": "fc_t3", "call_id": "call_t3", "namespace": "mcp__t3-code-direct__", "name": "delegate_task", "arguments": string(arguments)}
+	doneResp := map[string]any{"id": "resp_t3_1", "status": "completed", "output": []any{}, "usage": map[string]any{"input_tokens": 10, "output_tokens": 20, "total_tokens": 30}}
+	spawnStream := event(map[string]any{"type": "response.created", "response": map[string]any{"id": "resp_t3_1", "status": "in_progress", "output": []any{}}}) +
+		event(map[string]any{"type": "response.output_item.done", "output_index": 0, "item": call}) +
+		event(map[string]any{"type": "response.completed", "response": doneResp})
+	parent := responses.serve(codexRequest(t, true, "019a2b3c-4d5e-7f60-8a9b-0c1d2e3f4a11", textMessage("user", "Run a migration audit with Claude")), spawnStream)
+	if parent.ClientType != contract.ClientCodex || parent.ClientHost != contract.ClientHostT3Code {
+		t.Fatalf("parent client=%q host=%q, want codex/t3_code", parent.ClientType, parent.ClientHost)
+	}
+
+	// Child runs over OpenAI Chat (e.g. OpenCode) sharing the same store & link key.
+	childHarness := newSessionHarness(t, contract.ProtocolOpenAIChat, "/v1/chat/completions", sessionHarnessOptions{auditBlobs: blobs, store: responses.store})
+	childHarness.headers = http.Header{}
+	childHarness.headers.Set("User-Agent", "opencode/1.19.4")
+	wrapped := "<t3_code_instructions>\n## T3 Code orchestration\n</t3_code_instructions>\n\n<user_request>\n" + task + "\n</user_request>"
+	childBody, _ := json.Marshal(map[string]any{
+		"model":    "public-alias",
+		"messages": []any{textMessage("user", wrapped)},
+		"tools":    []any{map[string]any{"type": "function", "function": map[string]any{"name": "t3-code-c26f2f1fb6fbbcc2_delegate_task"}}},
+	})
+	child := childHarness.serve(string(childBody), chatTestReply)
+	assertNewSession(t, parent, child)
+	assertParent(t, child, parent)
+	if child.ClientType != contract.ClientOpenCode || child.ClientHost != contract.ClientHostT3Code {
+		t.Fatalf("child client=%q host=%q, want opencode/t3_code", child.ClientType, child.ClientHost)
+	}
+}
+
+func TestClientHostDetectionFromToolsAndInstructions(t *testing.T) {
+	t.Run("paseo MCP tools set client_host without envelope", func(t *testing.T) {
+		harness := newSessionHarness(t, contract.ProtocolAnthropicMessages, "/v1/messages", sessionHarnessOptions{auditBlobs: &memoryAuditBlobs{}})
+		harness.headers = http.Header{}
+		harness.headers.Set("User-Agent", "claude-cli/2.1.346 (external, sdk-ts)")
+		record := harness.serve(messagesBody(t, false, claudeCodeTestSession, textMessage("user", "Inspect routing")), anthropicTestReply)
+		if record.ClientType != contract.ClientClaudeCode || record.ClientHost != contract.ClientHostPaseo {
+			t.Fatalf("client=%q host=%q, want claude_code/paseo", record.ClientType, record.ClientHost)
+		}
+		// Helper title call without tools inherits client_host from the matched session.
+		title := harness.serve(claudeCodeBody(t, false, "You are naming a coding session.",
+			textMessage("user", "<session>\nInspect routing\n</session>")), anthropicTestReply)
+		assertSameSession(t, record, title)
+		if title.ClientHost != contract.ClientHostPaseo {
+			t.Fatalf("title client_host=%q, want paseo", title.ClientHost)
+		}
+	})
+
+	t.Run("user prose mentioning T3 Code or Paseo does not set client_host", func(t *testing.T) {
+		harness := newSessionHarness(t, contract.ProtocolOpenAIChat, "/v1/chat/completions", sessionHarnessOptions{})
+		harness.headers = http.Header{}
+		harness.headers.Set("User-Agent", "pi/0.74.0 (darwin; arm64)")
+		record := harness.serve(chatBody(t, true, textMessage("user", "Compare T3 Code orchestration with Paseo and <paseo-system> envelopes.")), chatTestReply)
+		if record.ClientHost != "" {
+			t.Fatalf("prose triggered client_host=%q", record.ClientHost)
+		}
+	})
+
+	t.Run("deferred proxy tool_call and Gemini function_declarations", func(t *testing.T) {
+		spawns := &spawnCalls{protocol: contract.ProtocolOpenAIChat}
+		spawns.observe([]byte(`{"choices":[{"index":0,"message":{"tool_calls":[{"index":0,"function":{"name":"mcp__t3_code_direct__tool_call","arguments":"{\"name\":\"delegate_task\",\"arguments\":{\"task\":\"Verify proxy\",\"role\":\"security\"}}"}}]}}]}`), false)
+		prompts := spawns.prompts()
+		if len(prompts) != 1 || prompts[0] != "Act as the security sub-agent for this task.\n\nVerify proxy" {
+			t.Fatalf("deferred proxy prompts = %#v", prompts)
+		}
+
+		geminiSpawns := &spawnCalls{protocol: contract.ProtocolGoogleGenerateContent}
+		geminiSpawns.observe([]byte(`{"candidates":[{"content":{"parts":[{"function_call":{"name":"mcp_t3-code_delegate_task","args":{"task":"Check Gemini"}}}]}}]}`), false)
+		if got := geminiSpawns.prompts(); len(got) != 1 || got[0] != "Check Gemini" {
+			t.Fatalf("gemini prompts = %#v", got)
+		}
+
+		host := detectClientHost(http.Header{}, contract.ProtocolGoogleGenerateContent, map[string]json.RawMessage{
+			"tools": json.RawMessage(`[{"function_declarations":[{"name":"mcp__t3_code_direct__delegate_task"}]}]`),
+		})
+		if host != contract.ClientHostT3Code {
+			t.Fatalf("gemini host = %q, want t3_code", host)
+		}
+	})
 }
 
 func codexRequest(t *testing.T, stream bool, cacheKey string, input ...any) string {

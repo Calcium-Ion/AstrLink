@@ -144,6 +144,10 @@ func (handler *Handler) serveClaudeLoopback(writer http.ResponseWriter, request 
 func (handler *Handler) startClaudeLoopbackRecord(request *http.Request, classified Request, loopback *claudeLoopback) *recordSession {
 	session := newRecordSession(classified, loopback.call.AccessTokenID, handler.loadAuditSettings(request.Context()))
 	session.clientType = detectClientType(request.Header)
+	session.clientHost = classified.clientHost
+	if session.clientHost == "" {
+		session.clientHost = detectClientHostFromHeaders(request.Header)
+	}
 	session.privacyGated = false
 	parent := loopback.call.RecordID
 	if parent != "" {

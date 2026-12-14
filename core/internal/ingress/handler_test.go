@@ -1195,7 +1195,7 @@ func (store *memoryRequestRecordStore) FindSessionLink(
 			}
 			match := storage.SessionLinkMatch{
 				SessionID: *record.SessionID, TurnIndex: record.TurnIndex, TurnUserMessages: record.TurnUserMessages,
-				Status: record.Status, Value: value, ParentSessionID: record.ParentSessionID,
+				Status: record.Status, Value: value, ParentSessionID: record.ParentSessionID, ClientHost: record.ClientHost,
 			}
 			if record.TurnUserFingerprint != nil {
 				match.TurnUserFingerprint = *record.TurnUserFingerprint
@@ -1232,7 +1232,7 @@ func (store *memoryRequestRecordStore) FindSessionTurn(_ context.Context, sessio
 		}
 		match := storage.SessionLinkMatch{
 			SessionID: session, TurnIndex: record.TurnIndex, TurnUserMessages: record.TurnUserMessages,
-			Status: record.Status, ParentSessionID: record.ParentSessionID,
+			Status: record.Status, ParentSessionID: record.ParentSessionID, ClientHost: record.ClientHost,
 		}
 		if record.TurnUserFingerprint != nil {
 			match.TurnUserFingerprint = *record.TurnUserFingerprint

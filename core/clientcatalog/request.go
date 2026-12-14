@@ -29,6 +29,11 @@ func DetectRequest(headers http.Header) contract.ClientType {
 	if googleBuiltGenAI(tokens) {
 		return contract.ClientAntigravity
 	}
+	// T3 Code overrides Codex's originator and app-server clientInfo to "T3 Code",
+	// replacing codex_cli_rs in both Originator and User-Agent.
+	if isT3CodeCodexRequest(headers, ua) {
+		return contract.ClientCodex
+	}
 	// Copilot CLI keeps its SDK's User-Agent on BYOK endpoints; this header is
 	// the only GitHub Copilot trace on those requests.
 	if normalizedClientHeader(headers.Get("X-Interaction-Type")) != "" {
@@ -40,6 +45,57 @@ func DetectRequest(headers http.Header) contract.ClientType {
 		return contract.ClientGoose
 	}
 	return contract.ClientUnknown
+}
+
+// DetectRequestHost identifies the host application or orchestrator that
+// launched the inbound client from request headers alone, when those headers
+// carry an explicit launcher identity.
+func DetectRequestHost(headers http.Header) contract.ClientHost {
+	if normalizedClientHeader(headers.Get("Originator")) == "t3 code" {
+		return contract.ClientHostT3Code
+	}
+	ua := normalizedClientHeader(headers.Get("User-Agent"))
+	if strings.HasPrefix(ua, "t3 code/") || claudeCLIEntrypoint(ua) == "t3-code" {
+		return contract.ClientHostT3Code
+	}
+	return ""
+}
+
+func isT3CodeCodexRequest(headers http.Header, ua string) bool {
+	if normalizedClientHeader(headers.Get("Originator")) == "t3 code" {
+		return true
+	}
+	if !strings.HasPrefix(ua, "t3 code/") {
+		return false
+	}
+	for name := range headers {
+		lower := strings.ToLower(name)
+		if strings.HasPrefix(lower, "x-codex-") {
+			return true
+		}
+	}
+	return false
+}
+
+// claudeCLIEntrypoint reads the entrypoint token from a Claude Code User-Agent,
+// e.g. "claude-cli/2.1.346 (external, t3-code)" -> "t3-code".
+func claudeCLIEntrypoint(ua string) string {
+	if !strings.HasPrefix(ua, "claude-cli/") {
+		return ""
+	}
+	_, rest, ok := strings.Cut(ua, "(")
+	if !ok {
+		return ""
+	}
+	inside, _, ok := strings.Cut(rest, ")")
+	if !ok {
+		return ""
+	}
+	parts := strings.Split(inside, ",")
+	if len(parts) < 2 {
+		return ""
+	}
+	return strings.TrimSpace(parts[1])
 }
 
 // googleBuiltGenAI reports a User-Agent of the Go Gemini SDK in a binary

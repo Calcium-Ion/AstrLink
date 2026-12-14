@@ -2791,6 +2791,8 @@
   },
   "records": {
     "clientType": "クライアント：{{client}}",
+    "clientTypeWithHost": "クライアント：{{client}}（{{host}} 経由）",
+    "clientHost": "{{host}} から起動",
     "unknownClient": "不明なクライアント",
     "reasoningEffort": "思考の強度",
     "reasoningEffortUpdate": "思考の強度の更新",

@@ -2791,6 +2791,8 @@
   },
   "records": {
     "clientType": "Client: {{client}}",
+    "clientTypeWithHost": "Client: {{client}} (via {{host}})",
+    "clientHost": "Launched by {{host}}",
     "unknownClient": "Unknown client",
     "reasoningEffort": "Reasoning effort",
     "reasoningEffortUpdate": "Reasoning level update",

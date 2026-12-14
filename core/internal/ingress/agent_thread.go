@@ -78,6 +78,10 @@ type agentThread struct {
 	// paseoTask is the create_agent task a request's newest message carries,
 	// which names its parent only when the request opens a new conversation. Raw client text: never persist or log it.
 	paseoTask string
+	// t3Task is the T3 Code delegate_task prompt a request's newest message
+	// carries when launched by T3 Code, which names its parent only when the
+	// request opens a new conversation. Raw client text: never persist or log it.
+	t3Task string
 }
 
 // readAgentThread reads the thread identity of a request whose body fields
@@ -87,6 +91,7 @@ func readAgentThread(
 	header http.Header,
 	protocol contract.ProtocolID,
 	client contract.ClientType,
+	clientHost contract.ClientHost,
 	fields map[string]json.RawMessage,
 	summary convo.RequestSummary,
 ) agentThread {
@@ -112,16 +117,22 @@ func readAgentThread(
 		(protocol == contract.ProtocolOpenAIChat || protocol == contract.ProtocolOpenAIResponses) {
 		readDeepSeekHarnessThread(&thread, protocol, fields, summary)
 	}
-	if thread.parent == "" && thread.spawnOpener == "" {
-		history := fields["messages"]
-		if protocol == contract.ProtocolOpenAIResponses {
-			history = fields["input"]
-		}
-		// Most requests carry no envelope; skip reading their history.
+	if thread.parent == "" && thread.spawnOpener == "" && !thread.helper {
+		history := requestHistoryField(protocol, fields)
+		// Most requests carry no envelope; skip reading their history unless
+		// Paseo or T3 Code signals are present.
 		switch protocol {
-		case contract.ProtocolOpenAIChat, contract.ProtocolOpenAIResponses, contract.ProtocolAnthropicMessages:
+		case contract.ProtocolOpenAIChat, contract.ProtocolOpenAIResponses, contract.ProtocolAnthropicMessages, contract.ProtocolGoogleGenerateContent:
+			var parts [][]string
 			if bytes.Contains(history, []byte("paseo-system")) {
-				thread.paseoTask = paseoCreateTask(protocol, userRawParts(protocol, fields))
+				parts = userRawParts(protocol, fields)
+				thread.paseoTask = paseoCreateTask(protocol, parts)
+			}
+			if thread.paseoTask == "" && clientHost == contract.ClientHostT3Code {
+				if parts == nil {
+					parts = userRawParts(protocol, fields)
+				}
+				thread.t3Task = t3DelegateTask(parts)
 			}
 		}
 	}
@@ -514,16 +525,96 @@ func userRawParts(protocol contract.ProtocolID, fields map[string]json.RawMessag
 			}
 			return true
 		})
+	case contract.ProtocolGoogleGenerateContent:
+		ojson.ParseBytes(fields["contents"]).ForEach(func(_, content ojson.Result) bool {
+			role := content.Get("role").String()
+			if role == "" || role == "user" {
+				var parts []string
+				content.Get("parts").ForEach(func(_, part ojson.Result) bool {
+					if value := part.Get("text"); value.Type == ojson.String {
+						parts = append(parts, value.Str)
+					}
+					return true
+				})
+				messages = append(messages, parts)
+			}
+			return true
+		})
 	}
 	return messages
+}
+
+// isT3DelegateTaskTool reports whether a tool call invokes T3 Code's
+// delegate_task MCP tool (across Claude Code, Codex t3-code-direct, Pi,
+// OpenCode's per-thread t3-code-<hex>, and ACP adapters).
+func isT3DelegateTaskTool(namespace, name string) bool {
+	server, leaf, ok := toolMCPServerAndName(namespace, name)
+	return ok && isT3MCPServer(server) && leaf == "delegate_task"
+}
+
+// isT3DeferredToolCall reports whether a tool call invokes T3 Code's ACP
+// deferred proxy `tool_call({ name, arguments })`.
+func isT3DeferredToolCall(namespace, name string) bool {
+	server, leaf, ok := toolMCPServerAndName(namespace, name)
+	return ok && isT3MCPServer(server) && leaf == "tool_call"
+}
+
+// t3DelegateTaskPrompt mirrors T3 Code's taskPrompt(input) formatting: when
+// role is set and not "general", T3 prefixes the task with the role line.
+func t3DelegateTaskPrompt(args string) string {
+	task := ojson.Get(args, "task")
+	if task.Type != ojson.String || strings.TrimSpace(task.Str) == "" {
+		return ""
+	}
+	role := ojson.Get(args, "role")
+	if role.Type == ojson.String && role.Str != "" && role.Str != "general" {
+		return "Act as the " + role.Str + " sub-agent for this task.\n\n" + task.Str
+	}
+	return task.Str
+}
+
+// t3DelegateTask extracts the opening prompt of a T3 Code child thread from its
+// newest user message, stripping Claude Code <system-reminder> blocks and T3
+// ACP/Cursor <t3_code_*instructions> wrappers. Raw client text: never persist or log it.
+func t3DelegateTask(messages [][]string) string {
+	if len(messages) == 0 {
+		return ""
+	}
+	var kept []string
+	for _, part := range messages[len(messages)-1] {
+		if isSystemReminder(part) {
+			continue
+		}
+		trimmed := stripLeadingSystemReminders(part)
+		if unwrapped, ok := unwrapT3Prompt(trimmed); ok {
+			trimmed = unwrapped
+		}
+		if trimmed != "" {
+			kept = append(kept, trimmed)
+		}
+	}
+	return strings.TrimSpace(strings.Join(kept, "\n"))
+}
+
+func stripLeadingSystemReminders(text string) string {
+	const open, close = "<system-reminder>", "</system-reminder>"
+	remaining := strings.TrimSpace(text)
+	for strings.HasPrefix(remaining, open) {
+		_, after, ok := strings.Cut(remaining, close)
+		if !ok {
+			break
+		}
+		remaining = strings.TrimSpace(after)
+	}
+	return remaining
 }
 
 // maxSpawnArgumentBytes bounds the tool arguments one response may buffer.
 const maxSpawnArgumentBytes = 1 << 20
 
 // spawnCalls collects the arguments of the subagent tool calls a response
-// makes (OpenAI Chat, OpenAI Responses, Anthropic Messages), in memory and
-// only for the response being read, so the record can store a keyed
+// makes (OpenAI Chat, OpenAI Responses, Anthropic Messages, Gemini), in memory
+// and only for the response being read, so the record can store a keyed
 // fingerprint of each prompt.
 type spawnCalls struct {
 	protocol contract.ProtocolID
@@ -531,6 +622,7 @@ type spawnCalls struct {
 	deepSeek bool
 	calls    map[int64]*spawnCall
 	bytes    int
+	nextKey  int64
 }
 
 type spawnCall struct {
@@ -546,7 +638,7 @@ func (spawns *spawnCalls) observe(payload []byte, streaming bool) {
 	}
 	if !streaming {
 		// The whole body is read again on every usage read.
-		spawns.calls, spawns.bytes = nil, 0
+		spawns.calls, spawns.bytes, spawns.nextKey = nil, 0, 0
 	}
 	document := ojson.ParseBytes(payload)
 	switch spawns.protocol {
@@ -595,6 +687,21 @@ func (spawns *spawnCalls) observe(payload []byte, streaming bool) {
 		} else if delta := document.Get("delta"); delta.Get("type").String() == "input_json_delta" {
 			spawns.add(document.Get("index").Int(), "", delta.Get("partial_json").String())
 		}
+	case contract.ProtocolGoogleGenerateContent:
+		document.Get("candidates").ForEach(func(_, candidate ojson.Result) bool {
+			candidate.Get("content.parts").ForEach(func(_, part ojson.Result) bool {
+				fc := part.Get("functionCall")
+				if !fc.IsObject() {
+					fc = part.Get("function_call")
+				}
+				if fc.IsObject() {
+					spawns.nextKey++
+					spawns.add(spawns.nextKey, fc.Get("name").String(), fc.Get("args").Raw)
+				}
+				return true
+			})
+			return true
+		})
 	}
 }
 
@@ -637,17 +744,28 @@ func (spawns *spawnCalls) prompts() []string {
 	}
 	var prompts []string
 	for _, call := range spawns.calls {
-		field := ""
+		args := call.arguments.String()
 		switch {
 		case spawns.deepSeek && deepSeekHarnessSpawnTools[call.name]:
-			field = "prompt"
+			if prompt := ojson.Get(args, "prompt"); prompt.Type == ojson.String && strings.TrimSpace(prompt.Str) != "" {
+				prompts = append(prompts, prompt.Str)
+			}
 		case isPaseoCreateAgentTool(call.namespace, call.name):
-			field = "initialPrompt"
-		default:
-			continue
-		}
-		if prompt := ojson.Get(call.arguments.String(), field); prompt.Type == ojson.String && strings.TrimSpace(prompt.Str) != "" {
-			prompts = append(prompts, prompt.Str)
+			if prompt := ojson.Get(args, "initialPrompt"); prompt.Type == ojson.String && strings.TrimSpace(prompt.Str) != "" {
+				prompts = append(prompts, prompt.Str)
+			}
+		case isT3DelegateTaskTool(call.namespace, call.name):
+			if prompt := t3DelegateTaskPrompt(args); prompt != "" {
+				prompts = append(prompts, prompt)
+			}
+		case isT3DeferredToolCall(call.namespace, call.name):
+			if ojson.Get(args, "name").Str == "delegate_task" {
+				if inner := ojson.Get(args, "arguments"); inner.IsObject() {
+					if prompt := t3DelegateTaskPrompt(inner.Raw); prompt != "" {
+						prompts = append(prompts, prompt)
+					}
+				}
+			}
 		}
 	}
 	return prompts

@@ -16,7 +16,7 @@ import (
 // not one of the points; those are a thread's own calls, so the walk stays
 // within one conversation.
 func sessionLinkQuery(kind contract.SessionCursorKind, values []string, scope storagecontract.SessionCursorScope) (string, []any) {
-	const fields = `r.session_id, r.turn_index, r.turn_user_messages, r.turn_user_fingerprint, r.status, r.started_at, r.id, r.parent_session_id`
+	const fields = `r.session_id, r.turn_index, r.turn_user_messages, r.turn_user_fingerprint, r.status, r.started_at, r.id, r.parent_session_id, r.client_host`
 	branches := make([]string, 0, 4*len(values))
 	args := make([]any, 0, 16*len(values))
 	directions := []string{"out"}
@@ -61,7 +61,7 @@ WHERE r.` + column + ` = ? AND r.parent_request_id IS NULL AND r.session_id IS N
 			branches = append(branches, branch)
 		}
 	}
-	return `SELECT session_id, turn_index, turn_user_messages, turn_user_fingerprint, value, status, parent_session_id
+	return `SELECT session_id, turn_index, turn_user_messages, turn_user_fingerprint, value, status, parent_session_id, client_host
 FROM (` + strings.Join(branches, " UNION ALL ") + `)
 ORDER BY priority ASC, started_at DESC, id DESC LIMIT 1`, args
 }

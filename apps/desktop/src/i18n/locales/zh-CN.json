@@ -2791,6 +2791,8 @@
   },
   "records": {
     "clientType": "客户端：{{client}}",
+    "clientTypeWithHost": "客户端：{{client}}（由 {{host}} 启动）",
+    "clientHost": "由 {{host}} 启动",
     "unknownClient": "未知客户端",
     "reasoningEffort": "思考强度",
     "reasoningEffortUpdate": "思考强度更新",

@@ -554,4 +554,71 @@ describe("RequestRecords subagents", () => {
       document.querySelector('[data-testid="session-with-subagents"]'),
     ).toBeNull();
   });
+
+  it("shows paired host and agent icons in the list and host pill in detail", async () => {
+    const t3Parent = session({
+      id: "session_t3_parent",
+      title: "Delegate router review",
+      client_type: "codex",
+      client_host: "t3_code",
+      input_protocol: "openai.responses",
+      requested_model: "gpt-5.4",
+    });
+    const paseoSession = session({
+      id: "session_paseo",
+      title: "Fix scroll jump",
+      client_type: "claude_code",
+      client_host: "paseo",
+    });
+    bridgeMocks.listRequestSessions.mockResolvedValue({
+      items: [t3Parent, paseoSession],
+      next_cursor: null,
+    });
+    bridgeMocks.getRequestSession.mockResolvedValue({
+      ...t3Parent,
+      turns: [
+        {
+          ...record(t3Parent.id),
+          input_protocol: "openai.responses",
+          requested_model: "gpt-5.4",
+          client_type: "codex",
+          client_host: "t3_code",
+        },
+      ],
+    } satisfies RequestSessionDetail);
+
+    await renderRecords();
+    const feed = container.querySelector<HTMLElement>('[role="feed"]');
+    expect(feed?.style.getPropertyValue("--request-client-column")).toBe(
+      "2.625rem",
+    );
+    const t3Row = container.querySelector<HTMLElement>(
+      '[data-session-id="session_t3_parent"]',
+    );
+    const t3Mark = t3Row?.querySelector<HTMLElement>(
+      '[data-client-host="t3_code"]',
+    );
+    expect(t3Mark?.getAttribute("aria-label")).toContain("Codex");
+    expect(t3Mark?.getAttribute("aria-label")).toContain("T3 Code");
+    expect(t3Mark?.textContent).toContain("›");
+
+    const paseoRow = container.querySelector<HTMLElement>(
+      '[data-session-id="session_paseo"]',
+    );
+    const paseoMark = paseoRow?.querySelector<HTMLElement>(
+      '[data-client-host="paseo"]',
+    );
+    expect(paseoMark?.getAttribute("aria-label")).toContain("Claude Code");
+    expect(paseoMark?.getAttribute("aria-label")).toContain("Paseo");
+
+    await act(async () => t3Row!.click());
+    for (let index = 0; index < 4; index += 1) {
+      await act(async () => await Promise.resolve());
+    }
+    const pill = document.querySelector<HTMLElement>(
+      '[data-testid="client-host-pill"]',
+    );
+    expect(pill?.dataset.clientHost).toBe("t3_code");
+    expect(pill?.textContent).toContain("T3 Code");
+  });
 });

@@ -98,11 +98,16 @@ type sessionHarnessOptions struct {
 	auditBlobs AuditBlobPersister
 	tokens     map[string]contract.AccessTokenID
 	streaming  bool
+	store      *memoryRequestRecordStore
 }
 
 func newSessionHarness(t *testing.T, protocol contract.ProtocolID, path string, options sessionHarnessOptions) *sessionHarness {
 	t.Helper()
-	harness := &sessionHarness{t: t, store: &memoryRequestRecordStore{}, path: path, contentType: "application/json"}
+	store := options.store
+	if store == nil {
+		store = &memoryRequestRecordStore{}
+	}
+	harness := &sessionHarness{t: t, store: store, path: path, contentType: "application/json"}
 	dependencies := Dependencies{
 		Resolver: candidateResolver{candidates: []endpoint.Resolved{{
 			Endpoint:      validEndpoint(protocol, options.streaming),

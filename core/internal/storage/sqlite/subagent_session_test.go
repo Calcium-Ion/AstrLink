@@ -188,3 +188,77 @@ func TestSubagentSessionsLinkFoldAndPurge(t *testing.T) {
 		t.Fatalf("sessions after purge = %+v %v", page.Items, err)
 	}
 }
+
+func TestClientHostPersistsAcrossRecordsSessionsAndActivity(t *testing.T) {
+	store, _ := writerTestStore(t)
+	start := time.Date(2026, 12, 14, 15, 0, 0, 0, time.UTC)
+	sessionID := contract.SessionID("session_host_test")
+	completed1 := start.Add(time.Second)
+	completed2 := start.Add(3 * time.Second)
+	turn1 := 1
+	first := contract.RequestRecord{
+		ID:            "req_host_1",
+		AttemptIndex:  1,
+		StartedAt:     start,
+		CompletedAt:   &completed1,
+		Status:        contract.RequestStatusSucceeded,
+		InputProtocol: contract.ProtocolAnthropicMessages,
+		ClientType:    contract.ClientClaudeCode,
+		ClientHost:    contract.ClientHostT3Code,
+		SessionID:     &sessionID,
+		TurnIndex:     &turn1,
+		Audit:         contract.NotCapturedAuditSummary(),
+		Cursors: []contract.SessionCursor{
+			{Kind: contract.SessionCursorExplicit, Direction: contract.SessionCursorIn, Value: "cursor_host_1"},
+		},
+	}
+	if err := store.InsertRequestRecord(t.Context(), first); err != nil {
+		t.Fatal(err)
+	}
+	// A later helper call with empty ClientHost must not clear the session's host.
+	helper := contract.RequestRecord{
+		ID:            "req_host_2",
+		AttemptIndex:  1,
+		StartedAt:     start.Add(2 * time.Second),
+		CompletedAt:   &completed2,
+		Status:        contract.RequestStatusSucceeded,
+		InputProtocol: contract.ProtocolAnthropicMessages,
+		ClientType:    contract.ClientClaudeCode,
+		SessionID:     &sessionID,
+		TurnIndex:     &turn1,
+		Audit:         contract.NotCapturedAuditSummary(),
+	}
+	if err := store.InsertRequestRecord(t.Context(), helper); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := store.GetRequestRecord(t.Context(), "req_host_1")
+	if err != nil || got.ClientHost != contract.ClientHostT3Code {
+		t.Fatalf("record client_host = %q, err = %v", got.ClientHost, err)
+	}
+	match, found, err := store.FindSessionLink(t.Context(), contract.SessionCursorExplicit, []string{"cursor_host_1"}, storagecontract.SessionCursorScope{})
+	if err != nil || !found || match.ClientHost != contract.ClientHostT3Code {
+		t.Fatalf("FindSessionLink client_host = %q, found=%v, err=%v", match.ClientHost, found, err)
+	}
+	page, err := store.ListRequestSessions(t.Context(), storagecontract.RequestSessionListOptions{Limit: 10})
+	if err != nil || len(page.Items) != 1 || page.Items[0].ClientHost != contract.ClientHostT3Code {
+		t.Fatalf("session summary client_host = %+v, err = %v", page.Items, err)
+	}
+	detail, err := store.GetRequestSession(t.Context(), string(sessionID))
+	if err != nil || detail.ClientHost != contract.ClientHostT3Code {
+		t.Fatalf("session detail client_host = %q, err = %v", detail.ClientHost, err)
+	}
+	calls, err := store.ListRequestActivity(t.Context(), start)
+	if err != nil || len(calls) != 2 {
+		t.Fatalf("activity calls = %+v, err = %v", calls, err)
+	}
+	sawHost := false
+	for _, call := range calls {
+		if call.ClientHost == contract.ClientHostT3Code {
+			sawHost = true
+		}
+	}
+	if !sawHost {
+		t.Fatalf("activity calls missing client_host: %+v", calls)
+	}
+}

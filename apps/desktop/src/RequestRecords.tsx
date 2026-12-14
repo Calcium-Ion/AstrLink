@@ -35,7 +35,11 @@ import {
 
 import { ConfirmDialog as AppConfirmDialog } from "@/components/ConfirmDialog";
 import { ToolKindIcon } from "@/components/ToolKindIcon";
-import { ClientTypeIcon, clientTypeName } from "@/components/ClientTypeIcon";
+import {
+  ClientHostPill,
+  ClientTypeIcon,
+  clientTypeName,
+} from "@/components/ClientTypeIcon";
 import { DataRow } from "@/components/DataRow";
 import { EmptyState } from "@/components/EmptyState";
 import { ScrollWorkspace } from "@/components/ScrollWorkspace";
@@ -344,6 +348,7 @@ function sessionSummaryKey(session: RequestSession): string {
     session.id,
     session.status,
     session.client_type ?? "",
+    session.client_host ?? "",
     session.requested_model ?? "",
     session.model_redirect?.from ?? "",
     session.model_redirect?.to ?? "",
@@ -378,6 +383,7 @@ function sessionDetailKey(detail: RequestSessionDetail): string {
       turn.id,
       turn.status,
       turn.client_type ?? "",
+      turn.client_host ?? "",
       turn.requested_model ?? "",
       turn.model_redirect?.from ?? "",
       turn.model_redirect?.to ?? "",
@@ -2766,17 +2772,22 @@ function SessionStream({
   const groups = groupSessionsByDate(rest);
   let remaining = useProgressiveRowCount(roots.length) - active.length;
   const statusColumn = useStatusColumnWidth();
+  const hasClientHost = sessions.some((session) =>
+    Boolean(session.client_host),
+  );
+  const feedStyle = {
+    ...(statusColumn.width === null
+      ? {}
+      : { "--request-status-column": `${statusColumn.width}px` }),
+    ...(hasClientHost ? { "--request-client-column": "2.625rem" } : {}),
+  } as CSSProperties;
   return (
     <div
       aria-label={t("records.sessionFlow")}
       className="relative pb-3"
       role="feed"
       style={
-        statusColumn.width === null
-          ? undefined
-          : ({
-              "--request-status-column": `${statusColumn.width}px`,
-            } as CSSProperties)
+        statusColumn.width !== null || hasClientHost ? feedStyle : undefined
       }
     >
       <span
@@ -2945,7 +2956,7 @@ const DiscoveryRow = memo(function DiscoveryRow({
   return (
     <DataRow
       asChild
-      className="grid grid-cols-[max(5rem,var(--request-status-column,0px))_1.25rem_minmax(0,1fr)_auto] gap-x-3 gap-y-1 px-3 py-2.5 @[680px]:grid-cols-[max(5rem,var(--request-status-column,0px))_1.25rem_minmax(0,1fr)_5rem_6rem]"
+      className="grid grid-cols-[max(5rem,var(--request-status-column,0px))_var(--request-client-column,1.25rem)_minmax(0,1fr)_auto] gap-x-3 gap-y-1 px-3 py-2.5 @[680px]:grid-cols-[max(5rem,var(--request-status-column,0px))_var(--request-client-column,1.25rem)_minmax(0,1fr)_5rem_6rem]"
     >
       <Button
         {...behavior.props}
@@ -2968,6 +2979,7 @@ const DiscoveryRow = memo(function DiscoveryRow({
         {checked === undefined ? (
           <ClientTypeIcon
             className="col-start-2 row-start-1 mt-0.5"
+            clientHost={session.client_host}
             clientType={session.client_type}
           />
         ) : (
@@ -3031,7 +3043,7 @@ const SessionRow = memo(function SessionRow({
   return (
     <DataRow
       asChild
-      className="grid grid-cols-[max(4.5rem,var(--request-status-column,0px))_1.25rem_minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1.5 px-3 py-2.5"
+      className="grid grid-cols-[max(4.5rem,var(--request-status-column,0px))_var(--request-client-column,1.25rem)_minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1.5 px-3 py-2.5"
     >
       <Button
         {...behavior.props}
@@ -3054,6 +3066,7 @@ const SessionRow = memo(function SessionRow({
         {checked === undefined ? (
           <ClientTypeIcon
             className="col-start-2 row-start-1 mt-0.5"
+            clientHost={session.client_host}
             clientType={session.client_type}
           />
         ) : (
@@ -3232,10 +3245,13 @@ const SessionLane = memo(function SessionLane({
         </span>
         <span className="relative block min-w-0">
           <ActivitySlot
-            className="grid grid-cols-[1.25rem_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5 px-2.5 py-1.5"
+            className="grid grid-cols-[var(--request-client-column,1.25rem)_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5 px-2.5 py-1.5"
             state={calling ? "running" : "idle"}
           >
-            <ClientTypeIcon clientType={session.client_type} />
+            <ClientTypeIcon
+              clientHost={session.client_host}
+              clientType={session.client_type}
+            />
             <span className="flex min-w-0 items-center gap-2">
               <strong
                 className="min-w-0 truncate text-sm font-medium"
@@ -3951,6 +3967,8 @@ function RecordDetail({
       });
   };
 
+  const clientHost = session.client_host ?? record.client_host;
+
   return (
     <section
       aria-labelledby="request-detail-heading"
@@ -3966,7 +3984,12 @@ function RecordDetail({
             : compactTitle(session.title) || t("records.untitledSession")
         }
         titleId="request-detail-heading"
-        titlePrefix={<ClientTypeIcon clientType={record.client_type} />}
+        titlePrefix={
+          <ClientTypeIcon
+            clientHost={clientHost}
+            clientType={record.client_type ?? session.client_type}
+          />
+        }
         overline={
           <span className="flex min-w-0 items-center gap-1.5">
             <StatusBadge
@@ -3981,6 +4004,7 @@ function RecordDetail({
                 </span>
               ) : null}
             </StatusBadge>
+            {clientHost ? <ClientHostPill clientHost={clientHost} /> : null}
             {/* Subagent links sit beside the status, clear of the title row. */}
             {subagents && subagents.length > 0 ? (
               <DropdownMenu>

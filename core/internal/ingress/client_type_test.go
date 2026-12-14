@@ -17,9 +17,14 @@ func TestDetectClientType(t *testing.T) {
 		want                        contract.ClientType
 	}{
 		{name: "Codex CLI", ua: "codex_cli_rs/0.144.0 (Mac OS; arm64)", want: contract.ClientCodex},
+		{name: "Codex via T3 Code app-server", ua: "T3 Code/0.177.3 (Mac OS 27.2.0; arm64) WarpTerminal/v0.1 (T3 Code; 0.1.0)", originator: "T3 Code", want: contract.ClientCodex},
+		{name: "Codex via T3 Code exec", ua: "T3 Code/0.177.3 (Mac OS 27.2.0; arm64) (codex_exec; 0.177.3)", originator: "T3 Code", want: contract.ClientCodex},
+		{name: "Codex via T3 Code header fallback", ua: "T3 Code/0.177.3 (Mac OS 27.2.0; arm64)", extraHeader: "X-Codex-Turn-Metadata", extraValue: "{}", want: contract.ClientCodex},
+		{name: "T3 Code title alone stays unknown", ua: "openai-python/2.0", title: "T3 Code", want: contract.ClientUnknown},
 		{name: "Codex desktop", ua: "codex_app/2026.925", want: contract.ClientCodex},
 		{name: "Codex originator", ua: "openai-python/2.0", originator: "codex_vscode", want: contract.ClientCodex},
 		{name: "Claude Code", ua: "claude-cli/2.1.2 (external, cli)", want: contract.ClientClaudeCode},
+		{name: "Claude Code via T3 Code", ua: "claude-cli/2.1.346 (external, t3-code)", want: contract.ClientClaudeCode},
 		{name: "Cursor", ua: "Mozilla/5.0 Cursor/1.0.0", want: contract.ClientCursor},
 		{name: "Grok shell", ua: "grok-shell/1.0.45", want: contract.ClientGrokCLI},
 		{name: "Grok in Lody", ua: "lody/1.0.45 grok-shell/1.0.40", want: contract.ClientGrokCLI},
@@ -171,5 +176,30 @@ func TestClientTypeRecordedOnBoundaryFailure(t *testing.T) {
 	}
 	if got := latestRoot(t, harness.store).ClientType; got != contract.ClientClaudeCode {
 		t.Fatalf("boundary failure client = %q", got)
+	}
+}
+
+func TestDetectClientHostFromHeaders(t *testing.T) {
+	for _, test := range []struct {
+		name, ua, originator string
+		want                 contract.ClientHost
+	}{
+		{name: "Codex via T3 Code", ua: "T3 Code/0.177.3 (Mac OS 27.2.0; arm64) (T3 Code; 0.1.0)", originator: "T3 Code", want: contract.ClientHostT3Code},
+		{name: "Codex T3 Code UA only", ua: "T3 Code/0.177.3 (Mac OS 27.2.0; arm64)", want: contract.ClientHostT3Code},
+		{name: "Claude Code via T3 Code", ua: "claude-cli/2.1.346 (external, t3-code)", want: contract.ClientHostT3Code},
+		{name: "Claude Code via T3 Code with sdk suffix", ua: "claude-cli/2.1.346 (external, t3-code, agent-sdk/0.3.326)", want: contract.ClientHostT3Code},
+		{name: "Claude Code CLI", ua: "claude-cli/2.1.346 (external, cli)", want: ""},
+		{name: "Claude Code SDK", ua: "claude-cli/2.1.346 (external, sdk-ts)", want: ""},
+		{name: "Non-Claude UA with t3-code", ua: "not-claude-cli/1.0 (external, t3-code)", want: ""},
+		{name: "Codex CLI", ua: "codex_cli_rs/0.177.3 (Mac OS 27.2.0; arm64)", originator: "codex_cli_rs", want: ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			headers := make(http.Header)
+			headers.Set("User-Agent", test.ua)
+			headers.Set("Originator", test.originator)
+			if got := detectClientHostFromHeaders(headers); got != test.want {
+				t.Fatalf("host = %q, want %q", got, test.want)
+			}
+		})
 	}
 }

@@ -186,6 +186,7 @@ type pendingAttemptRecord struct {
 
 type recordSession struct {
 	clientType     contract.ClientType
+	clientHost     contract.ClientHost
 	channelBinding *channelBindingAttempt
 	// routingSettings is the request's single settings read; nil when the
 	// store has none or the read failed.
@@ -621,6 +622,7 @@ func (session *recordSession) recordSnapshot(
 		GeminiValidatedAccepted: session.geminiToolRoute != "" && session.status == contract.RequestStatusSucceeded &&
 			session.hasUpstreamHTTPStatus && session.upstreamHTTPStatus >= 200 && session.upstreamHTTPStatus < 300,
 		ClientType:         session.clientType,
+		ClientHost:         session.clientHost,
 		ID:                 session.id,
 		ParentRequestID:    session.delegatedParent,
 		AttemptIndex:       session.attemptIndex,
@@ -2084,6 +2086,9 @@ func (session *recordSession) resolveSession(ctx context.Context, store RequestR
 		session.continuesTurn = matched != nil && matched.UserMessages > 0 && decision.Turn != nil &&
 			decision.Turn.Index == matched.Index && facts.status == contract.RequestStatusSucceeded
 		session.parentSessionID = facts.parent
+		if session.clientHost == "" && facts.clientHost != "" {
+			session.clientHost = facts.clientHost
+		}
 	}
 	session.sideCall = decision.SideCall
 	session.turn = decision.Turn
@@ -2094,11 +2099,16 @@ func (session *recordSession) resolveSession(ctx context.Context, store RequestR
 	if session.sessionID == "" {
 		session.sessionID = newSessionID(thread.openingKey)
 		session.noteOpener()
-		// A Paseo agent opens with the create_agent task its creator gave
-		// it, which a response of the creator's conversation recorded. A
+		// A Paseo or T3 Code delegated agent opens with the task its creator
+		// gave it, which a response of the creator's conversation recorded. A
 		// later message never moves an existing conversation under a parent.
-		if thread.paseoTask != "" && spawn == "" && thread.parent == "" {
-			spawn = spawnFingerprint(session.linkFingerprinter, thread.paseoTask)
+		if spawn == "" && thread.parent == "" {
+			switch {
+			case thread.paseoTask != "":
+				spawn = spawnFingerprint(session.linkFingerprinter, thread.paseoTask)
+			case thread.t3Task != "":
+				spawn = spawnFingerprint(session.linkFingerprinter, thread.t3Task)
+			}
 		}
 	}
 	if session.parentSessionID == nil {
@@ -2143,6 +2153,9 @@ func (session *recordSession) attachTitleRequest(ctx context.Context, store Requ
 	session.sessionLink = &contract.SessionLink{Kind: contract.SessionCursorFingerprint, Value: opener}
 	session.sideCall = true
 	session.parentSessionID = latest.ParentSessionID
+	if session.clientHost == "" && latest.ClientHost != "" {
+		session.clientHost = latest.ClientHost
+	}
 	session.turn = nil
 	if latest.TurnIndex != nil {
 		session.turn = &convo.TurnState{Index: *latest.TurnIndex, LastUserFingerprint: latest.TurnUserFingerprint}

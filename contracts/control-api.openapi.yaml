@@ -7665,6 +7665,10 @@ components:
           oi,
         ]
       description: Best-effort client label from original inbound headers, before upstream identity rewriting. Display metadata only; never an authenticated identity. Unknown means no recognized signature. Historical records omit this field.
+    ClientHost:
+      type: string
+      enum: [paseo, t3_code]
+      description: Best-effort orchestrator or host application that launched the inbound client, derived from local HTTP headers, MCP tool catalogs, and orchestration envelopes. Display and grouping metadata only; omitted when unknown.
     RequestRecord:
       type: object
       required:
@@ -7696,6 +7700,8 @@ components:
       properties:
         client_type:
           $ref: "#/components/schemas/ClientType"
+        client_host:
+          $ref: "#/components/schemas/ClientHost"
         recovery:
           $ref: "#/components/schemas/RequestRecovery"
         id:
@@ -8274,6 +8280,8 @@ components:
           description: Set on a subagent's calls; the conversation that started it.
         client_type:
           $ref: "#/components/schemas/ClientType"
+        client_host:
+          $ref: "#/components/schemas/ClientHost"
         model:
           type: string
           minLength: 1
@@ -8347,6 +8355,8 @@ components:
       properties:
         client_type:
           $ref: "#/components/schemas/ClientType"
+        client_host:
+          $ref: "#/components/schemas/ClientHost"
         id:
           $ref: ./protocol-capabilities.schema.json#/$defs/ResourceId
         title:

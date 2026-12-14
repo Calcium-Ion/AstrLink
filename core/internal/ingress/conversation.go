@@ -125,7 +125,7 @@ func sessionLookup(
 		}
 		result := convo.Match{SessionID: string(match.SessionID), Kind: kind, Value: match.Value}
 		if learned != nil {
-			learned[matchKey(result)] = matchFacts{status: match.Status, parent: match.ParentSessionID}
+			learned[matchKey(result)] = matchFacts{status: match.Status, parent: match.ParentSessionID, clientHost: match.ClientHost}
 		}
 		// A row that stored a turn but no comparison state (written before
 		// migration v23) cannot tell the next request whether it is a new
@@ -145,8 +145,9 @@ func sessionLookup(
 // matchFacts is what a lookup learned about a matched record beyond
 // convo.Match.
 type matchFacts struct {
-	status contract.RequestStatus
-	parent *contract.SessionID
+	status     contract.RequestStatus
+	parent     *contract.SessionID
+	clientHost contract.ClientHost
 }
 
 // matchKey names a match by the cursor that found it.

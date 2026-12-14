@@ -573,7 +573,9 @@ type RequestRecord struct {
 	GeminiToolRoute         string `json:"-"`
 	GeminiValidatedAccepted bool   `json:"-"`
 	// ClientType is absent on historical records.
-	ClientType      ClientType       `json:"client_type,omitempty"`
+	ClientType ClientType `json:"client_type,omitempty"`
+	// ClientHost names the orchestrator that launched the client, when known.
+	ClientHost      ClientHost       `json:"client_host,omitempty"`
 	Recovery        *RequestRecovery `json:"recovery,omitempty"`
 	ID              RequestID        `json:"id"`
 	ParentRequestID *RequestID       `json:"parent_request_id"`
@@ -686,6 +688,9 @@ type RequestRecord struct {
 func (record RequestRecord) Validate() error {
 	if record.ClientType != "" && !record.ClientType.Valid() {
 		return fmt.Errorf("unknown client type %q", record.ClientType)
+	}
+	if record.ClientHost != "" && !record.ClientHost.Valid() {
+		return fmt.Errorf("unknown client host %q", record.ClientHost)
 	}
 	if record.Recovery != nil {
 		if err := record.Recovery.Validate(); err != nil {
@@ -930,6 +935,8 @@ func (record RequestRecord) EffectiveStatus() RequestStatus {
 type RequestSession struct {
 	// ClientType mirrors the latest call, like the model and provider fields.
 	ClientType ClientType `json:"client_type,omitempty"`
+	// ClientHost mirrors the latest known orchestrator that launched the session.
+	ClientHost ClientHost `json:"client_host,omitempty"`
 	ID         SessionID  `json:"id"`
 	// Title is empty when no call has a preview or model; clients name it.
 	Title         string     `json:"title"`
@@ -1002,6 +1009,9 @@ type RequestSession struct {
 func (session RequestSession) Validate() error {
 	if session.ClientType != "" && !session.ClientType.Valid() {
 		return fmt.Errorf("unknown client type %q", session.ClientType)
+	}
+	if session.ClientHost != "" && !session.ClientHost.Valid() {
+		return fmt.Errorf("unknown client host %q", session.ClientHost)
 	}
 	if err := session.ID.Validate(); err != nil {
 		return err

@@ -114,6 +114,8 @@ type SessionLinkMatch struct {
 	// ParentSessionID is the matched record's link to the conversation that
 	// started its session, nil for a top-level conversation.
 	ParentSessionID *contract.SessionID
+	// ClientHost is the orchestrator recorded on the matched record, if any.
+	ClientHost contract.ClientHost
 }
 
 // ProjectMemoryOptions picks the project and client a memory view covers.
