@@ -69,9 +69,7 @@ type Policy struct {
 	// declarations are inspected; see InspectionOptions.
 	InspectToolDeclarations bool
 	SkipAdditionalTools     bool
-	// ClientType is the inbound client recognized from request headers when
-	// known; it is request-scoped and never persisted.
-	ClientType contract.ClientType
+	ClientType              contract.ClientType // Inbound client for this request only.
 }
 
 // KindRule resolves the effective rule for a kind. See Policy.KindRules for why
