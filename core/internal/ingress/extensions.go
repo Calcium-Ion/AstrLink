@@ -74,6 +74,7 @@ func (handler *Handler) pluginBodyView(session *recordSession, classified Reques
 	}
 	scope := privacy.Scope{Protocol: classified.Protocol, Model: classified.Model, AccessTokenID: accessTokenID}
 	conversation := string(session.sessionID)
+	clientType := session.inboundClientType()
 	return func(ctx context.Context, protocol contract.ProtocolID, body []byte) (pluginhost.BodyView, error) {
 		policy, err := filter.ResolvePolicy(ctx, scope)
 		if err != nil {
@@ -82,6 +83,7 @@ func (handler *Handler) pluginBodyView(session *recordSession, classified Reques
 		if !policy.Enabled {
 			return pluginhost.BodyView{Body: body}, nil
 		}
+		policy.ClientType = clientType
 		result, err := filter.Inspect(privacy.WithConversation(ctx, conversation), policy, protocol, body)
 		if err != nil {
 			return pluginhost.BodyView{}, err

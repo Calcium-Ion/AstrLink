@@ -1,6 +1,7 @@
 package privacy
 
 import (
+	"bytes"
 	"strings"
 
 	"github.com/MoeForge/moego/ojson"
@@ -90,28 +91,119 @@ func injectPlaceholderNotice(document *jsonDocument, protocol contract.ProtocolI
 // more depth. A host that already lists it does not need the notice.
 const placeholderSkillName = "redaction-placeholders"
 
-// placeholderSkillListed reports whether the host-generated system channel
-// already offers the placeholder skill. It only reads the channels a client
-// writes itself; user and assistant content may quote the skill name without
-// the skill being loaded, and nothing in the request is modified.
-func placeholderSkillListed(protocol contract.ProtocolID, body []byte) bool {
+// placeholderSkillListed reports whether the host already offers the
+// placeholder skill. Most clients only use system/developer channels; DeepSeek
+// Harness emits its skill catalog as a standalone user-role <system-reminder>.
+func placeholderSkillListed(client contract.ClientType, protocol contract.ProtocolID, body []byte) bool {
+	dsh := client == contract.ClientDeepSeekHarness
 	switch protocol {
 	case contract.ProtocolOpenAIResponses, contract.ProtocolOpenAIResponsesCompact:
-		instructions := ojson.GetBytes(body, "instructions")
-		return instructions.Type == ojson.String && skillListingNames(instructions.Str) ||
-			systemMessagesListSkill(ojson.GetBytes(body, "input"))
+		if instructions := ojson.GetBytes(body, "instructions"); instructions.Type == ojson.String && skillListingNames(instructions.Str) {
+			return true
+		}
+		input := ojson.GetBytes(body, "input")
+		return systemMessagesListSkill(input) || dsh && dshMessagesListSkill(body, input, "content", true)
 	case contract.ProtocolAnthropicMessages:
 		// Claude Code sends its catalogue as a system-role message after the
 		// first user turn rather than in the top-level system prompt.
-		return contentListsSkill(ojson.GetBytes(body, "system")) ||
-			systemMessagesListSkill(ojson.GetBytes(body, "messages"))
+		if contentListsSkill(ojson.GetBytes(body, "system")) {
+			return true
+		}
+		messages := ojson.GetBytes(body, "messages")
+		return systemMessagesListSkill(messages) || dsh && dshMessagesListSkill(body, messages, "content", false)
 	case contract.ProtocolOpenAIChat:
-		return systemMessagesListSkill(ojson.GetBytes(body, "messages"))
+		messages := ojson.GetBytes(body, "messages")
+		return systemMessagesListSkill(messages) || dsh && dshMessagesListSkill(body, messages, "content", false)
 	case contract.ProtocolGoogleGenerateContent:
-		return contentListsSkill(ojson.GetBytes(body, "systemInstruction.parts"))
+		return contentListsSkill(ojson.GetBytes(body, "systemInstruction.parts")) ||
+			dsh && dshMessagesListSkill(body, ojson.GetBytes(body, "contents"), "parts", false)
 	default:
 		return false
 	}
+}
+
+var dshSkillCatalogIntros = []string{
+	"A skill is a reusable set of task-specific instructions. The following skills are available in this session:",
+	"No skills could be confirmed in this discovery attempt.",
+	"The available skill catalog changed. This complete catalog replaces every earlier available-skills list in this session:",
+	"Skill discovery is incomplete. This catalog of currently available skills replaces every earlier available-skills list in this session:",
+}
+
+// dshMessagesListSkill scans DeepSeek Harness user text blocks in history order
+// so later replacement catalogs (including empty ones) supersede earlier ones.
+func dshMessagesListSkill(body []byte, messages ojson.Result, field string, responses bool) bool {
+	if !bytes.Contains(body, []byte("available_skills")) || !messages.IsArray() {
+		return false
+	}
+	listed := false
+	for _, item := range messages.Array() {
+		if item.Get("role").Str != "user" {
+			continue
+		}
+		if responses {
+			if itemType := item.Get("type").Str; itemType != "" && itemType != "message" {
+				continue
+			}
+		}
+		content := item.Get(field)
+		if field == "content" && content.Type == ojson.String {
+			if hasSkill, ok := dshSkillCatalogListsSkill(content.Str); ok {
+				listed = hasSkill
+			}
+			continue
+		}
+		if !content.IsArray() {
+			continue
+		}
+		for _, block := range content.Array() {
+			if field == "parts" {
+				if block.Get("thought").Bool() || block.Get("functionResponse").Exists() || block.Get("function_response").Exists() {
+					continue
+				}
+			} else if t := block.Get("type").Str; t != "text" && (!responses || t != "input_text") {
+				continue
+			}
+			if text := block.Get("text"); text.Type == ojson.String {
+				if hasSkill, ok := dshSkillCatalogListsSkill(text.Str); ok {
+					listed = hasSkill
+				}
+			}
+		}
+	}
+	return listed
+}
+
+func dshSkillCatalogListsSkill(text string) (listed bool, ok bool) {
+	const openTag, closeTag = "<system-reminder>\n", "\n</system-reminder>"
+	if !strings.HasPrefix(text, openTag) || !strings.HasSuffix(text, closeTag) {
+		return false, false
+	}
+	inner := text[len(openTag) : len(text)-len(closeTag)]
+	if strings.Contains(inner, "<system-reminder>") || strings.Contains(inner, "</system-reminder>") {
+		return false, false
+	}
+	rest := ""
+	for _, intro := range dshSkillCatalogIntros {
+		if after, matched := strings.CutPrefix(inner, intro+"\n\n<available_skills>\n"); matched {
+			rest = after
+			break
+		}
+	}
+	if rest == "" {
+		return false, false
+	}
+	entries, after, found := strings.Cut(rest, "</available_skills>\n\n")
+	if !found || after == "" || (entries != "" && !strings.HasSuffix(entries, "\n")) ||
+		strings.Contains(entries, "<available_skills>") || strings.Contains(entries, "</available_skills>") ||
+		strings.Contains(after, "<available_skills>") || strings.Contains(after, "</available_skills>") {
+		return false, false
+	}
+	for line := range strings.Lines(entries) {
+		if strings.HasPrefix(line, "- `"+placeholderSkillName+"`:") {
+			return true, true
+		}
+	}
+	return false, true
 }
 
 func systemMessagesListSkill(messages ojson.Result) bool {
