@@ -175,10 +175,14 @@ func dshMessagesListSkill(body []byte, messages ojson.Result, field string, resp
 
 func dshSkillCatalogListsSkill(text string) (listed bool, ok bool) {
 	const openTag, closeTag = "<system-reminder>\n", "\n</system-reminder>"
-	if !strings.HasPrefix(text, openTag) || !strings.HasSuffix(text, closeTag) {
+	inner, ok := strings.CutPrefix(text, openTag)
+	if !ok {
 		return false, false
 	}
-	inner := text[len(openTag) : len(text)-len(closeTag)]
+	inner, ok = strings.CutSuffix(inner, closeTag)
+	if !ok {
+		return false, false
+	}
 	if strings.Contains(inner, "<system-reminder>") || strings.Contains(inner, "</system-reminder>") {
 		return false, false
 	}
