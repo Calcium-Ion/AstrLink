@@ -716,6 +716,7 @@ func (handler *Handler) applyPrivacy(
 	if session != nil {
 		inspectCtx = privacy.WithConversation(inspectCtx, string(session.sessionID))
 	}
+	policy.ClientType = session.inboundClientType()
 	result, err := handler.privacyFilter.Inspect(
 		inspectCtx,
 		policy,

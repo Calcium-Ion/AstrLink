@@ -168,7 +168,7 @@ func (engine *Engine) Inspect(ctx context.Context, policy Policy, protocol contr
 		if slices.ContainsFunc(accepted, func(finding Finding) bool { return finding.Kind == KindIPAddress }) {
 			allocator.ledger = engine.standIns.conversation(ctx, conversationFrom(ctx))
 		}
-		skillListed := placeholderSkillListed(protocol, body)
+		skillListed := placeholderSkillListed(policy.ClientType, protocol, body)
 		notice := ""
 		if policy.PlaceholderNotice && !skillListed {
 			notice = placeholderNoticeText(policy.ResponseRestore && policy.RestoreToolArguments)
