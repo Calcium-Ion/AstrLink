@@ -69,7 +69,10 @@ type Policy struct {
 	// declarations are inspected; see InspectionOptions.
 	InspectToolDeclarations bool
 	SkipAdditionalTools     bool
-	ClientType              contract.ClientType // Inbound client for this request only.
+	// ClientType is the client the gateway recognized for this request, set
+	// by the caller rather than resolved from stored policy. It tells where
+	// the host lists its skills; empty means unknown.
+	ClientType contract.ClientType
 }
 
 // KindRule resolves the effective rule for a kind. See Policy.KindRules for why
@@ -241,7 +244,7 @@ type Result struct {
 	// NoticeInjected reports that a placeholder convention note was prepended
 	// to the upstream system prompt.
 	NoticeInjected bool
-	// SkillListed reports that the client's own system prompt already offered
+	// SkillListed reports that the client's own skill catalog already offered
 	// the placeholder skill, so no convention note was needed.
 	SkillListed bool
 }
