@@ -15,6 +15,7 @@ import (
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/astrlink/core/contract"
+	"github.com/QuantumNous/astrlink/core/internal/claudeofficial"
 	"github.com/QuantumNous/astrlink/core/internal/endpoint"
 	"github.com/QuantumNous/astrlink/core/internal/networkproxy"
 	"github.com/QuantumNous/astrlink/core/internal/planner"
@@ -225,7 +226,19 @@ func (handler *Handler) fetchModelDiscovery(
 		}}
 	}
 
-	if candidate.Service.Kind == contract.ServiceKindDroidSubscription || candidate.Service.Kind == contract.ServiceKindVertex {
+	// An official Claude account keeps no token to list models with; its
+	// claude CLI names them when the account's models are refreshed. Without
+	// the CLI runtime it cannot serve, so it lists nothing, as inference
+	// refuses it.
+	official := claudeofficial.Official(candidate.Service)
+	if official && handler.claudeOfficial == nil {
+		return discoveryResult{outcome: discoveryOutcomeExcluded, failure: executionFailure{
+			kind:       executionFailureCredential,
+			err:        errClaudeOfficialUnavailable,
+			endpointID: candidate.Service.ID,
+		}}
+	}
+	if official || candidate.Service.Kind == contract.ServiceKindDroidSubscription || candidate.Service.Kind == contract.ServiceKindVertex {
 		// These providers expose configured models; Vertex catalog discovery belongs in the editor.
 		entries, synthesizeErr := synthesizeDiscoveryEntries(classified.Protocol, candidate.Service.Models)
 		if synthesizeErr != nil {

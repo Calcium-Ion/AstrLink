@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/astrlink/core/contract"
 	"github.com/QuantumNous/astrlink/core/internal/accountauth"
@@ -23,8 +25,11 @@ import (
 	"github.com/QuantumNous/astrlink/core/internal/claudeofficial"
 	"github.com/QuantumNous/astrlink/core/internal/endpoint"
 	"github.com/QuantumNous/astrlink/core/internal/networkproxy"
+	"github.com/QuantumNous/astrlink/core/internal/privacy"
 	"github.com/QuantumNous/astrlink/core/internal/relaykitbridge"
 	"github.com/QuantumNous/astrlink/core/internal/storage"
+	"github.com/QuantumNous/astrlink/core/internal/subscription"
+	"github.com/QuantumNous/astrlink/core/internal/transport"
 )
 
 func TestMain(m *testing.M) {
@@ -474,5 +479,270 @@ func TestClaudeProcessHeaderWithoutALiveSecretIsRefused(t *testing.T) {
 	}
 	if records := harness.records.records(); len(records) != 0 || len(harness.proxied()) != 0 {
 		t.Fatalf("a refused call was recorded or forwarded: %d records", len(records))
+	}
+}
+
+// idleClaudeOfficial is a claude CLI runtime that model discovery must never
+// reach: listing an official account's models starts no CLI.
+type idleClaudeOfficial struct{ t *testing.T }
+
+func (official idleClaudeOfficial) RoundTrip(request *http.Request) (*http.Response, error) {
+	official.t.Errorf("model discovery reached the claude CLI: %s", request.URL)
+	return nil, errors.New("unexpected claude CLI call")
+}
+
+func (idleClaudeOfficial) Loopback(string) (claudeofficial.Call, bool) {
+	return claudeofficial.Call{}, false
+}
+
+func (idleClaudeOfficial) ObserveUsage(context.Context, contract.ServiceID, http.Header) {}
+
+// unavailablePrivacy is a privacy policy that cannot be resolved.
+type unavailablePrivacy struct{}
+
+func (unavailablePrivacy) ResolvePolicy(context.Context, privacy.Scope) (privacy.Policy, error) {
+	return privacy.Policy{}, privacy.ErrPolicyUnavailable
+}
+
+func (unavailablePrivacy) Inspect(context.Context, privacy.Policy, contract.ProtocolID, []byte) (privacy.Result, error) {
+	return privacy.Result{}, privacy.ErrPolicyUnavailable
+}
+
+// officialDiscoveryService is a connected official Claude account with the
+// models its claude CLI named.
+func officialDiscoveryService(id contract.ServiceID, models ...string) contract.Service {
+	return contract.Service{
+		ID: id, Name: string(id), Kind: contract.ServiceKindClaudeSubscription, Enabled: true, Models: models,
+		Capabilities: append(contract.SubscriptionProviderClaudeCode.Capabilities(), contract.Capability{
+			Protocol: contract.ProtocolOpenAIChat, Mode: contract.CapabilityModeNative, Streaming: true,
+			ConvertTo: contract.ProtocolAnthropicMessages,
+		}),
+		Subscription: &contract.SubscriptionConnection{
+			Provider: contract.SubscriptionProviderClaudeCode, Status: contract.SubscriptionStatusConnected,
+			Mode: contract.SubscriptionModeOfficial,
+		},
+	}
+}
+
+// apiDiscoveryService is an API provider, after the official accounts in
+// routing order, whose model list names one model they also serve.
+func apiDiscoveryService() contract.Service {
+	return contract.ServiceFromEndpoint(discoveryEndpoint("service_z_api", contract.ProtocolOpenAIModels, contract.CapabilityModeNative))
+}
+
+const apiDiscoveryListing = `{"object":"list","data":[{"id":"claude-sonnet-5-5","owned_by":"api"},{"id":"gpt-5.5","owned_by":"api"}]}`
+
+// newOfficialDiscoveryHandler routes through the stored services in order.
+// Like the real authorizer it holds no token for an official account. It
+// returns the upstream URLs discovery fetched.
+func newOfficialDiscoveryHandler(t *testing.T, services []contract.Service, official ClaudeOfficial, filter privacy.Filter) (http.Handler, func() []string) {
+	t.Helper()
+	for _, service := range services {
+		if err := service.Validate(); err != nil {
+			t.Fatalf("%s: %v", service.ID, err)
+		}
+	}
+	resolver, err := endpoint.NewStoreResolver(redirectServices(services))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var fetched []string
+	handler := NewWithDependencies(Dependencies{
+		Resolver: resolver,
+		Authorizer: authorizerFunc(func(_ context.Context, candidate contract.Endpoint) (http.Header, error) {
+			if candidate.Kind == contract.ServiceKindClaudeSubscription {
+				return nil, fmt.Errorf("load subscription credential: %w", subscription.ErrOfficialAccount)
+			}
+			return http.Header{"Authorization": {"Bearer api-key"}}, nil
+		}),
+		Forwarder: transport.New(roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			mu.Lock()
+			fetched = append(fetched, request.URL.String())
+			mu.Unlock()
+			if request.URL.Host != "service-z-api.example" {
+				return nil, fmt.Errorf("unexpected upstream %s", request.URL)
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(apiDiscoveryListing)),
+			}, nil
+		})),
+		ClaudeOfficial: official,
+		PrivacyFilter:  filter,
+	})
+	return handler, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), fetched...)
+	}
+}
+
+// An official account keeps no AstrLink token, so its model list is the one
+// its claude CLI named, served for every client that lists models.
+func TestOfficialClaudeModelDiscoveryListsSavedModels(t *testing.T) {
+	service := officialDiscoveryService("service_claude_official", "claude-sonnet-5-5", "claude-opus-5-5")
+	handler, fetched := newOfficialDiscoveryHandler(t, []contract.Service{service}, idleClaudeOfficial{t}, nil)
+	want := `{"object":"list","data":[` +
+		`{"id":"claude-opus-5-5","object":"model","created":0,"owned_by":"system"},` +
+		`{"id":"claude-sonnet-5-5","object":"model","created":0,"owned_by":"system"}],` +
+		`"first_id":"claude-opus-5-5","has_more":false,"last_id":"claude-sonnet-5-5"}`
+	for _, test := range []struct {
+		name    string
+		path    string
+		headers map[string]string
+		want    string
+	}{
+		{name: "openai", path: "/v1/models", headers: map[string]string{"Authorization": "Bearer client"}, want: want},
+		{name: "anthropic", path: "/v1/models", headers: map[string]string{"X-Api-Key": "client", "Anthropic-Version": "2023-06-01"}, want: want},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, test.path, nil)
+			for name, value := range test.headers {
+				request.Header.Set(name, value)
+			}
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != http.StatusOK || response.Body.String() != test.want {
+				t.Fatalf("response = %d %s\nwant %s", response.Code, response.Body, test.want)
+			}
+		})
+	}
+	t.Run("codex catalog", func(t *testing.T) {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/models?client_version=0.130.0", nil))
+		var catalog struct {
+			Models []struct {
+				Slug string `json:"slug"`
+			} `json:"models"`
+		}
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &catalog) != nil {
+			t.Fatalf("response = %d %s", response.Code, response.Body)
+		}
+		var slugs []string
+		for _, model := range catalog.Models {
+			slugs = append(slugs, model.Slug)
+		}
+		if got := strings.Join(slugs, ","); got != "claude-opus-5-5,claude-sonnet-5-5" {
+			t.Fatalf("catalog slugs = %q: %s", got, response.Body)
+		}
+	})
+	if urls := fetched(); len(urls) != 0 {
+		t.Fatalf("discovery fetched %v for an official account", urls)
+	}
+}
+
+// Routing never picks an official account that is signed out, paused by a
+// risk signal or disabled, so model discovery does not list its models.
+func TestOfficialClaudeModelDiscoverySkipsUnschedulableAccounts(t *testing.T) {
+	now := time.Now().UTC()
+	signedOut := officialDiscoveryService("service_claude_signed_out", "claude-signed-out")
+	signedOut.Subscription.Status = contract.SubscriptionStatusNeedsReauth
+	suspended := officialDiscoveryService("service_claude_suspended", "claude-suspended")
+	suspended.Subscription.Risk = &contract.SubscriptionRisk{
+		State: contract.SubscriptionRiskSuspended, Code: "account_suspended", ObservedAt: now,
+	}
+	disabled := officialDiscoveryService("service_claude_disabled", "claude-disabled")
+	disabled.Enabled = false
+	connected := officialDiscoveryService("service_claude_connected", "claude-sonnet-5-5")
+	services := []contract.Service{signedOut, suspended, disabled, connected}
+	handler, fetched := newOfficialDiscoveryHandler(t, services, idleClaudeOfficial{t}, nil)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+	want := `{"object":"list","data":[{"id":"claude-sonnet-5-5","object":"model","created":0,"owned_by":"system"}],"first_id":"claude-sonnet-5-5","has_more":false,"last_id":"claude-sonnet-5-5"}`
+	if response.Code != http.StatusOK || response.Body.String() != want {
+		t.Fatalf("response = %d %s\nwant %s", response.Code, response.Body, want)
+	}
+	if urls := fetched(); len(urls) != 0 {
+		t.Fatalf("discovery fetched %v", urls)
+	}
+
+	// With no schedulable account left, discovery reports it as routing does.
+	handler, _ = newOfficialDiscoveryHandler(t, services[:3], idleClaudeOfficial{t}, nil)
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+	if response.Code == http.StatusOK {
+		t.Fatalf("listed unschedulable accounts: %s", response.Body)
+	}
+}
+
+// Next to another provider, the official account's models join that
+// provider's listing, and the first provider in routing order keeps a shared
+// model. The other provider is still fetched with its own credential and
+// still passes the privacy policy.
+func TestOfficialClaudeModelDiscoveryMergesWithOtherProviders(t *testing.T) {
+	official := officialDiscoveryService("service_claude_official", "claude-sonnet-5-5", "claude-opus-5-5")
+	handler, fetched := newOfficialDiscoveryHandler(t, []contract.Service{official, apiDiscoveryService()}, idleClaudeOfficial{t}, nil)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+	want := `{"object":"list","data":[` +
+		`{"id":"claude-opus-5-5","object":"model","created":0,"owned_by":"system"},` +
+		`{"id":"claude-sonnet-5-5","object":"model","created":0,"owned_by":"system"},` +
+		`{"id":"gpt-5.5","owned_by":"api"}],` +
+		`"first_id":"claude-opus-5-5","has_more":false,"last_id":"gpt-5.5"}`
+	if response.Code != http.StatusOK || response.Body.String() != want {
+		t.Fatalf("response = %d %s\nwant %s", response.Code, response.Body, want)
+	}
+	if urls := strings.Join(fetched(), " "); urls != "https://service-z-api.example/v1/models" {
+		t.Fatalf("fetched %q, want only the API provider's list", urls)
+	}
+
+	// A privacy policy that cannot be resolved still fails the whole listing
+	// closed: the official account does not narrow it into a partial list.
+	handler, fetched = newOfficialDiscoveryHandler(t, []contract.Service{official, apiDiscoveryService()}, idleClaudeOfficial{t}, unavailablePrivacy{})
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+	assertInferenceError(t, response, http.StatusServiceUnavailable, "privacy_policy_unavailable")
+	if urls := fetched(); len(urls) != 0 {
+		t.Fatalf("fetched %v past an unavailable privacy policy", urls)
+	}
+}
+
+// Without the claude CLI runtime an official account cannot serve, so it
+// lists nothing, as inference refuses it; other providers still list theirs.
+func TestOfficialClaudeModelDiscoveryWithoutTheCLIRuntime(t *testing.T) {
+	official := officialDiscoveryService("service_claude_official", "claude-opus-5-5")
+	handler, _ := newOfficialDiscoveryHandler(t, []contract.Service{official}, nil, nil)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+	assertInferenceError(t, response, http.StatusServiceUnavailable, "credential_unavailable")
+
+	handler, _ = newOfficialDiscoveryHandler(t, []contract.Service{official, apiDiscoveryService()}, nil, nil)
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+	want := `{"object":"list","data":[{"id":"claude-sonnet-5-5","owned_by":"api"},{"id":"gpt-5.5","owned_by":"api"}],"first_id":"claude-sonnet-5-5","has_more":false,"last_id":"gpt-5.5"}`
+	if response.Code != http.StatusOK || response.Body.String() != want {
+		t.Fatalf("response = %d %s\nwant %s", response.Code, response.Body, want)
+	}
+}
+
+// Through the real claude CLI runtime, the gateway lists the account's models
+// without starting the CLI or reaching the account.
+func TestOfficialClaudeListsModelsThroughTheGateway(t *testing.T) {
+	harness := newOfficialHarness(t)
+	request, err := http.NewRequest(http.MethodGet, harness.server.URL+"/v1/models", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer local-token")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	raw, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"object":"list","data":[{"id":"claude-sonnet-5-5","object":"model","created":0,"owned_by":"system"}],"first_id":"claude-sonnet-5-5","has_more":false,"last_id":"claude-sonnet-5-5"}`
+	if response.StatusCode != http.StatusOK || string(raw) != want {
+		t.Fatalf("models = %d %s\nwant %s", response.StatusCode, raw, want)
+	}
+	if calls, tunneled := harness.proxied(), harness.tunneled(); len(calls) != 0 || len(tunneled) != 0 {
+		t.Fatalf("listing models reached the account: calls=%d tunneled=%v", len(calls), tunneled)
+	}
+	if _, err := os.Stat(fakeclaude.EnvFile(harness.configDir, "serve")); !os.IsNotExist(err) {
+		t.Fatalf("listing models started the claude CLI: %v", err)
 	}
 }
