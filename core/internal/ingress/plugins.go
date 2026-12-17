@@ -116,6 +116,10 @@ func inspectForPlugin(ctx context.Context, filter privacy.Filter, scope privacy.
 	if err != nil {
 		return nil, err
 	}
+	// The synthetic body is discarded once the redacted strings are read back
+	// by path; injecting a placeholder notice would prepend a system message in
+	// Chat and shift every messages.<index>.content path off by one.
+	policy.PlaceholderNotice = false
 	result, err := filter.Inspect(privacy.WithConversation(ctx, conversation), policy, protocol, body)
 	if err != nil {
 		return nil, err

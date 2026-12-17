@@ -442,3 +442,41 @@ func TestALookupAsksWithThePlaceholderTheUpstreamGot(t *testing.T) {
 		t.Fatalf("lookup = %d %q, want the placeholder %s", answer.Code, answer.Body.String(), placeholder)
 	}
 }
+
+func TestInspectForPluginDoesNotShiftTextsWhenPlaceholderNoticeIsEnabled(t *testing.T) {
+	filter := testPrivacyEngine(t, privacy.Policy{
+		Enabled: true, Mode: privacy.ModeRegex, Action: privacy.ActionRedact, PlaceholderNotice: true,
+	}, nil)
+	for _, protocol := range []contract.ProtocolID{
+		contract.ProtocolOpenAIChat,
+		contract.ProtocolOpenAIResponses,
+		contract.ProtocolAnthropicMessages,
+		contract.ProtocolGoogleGenerateContent,
+		contract.ProtocolID("unknown"),
+	} {
+		t.Run(string(protocol), func(t *testing.T) {
+			checked, err := inspectForPlugin(
+				context.Background(),
+				filter,
+				privacy.Scope{Protocol: protocol},
+				"session-1",
+				[]string{"api_key=" + harnessSkillSecret, "second plain"},
+			)
+			if err != nil {
+				t.Fatalf("inspectForPlugin(%q) error = %v", protocol, err)
+			}
+			if len(checked) != 2 {
+				t.Fatalf("len(checked) = %d, want 2: %#v", len(checked), checked)
+			}
+			if strings.Contains(checked[0], harnessSkillSecret) {
+				t.Fatalf("checked[0] leaked secret: %q", checked[0])
+			}
+			if !strings.HasPrefix(checked[0], "api_key=<SECRET_") || !strings.HasSuffix(checked[0], ">") {
+				t.Fatalf("checked[0] = %q, want redacted secret", checked[0])
+			}
+			if checked[1] != "second plain" {
+				t.Fatalf("checked[1] = %q, want %q", checked[1], "second plain")
+			}
+		})
+	}
+}
