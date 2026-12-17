@@ -4,7 +4,22 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+const bridgeMocks = vi.hoisted(() => ({
+  saveTextFile: vi.fn(),
+}));
+const notifyMocks = vi.hoisted(() => ({
+  success: vi.fn(),
+  error: vi.fn(),
+}));
+
+vi.mock("./bridge", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./bridge")>()),
+  saveTextFile: bridgeMocks.saveTextFile,
+}));
+vi.mock("./notify", () => ({ notify: notifyMocks }));
+
 import {
+  AUDIT_PART_DEFER_CHARS,
   AuditPartSection,
   AuditResultSection,
   AuditWireView,
@@ -366,7 +381,7 @@ describe("AuditReviewer sections", () => {
       activeKey: null,
       state: "idle",
       copy: (_key, text) => {
-        copied.push(text);
+        copied.push(typeof text === "string" ? text : "<pending>");
       },
     };
     const part: AuditContentPart = {
@@ -410,7 +425,7 @@ describe("AuditReviewer sections", () => {
     expect(copied[0]).not.toContain("<mark");
   });
 
-  it("pages large raw content in 256KB segments", async () => {
+  it("holds a large body back, then pages its raw content in 256KB segments", async () => {
     const content = "y".repeat(300 * 1024);
     const part: AuditContentPart = {
       media_type: "text/plain",
@@ -431,6 +446,21 @@ describe("AuditReviewer sections", () => {
       await Promise.resolve();
     });
 
+    // The size and type show at once; the text waits for a click.
+    expect(container.textContent).toContain("300.0 KB");
+    expect(
+      container.querySelector('[data-slot="audit-part-deferred"]')?.textContent,
+    ).toContain("正文较大");
+    expect(container.querySelector('[data-testid="audit-raw"]')).toBeNull();
+
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="audit-part-show"]')!
+        .click(),
+    );
+    expect(
+      container.querySelector('[data-slot="audit-part-deferred"]'),
+    ).toBeNull();
     expect(
       container.querySelectorAll('[data-testid="audit-raw-segment"]'),
     ).toHaveLength(1);
@@ -441,6 +471,150 @@ describe("AuditReviewer sections", () => {
     expect(
       container.querySelectorAll('[data-testid="audit-raw-segment"]'),
     ).toHaveLength(2);
+  });
+
+  it("starts another large body folded again but keeps a re-read of the same one open", async () => {
+    const large = (fill: string): AuditContentPart => {
+      const content = `{"input":"${fill.repeat(AUDIT_PART_DEFER_CHARS)}"}`;
+      return {
+        media_type: "application/json",
+        content,
+        truncated: false,
+        captured_bytes: content.length,
+      };
+    };
+    const render = async (part: AuditContentPart) =>
+      act(async () => {
+        root.render(
+          <AuditPartSection
+            copyFeedback={noopFeedback}
+            part={part}
+            protocol="openai.responses"
+            sectionKey="request-body"
+            title="请求体"
+          />,
+        );
+      });
+    const deferred = () =>
+      container.querySelector('[data-slot="audit-part-deferred"]');
+
+    const first = large("a");
+    await render(first);
+    expect(deferred()).not.toBeNull();
+    expect(container.querySelector('[data-testid="json-tree"]')).toBeNull();
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="audit-part-show"]')!
+        .click(),
+    );
+    expect(deferred()).toBeNull();
+
+    // A fresh read of the same text, as after a poll, stays shown.
+    await render({ ...first, content: `${first.content}` });
+    expect(deferred()).toBeNull();
+    // Another call's body is held back again.
+    await render(large("b"));
+    expect(deferred()).not.toBeNull();
+  });
+
+  it("renders a body under the limit at once", async () => {
+    const content = JSON.stringify({ input: "x".repeat(1024) });
+    await act(async () => {
+      root.render(
+        <AuditPartSection
+          copyFeedback={noopFeedback}
+          part={{
+            media_type: "application/json",
+            content,
+            truncated: false,
+            captured_bytes: content.length,
+          }}
+          protocol="openai.responses"
+          sectionKey="request-body"
+          title="请求体"
+        />,
+      );
+    });
+    expect(
+      container.querySelector('[data-slot="audit-part-deferred"]'),
+    ).toBeNull();
+    expect(container.querySelector('[data-testid="json-tree"]')).not.toBeNull();
+  });
+
+  it("downloads a body as a file named for the call and its kind", async () => {
+    bridgeMocks.saveTextFile.mockReset();
+    notifyMocks.success.mockReset();
+    notifyMocks.error.mockReset();
+    bridgeMocks.saveTextFile.mockResolvedValue("/tmp/req_1-request-body.json");
+    const json = `{"input":"${"z".repeat(AUDIT_PART_DEFER_CHARS)}"}`;
+    const render = async (part: AuditContentPart) =>
+      act(async () => {
+        root.render(
+          <AuditPartSection
+            copyFeedback={noopFeedback}
+            fileName="astrlink-req_1-request-body"
+            part={part}
+            protocol="openai.responses"
+            sectionKey="request-body"
+            title="请求体"
+          />,
+        );
+      });
+    await render({
+      media_type: "application/json",
+      content: json,
+      truncated: false,
+      captured_bytes: json.length,
+    });
+
+    // A held-back body offers it once, beside the show action; the header
+    // takes it over when the body shows.
+    const downloads = () =>
+      [...container.querySelectorAll("button")].filter(
+        (button) => button.textContent === "下载",
+      );
+    expect(downloads()).toHaveLength(1);
+    expect(
+      container.querySelector('[data-testid="audit-part-download"]'),
+    ).toBeNull();
+    await act(async () => downloads()[0]!.click());
+    expect(bridgeMocks.saveTextFile).toHaveBeenCalledWith(
+      "astrlink-req_1-request-body.json",
+      json,
+    );
+    expect(notifyMocks.success).toHaveBeenCalledWith(
+      "已导出 /tmp/req_1-request-body.json",
+    );
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="audit-part-show"]')!
+        .click(),
+    );
+    expect(downloads()).toHaveLength(1);
+    expect(
+      container.querySelector('[data-testid="audit-part-download"]'),
+    ).not.toBeNull();
+
+    // Text that is not JSON saves as text; a failed save says so.
+    bridgeMocks.saveTextFile.mockRejectedValueOnce(new Error("denied"));
+    await render({
+      media_type: "text/event-stream",
+      content: "data: {}\n\n",
+      truncated: false,
+      captured_bytes: 10,
+    });
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="audit-part-download"]',
+        )!
+        .click(),
+    );
+    expect(bridgeMocks.saveTextFile).toHaveBeenLastCalledWith(
+      "astrlink-req_1-request-body.txt",
+      "data: {}\n\n",
+    );
+    expect(notifyMocks.error).toHaveBeenCalledWith("导出失败");
   });
 
   it("parses a large truncated JSON body in slices into a folded tree", async () => {

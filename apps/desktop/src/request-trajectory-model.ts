@@ -131,6 +131,16 @@ const naturalPlaceholderPatterns: ReadonlyArray<[PrivacyKind, RegExp]> = [
   ["ip_address", /\b2001:db8::[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*\b/gi],
 ];
 
+// A superset of every pattern above: each of their matches contains one of
+// these fragments, so text without any cannot hold a placeholder.
+const privacyPlaceholderHint =
+  /<(?:PRIVATE_|SECRET)|private\.invalid|555-555-01|4000 ?0000 ?0000|XX00REDACTED|203\.0\.113\.|192\.0\.2\.|198\.51\.100\.|2001:db8::/i;
+
+/** False only when `text` certainly holds no privacy placeholder. */
+export function mayHoldPrivacyPlaceholder(text: string): boolean {
+  return privacyPlaceholderHint.test(text);
+}
+
 const privacyTokenKinds: Array<[string, PrivacyKind]> = [
   ["ACCOUNT_NUMBER", "account"],
   ["PAYMENT_CARD", "payment_card"],
@@ -457,6 +467,9 @@ export function policyDecision(
 
 export function splitPrivacyHighlights(text: string): PrivacyHighlightSpan[] {
   if (!text) return [];
+  // Nearly every string in a body holds no stand-in; one scan rules them out
+  // before the per-kind patterns each walk the text.
+  if (!mayHoldPrivacyPlaceholder(text)) return [{ text }];
   const marks: Array<{ start: number; end: number; kind: string }> = [];
   for (const match of text.matchAll(privacyPlaceholderPattern)) {
     const start = match.index ?? 0;
@@ -492,7 +505,7 @@ export function splitPrivacyHighlights(text: string): PrivacyHighlightSpan[] {
 }
 
 export function extractPrivacyHits(text: string): PrivacyHitGroup[] {
-  if (!text) return [];
+  if (!text || !mayHoldPrivacyPlaceholder(text)) return [];
   const grouped = new Map<string, Set<string>>();
   const record = (kind: string, placeholder: string) => {
     const seen = grouped.get(kind) ?? new Set<string>();

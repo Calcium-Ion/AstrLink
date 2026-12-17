@@ -8,12 +8,38 @@ export interface CopyFeedback {
   /** Key of the copy target currently showing feedback, or null. */
   activeKey: string | null;
   state: CopyState;
-  copy: (key: string, text: string) => void;
+  /** `text` may still be loading, such as a body read on demand. */
+  copy: (key: string, text: string | Promise<string>) => void;
 }
 
 const FEEDBACK_DURATION_MS = 1600;
 
-async function writeClipboard(text: string): Promise<void> {
+async function writeClipboard(text: string | Promise<string>): Promise<void> {
+  if (typeof text !== "string") {
+    // The click that asked for the copy is over by the time the text loads,
+    // and WebKit drops a write that comes after it. Handing the clipboard a
+    // pending item keeps the write inside the click.
+    if (
+      typeof ClipboardItem !== "undefined" &&
+      typeof navigator.clipboard?.write === "function"
+    ) {
+      const blob = text.then(
+        (value) => new Blob([value], { type: "text/plain" }),
+      );
+      // A failed read is reported below; the clipboard may never look at
+      // this promise, such as when building the item throws.
+      blob.catch(() => {});
+      try {
+        await navigator.clipboard.write([
+          new ClipboardItem({ "text/plain": blob }),
+        ]);
+        return;
+      } catch {
+        // Fall through to a plain write once the text is here.
+      }
+    }
+    text = await text;
+  }
   if (navigator.clipboard?.writeText) {
     await navigator.clipboard.writeText(text);
     return;
@@ -48,7 +74,7 @@ export function useCopyFeedback(): CopyFeedback {
     [],
   );
 
-  const copy = useCallback((key: string, text: string) => {
+  const copy = useCallback((key: string, text: string | Promise<string>) => {
     void writeClipboard(text)
       .then(() => {
         setActiveKey(key);

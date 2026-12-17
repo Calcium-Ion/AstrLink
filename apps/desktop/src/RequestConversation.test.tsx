@@ -10,6 +10,7 @@ const bridgeMocks = vi.hoisted(() => ({
 }));
 vi.mock("./bridge", () => bridgeMocks);
 
+import { AuditDemandContext, type AuditDemand } from "./audit-demand";
 import type { CopyFeedback } from "./copy-feedback";
 import { settleClosedLayer } from "./lib/test-layer-settle";
 import { RequestConversation } from "./RequestConversation";
@@ -232,25 +233,30 @@ async function flush(times = 4) {
 
 function render(
   overrides: Partial<Parameters<typeof RequestConversation>[0]> = {},
+  demand: AuditDemand | null = null,
 ) {
   const onSelectRequest = vi.fn();
   act(() => {
     root.render(
-      <RequestConversation
-        auditContent={null}
-        auditError={null}
-        auditLoading={false}
-        childrenByRoot={{}}
-        copyFeedback={copyFeedback}
-        onSelectRequest={onSelectRequest}
-        outlineOpen
-        rawSealing={null}
-        selectedRequestId={null}
-        services={{ service_01: { id: "service_01", name: "Anthropic 订阅" } }}
-        session={session}
-        turns={calls}
-        {...overrides}
-      />,
+      <AuditDemandContext.Provider value={demand}>
+        <RequestConversation
+          auditContent={null}
+          auditError={null}
+          auditLoading={false}
+          childrenByRoot={{}}
+          copyFeedback={copyFeedback}
+          onSelectRequest={onSelectRequest}
+          outlineOpen
+          rawSealing={null}
+          selectedRequestId={null}
+          services={{
+            service_01: { id: "service_01", name: "Anthropic 订阅" },
+          }}
+          session={session}
+          turns={calls}
+          {...overrides}
+        />
+      </AuditDemandContext.Provider>,
     );
   });
   return { onSelectRequest };
@@ -843,6 +849,42 @@ describe("RequestConversation", () => {
     expect(
       container.querySelector('[data-testid="conversation-outline"]'),
     ).not.toBeNull();
+  });
+
+  it("asks for the selected call's bodies only while the docked inspector shows", async () => {
+    const demand = vi.fn<AuditDemand>();
+    render({}, demand);
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain("都在。");
+    });
+    await openFirstTurn();
+    // Reading the stream needs none of the captured bodies.
+    expect(demand).not.toHaveBeenCalled();
+    await vi.waitFor(() => {
+      expect(
+        container.querySelector('[data-request-id="req_3"]'),
+      ).not.toBeNull();
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-request-id="req_3"]')!
+        .click();
+    });
+    render({ selectedRequestId: "req_3" }, demand);
+    await flush();
+    expect(
+      container.querySelector('[data-testid="trajectory-inspector"]'),
+    ).not.toBeNull();
+    expect(demand.mock.calls).toEqual([[1]]);
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="trajectory-inspector-close"]',
+        )!
+        .click();
+    });
+    expect(demand.mock.calls).toEqual([[1], [-1]]);
   });
 
   it("names a dropped file by its file name and copies the message as sent", async () => {

@@ -12,7 +12,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { ChevronRight } from "@/components/icons";
+import { ChevronRight, Download } from "@/components/icons";
+import { ActionGroup } from "@/components/ActionGroup";
 import { EmptyState } from "@/components/EmptyState";
 import { markText, useFindScroll } from "@/components/FindBar";
 import { FormMessage } from "@/components/FormMessage";
@@ -23,6 +24,7 @@ import { StatusBadge } from "@/components/StatusBadge";
 import { cn } from "@/lib/utils";
 
 import { buildHeadersText } from "./audit-bundle";
+import { saveTextFile } from "./bridge";
 import {
   FIND_HIT_LIMIT,
   findMatcher,
@@ -47,6 +49,7 @@ import type {
   AuditHTTPMeta,
   AuditWithheldPart,
 } from "./request-record-model";
+import { notify } from "./notify";
 import { splitPrivacyHighlights } from "./request-trajectory-model";
 import {
   parseResponsePreview,
@@ -61,8 +64,15 @@ import {
 } from "./sse-review-model";
 
 const RAW_SEGMENT_SIZE = 256 * 1024;
-// JSON bodies up to this size parse at once; larger ones parse in slices.
-const JSON_TREE_SYNC_CHARS = 256 * 1024;
+// JSON bodies up to this size parse at once, inside one render; larger ones
+// parse in slices so the window keeps answering input.
+const JSON_TREE_SYNC_CHARS = 64 * 1024;
+/**
+ * A body from this size on waits for a click before it is parsed and laid
+ * out. The content tab stacks up to four, and a long agent request alone
+ * runs to megabytes.
+ */
+export const AUDIT_PART_DEFER_CHARS = 256 * 1024;
 // The request capture ceiling; beyond it only the original text is offered.
 const JSON_TREE_MAX_CHARS = 16 * 1024 * 1024;
 const EVENT_RENDER_BATCH = 300;
@@ -446,6 +456,7 @@ export function AuditPartSection({
   copyFeedback,
   withheld = null,
   onUnlock,
+  fileName = sectionKey,
 }: {
   title: string;
   part: AuditContentPart | null;
@@ -456,22 +467,48 @@ export function AuditPartSection({
   withheld?: AuditWithheldPart | null;
   /** Opens the raw unlock for a part sealed with the raw key. */
   onUnlock?: () => void;
+  /** Name of the downloaded file, without its extension. */
+  fileName?: string;
 }) {
   const t = i18n.t.bind(i18n);
   const reason = part === null ? withheld?.reason : undefined;
   const locked = reason === "raw_locked";
+  // Remembered by text, so a fresh read of the same body stays shown and
+  // another record's body starts folded again.
+  const [shownContent, setShownContent] = useState<string | null>(null);
+  const deferred =
+    part !== null &&
+    part.content.length >= AUDIT_PART_DEFER_CHARS &&
+    shownContent !== part.content;
+  const download = () => {
+    if (part) void downloadAuditPart(part, fileName);
+  };
   return (
     <DetailBlock
       actions={
         part ? (
-          <Button
-            className="h-auto px-0 text-xs"
-            onClick={() => copyFeedback.copy(sectionKey, part.content)}
-            type="button"
-            variant="link"
-          >
-            {copyButtonLabel(copyFeedback, sectionKey)}
-          </Button>
+          <ActionGroup className="gap-3">
+            {/* A held-back body offers its download in the notice. */}
+            {deferred ? null : (
+              <Button
+                className="h-auto px-0 text-xs"
+                data-testid="audit-part-download"
+                onClick={download}
+                type="button"
+                variant="link"
+              >
+                {t("audit.download")}
+              </Button>
+            )}
+            <Button
+              className="h-auto px-0 text-xs"
+              onClick={() => copyFeedback.copy(sectionKey, part.content)}
+              type="button"
+              variant="link"
+            >
+              {copyButtonLabel(copyFeedback, sectionKey)}
+            </Button>
+          </ActionGroup>
         ) : locked && onUnlock ? (
           <Button
             className="h-auto px-0 text-xs"
@@ -486,7 +523,13 @@ export function AuditPartSection({
       title={title}
     >
       {part !== null ? (
-        <AuditPartView part={part} protocol={protocol} />
+        <AuditPartView
+          deferred={deferred}
+          onDownload={download}
+          onShow={() => setShownContent(part.content)}
+          part={part}
+          protocol={protocol}
+        />
       ) : withheld ? (
         <div
           className="flex flex-wrap items-center gap-2 text-xs leading-6 text-muted-foreground"
@@ -507,6 +550,29 @@ export function AuditPartSection({
       )}
     </DetailBlock>
   );
+}
+
+/**
+ * Saves one captured body as a file: a save dialog on the desktop, a
+ * download in the web console. JSON keeps its extension so an editor
+ * highlights it.
+ */
+export async function downloadAuditPart(
+  part: AuditContentPart,
+  fileName: string,
+): Promise<void> {
+  const extension =
+    !isEventStream(part) &&
+    (part.media_type.toLowerCase().includes("json") ||
+      looksLikeJson(part.content))
+      ? "json"
+      : "txt";
+  try {
+    const path = await saveTextFile(`${fileName}.${extension}`, part.content);
+    if (path) notify.success(i18n.t("records.exported", { path }));
+  } catch {
+    notify.error(i18n.t("records.exportFailed"));
+  }
 }
 
 function DetailBlock({
@@ -532,9 +598,16 @@ function DetailBlock({
 function AuditPartView({
   part,
   protocol,
+  deferred,
+  onShow,
+  onDownload,
 }: {
   part: AuditContentPart;
   protocol: string;
+  /** Holds the body back behind a show action, for a large one. */
+  deferred: boolean;
+  onShow: () => void;
+  onDownload: () => void;
 }) {
   const t = i18n.t.bind(i18n);
   const isStream = isEventStream(part);
@@ -552,7 +625,35 @@ function AuditPartView({
           </Badge>
         ) : null}
       </div>
-      {isStream ? (
+      {deferred ? (
+        <FormMessage
+          className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5"
+          data-slot="audit-part-deferred"
+          tone="notice"
+        >
+          <span className="min-w-0">{t("audit.largeBodyHint")}</span>
+          <ActionGroup className="gap-1.5">
+            <Button
+              onClick={onDownload}
+              size="xs"
+              type="button"
+              variant="outline"
+            >
+              <Download aria-hidden="true" />
+              {t("audit.download")}
+            </Button>
+            <Button
+              data-testid="audit-part-show"
+              onClick={onShow}
+              size="xs"
+              type="button"
+              variant="outline"
+            >
+              {t("audit.showBody")}
+            </Button>
+          </ActionGroup>
+        </FormMessage>
+      ) : isStream ? (
         <StreamInspector part={part} protocol={protocol} />
       ) : (
         <DocumentInspector part={part} />
@@ -1574,7 +1675,10 @@ function HighlightedAuditText({
 
 /** Text with each privacy placeholder marked so the reviewer can find it. */
 function privacyText(text: string): ReactNode {
-  return splitPrivacyHighlights(text).map((span, index) =>
+  const spans = splitPrivacyHighlights(text);
+  // Most strings hold none; they stay one text node instead of a span each.
+  if (!spans.some((span) => span.kind !== undefined)) return text;
+  return spans.map((span, index) =>
     span.kind ? (
       <mark
         className="rounded-sm bg-warning-wash px-0.5 text-warning-foreground"

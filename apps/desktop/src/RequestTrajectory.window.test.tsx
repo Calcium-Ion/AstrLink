@@ -17,6 +17,7 @@ vi.mock("./native-host/window", () => ({
   getCurrentWindow: () => ({ label: hostMocks.windowLabel.current }),
 }));
 
+import { AuditDemandContext } from "./audit-demand";
 import type { CopyFeedback } from "./copy-feedback";
 import { RequestTrajectory } from "./RequestTrajectory";
 import {
@@ -217,6 +218,30 @@ describe("RequestTrajectory in a window host", () => {
     expect(
       container.querySelector('[data-testid="trajectory-inspector"]'),
     ).toBeNull();
+  });
+
+  it("leaves the captured bodies to the window that shows a call", async () => {
+    const demand = vi.fn();
+    await act(async () => {
+      root.render(
+        <AuditDemandContext.Provider value={demand}>
+          <RequestTrajectory
+            auditContent={null}
+            auditError={null}
+            auditLoading={false}
+            childrenByRoot={{}}
+            copyFeedback={copyFeedback}
+            onSelectRequest={() => {}}
+            selectedRequestId={record.id}
+            turns={[record]}
+          />
+        </AuditDemandContext.Provider>,
+      );
+    });
+    await inspectRow("UPSTREAM");
+    expect(routedChips("show_trajectory_inspector")).toContain("UPSTREAM");
+    // The window reads its own; the main window decrypts nothing for it.
+    expect(demand).not.toHaveBeenCalled();
   });
 
   it("starts compact viewports with a folded timeline while keeping rows selectable across toggles", async () => {

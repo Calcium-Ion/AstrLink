@@ -362,22 +362,33 @@ export function parseJsonTree(text: string): JsonTreeParse {
   return parser.result();
 }
 
-/** Parses in short slices, yielding between them so the UI stays responsive. */
+/**
+ * Parses in short slices, yielding between them so the UI stays responsive.
+ * Progress reports at most once per `progressIntervalMs`: a report usually
+ * repaints the host, and one per slice would cost more than the slice.
+ */
 export async function parseJsonTreeIncremental(
   text: string,
   options: {
     signal?: AbortSignal;
     onProgress?: (progress: number) => void;
     sliceMs?: number;
+    progressIntervalMs?: number;
   } = {},
 ): Promise<JsonTreeParse> {
   const parser = new JsonTreeParser(text);
   const sliceMs = options.sliceMs ?? 12;
+  const progressIntervalMs = options.progressIntervalMs ?? 100;
+  let reportedAt = Number.NEGATIVE_INFINITY;
   for (;;) {
     if (options.signal?.aborted) throw new JsonTreeCancelledError();
     const done = parser.run(performance.now() + sliceMs);
     if (done) return parser.result();
-    options.onProgress?.(parser.progress);
+    const now = performance.now();
+    if (options.onProgress && now - reportedAt >= progressIntervalMs) {
+      reportedAt = now;
+      options.onProgress(parser.progress);
+    }
     await new Promise((resolve) => globalThis.setTimeout(resolve, 0));
   }
 }

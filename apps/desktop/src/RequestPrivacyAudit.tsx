@@ -21,6 +21,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 import { withheldHint } from "./AuditReviewer";
+import { useAuditDemand } from "./audit-demand";
 import { i18n, useT } from "./i18n";
 import { PolicyKindTable } from "./PolicyKindTable";
 import {
@@ -801,6 +802,8 @@ function ReplacementList({
   replacedKinds: string[];
 }) {
   const t = useT();
+  // Where each value went is read from the request as sent upstream.
+  useAuditDemand(true);
   const body = auditContent?.upstream_request_body?.content ?? null;
   const kindKey = replacedKinds.join(",");
   const { made: replacements, carried } = useMemo(

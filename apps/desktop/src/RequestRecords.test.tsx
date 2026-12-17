@@ -73,6 +73,7 @@ import { WorkspaceSnapshotProvider } from "./workspace-snapshots";
 import {
   displayRequestStatus,
   emptyTrajectoryFields,
+  type AuditContent,
   type RequestRecord,
   type RequestActivityCall,
   type RequestSession,
@@ -5078,6 +5079,455 @@ describe("RequestRecords", () => {
     });
     await act(async () => await Promise.resolve());
     expect(bridgeMocks.getRequestAuditContent).toHaveBeenCalledTimes(1);
+  });
+
+  describe("reading captured bodies on demand", () => {
+    // What the default mock serves, read before a test counts reads.
+    const auditFixture = async (): Promise<AuditContent> =>
+      (await bridgeMocks.getRequestAuditContent(
+        firstRecord.id,
+      )) as AuditContent;
+    const openOnConversation = async () => {
+      // The conversation reads its own lighter content, apart from the
+      // bodies these tests count.
+      const content = await auditFixture();
+      bridgeMocks.getRequestAuditContent.mockClear();
+      bridgeMocks.getRequestConversationContent.mockImplementation(
+        async () => content,
+      );
+      await act(async () => {
+        reactRoot.render(
+          <RequestRecords
+            accessTokens={[]}
+            accessTokensReady
+            coreSessionKey="session-1"
+            initialDetailTab="conversation"
+            services={[service]}
+            isReady
+          />,
+        );
+        await Promise.resolve();
+      });
+      await flush();
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(
+            `[data-session-id="${firstRecord.id}"]`,
+          )!
+          .click();
+        await Promise.resolve();
+      });
+      await flush();
+    };
+    const showTab = async (label: string) => {
+      await act(async () => {
+        exactButton(label).click();
+        await Promise.resolve();
+      });
+      await flush();
+    };
+
+    it("opens a conversation on its metadata and decrypts bodies only for a view that shows them", async () => {
+      await openOnConversation();
+      expect(container.querySelector("h1")?.textContent).toBe("gpt-4.1");
+      expect(
+        container.querySelector('[data-testid="request-conversation"]'),
+      ).not.toBeNull();
+      expect(bridgeMocks.getRequestConversationContent).toHaveBeenCalled();
+      expect(bridgeMocks.getRequestAuditContent).not.toHaveBeenCalled();
+
+      await showTab("上下文");
+      expect(bridgeMocks.getRequestAuditContent).not.toHaveBeenCalled();
+
+      // The content tab lays every body out, so it reads them.
+      await showTab("内容");
+      expect(bridgeMocks.getRequestAuditContent).toHaveBeenCalledTimes(1);
+      expect(bridgeMocks.getRequestAuditContent).toHaveBeenCalledWith(
+        firstRecord.id,
+      );
+      expect(container.textContent).toContain('"prompt": "secret"');
+
+      // Coming back reuses that read, and so does the privacy tab, which
+      // lists what this redacted call replaced from the body sent upstream.
+      await showTab("摘要");
+      await showTab("内容");
+      await showTab("隐私保护");
+      expect(
+        container.querySelector('[data-testid="privacy-call-detail"]'),
+      ).not.toBeNull();
+      expect(bridgeMocks.getRequestAuditContent).toHaveBeenCalledTimes(1);
+    });
+
+    it("reads the bodies for a redacted call's replacements on the privacy tab", async () => {
+      await openOnConversation();
+      await showTab("隐私保护");
+      expect(
+        container.querySelector('[data-testid="privacy-call-detail"]'),
+      ).not.toBeNull();
+      expect(bridgeMocks.getRequestAuditContent).toHaveBeenCalledTimes(1);
+    });
+
+    it("shows the decrypting state, not an empty one, while the content tab waits", async () => {
+      const pending = deferred<AuditContent>();
+      const content = await auditFixture();
+      await openOnConversation();
+      bridgeMocks.getRequestAuditContent.mockReturnValueOnce(pending.promise);
+      await showTab("内容");
+      expect(container.textContent).toContain("正在解密内容…");
+      expect(container.textContent).not.toContain("暂无解密内容。");
+      await act(async () => {
+        pending.resolve(content);
+        await Promise.resolve();
+      });
+      await flush();
+      expect(container.textContent).toContain('"prompt": "secret"');
+    });
+
+    it("reads the bodies a copy or an export needs when no view has", async () => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { writeText },
+      });
+      await openOnConversation();
+      expect(bridgeMocks.getRequestAuditContent).not.toHaveBeenCalled();
+
+      await act(async () => {
+        exactButton("复制全部").click();
+        await Promise.resolve();
+      });
+      await flush();
+      expect(bridgeMocks.getRequestAuditContent).toHaveBeenCalledTimes(1);
+      expect(writeText).toHaveBeenCalledTimes(1);
+      const copied = writeText.mock.calls[0]?.[0] as string;
+      expect(copied).toContain('{"prompt":"secret"}');
+      expect(copied).toContain("Bearer <redacted:51 chars>");
+
+      // The export and the content tab reuse what the copy read.
+      const trigger = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="复制与导出选项"]',
+      )!;
+      await act(async () => {
+        trigger.dispatchEvent(
+          new PointerEvent("pointerdown", {
+            bubbles: true,
+            button: 0,
+            pointerType: "mouse",
+          }),
+        );
+        await Promise.resolve();
+      });
+      const item = [
+        ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+      ].find(
+        (candidate) => candidate.textContent?.trim() === "导出为 TXT 文件",
+      )!;
+      await act(async () => {
+        item.click();
+        await Promise.resolve();
+      });
+      await flush();
+      expect(bridgeMocks.saveTextFile).toHaveBeenCalledTimes(1);
+      expect(bridgeMocks.saveTextFile.mock.calls[0]?.[1]).toContain(
+        '{"prompt":"secret"}',
+      );
+      await showTab("内容");
+      expect(bridgeMocks.getRequestAuditContent).toHaveBeenCalledTimes(1);
+    });
+
+    it("still copies the metadata when the bodies cannot be read", async () => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { writeText },
+      });
+      await openOnConversation();
+      bridgeMocks.getRequestAuditContent.mockRejectedValueOnce(
+        new Error("read failed"),
+      );
+      await act(async () => {
+        exactButton("复制全部").click();
+        await Promise.resolve();
+      });
+      await flush();
+      expect(notifyMocks.error).toHaveBeenCalledWith("无法读取审计内容。");
+      expect(writeText).toHaveBeenCalledTimes(1);
+      const copied = writeText.mock.calls[0]?.[0] as string;
+      expect(copied).toContain(firstRecord.id);
+      expect(copied).not.toContain('{"prompt":"secret"}');
+    });
+
+    /** Bodies that name the call and what it carried. */
+    const callContent = (
+      requestId: string,
+      input: string,
+      answer: string | null = null,
+    ): AuditContent => ({
+      request_id: requestId,
+      view: "shareable",
+      withheld: {},
+      privacy_findings: [],
+      http_meta: null,
+      request_body: {
+        media_type: "application/json",
+        content: JSON.stringify({ input }),
+        truncated: false,
+        captured_bytes: input.length + 12,
+      },
+      response_content:
+        answer === null
+          ? null
+          : {
+              media_type: "text/plain",
+              content: answer,
+              truncated: false,
+              captured_bytes: answer.length,
+            },
+      upstream_http_meta: null,
+      upstream_request_body: null,
+      upstream_response_content: null,
+    });
+    const openSessionOnTrace = async (sessionId: string) => {
+      bridgeMocks.getRequestConversationContent.mockImplementation(
+        async (id: string) => callContent(id, "conversation-only"),
+      );
+      await renderRecords();
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(`[data-session-id="${sessionId}"]`)!
+          .click();
+        await Promise.resolve();
+      });
+      await flush();
+    };
+    // Picked on the timeline, where every call shows, folded or not.
+    const inspectCall = async (requestId: string) => {
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(
+            `[data-testid="trajectory-call"][data-request-id="${requestId}"] [data-testid="trajectory-phase"][data-chip="CLIENT"]`,
+          )!
+          .click();
+        await Promise.resolve();
+      });
+      await flush();
+    };
+    const inspector = () =>
+      container.querySelector('[data-testid="trajectory-inspector"]');
+
+    it("keeps a call read from the cache shown when an older read lands late", async () => {
+      const sessionId = "sess_audit_race_aaaaaaaaaaaaaaaaaa";
+      const callA: RequestRecord = {
+        ...firstRecord,
+        id: "req_audit_race_1aaaaaaaaaaaaaaaaaaa",
+        session_id: sessionId,
+        turn_index: 1,
+        started_at: "2026-07-25T10:00:00Z",
+        completed_at: "2026-07-25T10:00:01Z",
+      };
+      const callB: RequestRecord = {
+        ...callA,
+        id: "req_audit_race_2aaaaaaaaaaaaaaaaaaa",
+        turn_index: 2,
+        started_at: "2026-07-25T10:00:05Z",
+        completed_at: "2026-07-25T10:00:06Z",
+      };
+      const summary = sessionFromRecord(callA, {
+        last_started_at: callB.started_at,
+        completed_at: callB.completed_at,
+        turn_count: 2,
+        call_count: 2,
+      });
+      bridgeMocks.listRequestSessions.mockResolvedValue({
+        items: [summary],
+        next_cursor: null,
+      });
+      bridgeMocks.getRequestSession.mockResolvedValue({
+        ...summary,
+        turns: [callA, callB],
+      });
+      const slowA = deferred<AuditContent>();
+      bridgeMocks.getRequestAuditContent.mockImplementation(
+        async (id: string) =>
+          id === callA.id ? slowA.promise : callContent(id, "body-of-b"),
+      );
+      await openSessionOnTrace(sessionId);
+
+      await inspectCall(callB.id);
+      expect(inspector()?.getAttribute("data-request-id")).toBe(callB.id);
+      expect(inspector()?.textContent).toContain("body-of-b");
+
+      // A's read is still on its way when B comes back from the cache.
+      await inspectCall(callA.id);
+      expect(inspector()?.getAttribute("data-request-id")).toBe(callA.id);
+      expect(inspector()?.textContent).toContain("正在解密内容…");
+      await inspectCall(callB.id);
+      expect(bridgeMocks.getRequestAuditContent).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        slowA.resolve(callContent(callA.id, "body-of-a"));
+        await Promise.resolve();
+      });
+      await flush();
+
+      expect(inspector()?.getAttribute("data-request-id")).toBe(callB.id);
+      expect(inspector()?.textContent).toContain("body-of-b");
+      expect(inspector()?.textContent).not.toContain("正在解密内容…");
+      expect(inspector()?.textContent).not.toContain("body-of-a");
+      expect(bridgeMocks.getRequestAuditContent).toHaveBeenCalledTimes(2);
+    });
+
+    it("reads a call again for a copy once it has finished since a view read it", async () => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { writeText },
+      });
+      const pending: RequestRecord = {
+        ...firstRecord,
+        completed_at: null,
+        status: "pending",
+        http_status: null,
+        latency_ms: null,
+        audit: { ...emptyAudit, request_body_captured: true },
+      };
+      const finished: RequestRecord = {
+        ...firstRecord,
+        audit: {
+          ...emptyAudit,
+          request_body_captured: true,
+          response_content_captured: true,
+        },
+      };
+      let latestTurn = pending;
+      bridgeMocks.listRequestSessions.mockResolvedValue({
+        items: [sessionFromRecord(pending)],
+        next_cursor: null,
+      });
+      bridgeMocks.getRequestSession.mockImplementation(
+        async (sessionId: string) => {
+          if (sessionId === pending.id) return sessionDetail(latestTurn);
+          throw new Error(`missing session ${sessionId}`);
+        },
+      );
+      bridgeMocks.getRequestAuditContent.mockResolvedValue(
+        callContent(pending.id, "asked-question"),
+      );
+      await openSessionOnTrace(pending.id);
+      await inspectCall(pending.id);
+      expect(inspector()?.textContent).toContain("asked-question");
+      expect(bridgeMocks.getRequestAuditContent).toHaveBeenCalledTimes(1);
+
+      // The call finishes while a view that shows no bodies is open.
+      await showTab("摘要");
+      latestTurn = finished;
+      bridgeMocks.getRequestAuditContent.mockResolvedValue(
+        callContent(pending.id, "asked-question", "final-answer"),
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      await flush();
+      expect(bridgeMocks.getRequestAuditContent).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        exactButton("复制全部").click();
+        await Promise.resolve();
+      });
+      await flush();
+      expect(bridgeMocks.getRequestAuditContent).toHaveBeenCalledTimes(2);
+      expect(writeText).toHaveBeenCalledTimes(1);
+      expect(writeText.mock.calls[0]?.[0]).toContain("final-answer");
+    });
+
+    it("downloads the body an inspector tab shows", async () => {
+      await renderRecords();
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(
+            `[data-session-id="${firstRecord.id}"]`,
+          )!
+          .click();
+        await Promise.resolve();
+      });
+      await flush();
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-testid="trajectory-row"][data-chip="CLIENT"]',
+          )!
+          .click();
+        await Promise.resolve();
+      });
+      await flush();
+      const download = container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="inspector-client-body"]',
+        )
+        ?.closest("[aria-label]")
+        ?.querySelector<HTMLButtonElement>('[data-testid="capture-download"]');
+      expect(download?.disabled).toBe(false);
+      await act(async () => {
+        download!.click();
+        await Promise.resolve();
+      });
+      expect(bridgeMocks.saveTextFile).toHaveBeenCalledWith(
+        `astrlink-${firstRecord.id}-client-request.json`,
+        '{"prompt":"secret"}',
+      );
+    });
+
+    it("holds a large body back on the content tab until it is asked for", async () => {
+      const prompt = "x".repeat(300 * 1024);
+      const body = JSON.stringify({ prompt });
+      const content = await auditFixture();
+      bridgeMocks.getRequestAuditContent.mockResolvedValue({
+        ...content,
+        request_body: {
+          media_type: "application/json",
+          content: body,
+          truncated: false,
+          captured_bytes: body.length,
+        },
+      });
+      await openOnConversation();
+      await showTab("内容");
+
+      const sections = [...container.querySelectorAll("section")];
+      const request = sections.find(
+        (section) =>
+          section.querySelector("h3")?.textContent === "客户端请求体",
+      );
+      expect(request?.textContent).toContain("300.0 KB");
+      expect(
+        request?.querySelector('[data-slot="audit-part-deferred"]'),
+      ).not.toBeNull();
+      expect(request?.querySelector('[data-testid="json-tree"]')).toBeNull();
+      // The small response next to it renders as before.
+      expect(container.textContent).toContain("hello");
+
+      await act(async () => {
+        request!
+          .querySelector<HTMLButtonElement>('[data-testid="audit-part-show"]')!
+          .click();
+      });
+      await flush();
+      expect(
+        request?.querySelector('[data-testid="json-tree"]'),
+      ).not.toBeNull();
+
+      await act(async () => {
+        request!
+          .querySelector<HTMLButtonElement>(
+            '[data-testid="audit-part-download"]',
+          )!
+          .click();
+        await Promise.resolve();
+      });
+      expect(bridgeMocks.saveTextFile).toHaveBeenCalledWith(
+        `astrlink-${firstRecord.id}-request-body.json`,
+        body,
+      );
+    });
   });
 
   it("opens on the conversation and remembers a switch to the trace", async () => {

@@ -662,6 +662,7 @@ function BodyInspector({
       {captured ? (
         <AuditPartSection
           copyFeedback={copyFeedback}
+          fileName={`astrlink-${record.id}-${part.replaceAll("_", "-")}`}
           part={captured}
           protocol={record.input_protocol}
           sectionKey={sectionKey}
@@ -716,6 +717,7 @@ function ClientInspector({
       <CapturePane
         copyFeedback={copyFeedback}
         copyKey={`client:${record.id}`}
+        fileName={`astrlink-${record.id}-client`}
         label={t("trajectory.clientBody")}
         missingHint={missingHint}
         testId="inspector-client-body"
@@ -871,6 +873,7 @@ function PolicyInspector({
         <CapturePane
           copyFeedback={copyFeedback}
           copyKey={`policy:${record.id}`}
+          fileName={`astrlink-${record.id}-redacted`}
           label={t("trajectory.redactedRequest")}
           missingHint={missingHint}
           revealPrivacy

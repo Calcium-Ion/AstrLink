@@ -1,7 +1,9 @@
+import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -46,6 +48,11 @@ import { cn } from "@/lib/utils";
 type RenderText = (text: string) => ReactNode;
 
 const STRING_PREVIEW_CHARS = 96;
+/** From this many rows on, only those near the viewport mount. */
+export const JSON_TREE_VIRTUAL_MIN_ROWS = 100;
+/** One line of a row: 20px of text and the 1px padding above and below. */
+const ROW_ESTIMATE_PX = 22;
+const OVERSCAN_ROWS = 20;
 
 /** The hits that show in one row, and how to find more in its previews. */
 interface RowHits {
@@ -62,6 +69,10 @@ interface RowHits {
  *
  * `find` searches the whole document, folded parts included, and unfolds
  * and pages just enough of it to put the active hit on screen.
+ *
+ * A tree that lists many rows mounts only those near the viewport of the
+ * element it scrolls in, its own box or an ancestor. Without one, as in a
+ * host that grows with its content, every row mounts.
  */
 export function JsonTreeView({
   root,
@@ -150,10 +161,128 @@ export function JsonTreeView({
   const treeRef = useRef<HTMLDivElement>(null);
   useFindScroll(treeRef, activeHit, seq);
 
+  const rowsRef = useRef<HTMLDivElement>(null);
+  const many = rows.length >= JSON_TREE_VIRTUAL_MIN_ROWS;
+  // Undefined until looked up; null when nothing above the tree scrolls.
+  const [scroller, setScroller] = useState<HTMLElement | null | undefined>(
+    undefined,
+  );
+  // Runs before paint. Until it has, a large tree mounts no rows: the first
+  // frame shows either its window or, without a scroller, every row.
+  useLayoutEffect(() => {
+    const list = rowsRef.current;
+    if (many && list && scroller === undefined) setScroller(scrollParent(list));
+  }, [many, scroller]);
+  // Where the rows start in the scroller's content. Whatever sits above them
+  // can grow or shrink after they mount, such as an event opened above this
+  // one or a diagnosis that arrives late; a stale offset would leave the
+  // window over blank space. Anything above the tree that resizes resizes
+  // one of its ancestors or a sibling of the branch holding it, and the rest
+  // is caught on the next scroll.
+  const [scrollMargin, setScrollMargin] = useState(0);
+  useLayoutEffect(() => {
+    const list = rowsRef.current;
+    if (!many || !list || !scroller) return;
+    const measure = () => {
+      const margin = Math.round(
+        list.getBoundingClientRect().top -
+          scroller.getBoundingClientRect().top -
+          scroller.clientTop +
+          scroller.scrollTop,
+      );
+      setScrollMargin((current) => (current === margin ? current : margin));
+    };
+    measure();
+    scroller.addEventListener("scroll", measure, { passive: true });
+    const observer =
+      typeof ResizeObserver === "undefined"
+        ? null
+        : new ResizeObserver(measure);
+    if (observer) {
+      let branch: Element = list;
+      for (
+        let node = list.parentElement;
+        node && node !== scroller;
+        node = node.parentElement
+      ) {
+        observer.observe(node);
+        branch = node;
+      }
+      for (
+        let sibling = branch.previousElementSibling;
+        sibling;
+        sibling = sibling.previousElementSibling
+      ) {
+        observer.observe(sibling);
+      }
+    }
+    return () => {
+      scroller.removeEventListener("scroll", measure);
+      observer?.disconnect();
+    };
+  }, [many, scroller]);
+  const virtual = many && scroller != null;
+  // Stable per row list: the virtualizer recomputes every row's position
+  // whenever this function changes.
+  const getItemKey = useCallback(
+    (index: number) => {
+      const row = rows[index];
+      return row ? rowKey(row) : index;
+    },
+    [rows],
+  );
+  const virtualizer = useVirtualizer({
+    count: virtual ? rows.length : 0,
+    estimateSize: estimateRowSize,
+    getItemKey,
+    getScrollElement: () => scroller ?? null,
+    overscan: OVERSCAN_ROWS,
+    scrollMargin,
+  });
+  // The active hit's row may sit outside the window. Once the reveal has put
+  // it in the list, the window moves to it; the mark scrolls itself into
+  // view after it renders.
+  const revealPendingRef = useRef(false);
+  useEffect(() => {
+    revealPendingRef.current = activeHit !== null;
+  }, [activeHit, seq]);
+  useEffect(() => {
+    if (!revealPendingRef.current || !activeHit) return;
+    // Still looking for its scroller: the next commit decides.
+    if (many && scroller === undefined) return;
+    if (!virtual) {
+      revealPendingRef.current = false;
+      return;
+    }
+    const index = rows.findIndex(
+      (row) => row.type === "node" && row.path === activeHit.path,
+    );
+    if (index < 0) return;
+    revealPendingRef.current = false;
+    virtualizer.scrollToIndex(index, { align: "center" });
+  });
+
+  const renderRow = (row: JsonTreeRow) => (
+    <JsonRow
+      active={
+        row.type === "node" && activeHit?.path === row.path
+          ? activeHit
+          : undefined
+      }
+      hits={row.type === "node" ? hitsByPath?.get(row.path) : undefined}
+      key={rowKey(row)}
+      onLimit={setLimit}
+      onToggle={toggle}
+      renderText={renderText}
+      row={row}
+    />
+  );
+
   return (
     <div
       className={cn("grid gap-1", className)}
       data-testid="json-tree"
+      data-virtual={virtual || undefined}
       ref={treeRef}
     >
       {toolbar && isJsonContainer(root) ? (
@@ -176,25 +305,55 @@ export function JsonTreeView({
           </Button>
         </div>
       ) : null}
-      <div className="min-w-0 font-mono text-xs leading-5">
-        {rows.map((row) => (
-          <JsonRow
-            active={
-              row.type === "node" && activeHit?.path === row.path
-                ? activeHit
-                : undefined
-            }
-            hits={row.type === "node" ? hitsByPath?.get(row.path) : undefined}
-            key={`${row.type}:${row.path}`}
-            onLimit={setLimit}
-            onToggle={toggle}
-            renderText={renderText}
-            row={row}
-          />
-        ))}
+      <div
+        className="min-w-0 font-mono text-xs leading-5"
+        ref={rowsRef}
+        style={
+          virtual
+            ? { height: virtualizer.getTotalSize(), position: "relative" }
+            : undefined
+        }
+      >
+        {virtual
+          ? virtualizer.getVirtualItems().map((item) => (
+              <div
+                data-index={item.index}
+                key={item.key}
+                ref={virtualizer.measureElement}
+                style={{
+                  position: "absolute",
+                  top: 0,
+                  left: 0,
+                  width: "100%",
+                  transform: `translateY(${item.start - scrollMargin}px)`,
+                }}
+              >
+                {renderRow(rows[item.index]!)}
+              </div>
+            ))
+          : many && scroller === undefined
+            ? null
+            : rows.map(renderRow)}
       </div>
     </div>
   );
+}
+
+function rowKey(row: JsonTreeRow): string {
+  return `${row.type}:${row.path}`;
+}
+
+function estimateRowSize(): number {
+  return ROW_ESTIMATE_PX;
+}
+
+/** The element the tree scrolls in: its own box, or the nearest ancestor. */
+function scrollParent(element: HTMLElement): HTMLElement | null {
+  for (let node = element.parentElement; node; node = node.parentElement) {
+    const { overflowY } = getComputedStyle(node);
+    if (overflowY === "auto" || overflowY === "scroll") return node;
+  }
+  return null;
 }
 
 /** Hits grouped by the row that shows them, for marking while rendering. */

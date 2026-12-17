@@ -56,6 +56,7 @@ import { ToolCallCard, ToolCallGroup } from "@/components/ui/tool-call-card";
 import { useHighlightedCode } from "@/hooks/use-highlighted-code";
 import { cn } from "@/lib/utils";
 
+import { useAuditDemand } from "./audit-demand";
 import { copyButtonLabel, type CopyFeedback } from "./copy-feedback";
 import {
   compactFilePaths,
@@ -496,6 +497,9 @@ export function RequestConversation({
   const showInspector =
     inspectorOpen && selection !== null && !inspectorWindow.enabled;
   const showPane = showInspector || outlineOpen;
+  // The docked inspector shows the selected call's bodies; the stream reads
+  // its own lighter content.
+  useAuditDemand(showInspector);
 
   return (
     <div

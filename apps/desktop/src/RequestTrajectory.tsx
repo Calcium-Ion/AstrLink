@@ -21,6 +21,7 @@ import {
 import { useMediaQuery } from "@/lib/use-media-query";
 import { cn } from "@/lib/utils";
 
+import { useAuditDemand } from "./audit-demand";
 import type { CopyFeedback } from "./copy-feedback";
 import {
   findMatcher,
@@ -293,6 +294,9 @@ export function RequestTrajectory({
     [selectedRecord, selectedRow, serviceByRequest, services],
   );
   const inspectorWindow = useDetachedInspector(selection);
+  // Only the docked inspector reads the selected call's bodies here; a
+  // detached window reads its own.
+  useAuditDemand(selection !== null && !inspectorWindow.enabled && overlayOpen);
 
   const selectRow = useCallback(
     (row: TrajectoryRow, options?: { reveal?: boolean; inspect?: boolean }) => {

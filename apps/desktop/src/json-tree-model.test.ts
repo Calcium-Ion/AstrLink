@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { findMatcher } from "./find-model";
 import {
@@ -141,11 +141,48 @@ describe("parseJsonTreeIncremental", () => {
     const progress: number[] = [];
     const parsed = await parseJsonTreeIncremental(text, {
       sliceMs: 0,
+      progressIntervalMs: 0,
       onProgress: (value) => progress.push(value),
     });
     expect(progress.length).toBeGreaterThan(1);
     expect(progress.every((value) => value >= 0 && value <= 1)).toBe(true);
     expect(toValue(parsed.root)).toEqual(JSON.parse(text));
+  });
+
+  it("reports progress at most once per interval, not once per slice", async () => {
+    // Every clock read moves time 1 ms, so slices pass at a known pace.
+    let clock = 0;
+    const now = vi
+      .spyOn(performance, "now")
+      .mockImplementation(() => (clock += 1));
+    const reportedAt: number[] = [];
+    let slices = 0;
+    const timeout = globalThis.setTimeout;
+    const yielded = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+      handler: () => void,
+      ms?: number,
+    ) => {
+      slices += 1;
+      return timeout(handler, ms);
+    }) as typeof setTimeout);
+    try {
+      const parsed = await parseJsonTreeIncremental(text, {
+        sliceMs: 0,
+        progressIntervalMs: 50,
+        onProgress: () => reportedAt.push(clock),
+      });
+      expect(toValue(parsed.root)).toEqual(JSON.parse(text));
+    } finally {
+      now.mockRestore();
+      yielded.mockRestore();
+    }
+    expect(reportedAt.length).toBeGreaterThan(1);
+    expect(reportedAt.length).toBeLessThan(slices / 4);
+    for (let index = 1; index < reportedAt.length; index += 1) {
+      expect(
+        reportedAt[index]! - reportedAt[index - 1]!,
+      ).toBeGreaterThanOrEqual(50);
+    }
   });
 
   it("stops when cancelled", async () => {

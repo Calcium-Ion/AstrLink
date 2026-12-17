@@ -102,6 +102,7 @@ import {
   type BundleFormat,
 } from "./audit-bundle";
 import { buildSkillDiagnostic } from "./skill-diagnostic";
+import { AuditDemandContext, useAuditDemand } from "./audit-demand";
 import type { AuditSettings, AuditSettingsPatch } from "./audit-settings-model";
 import { useExportEnvironment } from "./export-environment";
 import {
@@ -310,6 +311,27 @@ interface LiveState {
   nextCursor: string | null;
 }
 
+/** The open call's captured bodies, as last read for `requestId`. */
+interface AuditRead {
+  requestId: string | null;
+  /**
+   * The state of the call the read answers (see `selectedAuditKey`): a call
+   * that has since settled or captured more needs a new read.
+   */
+  key: string | null;
+  content: AuditContent | null;
+  loading: boolean;
+  error: string | null;
+}
+
+const NO_AUDIT_READ: AuditRead = {
+  requestId: null,
+  key: null,
+  content: null,
+  loading: false,
+  error: null,
+};
+
 function auditContentBytes(content: AuditContent): number {
   return (
     (content.request_body?.captured_bytes ?? 0) +
@@ -516,9 +538,14 @@ export function RequestRecords({
   const [overlayRecords, setOverlayRecords] = useState<
     Record<string, RequestRecord>
   >({});
-  const [auditContent, setAuditContent] = useState<AuditContent | null>(null);
-  const [auditLoading, setAuditLoading] = useState(false);
-  const [auditError, setAuditError] = useState<string | null>(null);
+  const [auditRead, setAuditRead] = useState<AuditRead>(NO_AUDIT_READ);
+  // Views on screen that read the open call's captured bodies. Opening a
+  // conversation decrypts nothing until one of them shows.
+  const [auditDemand, setAuditDemand] = useState(0);
+  const addAuditDemand = useCallback(
+    (delta: 1 | -1) => setAuditDemand((current) => current + delta),
+    [],
+  );
   const [error, setError] = useState<string | null>(null);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -551,6 +578,9 @@ export function RequestRecords({
   const generationRef = useRef(0);
   const listGenerationRef = useRef(0);
   const auditGenerationRef = useRef(0);
+  // The read the held content answers, so a view asking again for the same
+  // call in the same state reuses it instead of decrypting it once more.
+  const auditReadKeyRef = useRef<string | null>(null);
   const auditCacheRef = useRef<Map<string, AuditContent>>(new Map());
   // Goes wherever the audit cache goes: both hold what was decrypted.
   const conversationCacheRef = useRef<ConversationContentCache>(new Map());
@@ -793,9 +823,8 @@ export function RequestRecords({
     setSelectedTurnId(null);
     setOverlaySessions({});
     setOverlayRecords({});
-    setAuditContent(null);
-    setAuditLoading(false);
-    setAuditError(null);
+    auditReadKeyRef.current = null;
+    setAuditRead(NO_AUDIT_READ);
     const initialFilters = targetFilters(target);
     setFilters((current) =>
       sameFilters(current, initialFilters) ? current : initialFilters,
@@ -1048,65 +1077,116 @@ export function RequestRecords({
     }
   };
 
-  // Detail auto-decrypt: cached content shows instantly; a generation
-  // counter drops stale responses when the selected turn changes quickly.
-  // Pending records are never cached so the content refreshes once the
-  // record reaches a terminal status. Raw parts under a raw key are never
+  // Decrypts on demand: only while a view on screen reads the open call's
+  // bodies (see useAuditDemand), so a conversation with megabytes of capture
+  // opens on its metadata alone. Cached content shows instantly; a
+  // generation counter drops stale responses when the selected turn changes
+  // quickly. Pending records are never cached so the content refreshes once
+  // the record reaches a terminal status. Raw parts under a raw key are never
   // cached either: they must not outlive the unlock that returned them.
   const selectedIsPending = selected?.status === "pending";
   const selectedAuditKey = selected
     ? [
+        selected.id,
+        selectedIsPending,
         selected.audit.request_body_captured,
         selected.audit.response_content_captured,
         selected.audit.upstream_request_body_captured,
         selected.audit.upstream_response_content_captured,
+        auditNonce,
       ].join(":")
     : "";
+  const auditWanted = auditDemand > 0;
   useEffect(() => {
-    if (view !== "detail" || !selected) return;
-    const cached = auditCacheRef.current.get(selected.id);
-    if (cached) {
-      setAuditContent(cached);
-      setAuditError(null);
-      setAuditLoading(false);
+    if (view !== "detail" || !selected) {
+      // Opening the detail again reads anew what the cache does not keep.
+      auditReadKeyRef.current = null;
       return;
     }
+    if (!auditWanted || auditReadKeyRef.current === selectedAuditKey) return;
+    const key = selectedAuditKey;
+    auditReadKeyRef.current = key;
+    const requestId = selected.id;
+    // Every new answer, a cached one too, outdates a read still on its way
+    // for another call, which would otherwise land over it.
     const generation = ++auditGenerationRef.current;
+    const cached = auditCacheRef.current.get(requestId);
+    if (cached) {
+      setAuditRead({
+        requestId,
+        key,
+        content: cached,
+        loading: false,
+        error: null,
+      });
+      return;
+    }
     const cacheable = !selectedIsPending;
-    setAuditLoading(true);
-    setAuditError(null);
-    setAuditContent(null);
-    void getRequestAuditContent(selected.id)
+    setAuditRead({ requestId, key, content: null, loading: true, error: null });
+    void getRequestAuditContent(requestId)
       .then((content) => {
         if (auditGenerationRef.current !== generation) return;
         // Raw parts show only while unlocked.
         if (cacheable && !holdsRawPart(content)) {
-          cacheInsert(selected.id, content);
+          cacheInsert(requestId, content);
         }
-        setAuditContent(content);
+        setAuditRead({ requestId, key, content, loading: false, error: null });
       })
       .catch((requestError: unknown) => {
         if (auditGenerationRef.current !== generation) return;
+        // The next view that asks tries again.
+        if (auditReadKeyRef.current === key) auditReadKeyRef.current = null;
         const message = messageOf(
           requestError,
           i18n.t("records.auditContentFailed"),
         );
-        setAuditError(
-          message.includes("409") ? i18n.t("records.auditKeyBroken") : message,
-        );
-      })
-      .finally(() => {
-        if (auditGenerationRef.current === generation) setAuditLoading(false);
+        setAuditRead({
+          requestId,
+          key,
+          content: null,
+          loading: false,
+          error: message.includes("409")
+            ? i18n.t("records.auditKeyBroken")
+            : message,
+        });
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    view,
-    selectedId,
-    selected?.id,
-    selectedIsPending,
-    selectedAuditKey,
-    auditNonce,
-  ]);
+  }, [view, selectedId, selected?.id, selectedAuditKey, auditWanted]);
+
+  // What the open call's views see: a read for another call, or for this
+  // one before it settled or captured more, is not theirs; one asked for but
+  // not yet started already counts as loading.
+  const auditShown =
+    selected && auditRead.key === selectedAuditKey ? auditRead : null;
+  const auditContent = auditShown?.content ?? null;
+  const auditLoading = auditShown ? auditShown.loading : auditWanted;
+  const auditError = auditShown?.error ?? null;
+
+  /**
+   * The captured bodies of one call for a copy or an export, which need them
+   * whether or not a view has read them: what is held for the call as it
+   * stands, or cached, otherwise a fresh read. That read goes into the cache
+   * under the same rules, so a body tab opened next shows it at once.
+   */
+  const readAuditContent = (requestId: string): Promise<AuditContent> => {
+    if (auditShown?.requestId === requestId && auditShown.content) {
+      return Promise.resolve(auditShown.content);
+    }
+    const cached = auditCacheRef.current.get(requestId);
+    if (cached) return Promise.resolve(cached);
+    const generation = auditGenerationRef.current;
+    const cacheable = selected?.id === requestId && !selectedIsPending;
+    return getRequestAuditContent(requestId).then((content) => {
+      if (
+        cacheable &&
+        auditGenerationRef.current === generation &&
+        !holdsRawPart(content)
+      ) {
+        cacheInsert(requestId, content);
+      }
+      return content;
+    });
+  };
 
   // Core locks an idle unlock session on its own; a raw part that comes back
   // locked means the unlock this page remembers has ended.
@@ -1297,9 +1377,8 @@ export function RequestRecords({
     auditCacheRef.current.clear();
     conversationCacheRef.current.clear();
     auditGenerationRef.current += 1;
-    setAuditContent(null);
-    setAuditError(null);
-    setAuditLoading(false);
+    auditReadKeyRef.current = null;
+    setAuditRead(NO_AUDIT_READ);
     notify.success(i18n.t("records.clearedMemory"));
     returnToMonitor();
   };
@@ -1687,13 +1766,11 @@ export function RequestRecords({
     auditCacheRef.current.clear();
     conversationCacheRef.current.clear();
     auditGenerationRef.current += 1;
-    // The detail view fetches the content again. Away from it nothing would,
-    // and reopening it would paint the old raw parts before that fetch.
-    if (viewRef.current !== "detail") {
-      setAuditContent(null);
-      setAuditError(null);
-      setAuditLoading(false);
-    }
+    // A view still reading the bodies fetches them again. The old ones go at
+    // once either way: raw parts must not stay on screen, or in memory for
+    // the next view to paint, after the unlock that returned them.
+    auditReadKeyRef.current = null;
+    setAuditRead(NO_AUDIT_READ);
     setAuditNonce((current) => current + 1);
   };
 
@@ -2517,67 +2594,72 @@ export function RequestRecords({
         </Tabs>
 
         {view === "detail" && selectedSession && selected ? (
-          <RecordDetail
-            auditContent={auditContent}
-            auditError={auditError}
-            auditLoading={auditLoading}
-            auditSettings={settings}
-            conversationCache={conversationCacheRef.current}
-            deleting={deleting}
-            initialTab={initialDetailTab}
-            openTab={detailOpenTab}
-            newerAvailable={
-              neighborSession(visibleItems, selectedId, -1) !== null
-            }
-            olderAvailable={
-              neighborSession(visibleItems, selectedId, 1) !== null
-            }
-            onBack={returnToMonitor}
-            onClearDecrypted={clearDecrypted}
-            onNavigate={(direction) => {
-              const next = neighborSession(
-                visibleItems,
-                openingId ?? selectedId,
-                direction,
-              );
-              if (next) openDetail(next.id);
-            }}
-            onDelete={() =>
-              setPendingConfirm({ kind: "delete", requestId: selected.id })
-            }
-            onDeleteSession={() =>
-              setPendingConfirm({
-                kind: "delete-sessions",
-                sessionIds: [selectedSession.id],
-                calls: selectedSession.call_count,
-                subagents:
-                  overlaySessions[selectedSession.id]?.subagents?.length ??
-                  selectedSession.subagent_count ??
-                  0,
-              })
-            }
-            onLockRaw={() => void lockRawContent()}
-            onRegisterRecords={(records) =>
-              setOverlayRecords((current) => ({ ...current, ...records }))
-            }
-            onOpenMemory={openMemoryEntry}
-            onOpenSession={openDetail}
-            onSelectTurn={setSelectedTurnId}
-            onSetRawPassword={() => setRawDialog({ kind: "set" })}
-            onUnlockRaw={() => void unlockRawContent()}
-            rawSealing={rawSealing}
-            record={selected}
-            serviceName={serviceLabel(selected.service_id, services)}
-            serviceNames={Object.fromEntries(
-              services.map((service) => [service.id, service.name]),
-            )}
-            services={servicesById}
-            session={selectedSession}
-            sessionContext={overlaySessions[selectedSession.id]?.context}
-            subagents={overlaySessions[selectedSession.id]?.subagents}
-            withSubagents={overlaySessions[selectedSession.id]?.with_subagents}
-            turns={selectedTurns}
-          />
+          <AuditDemandContext.Provider value={addAuditDemand}>
+            <RecordDetail
+              auditContent={auditContent}
+              auditError={auditError}
+              auditLoading={auditLoading}
+              auditSettings={settings}
+              conversationCache={conversationCacheRef.current}
+              deleting={deleting}
+              initialTab={initialDetailTab}
+              openTab={detailOpenTab}
+              newerAvailable={
+                neighborSession(visibleItems, selectedId, -1) !== null
+              }
+              olderAvailable={
+                neighborSession(visibleItems, selectedId, 1) !== null
+              }
+              onBack={returnToMonitor}
+              onClearDecrypted={clearDecrypted}
+              onNavigate={(direction) => {
+                const next = neighborSession(
+                  visibleItems,
+                  openingId ?? selectedId,
+                  direction,
+                );
+                if (next) openDetail(next.id);
+              }}
+              onDelete={() =>
+                setPendingConfirm({ kind: "delete", requestId: selected.id })
+              }
+              onDeleteSession={() =>
+                setPendingConfirm({
+                  kind: "delete-sessions",
+                  sessionIds: [selectedSession.id],
+                  calls: selectedSession.call_count,
+                  subagents:
+                    overlaySessions[selectedSession.id]?.subagents?.length ??
+                    selectedSession.subagent_count ??
+                    0,
+                })
+              }
+              onLockRaw={() => void lockRawContent()}
+              onRegisterRecords={(records) =>
+                setOverlayRecords((current) => ({ ...current, ...records }))
+              }
+              onOpenMemory={openMemoryEntry}
+              onOpenSession={openDetail}
+              onReadAudit={readAuditContent}
+              onSelectTurn={setSelectedTurnId}
+              onSetRawPassword={() => setRawDialog({ kind: "set" })}
+              onUnlockRaw={() => void unlockRawContent()}
+              rawSealing={rawSealing}
+              record={selected}
+              serviceName={serviceLabel(selected.service_id, services)}
+              serviceNames={Object.fromEntries(
+                services.map((service) => [service.id, service.name]),
+              )}
+              services={servicesById}
+              session={selectedSession}
+              sessionContext={overlaySessions[selectedSession.id]?.context}
+              subagents={overlaySessions[selectedSession.id]?.subagents}
+              withSubagents={
+                overlaySessions[selectedSession.id]?.with_subagents
+              }
+              turns={selectedTurns}
+            />
+          </AuditDemandContext.Provider>
         ) : null}
       </div>
 
@@ -3720,6 +3802,7 @@ function RecordDetail({
   onUnlockRaw,
   onOpenSession,
   onOpenMemory,
+  onReadAudit,
   sessionContext,
   subagents,
   withSubagents,
@@ -3761,6 +3844,8 @@ function RecordDetail({
   onOpenSession: (sessionId: string) => void;
   /** Opens a memory a call wrote in the memory tab. */
   onOpenMemory?: (focus: MemoryFocus) => void;
+  /** Reads a call's captured bodies for a copy or export that needs them. */
+  onReadAudit: (requestId: string) => Promise<AuditContent>;
   /**
    * The conversations this one started as subagents, theirs included, each
    * right after the one that started it.
@@ -3835,6 +3920,9 @@ function RecordDetail({
     setDetailTabState(openTab ?? defaultTab);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session.id]);
+
+  // The content tab lays out every captured body of the open call.
+  useAuditDemand(detailTab === "content");
 
   // One request per root that retried, so this must not re-run on a new `turns`
   // array alone: a conversation with 95 turns would refire a burst of calls
@@ -3929,13 +4017,30 @@ function RecordDetail({
     environment: exportEnvironment,
   };
 
-  const copyBundle = (includeBodies: boolean) => {
-    const bundle = buildRecordBundle(record, auditContent, {
-      ...bundleContext,
-      includeBodies,
+  // A bundle carries the call's HTTP envelope and bodies whichever tab is
+  // open, so it reads them itself when no view has. A failed read still
+  // yields the metadata.
+  const readBundleContent = (): Promise<AuditContent | null> =>
+    onReadAudit(record.id).catch(() => {
+      notify.error(t("records.auditContentFailed"));
+      return null;
     });
-    setBundleSize(includeBodies ? bundle.length : null);
-    copyFeedback.copy(includeBodies ? "bundle" : "bundle-meta", bundle);
+
+  const copyBundle = (includeBodies: boolean) => {
+    const build = (content: AuditContent | null) => {
+      const bundle = buildRecordBundle(record, content, {
+        ...bundleContext,
+        includeBodies,
+      });
+      setBundleSize(includeBodies ? bundle.length : null);
+      return bundle;
+    };
+    copyFeedback.copy(
+      includeBodies ? "bundle" : "bundle-meta",
+      auditContent !== null
+        ? build(auditContent)
+        : readBundleContent().then(build),
+    );
   };
 
   const copySkillDiagnostic = () => {
@@ -3952,13 +4057,22 @@ function RecordDetail({
   };
 
   const exportBundle = (format: BundleFormat) => {
-    const bundle = buildRecordBundle(record, auditContent, {
-      ...bundleContext,
-      includeBodies: true,
-      format,
-    });
     const filename = bundleFilename(record.id, format);
-    void saveTextFile(filename, bundle)
+    void (
+      auditContent !== null
+        ? Promise.resolve(auditContent)
+        : readBundleContent()
+    )
+      .then((content) =>
+        saveTextFile(
+          filename,
+          buildRecordBundle(record, content, {
+            ...bundleContext,
+            includeBodies: true,
+            format,
+          }),
+        ),
+      )
       .then((path) => {
         if (path) notify.success(t("records.exported", { path }));
       })
@@ -4659,6 +4773,7 @@ function RecordDetail({
                     onUnlock={onUnlockRaw}
                     part={requestPart}
                     protocol={record.input_protocol}
+                    fileName={`astrlink-${record.id}-request-body`}
                     sectionKey="request-body"
                     title={t("records.clientBody")}
                     withheld={auditContent.withheld.request_body}
@@ -4668,6 +4783,7 @@ function RecordDetail({
                     onUnlock={onUnlockRaw}
                     part={responsePart}
                     protocol={record.input_protocol}
+                    fileName={`astrlink-${record.id}-response-content`}
                     sectionKey="response-content"
                     title={t("records.clientResponseContent")}
                     withheld={auditContent.withheld.response_content}
@@ -4685,6 +4801,7 @@ function RecordDetail({
                 onUnlock={onUnlockRaw}
                 part={upstreamRequestPart}
                 protocol={record.input_protocol}
+                fileName={`astrlink-${record.id}-upstream-request-body`}
                 sectionKey="upstream-request-body"
                 title={t("records.upstreamBody")}
                 withheld={auditContent.withheld.upstream_request_body}
@@ -4694,6 +4811,7 @@ function RecordDetail({
                 onUnlock={onUnlockRaw}
                 part={upstreamResponsePart}
                 protocol={record.input_protocol}
+                fileName={`astrlink-${record.id}-upstream-response-content`}
                 sectionKey="upstream-response-content"
                 title={t("records.upstreamResponseContent")}
                 withheld={auditContent.withheld.upstream_response_content}

@@ -11,7 +11,7 @@ import {
   type Ref,
 } from "react";
 
-import { Check, Copy } from "@/components/icons";
+import { Check, Copy, Download } from "@/components/icons";
 import { ActionGroup } from "@/components/ActionGroup";
 import { FindBar } from "@/components/FindBar";
 import { FormMessage } from "@/components/FormMessage";
@@ -25,6 +25,7 @@ import { cn } from "@/lib/utils";
 import {
   AuditResultSection,
   AuditWireView,
+  downloadAuditPart,
   HTTPMetaDetails,
   httpMetaText,
   responseErrors,
@@ -198,6 +199,7 @@ export function UpstreamInspector({
       <CapturePane
         copyFeedback={copyFeedback}
         copyKey={`upstream:${record.id}`}
+        fileName={`astrlink-${record.id}-upstream`}
         label={t("trajectory.upstreamResponse")}
         missingHint={missingHint}
         testId="inspector-upstream-body"
@@ -275,13 +277,15 @@ export type CaptureView =
  * there is more than one, the structured/raw toggle, find, copy, and the
  * only scroller. Each inspector tab that shows a body uses this frame so the
  * tabs read the same way. Find goes straight to the place in the body: the
- * JSON node, the stretch of original text, or the stream event.
+ * JSON node, the stretch of original text, or the stream event. A body also
+ * downloads as a file, for one too long to read here.
  */
 export function CapturePane({
   label,
   viewsLabel = label,
   views,
   copyKey,
+  fileName,
   copyFeedback,
   missingHint,
   testId,
@@ -293,6 +297,8 @@ export function CapturePane({
   viewsLabel?: string;
   views: readonly CaptureView[];
   copyKey: string;
+  /** Downloaded file name before the view and extension. */
+  fileName: string;
   copyFeedback: CopyFeedback;
   /** Shown instead of an absent body; null while loading. */
   missingHint: string | null;
@@ -373,6 +379,21 @@ export function CapturePane({
               value={mode}
             />
           ) : null}
+          <Button
+            aria-label={t("audit.download")}
+            data-testid="capture-download"
+            disabled={!body}
+            onClick={() => {
+              if (body)
+                void downloadAuditPart(body, `${fileName}-${view.value}`);
+            }}
+            size="icon-sm"
+            title={t("audit.download")}
+            type="button"
+            variant="ghost"
+          >
+            <Download aria-hidden="true" />
+          </Button>
           <Button
             aria-label={copyButtonLabel(
               copyFeedback,

@@ -18,6 +18,7 @@ import {
   inspectorChainRows,
   inspectorPart,
   inspectorTitle,
+  mayHoldPrivacyPlaceholder,
   modelRedirectSummary,
   parseImageCompression,
   parsePolicySummary,
@@ -1508,6 +1509,35 @@ describe("request trajectory model", () => {
     expect(hits.flatMap((hit) => hit.placeholders)).not.toContain(
       "alice@example.com",
     );
+  });
+
+  it("rules out text without placeholders in one scan and still finds every kind", () => {
+    const plain = "a long plain body, 4000 tokens, 192.168.0.1 ".repeat(2000);
+    expect(mayHoldPrivacyPlaceholder(plain)).toBe(false);
+    expect(splitPrivacyHighlights(plain)).toEqual([{ text: plain }]);
+    expect(extractPrivacyHits(plain)).toEqual([]);
+    for (const sample of [
+      "<PRIVATE_EMAIL_aaaaaaaaaaaaaaaa>",
+      "<SECRET>",
+      "<SECRET_1a2b>",
+      "redacted-a1b2c3d4e5f6@private.invalid",
+      "REDACTED-A1B2C3D4E5F6@PRIVATE.INVALID",
+      "https://private.invalid/r/0f1e2d3c4b5a",
+      "+1-555-555-0123",
+      "4000 0000 0000 0123",
+      "4000000000000123",
+      "xx00redacted0123456789",
+      "203.0.113.7",
+      "192.0.2.1",
+      "198.51.100.25",
+      "2001:DB8::a1b2",
+    ]) {
+      const text = `before ${sample} after`;
+      expect(mayHoldPrivacyPlaceholder(text)).toBe(true);
+      expect(splitPrivacyHighlights(text).find((span) => span.kind)?.text).toBe(
+        sample,
+      );
+    }
   });
 
   it("highlights natural stand-ins without splitting the surrounding text", () => {
