@@ -18,6 +18,7 @@ const maxJSONDepth = 128
 type jsonDocument struct {
 	body          []byte
 	duplicateKeys bool
+	declaredTools map[string]struct{}
 }
 
 type extractedSegment struct {
@@ -46,7 +47,11 @@ func extractDocument(
 		return jsonDocument{}, nil, ErrUnsafeInput
 	}
 
-	document := jsonDocument{body: body, duplicateKeys: duplicateKeys}
+	document := jsonDocument{
+		body:          body,
+		duplicateKeys: duplicateKeys,
+		declaredTools: collectDeclaredTools(protocol, root),
+	}
 	var extracted extraction
 	extracted.segments = make([]extractedSegment, 0)
 	for _, top := range roots {

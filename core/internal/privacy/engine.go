@@ -132,6 +132,9 @@ func (engine *Engine) Inspect(ctx context.Context, policy Policy, protocol contr
 		return Result{}, ErrDetectorUnavailable
 	}
 	findings = alignStructuredFindings(extracted, findings)
+	if policy.Mode == ModeLocalModel {
+		findings = filterLocalModelFindings(findings, segments, document.declaredTools)
+	}
 	accepted, suppressed := engine.partitionFindings(policy, findings, segments)
 	if len(accepted) == 0 {
 		return Result{

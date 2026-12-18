@@ -92,36 +92,38 @@ func TestToolSearchReferencesSurviveRedaction(t *testing.T) {
 					t.Errorf("%s = %q, want %q", path, got, want)
 				}
 			}
+			querySeen := false
 			for _, segment := range seen {
 				if strings.HasSuffix(segment.Path, "/tool_name") {
 					t.Errorf("tool reference reached the detector at %s", segment.Path)
 				}
+				if segment.Path == "/messages/2/content/0/input/query" {
+					querySeen = true
+				}
+			}
+			if !querySeen {
+				t.Fatalf("tool argument did not reach the detector: %#v", seen)
 			}
 			// The secret in the same tool result is still replaced.
 			if strings.Contains(string(result.Body), fixtureToolSearchSecret) {
 				t.Fatalf("secret escaped redaction: %s", result.Body)
 			}
-			// The ToolSearch query is a tool argument and stays inspected. Its
-			// placeholders are restored when the model repeats them.
-			redactedQuery := ojson.GetBytes(result.Body, "messages.2.content.0.input.query").Str
-			if redactedQuery == query {
-				t.Fatalf("tool argument escaped inspection: %s", result.Body)
+			// The ToolSearch query stays inspected, while its declared MCP tool
+			// names are not falsely redacted as secrets in local-model mode.
+			if got := ojson.GetBytes(result.Body, "messages.2.content.0.input.query").Str; got != query {
+				t.Fatalf("declared MCP tool names in query were redacted: got %q, want %q", got, query)
 			}
-			response := `{"type":"tool_use","input":{"query":"` + redactedQuery + `"}}`
-			restored := RestorePlaceholders([]byte(response), result.Redactions)
-			if got := ojson.GetBytes(restored, "input.query").Str; got != query {
-				t.Fatalf("restored query = %q, want %q", got, query)
-			}
-			// Only the query and the secret changed, byte for byte.
 			placeholders := make(map[string]string, len(result.Redactions))
 			for _, redaction := range result.Redactions {
 				placeholders[redaction.Value] = redaction.Placeholder
 			}
-			want := strings.NewReplacer(
-				`"query":"`+query+`"`,
-				`"query":"select:`+placeholders[fixtureCreateIssueTool]+`,`+placeholders[fixtureListIssuesTool]+`"`,
-				fixtureToolSearchSecret, placeholders[fixtureToolSearchSecret],
-			).Replace(body)
+			response := `{"type":"text","text":"api_key=` + placeholders[fixtureToolSearchSecret] + `"}`
+			restored := RestorePlaceholders([]byte(response), result.Redactions)
+			if got := ojson.GetBytes(restored, "text").Str; got != "api_key="+fixtureToolSearchSecret {
+				t.Fatalf("restored secret = %q", got)
+			}
+			// Only the secret changed, byte for byte.
+			want := strings.ReplaceAll(body, fixtureToolSearchSecret, placeholders[fixtureToolSearchSecret])
 			if string(result.Body) != want {
 				t.Fatalf("unexpected rewrite:\n got: %s\nwant: %s", result.Body, want)
 			}

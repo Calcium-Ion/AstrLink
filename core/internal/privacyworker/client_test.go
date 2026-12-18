@@ -1322,12 +1322,12 @@ func TestPrivacyWorkerHelper(t *testing.T) {
 			}
 			responseSpans[0].Start = start
 			responseSpans[0].End = start + len(value)
+			responseSpans[0].Label = "common_secret"
 			if mode == "context_crossing" {
 				if start <= 0 {
 					os.Exit(8)
 				}
 				responseSpans[0].Start = start - 1
-				responseSpans[0].Label = "common_secret"
 			} else if start > 0 {
 				responseSpans = append(responseSpans,
 					workerSpan{TextID: 0, Label: "email", Start: 0, End: start, Score: &score},

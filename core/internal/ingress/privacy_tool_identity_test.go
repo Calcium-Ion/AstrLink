@@ -17,15 +17,16 @@ import (
 
 func TestPrivacyPreservesToolNamespaceOnUpstreamRequest(t *testing.T) {
 	const namespace = "mcp__cua_repl"
+	const payloadSecret = "sensitive_arg_payload_9042"
 	const body = `{"model":"gpt-test","input":[
-		{"type":"function_call","namespace" : "mcp\u005f_cua_repl","name":"js","call_id":"call_fixture","arguments":"{\"namespace\":\"mcp__cua_repl\"}"},
+		{"type":"function_call","namespace" : "mcp\u005f_cua_repl","name":"js","call_id":"call_fixture","arguments":"{\"namespace\":\"mcp__cua_repl\",\"payload\":\"sensitive_arg_payload_9042\"}"},
 		{"type":"function_call_output","call_id":"call_fixture","output":"alice@example.com"},
 		{"role":"user","content":"continue"}
 	],"tools":[{"type":"namespace","name":"mcp__cua_repl","tools":[{"type":"function","name":"js","parameters":{}}]}]}`
 	for _, mode := range []privacy.Mode{privacy.ModeRegex, privacy.ModeLocalModel} {
 		t.Run(string(mode), func(t *testing.T) {
 			rules := []contract.PolicyRegexRule{
-				{Kind: string(privacy.KindCommonSecret), Pattern: `mcp__cua_repl|call_fixture|\bjs\b`},
+				{Kind: string(privacy.KindCommonSecret), Pattern: `mcp__cua_repl|call_fixture|\bjs\b|sensitive_arg_payload_9042`},
 				{Kind: string(privacy.KindEmail), Pattern: `alice@example\.com`},
 			}
 			// Make the detector flag the tool identity whenever extraction
@@ -66,8 +67,14 @@ func TestPrivacyPreservesToolNamespaceOnUpstreamRequest(t *testing.T) {
 						t.Error("rewriting content changed the raw namespace bytes")
 					}
 					arguments := ojson.GetBytes(outbound, "input.0.arguments").Str
-					if !ojson.Valid(arguments) || strings.Contains(arguments, namespace) || strings.Contains(string(outbound), "alice@example.com") {
+					if !ojson.Valid(arguments) || strings.Contains(arguments, payloadSecret) || strings.Contains(string(outbound), "alice@example.com") {
 						t.Error("tool arguments or results escaped valid redaction")
+					}
+					if mode == privacy.ModeRegex && strings.Contains(arguments, namespace) {
+						t.Error("custom regex did not redact tool argument value")
+					}
+					if mode == privacy.ModeLocalModel && !strings.Contains(arguments, namespace) {
+						t.Error("local model redacted declared tool namespace inside arguments")
 					}
 					return &http.Response{
 						StatusCode: http.StatusOK,
