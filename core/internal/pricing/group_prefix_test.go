@@ -83,3 +83,61 @@ func TestResolveModelAutoRouterNamespace(t *testing.T) {
 		t.Fatalf("explicit router binding: got %+v, %t", got, ok)
 	}
 }
+
+func TestResolveModelVendorAndRoutingGroupPrefixes(t *testing.T) {
+	catalog := []modelmeta.Model{
+		{Provider: "openai", Model: "gpt-5.6", ContextTokens: 1050000, Input: []string{"text", "image"}},
+		{Provider: "anthropic", Model: "claude-sonnet-4.5", ContextTokens: 1000000, Input: []string{"text", "image"}},
+		{Provider: "openai", Model: "auto/gpt-5.6", ContextTokens: 7},
+	}
+	for _, tc := range []struct {
+		name, model, provider, want string
+		match                       bool
+	}{
+		// A routing group can reach a vendor other than the service's configured
+		// pricing provider. Its bare name still describes the official model.
+		{"cross-vendor group", "auto/claude-sonnet-4.5", "openai", "anthropic/claude-sonnet-4.5", true},
+		{"unscoped group", "auto/claude-sonnet-4.5", "", "anthropic/claude-sonnet-4.5", true},
+		// A vendor prefix is more specific than the configured provider.
+		{"vendor prefix", "anthropic/claude-sonnet-4.5", "openai", "anthropic/claude-sonnet-4.5", true},
+		{"vendor inside group", "auto/anthropic/claude-sonnet-4.5", "openai", "anthropic/claude-sonnet-4.5", true},
+		{"provider after group", "auto/openai/gpt-5.6", "", "openai/gpt-5.6", true},
+		{"vendor case", "Anthropic/claude-sonnet-4.5", "openai", "anthropic/claude-sonnet-4.5", true},
+		// A vendor prefix that lists no such model stays unresolved instead of
+		// borrowing another vendor's model.
+		{"wrong vendor", "openai/claude-sonnet-4.5", "openai", "", false},
+		// A literal catalog id keeps exact-match precedence over its bare name.
+		{"exact catalog id", "auto/gpt-5.6", "openai", "openai/auto/gpt-5.6", true},
+		// Bare names keep their old behavior.
+		{"bare name", "gpt-5.6", "openai", "openai/gpt-5.6", true},
+	} {
+		got, ok := (Config{Provider: tc.provider}).ResolveModel(tc.model, catalog)
+		if ok != tc.match || ok && got.Provider+"/"+got.Model != tc.want {
+			t.Errorf("%s: ResolveModel(%q) = %s/%s, %t; want %q, %t", tc.name, tc.model, got.Provider, got.Model, ok, tc.want, tc.match)
+		}
+	}
+	// An explicit binding for the bare name is the operator's choice, even when
+	// the route names a vendor.
+	bound := Config{Provider: "openai", Bindings: map[string]Binding{
+		"claude-sonnet-4.5": {Provider: "openai", Model: "gpt-5.6"},
+	}}
+	if got, ok := bound.ResolveModel("anthropic/claude-sonnet-4.5", catalog); !ok || got.Model != "gpt-5.6" {
+		t.Fatalf("bare binding ignored: %s/%s, %t", got.Provider, got.Model, ok)
+	}
+}
+
+func TestResolveModelAmbiguousGroupsStayUnresolved(t *testing.T) {
+	// Two vendors list the same bare name; a routing group that names no vendor
+	// cannot pick one.
+	catalog := []modelmeta.Model{
+		{Provider: "openai", Model: "shared", ContextTokens: 1},
+		{Provider: "anthropic", Model: "shared", ContextTokens: 2},
+	}
+	if got, ok := (Config{}).ResolveModel("auto/shared", catalog); ok {
+		t.Fatalf("ambiguous group resolved to %s/%s", got.Provider, got.Model)
+	}
+	// Naming the vendor resolves it.
+	if got, ok := (Config{}).ResolveModel("anthropic/shared", catalog); !ok || got.ContextTokens != 2 {
+		t.Fatalf("vendor-prefixed model = %+v, %t", got, ok)
+	}
+}

@@ -42,6 +42,7 @@ func TestVSCodeWritesOneGroupWithTheDefaultFirst(t *testing.T) {
 	details := cc.Catalog{"gpt-5.5": {
 		Reasoning: []string{"none", "low", "medium", "high"}, HasReasoning: true,
 		ContextWindow: cc.Some(uint64(400_000)), MaxTokens: cc.Some(uint64(128_000)),
+		Input: []string{"text", "image"},
 	}}
 	if asked := writePlace(t, home, stable, chosen, details, false); asked != nil {
 		t.Fatalf("%+v", asked)
@@ -52,7 +53,7 @@ func TestVSCodeWritesOneGroupWithTheDefaultFirst(t *testing.T) {
 		"vendor": "customendpoint",
 		"models": []any{
 			map[string]any{"id": "gpt-5.5", "name": "gpt-5.5", "url": origin + "/v1/responses",
-				"apiType": "responses", "toolCalling": true, "vision": false,
+				"apiType": "responses", "toolCalling": true, "vision": true,
 				"maxInputTokens": number(272_000), "maxOutputTokens": number(128_000), "thinking": true,
 				"supportsReasoningEffort": []any{"low", "medium", "high"}, "statefulResponses": false,
 				"requestHeaders": map[string]any{"Authorization": bearer}},
@@ -123,5 +124,22 @@ func TestVSCodeAddsItsGroupAfterTheUsersAndTakesItOutAgain(t *testing.T) {
 	removePlace(t, home, stable)
 	if got := vscodeRead(t, home); !reflect.DeepEqual(got, vscodeJSON(t, vscodeUser)) {
 		t.Fatalf("%v", got)
+	}
+}
+
+func TestVSCodeVisionFollowsGroupedModelMetadata(t *testing.T) {
+	connection := &cc.Connection{Token: token, Origin: origin, Protocols: map[string]string{"auto/gpt-5.6": "openai.chat"}}
+	details := cc.Catalog{
+		"auto/gpt-5.6": {Input: []string{"text", "image"}},
+		"auto/text":    {Input: []string{"text"}},
+	}
+	if entry := vscodeModelEntry("auto/gpt-5.6", "openai.chat", connection, details); entry["vision"] != true {
+		t.Fatalf("grouped image model vision = %v", entry["vision"])
+	}
+	if entry := vscodeModelEntry("auto/text", "openai.chat", connection, details); entry["vision"] != false {
+		t.Fatalf("grouped text model vision = %v", entry["vision"])
+	}
+	if entry := vscodeModelEntry("unknown", "openai.chat", connection, details); entry["vision"] != false {
+		t.Fatalf("unknown model vision = %v", entry["vision"])
 	}
 }

@@ -345,6 +345,12 @@ type ModelDetails struct {
 // Catalog is entry details, by model.
 type Catalog map[string]ModelDetails
 
+// ReadsInput reports whether the official catalog lists kind among the
+// model's input modalities, such as "image".
+func (d ModelDetails) ReadsInput(kind string) bool {
+	return slices.Contains(d.Input, kind)
+}
+
 // officialDetails adds the official reasoning levels and limits of each
 // model the catalog lacks; a model it cannot answer for gets none.
 func officialDetails(ctx context.Context, gateway Gateway, models []string, known Catalog) {

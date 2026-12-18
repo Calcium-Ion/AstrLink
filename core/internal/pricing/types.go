@@ -168,24 +168,79 @@ func (c Config) resolveModelBinding(b Binding, models []modelmeta.Model) (modelm
 }
 
 // groupedModelBinding supplies a fallback for an unbound, group-prefixed ID.
+// A prefix can name the vendor a gateway route reaches (anthropic/<model>, or
+// auto/anthropic/<model>) or a routing group that reaches several vendors
+// (auto/<model>). The vendor prefix is more specific than the service's default
+// provider; a routing group can reach any vendor, so its bare name matches
+// only when the catalog lists it once.
 func (c Config) groupedModelBinding(model string) (Binding, bool) {
 	if _, bound := c.Bindings[model]; bound || model == contract.AstrLinkAutoModelID {
 		return Binding{}, false
 	}
-	slash := strings.LastIndexByte(model, '/')
-	if slash <= 0 || slash == len(model)-1 {
+	prefixes, bare, ok := splitModelPrefix(model)
+	if !ok {
 		return Binding{}, false
 	}
-	bare := model[slash+1:]
 	if bare == "auto" {
 		// Each provider's "auto" names its own router.
-		provider := model[:slash]
-		if c.Provider != "" && c.Provider != provider {
+		if c.Provider != "" && c.Provider != prefixes {
 			return Binding{}, false
 		}
+		return Binding{Provider: prefixes, Model: bare}, true
+	}
+	// An explicit binding for the bare name is the operator's choice.
+	if binding, bound := c.Bindings[bare]; bound {
+		return binding, true
+	}
+	if provider := prefixedProvider(prefixes); provider != "" {
 		return Binding{Provider: provider, Model: bare}, true
 	}
-	return c.ResolveBinding(bare), true
+	// A built-in alias still applies to a grouped id.
+	if binding, ok := defaultBindings[bare]; ok && (c.Provider == "" || c.Provider == binding.Provider) {
+		return binding, true
+	}
+	return Binding{Model: bare}, true
+}
+
+// splitModelPrefix separates every prefix of a grouped model id from the bare
+// name a first-party catalog such as LLM Metadata lists: auto/anthropic/
+// claude-sonnet-4.5 becomes auto/anthropic and claude-sonnet-4.5.
+func splitModelPrefix(model string) (prefixes, bare string, ok bool) {
+	slash := strings.LastIndexByte(model, '/')
+	if slash <= 0 || slash == len(model)-1 {
+		return "", "", false
+	}
+	return model[:slash], model[slash+1:], true
+}
+
+// prefixedProvider names the canonical provider a route prefix reaches. The
+// segment nearest the model wins, so both anthropic/claude-sonnet-4.5 and
+// auto/anthropic/claude-sonnet-4.5 reach Anthropic. An unknown group names no
+// provider.
+func prefixedProvider(prefixes string) string {
+	for {
+		segment := prefixes
+		if slash := strings.LastIndexByte(prefixes, '/'); slash >= 0 {
+			segment = prefixes[slash+1:]
+		}
+		if provider := canonicalProvider(segment); provider != "" {
+			return provider
+		}
+		slash := strings.LastIndexByte(prefixes, '/')
+		if slash < 0 {
+			return ""
+		}
+		prefixes = prefixes[:slash]
+	}
+}
+
+// canonicalProvider folds a vendor segment to the catalog provider it names.
+func canonicalProvider(segment string) string {
+	segment = strings.ToLower(strings.TrimSpace(segment))
+	if Providers[segment] != "" {
+		return segment
+	}
+	return ""
 }
 
 func AccountKey(service contract.Service) string {

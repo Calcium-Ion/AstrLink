@@ -121,6 +121,25 @@ func (dimAgent) CurrentModels(config *cc.Config) cc.CurrentModels {
 	return current
 }
 
+// dimAgentCapabilities forwards the official input modalities, which also
+// decide the vision and audio flags. A model the catalog cannot describe keeps
+// text-only defaults.
+func dimAgentCapabilities(detail cc.ModelDetails) map[string]any {
+	modalities := []any{"text"}
+	vision, audio := detail.ReadsInput("image"), detail.ReadsInput("audio")
+	if vision {
+		modalities = append(modalities, "image")
+	}
+	if audio {
+		modalities = append(modalities, "audio")
+	}
+	return map[string]any{
+		"modalities": modalities, "toolCalling": true, "streaming": true,
+		"structuredOutput": true, "vision": vision, "audio": audio,
+		"reasoning": detail.HasReasoning,
+	}
+}
+
 func (dimAgent) DesiredKeys(connection *cc.Connection, details cc.Catalog) []cc.Setting {
 	native := slices.Contains([]string{"rust", "alpha", "global_rust"}, connection.Target)
 	list := connection.ModelList()
@@ -146,15 +165,12 @@ func (dimAgent) DesiredKeys(connection *cc.Connection, details cc.Catalog) []cc.
 			if detail.MaxTokens != nil {
 				output = *detail.MaxTokens
 			}
+			capabilities := dimAgentCapabilities(detail)
+			capabilities["contextWindow"] = number(context)
+			capabilities["maxOutputTokens"] = number(output)
 			entries = append(entries, map[string]any{
 				"modelId": model, "displayName": model, "status": "active",
-				"capabilities": map[string]any{
-					"modalities": []any{"text"}, "toolCalling": true, "streaming": true,
-					"structuredOutput": true, "vision": false, "audio": false,
-					"reasoning":       detail.HasReasoning,
-					"contextWindow":   number(context),
-					"maxOutputTokens": number(output),
-				},
+				"capabilities": capabilities,
 			})
 		}
 		provider := map[string]any{

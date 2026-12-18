@@ -417,3 +417,19 @@ func TestDimAgentIsDetectedByItsDatabase(t *testing.T) {
 		}
 	}
 }
+
+func TestDimAgentCapabilitiesFollowGroupedModelMetadata(t *testing.T) {
+	image := cc.ModelDetails{Input: []string{"text", "image"}, HasReasoning: true}
+	got := dimAgentCapabilities(image)
+	if !reflect.DeepEqual(got["modalities"], []any{"text", "image"}) || got["vision"] != true || got["audio"] != false || got["reasoning"] != true {
+		t.Fatalf("image capabilities = %v", got)
+	}
+	audio := dimAgentCapabilities(cc.ModelDetails{Input: []string{"text", "audio"}})
+	if !reflect.DeepEqual(audio["modalities"], []any{"text", "audio"}) || audio["vision"] != false || audio["audio"] != true {
+		t.Fatalf("audio capabilities = %v", audio)
+	}
+	text := dimAgentCapabilities(cc.ModelDetails{})
+	if !reflect.DeepEqual(text["modalities"], []any{"text"}) || text["vision"] != false || text["audio"] != false {
+		t.Fatalf("text capabilities = %v", text)
+	}
+}

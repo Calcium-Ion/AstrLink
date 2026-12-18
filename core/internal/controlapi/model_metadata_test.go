@@ -113,3 +113,49 @@ func TestModelMetadataFollowsRoutingAndPriceBindings(t *testing.T) {
 	}
 
 }
+
+func TestModelMetadataFollowsVendorAndRoutingGroupPrefixes(t *testing.T) {
+	ctx := context.Background()
+	store, err := openControlTestStore(t, ctx, filepath.Join(t.TempDir(), "metadata.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	handler, err := NewWithDependencies(contract.DefaultVersionResponse("test", "test"), Dependencies{ServiceStore: store, RequestRecords: store, ControlToken: testControlToken, PricingStore: store, PricingManager: pricing.NewManager(store, nil)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SavePricingCatalog(ctx, pricing.Catalog{
+		Version: "v1", ActivatedAt: time.Now().UTC(),
+		Prices: []pricing.Price{
+			{Provider: "openai", Model: "gpt-5.6", Expression: `tier("standard",p * 1 + c * 4)`},
+			{Provider: "anthropic", Model: "claude-sonnet-4.5", Expression: `tier("standard",p * 1 + c * 4)`},
+		},
+		Models: []modelmeta.Model{
+			{Provider: "openai", Model: "gpt-5.6", ContextTokens: 1050000, Input: []string{"text", "image"}},
+			{Provider: "anthropic", Model: "claude-sonnet-4.5", ContextTokens: 1000000, Reasoning: true, ReasoningLevels: []string{"low", "high"}, Input: []string{"text", "image"}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A Magpie routing group may reach Anthropic even when the operator priced
+	// this service as OpenAI.
+	service := createServiceForTest(t, handler, `{"name":"Magpie","kind":"magpie","http":{"base_url":"http://127.0.0.1:3425","auth":{"scheme":"none"}},"models":["auto/claude-sonnet-4.5"],"capabilities":[{"protocol":"openai.chat","mode":"native","streaming":true}]}`)
+	if r := accessTokenRequest(t, handler, "PUT", PricingPath+"/services/"+string(service.ID), "application/json", `{"provider":"openai","billing_day":1,"time_zone":"UTC"}`); r.Code != 200 {
+		t.Fatalf("configure pricing: %d %s", r.Code, r.Body)
+	}
+	for model, want := range map[string]string{
+		"auto/claude-sonnet-4.5":      `"context_tokens":1000000`,
+		"anthropic/claude-sonnet-4.5": `"reasoning_levels":["low","high"]`,
+		"claude-sonnet-4.5":           `"input":["text","image"]`,
+	} {
+		r := accessTokenRequest(t, handler, "GET", ModelMetadataPath+"?model="+model, "", "")
+		if r.Code != 200 || !strings.Contains(r.Body.String(), want) {
+			t.Fatalf("%s: %d %s", model, r.Code, r.Body)
+		}
+	}
+	// A vendor prefix that lists no such model does not borrow another vendor's.
+	if r := accessTokenRequest(t, handler, "GET", ModelMetadataPath+"?model=openai/claude-sonnet-4.5", "", ""); r.Code != 404 {
+		t.Fatalf("wrong vendor: %d %s", r.Code, r.Body)
+	}
+}

@@ -70,6 +70,9 @@ func vscodeModelEntry(id, protocol string, connection *cc.Connection, details cc
 	if known && d.ContextWindow != nil && d.MaxTokens != nil && *d.ContextWindow > *d.MaxTokens {
 		input, output = *d.ContextWindow-*d.MaxTokens, *d.MaxTokens
 	}
+	// VS Code has no separate modality list: vision is the only input kind
+	// besides text its custom-endpoint entries can declare.
+	vision := known && d.ReadsInput("image")
 	token := connection.Token
 	if header == "Authorization" {
 		token = "Bearer " + token
@@ -80,7 +83,7 @@ func vscodeModelEntry(id, protocol string, connection *cc.Connection, details cc
 		"url":             connection.Origin + path,
 		"apiType":         api,
 		"toolCalling":     true,
-		"vision":          false,
+		"vision":          vision,
 		"maxInputTokens":  number(input),
 		"maxOutputTokens": number(output),
 		"requestHeaders":  map[string]any{header: token},
