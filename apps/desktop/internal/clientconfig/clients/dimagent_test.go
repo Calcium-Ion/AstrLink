@@ -417,3 +417,56 @@ func TestDimAgentIsDetectedByItsDatabase(t *testing.T) {
 		}
 	}
 }
+
+func TestDimAgentDerivesModalitiesVisionAndAudioFromModelInput(t *testing.T) {
+	home, path, _ := dimAgentFixture(t, "rust")
+	place := dimAgentPlace(t, "rust")
+	list := []string{
+		"auto/claude-sonnet-5",
+		"audio-model",
+		"multimodal-model",
+		"image-only",
+		"text-only",
+		"unknown-model",
+	}
+	c := listed(models("model", "auto/claude-sonnet-5"), list...)
+	c.Target = "rust"
+	details := cc.Catalog{
+		"auto/claude-sonnet-5": {Input: []string{"text", "image"}},
+		"audio-model":          {Input: []string{"text", "audio"}},
+		"multimodal-model":     {Input: []string{"text", "image", "audio", "pdf"}},
+		"image-only":           {Input: []string{"image"}},
+		"text-only":            {Input: []string{"text"}},
+	}
+	if asked := writePlace(t, home, place, c, details, false); asked != nil {
+		t.Fatalf("asked %+v", asked)
+	}
+	saved := dimAgentSaved(t, path)
+	models := saved["providers"].(map[string]any)["local-chat"].(map[string]any)["models"].([]any)
+	type capSummary struct {
+		modalities []any
+		vision     any
+		audio      any
+	}
+	got := map[string]capSummary{}
+	for _, item := range models {
+		entry := item.(map[string]any)
+		caps := entry["capabilities"].(map[string]any)
+		got[entry["modelId"].(string)] = capSummary{
+			modalities: caps["modalities"].([]any),
+			vision:     caps["vision"],
+			audio:      caps["audio"],
+		}
+	}
+	want := map[string]capSummary{
+		"auto/claude-sonnet-5": {modalities: []any{"text", "image"}, vision: true, audio: false},
+		"audio-model":          {modalities: []any{"text", "audio"}, vision: false, audio: true},
+		"multimodal-model":     {modalities: []any{"text", "image", "audio"}, vision: true, audio: true},
+		"image-only":           {modalities: []any{"text", "image"}, vision: true, audio: false},
+		"text-only":            {modalities: []any{"text"}, vision: false, audio: false},
+		"unknown-model":        {modalities: []any{"text"}, vision: false, audio: false},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("dimagent capabilities = %+v\nwant %+v", got, want)
+	}
+}

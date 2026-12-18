@@ -1,6 +1,9 @@
 package clients
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -8,6 +11,7 @@ import (
 	"github.com/QuantumNous/astrlink/desktop/internal/agents"
 	cc "github.com/QuantumNous/astrlink/desktop/internal/clientconfig"
 	"github.com/QuantumNous/astrlink/desktop/internal/clientconfig/format"
+	"github.com/QuantumNous/astrlink/desktop/internal/control"
 )
 
 func vscodeFile(home agents.Home) string {
@@ -123,5 +127,188 @@ func TestVSCodeAddsItsGroupAfterTheUsersAndTakesItOutAgain(t *testing.T) {
 	removePlace(t, home, stable)
 	if got := vscodeRead(t, home); !reflect.DeepEqual(got, vscodeJSON(t, vscodeUser)) {
 		t.Fatalf("%v", got)
+	}
+}
+
+func TestVSCodeDerivesVisionFromModelInput(t *testing.T) {
+	home := scratchHome(t)
+	stable := targeted(t, VSCodeCopilot, "stable")
+	mkdir(t, VSCodeCopilot.Dir(home, "stable"))
+	chosen := listed(
+		models("model", "auto/claude-sonnet-5"),
+		"auto/claude-sonnet-5", "auto/gpt-5.5", "text-only", "unknown-model",
+	)
+	chosen.Target = "stable"
+	chosen.Protocols = map[string]string{
+		"auto/claude-sonnet-5": "anthropic.messages",
+		"auto/gpt-5.5":         "openai.responses",
+	}
+	details := cc.Catalog{
+		"auto/claude-sonnet-5": {
+			Input:         []string{"text", "image"},
+			ContextWindow: cc.Some(uint64(200_000)),
+			MaxTokens:     cc.Some(uint64(64_000)),
+		},
+		"auto/gpt-5.5": {
+			Input:         []string{"text", "image", "pdf"},
+			ContextWindow: cc.Some(uint64(400_000)),
+			MaxTokens:     cc.Some(uint64(128_000)),
+		},
+		"text-only": {
+			Input:         []string{"text"},
+			ContextWindow: cc.Some(uint64(128_000)),
+			MaxTokens:     cc.Some(uint64(8_192)),
+		},
+	}
+	if asked := writePlace(t, home, stable, chosen, details, false); asked != nil {
+		t.Fatalf("%+v", asked)
+	}
+	groups := vscodeRead(t, home).([]any)
+	entries := at(groups[0], "models").([]any)
+	gotVision := map[string]any{}
+	for _, item := range entries {
+		entry := item.(map[string]any)
+		gotVision[entry["id"].(string)] = entry["vision"]
+	}
+	wantVision := map[string]any{
+		"auto/claude-sonnet-5": true,
+		"auto/gpt-5.5":         true,
+		"text-only":            false,
+		"unknown-model":        false,
+	}
+	if !reflect.DeepEqual(gotVision, wantVision) {
+		t.Fatalf("vision flags = %v, want %v", gotVision, wantVision)
+	}
+}
+
+type metadataControlCaller struct {
+	t         *testing.T
+	responses map[string]control.Response
+	seenPaths []string
+}
+
+func (c *metadataControlCaller) Call(_ context.Context, req control.Request) (control.Response, error) {
+	if req.Method != http.MethodGet {
+		c.t.Fatalf("unexpected method %s %s", req.Method, req.Path)
+	}
+	c.seenPaths = append(c.seenPaths, req.Path)
+	if resp, ok := c.responses[req.Path]; ok {
+		return resp, nil
+	}
+	return control.Response{Status: http.StatusNotFound, Body: json.RawMessage(`{"error":"model_metadata_not_found"}`)}, nil
+}
+
+type metadataSnippetGateway struct {
+	inferenceURL string
+	pricing      control.Pricing
+}
+
+func (g metadataSnippetGateway) Session() (string, string, bool) {
+	return g.inferenceURL, "session", true
+}
+
+func (metadataSnippetGateway) ListAccessTokens(context.Context) (json.RawMessage, error) {
+	return json.RawMessage(`{"items":[{"id":"token_01","name":"Laptop","hint":"astr_…AAA0"}]}`), nil
+}
+
+func (metadataSnippetGateway) RevealAccessToken(context.Context, string) (string, error) {
+	return token, nil
+}
+
+func (metadataSnippetGateway) ModelMetadataForModels(context.Context, string, []string) (map[string]json.RawMessage, error) {
+	return nil, nil
+}
+
+func (metadataSnippetGateway) GeminiValidatedRejections(context.Context, string, []string) ([]string, error) {
+	return nil, nil
+}
+
+func (metadataSnippetGateway) CodexModels(context.Context, string, string, []string) (cc.Catalog, error) {
+	return cc.Catalog{}, nil
+}
+
+func (g metadataSnippetGateway) ModelMetadata(ctx context.Context, model string) (json.RawMessage, error) {
+	input, err := json.Marshal(map[string]string{"model": model})
+	if err != nil {
+		return nil, err
+	}
+	return g.pricing.Pricing(ctx, "model", nil, input)
+}
+
+func TestVSCodeResolvesGroupedModelMetadataIntoVision(t *testing.T) {
+	caller := &metadataControlCaller{
+		t: t,
+		responses: map[string]control.Response{
+			"/control/v1/model-metadata?model=auto%2Fclaude-sonnet-5": {
+				Status: http.StatusOK,
+				Body: json.RawMessage(`{
+					"provider":"anthropic",
+					"model":"claude-sonnet-5",
+					"reasoning":true,
+					"reasoning_levels":["none","low","high"],
+					"context_tokens":200000,
+					"output_tokens":64000,
+					"input":["text","image"]
+				}`),
+			},
+			"/control/v1/model-metadata?model=auto%2Fdeepseek-chat": {
+				Status: http.StatusOK,
+				Body: json.RawMessage(`{
+					"provider":"deepseek",
+					"model":"deepseek-chat",
+					"reasoning":false,
+					"reasoning_levels":[],
+					"context_tokens":128000,
+					"output_tokens":8192,
+					"input":["text"]
+				}`),
+			},
+		},
+	}
+	gateway := metadataSnippetGateway{
+		inferenceURL: origin,
+		pricing:      control.Pricing{API: &control.API{Caller: caller}},
+	}
+	selection := &cc.Models{
+		Model:          cc.Some("auto/claude-sonnet-5"),
+		Models:         []string{"auto/claude-sonnet-5", "auto/deepseek-chat", "auto/unknown"},
+		ModelProtocols: map[string]string{"auto/claude-sonnet-5": "anthropic.messages"},
+	}
+	files, err := cc.SnippetFiles(t.Context(), gateway, t.TempDir(), "token_01", VSCodeCopilot, selection, origin, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 1 {
+		t.Fatalf("got %d snippet files, want 1", len(files))
+	}
+	groups := vscodeJSON(t, files[0].Contents).([]any)
+	entries := at(groups[0], "models").([]any)
+	byID := map[string]map[string]any{}
+	for _, item := range entries {
+		entry := item.(map[string]any)
+		byID[entry["id"].(string)] = entry
+	}
+	if got := byID["auto/claude-sonnet-5"]["vision"]; got != true {
+		t.Fatalf("auto/claude-sonnet-5 vision = %v, want true (entry=%v)", got, byID["auto/claude-sonnet-5"])
+	}
+	if got := byID["auto/claude-sonnet-5"]["maxInputTokens"]; got != number(136_000) {
+		t.Fatalf("auto/claude-sonnet-5 maxInputTokens = %v, want 136000", got)
+	}
+	if got := byID["auto/claude-sonnet-5"]["maxOutputTokens"]; got != number(64_000) {
+		t.Fatalf("auto/claude-sonnet-5 maxOutputTokens = %v, want 64000", got)
+	}
+	if got := byID["auto/deepseek-chat"]["vision"]; got != false {
+		t.Fatalf("auto/deepseek-chat vision = %v, want false", got)
+	}
+	if got := byID["auto/unknown"]["vision"]; got != false {
+		t.Fatalf("auto/unknown vision = %v, want false", got)
+	}
+	wantPaths := []string{
+		"/control/v1/model-metadata?model=auto%2Fclaude-sonnet-5",
+		"/control/v1/model-metadata?model=auto%2Fdeepseek-chat",
+		"/control/v1/model-metadata?model=auto%2Funknown",
+	}
+	if !reflect.DeepEqual(caller.seenPaths, wantPaths) {
+		t.Fatalf("metadata requests = %v, want %v", caller.seenPaths, wantPaths)
 	}
 }

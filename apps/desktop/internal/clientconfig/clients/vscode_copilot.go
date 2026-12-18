@@ -80,7 +80,7 @@ func vscodeModelEntry(id, protocol string, connection *cc.Connection, details cc
 		"url":             connection.Origin + path,
 		"apiType":         api,
 		"toolCalling":     true,
-		"vision":          false,
+		"vision":          slices.Contains(d.Input, "image"),
 		"maxInputTokens":  number(input),
 		"maxOutputTokens": number(output),
 		"requestHeaders":  map[string]any{header: token},

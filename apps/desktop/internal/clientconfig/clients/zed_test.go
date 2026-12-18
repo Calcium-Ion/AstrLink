@@ -134,3 +134,53 @@ func TestZedLeavesZedsProvidersAndPutsTheModelBack(t *testing.T) {
 		t.Fatal(restored)
 	}
 }
+
+func TestZedDerivesImagesFromModelInput(t *testing.T) {
+	home := scratchHome(t)
+	mkdir(t, Zed.Dir(home, ""))
+	chosen := listed(
+		models("model", "auto/claude-sonnet-5"),
+		"auto/claude-sonnet-5", "claude-text", "claude-unknown",
+		"auto/gpt-5.5", "openai-text", "openai-unknown",
+	)
+	chosen.Protocols = map[string]string{
+		"auto/claude-sonnet-5": "anthropic.messages",
+		"claude-text":          "anthropic.messages",
+		"claude-unknown":       "anthropic.messages",
+		"auto/gpt-5.5":         "openai.responses",
+		"openai-text":          "openai.chat",
+		"openai-unknown":       "openai.chat",
+	}
+	details := cc.Catalog{
+		"auto/claude-sonnet-5": {Input: []string{"text", "image"}},
+		"claude-text":          {Input: []string{"text"}},
+		"auto/gpt-5.5":         {Input: []string{"text", "image"}},
+		"openai-text":          {Input: []string{"text"}},
+	}
+	if asked := writePlace(t, home, place(Zed), chosen, details, false); asked != nil {
+		t.Fatalf("%+v", asked)
+	}
+	written := zedFileValue(t, home)
+	gotImages := map[string]any{}
+	for _, provider := range []struct{ kind, id string }{
+		{"anthropic_compatible", "AstrLink Anthropic"},
+		{"openai_compatible", "AstrLink"},
+	} {
+		entries := at(written, "language_models", provider.kind, provider.id, "available_models").([]any)
+		for _, item := range entries {
+			entry := item.(map[string]any)
+			gotImages[entry["name"].(string)] = at(entry, "capabilities", "images")
+		}
+	}
+	wantImages := map[string]any{
+		"auto/claude-sonnet-5": true,
+		"claude-text":          false,
+		"claude-unknown":       false,
+		"auto/gpt-5.5":         true,
+		"openai-text":          false,
+		"openai-unknown":       false,
+	}
+	if !reflect.DeepEqual(gotImages, wantImages) {
+		t.Fatalf("images flags = %v, want %v", gotImages, wantImages)
+	}
+}
