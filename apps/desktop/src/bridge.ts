@@ -51,6 +51,7 @@ import {
   type LocalImportOpened,
   type LocalImportRead,
 } from "./local-import-model";
+import { parseModelStats, type ModelStats } from "./model-stats-model";
 import { parseUsageSummary } from "./usage-summary-model";
 import { parseDisplayCurrency, type DisplayCurrency } from "./currency-display";
 import {
@@ -334,7 +335,7 @@ const pendingHistoryReads = new Map<string, Promise<unknown>>();
 // Several panels can ask for the same history snapshot at once. Share only
 // in-flight reads; settled results and failures must never delay a refresh.
 function invokeHistoryRead(
-  command: "get_usage_summary" | "get_request_session",
+  command: "get_usage_summary" | "get_model_stats" | "get_request_session",
   args: Record<string, unknown>,
 ): Promise<unknown> {
   const key = JSON.stringify([command, args]);
@@ -1263,6 +1264,25 @@ export async function getUsageSummary(
       bucket: hourlyUsageWindow(window) ? "hour" : "day",
     }),
     window,
+  );
+}
+
+/** Deep usage and performance statistics for one served model over the window. */
+export async function getModelStats(
+  model: string,
+  window: UsageWindow,
+): Promise<ModelStats> {
+  requireNativeBridge();
+  return parseModelStats(
+    await invokeHistoryRead("get_model_stats", {
+      model,
+      from: window.from,
+      to: window.to,
+      timeZone: window.time_zone || "UTC",
+      bucket: hourlyUsageWindow(window) ? "hour" : "day",
+    }),
+    window,
+    model,
   );
 }
 

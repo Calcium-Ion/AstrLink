@@ -8,6 +8,7 @@ import {
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { emptyModelStats } from "./model-stats-model";
 import { emptyUsageSummary, emptyUsageTotals } from "./usage-range";
 
 const bridgeMocks = vi.hoisted(() => ({
@@ -75,6 +76,7 @@ const bridgeMocks = vi.hoisted(() => ({
   listPrivacyPolicies: vi.fn(),
   listPlugins: vi.fn(async () => ({ plugins: [] })),
   listRequestRecords: vi.fn(),
+  getModelStats: vi.fn(),
   getUsageSummary: vi.fn(),
   listRequestSessions: vi.fn(),
   getRequestActivity: vi.fn(async () => ({
@@ -745,6 +747,9 @@ describe("App workspace navigation", () => {
       scanned_records: 0,
       capped: false,
     }));
+    bridgeMocks.getModelStats.mockImplementation(async (model, window) =>
+      emptyModelStats(model, window),
+    );
     bridgeMocks.listRequestSessions.mockResolvedValue({
       items: [],
       next_cursor: null,
@@ -2456,5 +2461,95 @@ describe("App workspace navigation", () => {
     await act(async () => button("概览").click());
     await act(async () => button("放弃修改并离开").click());
     expect(workspaceHeading().textContent).toBe("运行概览");
+  });
+
+  it("navigates from overview to model statistics and back while keeping overview active in sidebar", async () => {
+    const modelPerf = {
+      cache_hit_rate: 0.8,
+      output_tokens_per_second: 70.5,
+      average_ttft_ms: 420,
+      average_latency_ms: 1800,
+      cache_samples: 10,
+      speed_samples: 10,
+      ttft_samples: 8,
+      latency_samples: 10,
+    };
+    bridgeMocks.getUsageSummary.mockImplementation(async (window) => {
+      const summary = emptyUsageSummary(window);
+      summary.totals = {
+        ...emptyUsageTotals(),
+        requests: 10,
+        total_tokens: 12_000,
+      };
+      summary.by_model = [
+        {
+          id: "claude-sonnet-4",
+          ...emptyUsageTotals(),
+          requests: 10,
+          total_tokens: 12_000,
+          performance: modelPerf,
+        },
+      ];
+      return summary;
+    });
+    bridgeMocks.getModelStats.mockImplementation(async (model, window) => {
+      const stats = emptyModelStats(model, window);
+      stats.totals = {
+        ...emptyUsageTotals(),
+        requests: 10,
+        total_tokens: 12_000,
+      };
+      stats.performance = modelPerf;
+      stats.scanned_records = 10;
+      return stats;
+    });
+
+    await renderApp();
+
+    // Open the native model performance popover and click Compare providers.
+    const perfTrigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="model-performance"]',
+    )!;
+    await act(async () => perfTrigger.click());
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog).toBeTruthy();
+    const compareBtn = [...dialog.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.includes("按提供商对比"),
+    )!;
+    await act(async () => compareBtn.click());
+    await settleClosedLayer();
+
+    const workspace = container.querySelector<HTMLElement>(
+      '[data-slot="workspace"]',
+    )!;
+    expect(workspace.getAttribute("data-page")).toBe("modelStats");
+    expect(workspace.className).toContain("overflow-hidden");
+    expect(workspaceHeading().textContent).toBe("模型统计");
+    expect(bridgeMocks.getModelStats).toHaveBeenCalledWith(
+      "claude-sonnet-4",
+      expect.anything(),
+    );
+
+    // Overview remains highlighted in the sidebar while viewing model statistics.
+    expect(button("概览").getAttribute("aria-current")).toBe("page");
+
+    // Back button returns to Overview cleanly.
+    const backBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="运行概览"]',
+    )!;
+    await act(async () => backBtn.click());
+    expect(workspace.getAttribute("data-page")).toBe("overview");
+    expect(workspaceHeading().textContent).toBe("运行概览");
+
+    // Footer link in the By model panel also navigates to ModelStats.
+    const modelCard = container.querySelector<HTMLElement>(
+      '[aria-labelledby="usage-by-model-heading"]',
+    )!;
+    const footerLink = [...modelCard.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.includes("模型统计"),
+    )!;
+    await act(async () => footerLink.click());
+    expect(workspace.getAttribute("data-page")).toBe("modelStats");
+    expect(button("概览").getAttribute("aria-current")).toBe("page");
   });
 });

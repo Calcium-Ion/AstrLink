@@ -48,6 +48,7 @@ const (
 type Store struct {
 	serviceDocuments  serviceDocumentCache
 	usageSummaries    historyCache
+	modelStats        historyCache
 	requestSessions   historyCache
 	modelWindows      modelWindowCache
 	channelBindingsMu chan struct{}

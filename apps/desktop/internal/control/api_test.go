@@ -411,6 +411,10 @@ func (b *bridge) cases() []bridgeCase {
 			return u.GetUsageSummary(ctx, "2026-11-13T00:00:00+08:00", "2026-11-14T00:00:00+08:00", "Asia/Shanghai", "hour")
 		}, method: get, path: "/control/v1/usage-summary?from=2026-11-13T00%3A00%3A00%2B08%3A00&to=2026-11-14T00%3A00%3A00%2B08%3A00&time_zone=Asia%2FShanghai&bucket=hour",
 			timeout: short, limit: normal, reply: `{"buckets":[]}`},
+		{name: "get_model_stats", call: func(ctx context.Context) (any, error) {
+			return u.GetModelStats(ctx, "openai/gpt-5.2", "2026-11-13T00:00:00+08:00", "2026-11-14T00:00:00+08:00", "Asia/Shanghai", "hour")
+		}, method: get, path: "/control/v1/model-stats?model=openai%2Fgpt-5.2&from=2026-11-13T00%3A00%3A00%2B08%3A00&to=2026-11-14T00%3A00%3A00%2B08%3A00&time_zone=Asia%2FShanghai&bucket=hour",
+			timeout: short, limit: normal, reply: `{"model":"openai/gpt-5.2"}`},
 		{name: "get_privacy_summary", call: func(ctx context.Context) (any, error) {
 			return u.GetPrivacySummary(ctx, "a", "b", "UTC", "day")
 		}, method: get, path: "/control/v1/privacy-summary?from=a&to=b&time_zone=UTC&bucket=day", timeout: short, limit: normal, reply: `{"buckets":[]}`},
@@ -786,5 +790,43 @@ func TestTestServiceIsCancelledByItsWindowOnly(t *testing.T) {
 		if b.services.CancelServiceTest(t.Context(), ids[0], ids[1]) {
 			t.Errorf("ids %q cancelled", ids)
 		}
+	}
+}
+
+func TestGetModelStatsValidation(t *testing.T) {
+	b := newBridge(t)
+	ctx := t.Context()
+
+	// Whole-second JS ISO timestamps (.000Z) are valid and forwarded cleanly.
+	b.core.answer(http.StatusOK, "", `{"model":"claude-sonnet-4"}`)
+	if _, err := b.usage.GetModelStats(ctx, "claude-sonnet-4", "2026-11-13T00:00:00.000Z", "2026-11-14T00:00:00.000Z", "UTC", "day"); err != nil {
+		t.Fatalf("valid .000Z range failed: %v", err)
+	}
+	if len(b.core.seen()) != 1 {
+		t.Fatalf("seen = %d, want 1", len(b.core.seen()))
+	}
+
+	b.core.answer(http.StatusOK, "", `{}`)
+	for _, tc := range []struct {
+		name                              string
+		model, from, to, timeZone, bucket string
+	}{
+		{"empty model", "", "2026-11-13T00:00:00Z", "2026-11-14T00:00:00Z", "UTC", "day"},
+		{"untrimmed model", " gpt-5 ", "2026-11-13T00:00:00Z", "2026-11-14T00:00:00Z", "UTC", "day"},
+		{"control model", "gpt-5\n", "2026-11-13T00:00:00Z", "2026-11-14T00:00:00Z", "UTC", "day"},
+		{"too long model", strings.Repeat("m", 1025), "2026-11-13T00:00:00Z", "2026-11-14T00:00:00Z", "UTC", "day"},
+		{"sub-second from", "gpt-5", "2026-11-13T00:00:00.001Z", "2026-11-14T00:00:00Z", "UTC", "day"},
+		{"reversed range", "gpt-5", "2026-11-14T00:00:00Z", "2026-11-13T00:00:00Z", "UTC", "day"},
+		{"over 366 days", "gpt-5", "2025-11-01T00:00:00Z", "2026-11-14T00:00:00Z", "UTC", "day"},
+		{"empty time_zone", "gpt-5", "2026-11-13T00:00:00Z", "2026-11-14T00:00:00Z", "", "day"},
+		{"local time_zone", "gpt-5", "2026-11-13T00:00:00Z", "2026-11-14T00:00:00Z", "Local", "day"},
+		{"bad bucket", "gpt-5", "2026-11-13T00:00:00Z", "2026-11-14T00:00:00Z", "UTC", "week"},
+	} {
+		if _, err := b.usage.GetModelStats(ctx, tc.model, tc.from, tc.to, tc.timeZone, tc.bucket); err == nil {
+			t.Errorf("%s: expected error, got nil", tc.name)
+		}
+	}
+	if len(b.core.seen()) != 0 {
+		t.Fatalf("invalid arguments reached Core: %d calls", len(b.core.seen()))
 	}
 }

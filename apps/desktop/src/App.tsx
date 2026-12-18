@@ -61,6 +61,7 @@ import {
   type AppSnapshot,
 } from "./core-model";
 import { Overview, type ServiceCatalog } from "./Overview";
+import { ModelStats } from "./ModelStats";
 import { GettingStarted } from "./GettingStarted";
 import { useOnboarding } from "./use-onboarding";
 import type { CopyState } from "./copy-feedback";
@@ -117,6 +118,7 @@ import {
 
 type WorkspacePage =
   | { kind: "overview" }
+  | { kind: "modelStats"; model?: string }
   | { kind: "tokens" }
   | { kind: "safety"; view?: "models" | "overview" }
   | { kind: "records"; target?: RecordsTarget }
@@ -779,7 +781,7 @@ export default function App() {
     void refreshAccessTokens({ silent: true });
     void refreshUsage({ silent: true });
   };
-  const onOverview = page.kind === "overview";
+  const onOverview = page.kind === "overview" || page.kind === "modelStats";
   useEffect(() => {
     if (!onOverview || !isReady) return;
     const revalidate = () => {
@@ -967,6 +969,8 @@ export default function App() {
     }));
   };
 
+  const overviewSectionActive =
+    page.kind === "overview" || page.kind === "modelStats";
   const serviceSectionActive =
     page.kind === "list" || page.kind === "create" || page.kind === "edit";
   const statusTone = snapshot ? phaseTone(snapshot.phase) : "neutral";
@@ -1032,7 +1036,7 @@ export default function App() {
               aria-label={t("nav.workspace")}
             >
               <NavButton
-                active={page.kind === "overview"}
+                active={overviewSectionActive}
                 icon="home"
                 label={t("nav.overview")}
                 onClick={() => navigate({ kind: "overview" })}
@@ -1206,6 +1210,7 @@ export default function App() {
               [
                 "about",
                 "overview",
+                "modelStats",
                 "list",
                 "create",
                 "edit",
@@ -1285,6 +1290,9 @@ export default function App() {
                 onOpenOnboarding={isWebEdition ? undefined : onboarding.open}
                 showOnboardingHint={!isWebEdition && onboarding.showResumeHint}
                 onDismissOnboardingHint={onboarding.dismissResumeHint}
+                onOpenModelStats={(model) =>
+                  navigate({ kind: "modelStats", model })
+                }
                 onOpenRecords={(target) =>
                   // The list covers the days the overview counted, unless
                   // the target names a day of its own.
@@ -1306,6 +1314,24 @@ export default function App() {
                 onUsageRangeChange={setUsageRange}
                 snapshot={snapshot}
                 tokenCatalog={tokenCatalog}
+                usage={usage}
+                usageRange={usageRange}
+              />
+            ) : page.kind === "modelStats" ? (
+              <ModelStats
+                catalog={catalog}
+                coreSessionKey={coreSessionKey}
+                initialModel={page.model}
+                isReady={isReady}
+                onBack={() => navigate({ kind: "overview" })}
+                onOpenRecords={(target) =>
+                  navigate({
+                    kind: "records",
+                    target: { range: usageRange, ...target },
+                  })
+                }
+                onRefreshUsage={() => void refreshUsage()}
+                onUsageRangeChange={setUsageRange}
                 usage={usage}
                 usageRange={usageRange}
               />

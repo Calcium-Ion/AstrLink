@@ -14,6 +14,12 @@ import {
   StarTrailChart,
   type StarTrailChartArc,
 } from "@/components/StarTrailChart";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
 import {
@@ -193,6 +199,7 @@ export const UsageStarTrail = memo(function UsageStarTrail({
   dayTrail = "days",
   metrics,
   now,
+  onOpenModelStats,
   status,
   summary,
 }: {
@@ -202,6 +209,8 @@ export const UsageStarTrail = memo(function UsageStarTrail({
   metrics?: ReactNode;
   /** Fixed clock for tests. */
   now?: Date;
+  /** Opens the dedicated model statistics view, optionally focused on one model. */
+  onOpenModelStats?: (model?: string) => void;
   status: UsageStatus;
   summary: UsageSummary | null;
 }) {
@@ -315,12 +324,25 @@ export const UsageStarTrail = memo(function UsageStarTrail({
               >
                 {t("overview.starTrailModels")}
               </h4>
-              <ul className="grid" data-slot="star-trail-models">
-                {legend.rows.map((row) => (
-                  <ModelLine key={row.id} row={row} />
-                ))}
-                {legend.rest ? <ModelLine row={legend.rest} /> : null}
-              </ul>
+              <TooltipProvider delayDuration={400}>
+                <ul className="grid" data-slot="star-trail-models">
+                  {legend.rows.map((row) => (
+                    <ModelLine
+                      key={row.id}
+                      onOpenModelStats={onOpenModelStats}
+                      row={row}
+                    />
+                  ))}
+                  {legend.rest ? (
+                    <ModelLine
+                      onOpenModelStats={
+                        legend.rows.length > 0 ? onOpenModelStats : undefined
+                      }
+                      row={legend.rest}
+                    />
+                  ) : null}
+                </ul>
+              </TooltipProvider>
             </section>
           )}
           {!empty && clients.length > 0 ? (
@@ -391,24 +413,30 @@ export const UsageStarTrail = memo(function UsageStarTrail({
   );
 });
 
-function ModelLine({ row }: { row: StarTrailModelRow }) {
+function ModelLine({
+  onOpenModelStats,
+  row,
+}: {
+  onOpenModelStats?: (model?: string) => void;
+  row: StarTrailModelRow;
+}) {
   const t = useT();
   const rest = row.id === null;
   const name = rest
     ? t("overview.starTrailOtherModels", { count: row.folded })
     : modelUsageLabel(row.id);
-  return (
-    <li
-      className="grid h-6 min-w-0 grid-cols-[1rem_minmax(0,9rem)_minmax(2rem,1fr)_4rem_2.25rem] items-center gap-2 text-xs"
-      data-model={row.id ?? undefined}
-      data-slot="star-trail-model"
-    >
+  const clickable = onOpenModelStats !== undefined;
+  const actionHint = rest
+    ? t("overview.openAllModelStats")
+    : t("overview.openModelStats", { name });
+  const cells = (
+    <>
       <span className="flex items-center">
         {rest ? null : <ModelBrandIcon model={row.id} />}
       </span>
       <span
         className={cn("truncate", rest && "text-muted-foreground")}
-        title={name}
+        title={clickable ? undefined : name}
       >
         {name}
       </span>
@@ -428,13 +456,49 @@ function ModelLine({ row }: { row: StarTrailModelRow }) {
       </span>
       <span
         className="text-right font-semibold tabular-nums"
-        title={`${formatExactNumber(row.total_tokens)} Token`}
+        title={
+          clickable ? undefined : `${formatExactNumber(row.total_tokens)} Token`
+        }
       >
         {formatCompactNumber(row.total_tokens, { short: true })}
       </span>
       <span className="text-right text-micro text-muted-foreground tabular-nums">
         {row.percent}%
       </span>
+    </>
+  );
+
+  if (clickable) {
+    return (
+      <li
+        className="min-w-0"
+        data-model={row.id ?? undefined}
+        data-slot="star-trail-model"
+      >
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button
+              aria-label={actionHint}
+              className="-mx-1.5 grid h-6 w-[calc(100%+0.75rem)] min-w-0 cursor-pointer grid-cols-[1rem_minmax(0,9rem)_minmax(2rem,1fr)_4rem_2.25rem] items-center gap-2 rounded-sm px-1.5 text-left text-xs transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
+              onClick={() => onOpenModelStats(row.id ?? undefined)}
+              type="button"
+            >
+              {cells}
+            </button>
+          </TooltipTrigger>
+          <TooltipContent sideOffset={4}>{actionHint}</TooltipContent>
+        </Tooltip>
+      </li>
+    );
+  }
+
+  return (
+    <li
+      className="grid h-6 min-w-0 grid-cols-[1rem_minmax(0,9rem)_minmax(2rem,1fr)_4rem_2.25rem] items-center gap-2 text-xs"
+      data-model={row.id ?? undefined}
+      data-slot="star-trail-model"
+    >
+      {cells}
     </li>
   );
 }

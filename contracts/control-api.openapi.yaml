@@ -93,6 +93,7 @@ x-astrlink-implementation:
     - GET /control/v1/access-tokens
     - GET /control/v1/access-token-usage
     - GET /control/v1/usage-summary
+    - GET /control/v1/model-stats
     - GET /control/v1/privacy-summary
     - GET /control/v1/image-compression-totals
     - POST /control/v1/access-tokens
@@ -1546,6 +1547,60 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/UsageSummary"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+  /control/v1/model-stats:
+    x-astrlink-implementation-status: implemented
+    get:
+      x-astrlink-role: observer
+      tags: [Requests]
+      operationId: getModelStats
+      summary: Summarize retained root requests for a single model in a calendar window.
+      description: >-
+        Returns totals, status counts, overall performance, sparse day and optional
+        local-hour buckets with per-bucket performance, and per-service and per-client
+        breakdowns with performance for one served model. Models match by the upstream
+        model sent to the provider (recovery upstream_model, then model_redirect target,
+        then requested_model), matching usage-summary. Retry children, model discovery,
+        and builtin wrapper turns are excluded. Pending, blocked and cancelled requests
+        appear only in status_counts. Returns 200 with zeroed totals and empty arrays
+        when the model has no records in the window.
+      parameters:
+        - name: model
+          in: query
+          required: true
+          description: Non-empty trimmed model identifier (1..1024 characters, no control characters).
+          schema: { type: string, minLength: 1, maxLength: 1024 }
+        - name: from
+          in: query
+          required: true
+          description: Inclusive whole-second RFC3339 timestamp.
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          required: true
+          description: Exclusive whole-second RFC3339 timestamp, at most 366 days after from.
+          schema: { type: string, format: date-time }
+        - name: time_zone
+          in: query
+          required: true
+          schema: { type: string, examples: [Asia/Tokyo] }
+        - name: bucket
+          in: query
+          required: true
+          description: Day buckets are always included; hour also includes local-hour buckets.
+          schema: { type: string, enum: [day, hour] }
+      responses:
+        "200":
+          description: Complete statistics for the model over the retained window.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelStats"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -4842,8 +4897,11 @@ components:
       additionalProperties: false
       description: >-
         Performance of successful root inference requests in the selected window;
-        present on by_service and by_token groups and access-token usage periods. Failed requests, retry children, model
-        discovery and incomplete usage are excluded. Null means no eligible samples.
+        present on by_service, by_model and by_token groups, model-stats
+        summaries/buckets/groups, and access-token usage periods. Failed requests,
+        retry children and model discovery are excluded. Cache hit rate and output
+        tokens/sec also exclude incomplete usage; average TTFT and average latency
+        include all successful calls with valid timing. Null means no eligible samples.
       required:
         [cache_hit_rate, output_tokens_per_second, cache_samples, speed_samples]
       properties:
@@ -4855,9 +4913,71 @@ components:
         output_tokens_per_second:
           type: [number, "null"]
           minimum: 0
-          description: Output tokens divided by total generation seconds for streaming requests with positive output and valid latency and TTFT. Each generation duration is max(latency - TTFT, 500 ms).
+          description: Output tokens divided by total whole-call latency seconds for requests with positive output and positive latency.
+        average_ttft_ms:
+          type: [number, "null"]
+          minimum: 0
+          description: Mean time-to-first-token in milliseconds across streaming requests with recorded first_token_ms >= 0.
+        average_latency_ms:
+          type: [number, "null"]
+          minimum: 0
+          description: Mean whole-call latency in milliseconds across requests with recorded latency_ms > 0.
         cache_samples: { type: integer, minimum: 0 }
         speed_samples: { type: integer, minimum: 0 }
+        ttft_samples: { type: integer, minimum: 0 }
+        latency_samples: { type: integer, minimum: 0 }
+    ModelStatsBucket:
+      allOf:
+        - $ref: "#/components/schemas/UsageTotals"
+        - type: object
+          required: [date, performance]
+          properties:
+            date: { type: string, format: date }
+            hour: { type: integer, minimum: 0, maximum: 23 }
+            performance:
+              $ref: "#/components/schemas/ServicePerformance"
+      unevaluatedProperties: false
+    ModelStats:
+      type: object
+      additionalProperties: false
+      required:
+        [
+          model,
+          totals,
+          status_counts,
+          performance,
+          by_day,
+          by_hour,
+          by_service,
+          by_client,
+          scanned_records,
+        ]
+      properties:
+        model: { type: string, minLength: 1, maxLength: 1024 }
+        totals:
+          $ref: "#/components/schemas/UsageTotals"
+          unevaluatedProperties: false
+        status_counts:
+          $ref: "#/components/schemas/UsageStatusCounts"
+        performance:
+          $ref: "#/components/schemas/ServicePerformance"
+        by_day:
+          type: array
+          description: Sparse local-day buckets with per-day performance, oldest first.
+          items: { $ref: "#/components/schemas/ModelStatsBucket" }
+        by_hour:
+          type: array
+          description: Sparse local-hour buckets with per-hour performance, oldest first. Empty when bucket is day.
+          items: { $ref: "#/components/schemas/ModelStatsBucket" }
+        by_service:
+          type: array
+          description: Per-provider breakdown with performance populated, ordered by total tokens then requests.
+          items: { $ref: "#/components/schemas/UsageGroup" }
+        by_client:
+          type: array
+          description: Per-client breakdown with performance populated; unknown and historical records share the null id.
+          items: { $ref: "#/components/schemas/UsageGroup" }
+        scanned_records: { type: integer, minimum: 0 }
     UsagePluginGroup:
       type: object
       additionalProperties: false

@@ -3,6 +3,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { settleClosedLayer } from "@/lib/test-layer-settle";
 import { UsagePerformanceMeter } from "./UsagePerformanceMeter";
 import { performanceDetailWindows } from "../use-performance-details";
 import { emptyUsageTotals, type UsageWindow } from "../usage-range";
@@ -188,5 +189,171 @@ describe("performance detail popover", () => {
       expect(new Date(window.to).getDate()).toBe(26);
       expect(new Date(window.to).getHours()).toBe(0);
     }
+  });
+
+  it("loads model groups with TTFT and closes the popover before invoking onOpenDetails", async () => {
+    const onOpenDetails = vi.fn();
+    bridge.getUsageSummary.mockImplementation(async (window: UsageWindow) => ({
+      by_service: [group("claude-sonnet-4", 0.99)],
+      by_token: [],
+      by_model: [
+        {
+          id: "claude-sonnet-4",
+          ...emptyUsageTotals(),
+          requests:
+            window.preset === "1d" ? 6 : window.preset === "7d" ? 30 : 90,
+          performance: {
+            cache_hit_rate: window.preset === "1d" ? 0.8 : 0.65,
+            output_tokens_per_second: 74.2,
+            average_ttft_ms:
+              window.preset === "1d"
+                ? 460
+                : window.preset === "7d"
+                  ? 1240
+                  : null,
+            average_latency_ms: 2100,
+            cache_samples: 5,
+            speed_samples: 6,
+            ttft_samples: window.preset === "30d" ? 0 : 4,
+            latency_samples: 6,
+          },
+        },
+      ],
+    }));
+
+    await act(async () =>
+      root.render(
+        <UsagePerformanceMeter
+          layout="icon"
+          onOpenDetails={onOpenDetails}
+          performance={{
+            cache_hit_rate: 0.65,
+            output_tokens_per_second: 74.2,
+            average_ttft_ms: 1240,
+            cache_samples: 5,
+            speed_samples: 6,
+            ttft_samples: 4,
+          }}
+          periodLabel="近 7 天"
+          ready
+          scopeDescription="按该模型汇总"
+          status="ready"
+          target={{
+            kind: "model",
+            id: "claude-sonnet-4",
+            name: "claude-sonnet-4",
+          }}
+          testId="model-performance"
+        />,
+      ),
+    );
+
+    const trigger = host.querySelector<HTMLButtonElement>(
+      '[data-testid="model-performance"]',
+    )!;
+    await act(async () => trigger.click());
+
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog).toBeTruthy();
+    expect(dialog.textContent).toContain("TTFT");
+    expect(dialog.textContent).toContain("claude-sonnet-4");
+    expect(dialog.textContent).not.toContain("99.0%");
+    expect(
+      dialog.querySelector('[data-period="today"]')?.textContent,
+    ).toContain("460 ms");
+    expect(dialog.querySelector('[data-period="7d"]')?.textContent).toContain(
+      "1.2 s",
+    );
+    expect(dialog.querySelector('[data-period="30d"]')?.textContent).toContain(
+      "—",
+    );
+
+    const compareButton = [...dialog.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.includes("按提供商对比"),
+    )!;
+    expect(compareButton).toBeTruthy();
+    // Footer action sits outside HelpDisclosure in its own full-width band.
+    const footer = dialog.querySelector(
+      '[data-slot="performance-details-footer"]',
+    )!;
+    expect(footer).toBeTruthy();
+    expect(footer.contains(compareButton)).toBe(true);
+    const disclosure = dialog.querySelector("details")!;
+    expect(disclosure.contains(footer)).toBe(false);
+    expect(disclosure.parentElement).toBe(footer.parentElement);
+    expect(dialog.className).toContain("w-[460px]");
+    expect(dialog.querySelector("table")?.className).not.toContain(
+      "table-fixed",
+    );
+
+    await act(async () => compareButton.click());
+    await settleClosedLayer();
+
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(onOpenDetails).toHaveBeenCalledTimes(1);
+  });
+
+  it("widens a service popover dynamically when 7d/30d details return TTFT", async () => {
+    let resolveToday!: (value: unknown) => void;
+    let resolveWeek!: (value: unknown) => void;
+    let resolveMonth!: (value: unknown) => void;
+    bridge.getUsageSummary.mockImplementation((window: UsageWindow) => {
+      if (window.preset === "1d") {
+        return new Promise((resolve) => {
+          resolveToday = resolve;
+        });
+      }
+      if (window.preset === "7d") {
+        return new Promise((resolve) => {
+          resolveWeek = resolve;
+        });
+      }
+      return new Promise((resolve) => {
+        resolveMonth = resolve;
+      });
+    });
+
+    // Active period starts without TTFT metrics -> opens at narrow w-96.
+    await render("service");
+    await open();
+
+    const dialog = () => document.querySelector('[role="dialog"]')!;
+    expect(dialog().className).toContain("w-96");
+    expect(dialog().className).not.toContain("w-[460px]");
+
+    await act(async () => {
+      resolveToday({
+        by_service: [group("target_one", 0.25)],
+        by_token: [],
+        by_model: [],
+      });
+      resolveWeek({
+        by_service: [
+          {
+            id: "target_one",
+            ...emptyUsageTotals(),
+            requests: 4,
+            performance: {
+              ...performance,
+              average_ttft_ms: 350,
+              ttft_samples: 3,
+            },
+          },
+        ],
+        by_token: [],
+        by_model: [],
+      });
+      resolveMonth({
+        by_service: [group("target_one", 0.5)],
+        by_token: [],
+        by_model: [],
+      });
+    });
+
+    // Once 7d resolves with TTFT, the popover widens to w-[460px] and shows TTFT.
+    expect(dialog().className).toContain("w-[460px]");
+    expect(dialog().textContent).toContain("TTFT");
+    expect(dialog().textContent).toContain("350 ms");
+    expect(dialog().textContent).toContain("3 个样本");
   });
 });

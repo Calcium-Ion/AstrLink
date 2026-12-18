@@ -8,7 +8,7 @@ import {
 } from "./usage-range";
 
 export interface PerformanceTarget {
-  kind: "service" | "token";
+  kind: "service" | "token" | "model";
   id: string;
   name: string;
 }
@@ -59,9 +59,13 @@ export function usePerformanceDetails(
           let row: PerformanceDetailRow;
           try {
             const summary = await getUsageSummary(window);
-            const usage = (
-              kind === "service" ? summary.by_service : summary.by_token
-            ).find((group) => group.id === id);
+            const groups =
+              kind === "service"
+                ? summary.by_service
+                : kind === "token"
+                  ? summary.by_token
+                  : summary.by_model;
+            const usage = (groups ?? []).find((group) => group.id === id);
             row = { period, status: "ready", usage };
           } catch {
             row = { period, status: "error" };

@@ -172,8 +172,25 @@ export interface UsageGroup extends UsageTotals {
 export interface ServicePerformance {
   cache_hit_rate: number | null;
   output_tokens_per_second: number | null;
+  average_ttft_ms?: number | null;
+  average_latency_ms?: number | null;
   cache_samples: number;
   speed_samples: number;
+  ttft_samples?: number;
+  latency_samples?: number;
+}
+
+export function emptyServicePerformance(): ServicePerformance {
+  return {
+    cache_hit_rate: null,
+    output_tokens_per_second: null,
+    average_ttft_ms: null,
+    average_latency_ms: null,
+    cache_samples: 0,
+    speed_samples: 0,
+    ttft_samples: 0,
+    latency_samples: 0,
+  };
 }
 
 /**

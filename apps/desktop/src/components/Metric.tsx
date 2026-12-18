@@ -11,9 +11,12 @@ import { cn } from "@/lib/utils";
  */
 export function MetricGroup({
   className,
+  responsive = true,
   variant = "tiles",
   ...props
 }: HTMLAttributes<HTMLDListElement> & {
+  /** Whether `tiles` uses the default workspace-surface 4-column breakpoint. */
+  responsive?: boolean;
   variant?: "tiles" | "inline" | "row";
 }) {
   return (
@@ -23,7 +26,9 @@ export function MetricGroup({
           ? "grid auto-cols-fr grid-flow-col gap-x-4"
           : variant === "inline"
             ? "grid grid-cols-2 gap-y-3 [&>div:nth-child(even)]:border-l [&>div:nth-child(even)]:pl-4 @min-[35rem]:grid-cols-4 @min-[35rem]:[&>div:nth-child(3)]:border-l @min-[35rem]:[&>div:nth-child(3)]:pl-4"
-            : "grid grid-cols-2 gap-px bg-border @min-[640px]/workspace-surface:grid-cols-4",
+            : responsive
+              ? "grid grid-cols-2 gap-px bg-border @min-[640px]/workspace-surface:grid-cols-4"
+              : "grid grid-cols-2 gap-px bg-border",
         className,
       )}
       data-slot="metric-group"

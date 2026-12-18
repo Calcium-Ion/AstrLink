@@ -52,13 +52,20 @@ type UsageGroup struct {
 	Performance *ServicePerformance `json:"performance,omitempty"`
 }
 
-// ServicePerformance uses successful root inference requests with complete usage.
-// Missing cache reporting or streaming timing is excluded, not counted as zero.
+// ServicePerformance summarizes performance over successful root inference
+// requests. Cache hit rate and output tokens/sec require complete usage;
+// average TTFT uses streaming requests with recorded first_token_ms >= 0 and
+// average latency uses requests with latency_ms > 0. Missing cache reporting
+// or timing is excluded, not counted as zero.
 type ServicePerformance struct {
 	CacheHitRate          *float64 `json:"cache_hit_rate"`
 	OutputTokensPerSecond *float64 `json:"output_tokens_per_second"`
+	AverageTTFTMs         *float64 `json:"average_ttft_ms"`
+	AverageLatencyMs      *float64 `json:"average_latency_ms"`
 	CacheSamples          int64    `json:"cache_samples"`
 	SpeedSamples          int64    `json:"speed_samples"`
+	TTFTSamples           int64    `json:"ttft_samples"`
+	LatencySamples        int64    `json:"latency_samples"`
 }
 
 // UsageStatusCounts counts root inference requests by outcome over the same

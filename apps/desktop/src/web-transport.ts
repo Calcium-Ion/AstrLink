@@ -454,6 +454,10 @@ const commands: Record<string, Command> = {
     (a) =>
       `/usage-summary${query({ from: a.from, to: a.to, time_zone: a.timeZone, bucket: a.bucket })}`,
   ),
+  get_model_stats: route(
+    (a) =>
+      `/model-stats${query({ model: a.model, from: a.from, to: a.to, time_zone: a.timeZone, bucket: a.bucket })}`,
+  ),
   get_privacy_summary: route(
     (a) =>
       `/privacy-summary${query({ from: a.from, to: a.to, time_zone: a.timeZone, bucket: a.bucket })}`,

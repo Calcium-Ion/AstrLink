@@ -1710,6 +1710,10 @@ export const Usage = {
   getImageCompressionTotals(): Promise<unknown> {
     return call("Usage.GetImageCompressionTotals");
   },
+  /** GetModelStats reads deep statistics for one served model over a window in buckets. */
+  getModelStats(model: string, from: string, to: string, timeZone: string, bucket: string): Promise<unknown> {
+    return call("Usage.GetModelStats", model, from, to, timeZone, bucket);
+  },
   /**
    * GetPrivacySummary reads what the privacy policy did over a window, with
    * the usage summary's window, time zone and bucket rules.

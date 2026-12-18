@@ -1256,7 +1256,12 @@
     "modelProviders_other": "{{count}} 件の APIプロバイダーが提供",
     "modelNoProviders": "このモデルを載せている APIプロバイダーはありません",
     "disabledService": "{{name}}（無効）",
-    "moreItems": "ほか {{count}} 件"
+    "moreItems": "ほか {{count}} 件",
+    "modelPerformanceScope": "各期間について、このモデルの保持されている成功した推論リクエストを集計します。1 分ごとに更新します。失敗、再試行の子リクエスト、モデル検出は除外します。データがない場合は — と表示します。",
+    "compareProviders": "プロバイダー別に比較",
+    "modelStatsLink": "モデル統計",
+    "openModelStats": "{{name}} のモデル統計を表示",
+    "openAllModelStats": "すべてのモデル統計を表示"
   },
   "usageRange": {
     "custom": "カスタム",
@@ -1356,6 +1361,7 @@
     "performanceScope": "各期間について、このAPIプロバイダーの保持されている成功した推論リクエストを集計します。1 分ごとに更新します。失敗、再試行の子リクエスト、モデル検出は除外します。データがない場合は — と表示します。",
     "cacheUtilizationHint": "キャッシュヒット率 = キャッシュ読み取りトークン合計 ÷ 入力トークン合計（キャッシュの読み取りと書き込みを含む）です。利用量が完全で、有効なキャッシュ読み取りが明示されているリクエストだけを含めます。キャッシュが報告されていないものは 0% として扱いません。",
     "performanceSpeedHint": "TPS（トークン/秒）= 出力トークン合計 ÷ リクエスト所要時間の合計です。所要時間には最初のトークンまでの待ち時間を含み、ストリーミングと非ストリーミングの両方を数えます。利用量が完全で、出力が 0 より大きいリクエストだけを含めます。",
+    "performanceTtftHint": "平均 TTFT（初回トークン到達時間）は、初回トークン時間が記録された成功ストリーミングリクエストの待ち時間の平均です。",
     "performanceSamples": "対象サンプル: キャッシュ {{cache}} 件、TPS {{speed}} 件。",
     "columnStatus": "状態",
     "columnActions": "操作",
@@ -6604,6 +6610,51 @@
       "hours_one": "{{count}} 時間",
       "hours_other": "{{count}} 時間",
       "hoursMinutes": "{{hours}} 時間 {{minutes}} 分"
+    }
+  },
+  "modelStats": {
+    "title": "モデル統計",
+    "viewRequests": "リクエストを表示",
+    "activeModels": "アクティブモデル",
+    "searchModels": "モデルを絞り込み",
+    "searchPlaceholder": "モデル名で絞り込み…",
+    "loading": "モデル統計を集計しています…",
+    "loadFailed": "モデル統計を読み込めませんでした。",
+    "waitingGateway": "モデル統計はゲートウェイの準備ができてから表示されます。",
+    "emptyTitle": "この期間にモデルの利用はありません",
+    "emptyDescription": "別の期間に切り替えるか、推論リクエスト後に再度確認してください。",
+    "noUsageInRangeTitle": "この期間にこのモデルのリクエストはありません",
+    "noUsageInRangeHint": "期間を切り替えるか、左側から別のアクティブモデルを選んでください。",
+    "requestsCount_one": "{{formatted}} 件のリクエスト",
+    "requestsCount_other": "{{formatted}} 件のリクエスト",
+    "metrics": {
+      "tps": "全体 TPS",
+      "tpsDetail_one": "サンプル {{formatted}} 件 · 出力 {{output}}",
+      "tpsDetail_other": "サンプル {{formatted}} 件 · 出力 {{output}}",
+      "cacheHitRate": "キャッシュヒット率",
+      "cacheDetail": "読込 {{read}} · 書込 {{write}}",
+      "avgTtft": "平均 TTFT",
+      "avgLatency": "平均所要時間 {{value}}",
+      "totalTokens": "総トークン",
+      "requestsTrend": "リクエスト推移",
+      "outcomesWithRate": "成功 {{succeeded}} · 失敗 {{failed}} ({{rate}})",
+      "outcomes": "成功 {{succeeded}} · 失敗 {{failed}}"
+    },
+    "providerCacheTitle": "プロバイダー別 · キャッシュヒット率",
+    "clientCallsTitle": "クライアント別 · 呼び出し分布",
+    "noProviderData": "プロバイダー別の内訳はありません",
+    "noClientData": "クライアント別の内訳はありません",
+    "providerTableTitle": "プロバイダー別内訳",
+    "providerTableHint": "プロバイダーをクリックしてリクエストを表示",
+    "inspectProvider": "{{provider}} の {{model}} リクエストを表示",
+    "columns": {
+      "provider": "プロバイダー",
+      "requests": "リクエスト",
+      "successRate": "成功率",
+      "cacheRate": "キャッシュ",
+      "tps": "TPS",
+      "ttft": "TTFT",
+      "tokens": "トークン"
     }
   }
 }

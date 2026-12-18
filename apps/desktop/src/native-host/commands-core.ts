@@ -178,6 +178,8 @@ export const coreCommands = {
 
   get_usage_summary: (a: SummaryArgs) =>
     Usage.getUsageSummary(a.from, a.to, a.timeZone, a.bucket),
+  get_model_stats: (a: ModelStatsArgs) =>
+    Usage.getModelStats(a.model, a.from, a.to, a.timeZone, a.bucket),
   get_privacy_summary: (a: SummaryArgs) =>
     Usage.getPrivacySummary(a.from, a.to, a.timeZone, a.bucket),
   get_image_compression_totals: () => Usage.getImageCompressionTotals(),
@@ -226,4 +228,8 @@ interface SummaryArgs {
   to: string;
   timeZone: string;
   bucket: string;
+}
+
+interface ModelStatsArgs extends SummaryArgs {
+  model: string;
 }

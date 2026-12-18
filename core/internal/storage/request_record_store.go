@@ -143,6 +143,7 @@ type RequestRecordStore interface {
 	ListRequestRecords(context.Context, RequestRecordListOptions) (RequestRecordPage, error)
 	ListAccessTokenUsage(context.Context, time.Time) ([]AccessTokenUsage, error)
 	GetUsageSummary(context.Context, UsageSummaryOptions) (UsageSummary, error)
+	GetModelStats(context.Context, ModelStatsOptions) (ModelStats, error)
 	GetPrivacySummary(context.Context, PrivacySummaryOptions) (PrivacySummary, error)
 	GetImageCompressionTotals(context.Context) (ImageCompressionTotals, error)
 	ListRequestRecordChildren(context.Context, contract.RequestID) ([]contract.RequestRecord, error)

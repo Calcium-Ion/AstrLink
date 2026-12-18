@@ -132,6 +132,74 @@ describe("usage summary contract", () => {
         parseUsageSummary(withPerformance(invalid), window),
       ).toThrow();
   });
+  it("accepts extended timing performance on services and models and validates coverage", () => {
+    const full = {
+      cache_hit_rate: 0.26,
+      output_tokens_per_second: 49,
+      average_ttft_ms: 0,
+      average_latency_ms: 1500,
+      cache_samples: 2,
+      speed_samples: 3,
+      ttft_samples: 1,
+      latency_samples: 3,
+    };
+    const parsed = parseUsageSummary(
+      {
+        ...response,
+        by_service: [{ ...response.by_service[0], performance: full }],
+        by_model: [{ ...response.by_model[0], performance: full }],
+      },
+      window,
+    );
+    expect(parsed.by_service[0].performance).toEqual(full);
+    expect(parsed.by_model[0].performance).toEqual(full);
+    const emptyTiming = {
+      cache_hit_rate: null,
+      output_tokens_per_second: null,
+      average_ttft_ms: null,
+      average_latency_ms: null,
+      cache_samples: 0,
+      speed_samples: 0,
+      ttft_samples: 0,
+      latency_samples: 0,
+    };
+    expect(
+      parseUsageSummary(
+        {
+          ...response,
+          by_model: [{ ...response.by_model[0], performance: emptyTiming }],
+        },
+        window,
+      ).by_model[0].performance,
+    ).toEqual(emptyTiming);
+    for (const invalid of [
+      { ...full, average_ttft_ms: -1 },
+      { ...full, average_latency_ms: Infinity },
+      { ...full, ttft_samples: 0 },
+      { ...full, average_ttft_ms: null },
+      { ...full, latency_samples: 0 },
+      { ...full, average_latency_ms: null },
+      // Partial timing fields must be rejected.
+      {
+        cache_hit_rate: 0.26,
+        output_tokens_per_second: 49,
+        average_ttft_ms: 120,
+        cache_samples: 2,
+        speed_samples: 3,
+        ttft_samples: 1,
+      },
+    ]) {
+      expect(() =>
+        parseUsageSummary(
+          {
+            ...response,
+            by_model: [{ ...response.by_model[0], performance: invalid }],
+          },
+          window,
+        ),
+      ).toThrow();
+    }
+  });
   it("keeps the final hour on a fall-back day without duplicate buckets", () => {
     const slots = usageWindowHourSlots({
       preset: "1d",

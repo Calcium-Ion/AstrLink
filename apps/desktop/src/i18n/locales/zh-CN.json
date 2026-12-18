@@ -1256,7 +1256,12 @@
     "modelProviders_other": "{{count}} 个 API 提供商提供",
     "modelNoProviders": "没有 API 提供商列出这个模型",
     "disabledService": "{{name}}（已停用）",
-    "moreItems": "还有 {{count}} 个"
+    "moreItems": "还有 {{count}} 个",
+    "modelPerformanceScope": "按该模型汇总各时间范围内保留的成功推理请求。每分钟刷新，排除失败、重试子记录和模型发现；缺少数据显示 —。",
+    "compareProviders": "按提供商对比",
+    "modelStatsLink": "模型统计",
+    "openModelStats": "查看「{{name}}」的模型统计",
+    "openAllModelStats": "查看全部模型统计"
   },
   "usageRange": {
     "custom": "自定义",
@@ -1356,6 +1361,7 @@
     "performanceScope": "按该服务商汇总各时间范围内保留的成功推理请求。每分钟刷新，排除失败、重试子记录和模型发现；缺少数据显示 —。",
     "cacheUtilizationHint": "缓存命中率 = 缓存读取 token 总数 ÷ 输入 token 总数（含缓存读取和写入）。仅统计用量完整且明确返回有效缓存读取数的请求；未报告缓存用量不视为 0%。",
     "performanceSpeedHint": "TPS（token/秒）= 输出 token 总数 ÷ 请求耗时总和。耗时包含首 token 等待时间，流式和非流式请求都计入；仅统计用量完整、输出大于 0 的请求。",
+    "performanceTtftHint": "平均 TTFT（首字延迟）= 流式成功请求的首 token 等待时间均值；仅统计记录了首字耗时的流式请求。",
     "performanceSamples": "有效样本：缓存 {{cache}} 次，TPS {{speed}} 次。",
     "columnStatus": "状态",
     "columnActions": "操作",
@@ -6604,6 +6610,51 @@
       "hours_one": "{{count}} 小时",
       "hours_other": "{{count}} 小时",
       "hoursMinutes": "{{hours}} 小时 {{minutes}} 分"
+    }
+  },
+  "modelStats": {
+    "title": "模型统计",
+    "viewRequests": "查看请求记录",
+    "activeModels": "活跃模型",
+    "searchModels": "筛选模型",
+    "searchPlaceholder": "筛选模型名…",
+    "loading": "正在统计模型数据…",
+    "loadFailed": "无法加载模型统计数据。",
+    "waitingGateway": "网关就绪后统计模型数据。",
+    "emptyTitle": "所选区间暂无模型活动",
+    "emptyDescription": "切换到更长的时间范围，或在收到推理请求后再查看。",
+    "noUsageInRangeTitle": "该区间内暂无此模型的请求",
+    "noUsageInRangeHint": "切换时间范围或从左侧选择其他活跃模型。",
+    "requestsCount_one": "{{formatted}} 次请求",
+    "requestsCount_other": "{{formatted}} 次请求",
+    "metrics": {
+      "tps": "总体 TPS",
+      "tpsDetail_one": "{{formatted}} 次采样 · 输出 {{output}}",
+      "tpsDetail_other": "{{formatted}} 次采样 · 输出 {{output}}",
+      "cacheHitRate": "缓存命中率",
+      "cacheDetail": "读 {{read}} · 写 {{write}}",
+      "avgTtft": "平均 TTFT",
+      "avgLatency": "总耗时均值 {{value}}",
+      "totalTokens": "总 Token",
+      "requestsTrend": "请求趋势",
+      "outcomesWithRate": "成功 {{succeeded}} · 失败 {{failed}} ({{rate}})",
+      "outcomes": "成功 {{succeeded}} · 失败 {{failed}}"
+    },
+    "providerCacheTitle": "按提供商 · 缓存命中率",
+    "clientCallsTitle": "按客户端 · 调用分布",
+    "noProviderData": "暂无提供商明细",
+    "noClientData": "暂无客户端分布",
+    "providerTableTitle": "按提供商明细",
+    "providerTableHint": "点击提供商查看请求记录",
+    "inspectProvider": "查看「{{provider}}」上 {{model}} 的请求记录",
+    "columns": {
+      "provider": "提供商",
+      "requests": "请求数",
+      "successRate": "成功率",
+      "cacheRate": "缓存率",
+      "tps": "TPS",
+      "ttft": "TTFT",
+      "tokens": "Token"
     }
   }
 }

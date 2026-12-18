@@ -14,6 +14,14 @@ import (
 	"github.com/QuantumNous/astrlink/core/internal/storage"
 )
 
+// servedModelExpr resolves the upstream model sent to the provider, matching
+// billing: the served recovery model, then a routing redirect target, then the
+// client's requested model.
+const servedModelExpr = `COALESCE(
+        NULLIF(json_extract(NULLIF(recovery_json, ''), '$.upstream_model'), ''),
+        NULLIF(json_extract(NULLIF(model_redirect_json, ''), '$.to'), ''),
+        requested_model)`
+
 // builtinResultRecord identifies an outer turn whose model calls have their
 // own records. Older successful turns can be recognized by the local response
 // ID. Keep local failures (e.g. expired tool state) as outcomes in their own
@@ -66,10 +74,7 @@ func getUsageSummary(ctx context.Context, reader historyReader, options storage.
 		routeColumns = gatewayRewriteColumns("request_records")
 	}
 	rows, err := reader.QueryContext(ctx, `SELECT started_at, status, http_status,
-    service_id, COALESCE(
-        NULLIF(json_extract(NULLIF(recovery_json, ''), '$.upstream_model'), ''),
-        NULLIF(json_extract(NULLIF(model_redirect_json, ''), '$.to'), ''),
-        requested_model), local_access_token_id, usage_json, latency_ms, client_type, plugin_records_json,
+    service_id, `+servedModelExpr+`, local_access_token_id, usage_json, streaming, first_token_ms, latency_ms, client_type, plugin_records_json,
     `+builtinResultRecord("request_records")+`, `+routeColumns+`
 FROM request_records
 WHERE parent_request_id IS NULL AND started_at >= ? AND started_at < ?
@@ -86,17 +91,19 @@ WHERE parent_request_id IS NULL AND started_at >= ? AND started_at < ?
 	hourModels := map[usageHourModelKey]*storage.UsageHourModelBucket{}
 	routes := map[string]*storage.UsageRoute{}
 	performance := map[string]*servicePerformance{}
+	modelPerformance := map[string]*servicePerformance{}
 	tokenPerformance := map[string]*servicePerformance{}
 	plugins := map[string]*storage.UsagePluginGroup{}
 	var outcomes []pluginOutcome
 	var startedAt, status string
-	var httpStatus, latency sql.NullInt64
+	var streaming bool
+	var httpStatus, firstToken, latency sql.NullInt64
 	var service, model, localAccessTokenID, usageJSON, clientType sql.NullString
 	var pluginRecords []byte
 	var rewritten gatewayRewriteRow
 	for rows.Next() {
 		var wrapper bool
-		if err := rows.Scan(append([]any{&startedAt, &status, &httpStatus, &service, &model, &localAccessTokenID, &usageJSON, &latency, &clientType, &pluginRecords, &wrapper},
+		if err := rows.Scan(append([]any{&startedAt, &status, &httpStatus, &service, &model, &localAccessTokenID, &usageJSON, &streaming, &firstToken, &latency, &clientType, &pluginRecords, &wrapper},
 			rewritten.targets()...)...); err != nil {
 			return result, fmt.Errorf("scan usage summary: %w", err)
 		}
@@ -187,13 +194,19 @@ WHERE parent_request_id IS NULL AND started_at >= ? AND started_at < ?
 			if performance[service.String] == nil {
 				performance[service.String] = &servicePerformance{}
 			}
-			performance[service.String].observe(usage, latency)
+			performance[service.String].observe(usage, streaming, firstToken, latency)
+		}
+		if trimmed := strings.TrimSpace(model.String); trimmed != "" {
+			if modelPerformance[trimmed] == nil {
+				modelPerformance[trimmed] = &servicePerformance{}
+			}
+			modelPerformance[trimmed].observe(usage, streaming, firstToken, latency)
 		}
 		if _, ok := tokenWhitelist[localAccessTokenID.String]; localAccessTokenID.Valid && ok {
 			if tokenPerformance[localAccessTokenID.String] == nil {
 				tokenPerformance[localAccessTokenID.String] = &servicePerformance{}
 			}
-			tokenPerformance[localAccessTokenID.String].observe(usage, latency)
+			tokenPerformance[localAccessTokenID.String].observe(usage, streaming, firstToken, latency)
 		}
 		if withDetail {
 			bucket := usageHourModelBucket(hourModels, date, local.Hour(), model.String)
@@ -249,6 +262,9 @@ WHERE parent_request_id IS NULL AND started_at >= ? AND started_at < ?
 	})
 	for id, group := range services {
 		group.Performance = performance[id].summary()
+	}
+	for id, group := range models {
+		group.Performance = modelPerformance[id].summary()
 	}
 	for id, group := range tokens {
 		group.Performance = tokenPerformance[id].summary()

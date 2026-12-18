@@ -292,6 +292,7 @@ describe("Overview", () => {
   async function renderOverview(
     overrides: Partial<ComponentProps<typeof Overview>> = {},
   ): Promise<{
+    onOpenModelStats: ReturnType<typeof vi.fn>;
     onOpenRecords: ReturnType<typeof vi.fn>;
     onOpenService: ReturnType<typeof vi.fn>;
     onUsageRangeChange: ReturnType<typeof vi.fn>;
@@ -300,6 +301,9 @@ describe("Overview", () => {
     onManageTokens: ReturnType<typeof vi.fn>;
     onRestart: ReturnType<typeof vi.fn>;
   }> {
+    const onOpenModelStats = overrides.onOpenModelStats
+      ? vi.fn(overrides.onOpenModelStats)
+      : vi.fn();
     const onOpenService = overrides.onOpenService
       ? vi.fn(overrides.onOpenService)
       : vi.fn();
@@ -324,6 +328,7 @@ describe("Overview", () => {
             onCopy={() => undefined}
             onManageServices={onManageServices}
             onManageTokens={onManageTokens}
+            onOpenModelStats={onOpenModelStats}
             onOpenRecords={onOpenRecords}
             onOpenService={onOpenService}
             onRefreshServices={() => undefined}
@@ -349,6 +354,7 @@ describe("Overview", () => {
       );
     });
     return {
+      onOpenModelStats,
       onOpenRecords,
       onOpenService,
       onUsageRangeChange,
@@ -1764,7 +1770,7 @@ describe("Overview", () => {
     // Nothing on the page switches it; the help does.
     expect(
       [...document.querySelectorAll("button")].some((candidate) =>
-        candidate.textContent?.includes("模型"),
+        candidate.textContent?.includes("每圈"),
       ),
     ).toBe(false);
     await act(async () =>
@@ -2834,5 +2840,132 @@ describe("Overview", () => {
         (candidate) => candidate.textContent?.trim() === "3 次失败",
       ),
     ).toBe(false);
+  });
+
+  it("shows model performance details inline, opens the TTFT popover, and jumps to model statistics", async () => {
+    const modelPerf = {
+      cache_hit_rate: 0.824,
+      output_tokens_per_second: 74.2,
+      average_ttft_ms: 460,
+      average_latency_ms: 1900,
+      cache_samples: 300,
+      speed_samples: 320,
+      ttft_samples: 310,
+      latency_samples: 331,
+    };
+    usageMocks.getUsageSummary.mockResolvedValue(
+      readySummary({
+        by_model: [
+          group("claude-sonnet-4", {
+            requests: 331,
+            total_tokens: 524_000,
+            performance: modelPerf,
+          }),
+        ],
+      }),
+    );
+
+    const { onOpenModelStats, onOpenRecords } = await renderOverview({
+      usageRange: "7d",
+      usage: {
+        status: "ready",
+        summary: readySummary({
+          by_model: [
+            group("claude-sonnet-4", {
+              requests: 331,
+              total_tokens: 524_000,
+              performance: modelPerf,
+            }),
+            group(null, {
+              requests: 2,
+              total_tokens: 500,
+            }),
+          ],
+        }),
+        error: null,
+      },
+    });
+
+    const modelCard = container.querySelector<HTMLElement>(
+      '[aria-labelledby="usage-by-model-heading"]',
+    )!;
+    expect(modelCard.className).toContain("@container/breakdown-panel");
+    expect(modelCard.textContent).toContain("331 次 · 74.2 tok/s · 缓存 82.4%");
+    const perfSegment = [...modelCard.querySelectorAll("span")].find(
+      (node) => node.textContent === " · 74.2 tok/s · 缓存 82.4%",
+    );
+    expect(perfSegment?.className).toContain(
+      "hidden @min-[420px]/breakdown-panel:inline",
+    );
+    // Only the named model has a performance popover button; unknown model reserves blank space.
+    const perfButtons = modelCard.querySelectorAll<HTMLButtonElement>(
+      '[data-testid="model-performance"]',
+    );
+    expect(perfButtons).toHaveLength(1);
+
+    await act(async () => perfButtons[0].click());
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog).toBeTruthy();
+    expect(dialog.textContent).toContain("TTFT");
+    expect(dialog.textContent).toContain("460 ms");
+
+    const compareButton = [...dialog.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.includes("按提供商对比"),
+    )!;
+    await act(async () => compareButton.click());
+    await settleClosedLayer();
+
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(onOpenModelStats).toHaveBeenCalledWith("claude-sonnet-4");
+    expect(onOpenRecords).not.toHaveBeenCalled();
+
+    // Footer link opens ModelStats without narrowing to a specific initial model.
+    const footerLink = [...modelCard.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.includes("模型统计"),
+    )!;
+    await act(async () => footerLink.click());
+    expect(onOpenModelStats).toHaveBeenLastCalledWith();
+
+    // Clicking the model row itself still opens filtered request records.
+    const modelRowButton = [
+      ...modelCard.querySelectorAll<HTMLButtonElement>(
+        '[data-slot="paginated-list-items"] button',
+      ),
+    ].find((btn) => btn.querySelector('[data-slot="breakdown-label"]'))!;
+    await act(async () => modelRowButton.click());
+    expect(onOpenRecords).toHaveBeenCalledWith({
+      models: ["claude-sonnet-4"],
+    });
+  });
+
+  it("opens model statistics when clicking a model in the star trail legend", async () => {
+    const { onOpenModelStats, onOpenRecords } = await renderOverview({
+      usageRange: "7d",
+      usage: {
+        status: "ready",
+        summary: readySummary({
+          by_model: [
+            group("gemini-4-neon", {
+              requests: 120,
+              total_tokens: 4_130_000,
+            }),
+            group("claude-opus-5-5", {
+              requests: 12,
+              total_tokens: 109_100,
+            }),
+          ],
+        }),
+        error: null,
+      },
+    });
+
+    const trailModelButton = container.querySelector<HTMLButtonElement>(
+      '[data-slot="star-trail-model"][data-model="gemini-4-neon"] button',
+    )!;
+    expect(trailModelButton).not.toBeNull();
+    await act(async () => trailModelButton.click());
+
+    expect(onOpenModelStats).toHaveBeenCalledWith("gemini-4-neon");
+    expect(onOpenRecords).not.toHaveBeenCalled();
   });
 });

@@ -25,6 +25,8 @@ export function UsagePerformanceMeter({
   ready,
   testId = "usage-performance",
   layout = "stacked",
+  onOpenDetails,
+  detailsActionLabel,
 }: {
   performance?: ServicePerformance;
   status: UsageStatus;
@@ -34,6 +36,8 @@ export function UsagePerformanceMeter({
   ready: boolean;
   testId?: string;
   layout?: "stacked" | "fields" | "icon";
+  onOpenDetails?: () => void;
+  detailsActionLabel?: string;
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
@@ -45,15 +49,40 @@ export function UsagePerformanceMeter({
   const cache = performance?.cache_hit_rate;
   const speed = performance?.output_tokens_per_second;
   const placeholder = status === "loading" ? "…" : "—";
+  const initialShowTtft =
+    target.kind === "model" ||
+    (performance?.ttft_samples ?? 0) > 0 ||
+    performance?.average_ttft_ms != null;
+  const [detailsShowTtft, setDetailsShowTtft] = useState(initialShowTtft);
+  useEffect(() => {
+    setDetailsShowTtft(initialShowTtft);
+  }, [initialShowTtft, target.id, target.kind]);
+  const widePopover = initialShowTtft || detailsShowTtft;
+  const footerAction = onOpenDetails
+    ? {
+        label: detailsActionLabel ?? t("overview.compareProviders"),
+        onClick: () => {
+          setOpen(false);
+          onOpenDetails();
+        },
+      }
+    : undefined;
   const details = (trigger: ReactNode) => (
     <Popover open={open && ready} onOpenChange={setOpen}>
       <PopoverTrigger asChild>{trigger}</PopoverTrigger>
-      <PopoverContent align="end" className="w-96" aria-labelledby={titleId}>
+      <PopoverContent
+        align="end"
+        className={widePopover ? "w-[460px] max-w-[calc(100vw-2rem)]" : "w-96"}
+        aria-labelledby={titleId}
+      >
         <UsagePerformanceDetails
           target={target}
           open={open && ready}
           scopeDescription={scopeDescription}
           titleId={titleId}
+          initialShowTtft={initialShowTtft}
+          onTtftVisibilityChange={setDetailsShowTtft}
+          footerAction={footerAction}
         />
       </PopoverContent>
     </Popover>

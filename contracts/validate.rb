@@ -409,6 +409,7 @@ end
   GET\ /control/v1/access-tokens
   GET\ /control/v1/access-token-usage
   GET\ /control/v1/usage-summary
+  GET\ /control/v1/model-stats
   POST\ /control/v1/access-tokens
   GET\ /control/v1/access-tokens/{token_id}/secret
   PATCH\ /control/v1/access-tokens/{token_id}

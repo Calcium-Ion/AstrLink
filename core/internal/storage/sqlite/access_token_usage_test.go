@@ -150,16 +150,27 @@ func TestAccessTokenPerformanceAcrossProvidersAndPeriods(t *testing.T) {
 	for _, test := range []struct {
 		stats                      storagecontract.ServicePerformance
 		cache, speed               float64
+		ttft, latency              float64
 		cacheSamples, speedSamples int64
+		ttftSamples, latSamples    int64
 	}{
-		{items[0].TodayPerformance, .26, 390.0 / 8, 2, 3},
-		{items[0].TotalPerformance, .63, 650.0 / 11, 3, 4},
+		{items[0].TodayPerformance, .26, 390.0 / 8, 2000.0 / 3, 2500.0, 2, 3, 3, 4},
+		{items[0].TotalPerformance, .63, 650.0 / 11, 750.0, 2600.0, 3, 4, 4, 5},
 	} {
-		if test.stats.CacheHitRate == nil || math.Abs(*test.stats.CacheHitRate-test.cache) > 1e-9 || test.stats.OutputTokensPerSecond == nil || math.Abs(*test.stats.OutputTokensPerSecond-test.speed) > 1e-9 || test.stats.CacheSamples != test.cacheSamples || test.stats.SpeedSamples != test.speedSamples {
+		if test.stats.CacheHitRate == nil || math.Abs(*test.stats.CacheHitRate-test.cache) > 1e-9 ||
+			test.stats.OutputTokensPerSecond == nil || math.Abs(*test.stats.OutputTokensPerSecond-test.speed) > 1e-9 ||
+			test.stats.AverageTTFTMs == nil || math.Abs(*test.stats.AverageTTFTMs-test.ttft) > 1e-9 ||
+			test.stats.AverageLatencyMs == nil || math.Abs(*test.stats.AverageLatencyMs-test.latency) > 1e-9 ||
+			test.stats.CacheSamples != test.cacheSamples || test.stats.SpeedSamples != test.speedSamples ||
+			test.stats.TTFTSamples != test.ttftSamples || test.stats.LatencySamples != test.latSamples {
 			t.Fatalf("incorrect token performance: %+v", test.stats)
 		}
 	}
-	if got := items[1].TodayPerformance; got.CacheHitRate == nil || *got.CacheHitRate != 0 || got.OutputTokensPerSecond == nil || *got.OutputTokensPerSecond != 75 || got.CacheSamples != 1 || got.SpeedSamples != 1 {
+	if got := items[1].TodayPerformance; got.CacheHitRate == nil || *got.CacheHitRate != 0 ||
+		got.OutputTokensPerSecond == nil || *got.OutputTokensPerSecond != 75 ||
+		got.AverageTTFTMs != nil || got.TTFTSamples != 0 ||
+		got.AverageLatencyMs == nil || *got.AverageLatencyMs != 2000 || got.LatencySamples != 1 ||
+		got.CacheSamples != 1 || got.SpeedSamples != 1 {
 		t.Fatalf("zero/unknown lost: %+v", got)
 	}
 }

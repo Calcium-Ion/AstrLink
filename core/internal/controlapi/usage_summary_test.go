@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/astrlink/core/contract"
 	"github.com/QuantumNous/astrlink/core/internal/storage"
@@ -52,5 +53,33 @@ func TestUsageSummaryAPI(t *testing.T) {
 	response = accessTokenRequest(t, handler, http.MethodPost, UsageSummaryPath+query, "", "")
 	if response.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("method=%d", response.Code)
+	}
+
+	// Populated records expose by_model[].performance including TTFT and latency.
+	svc := contract.ServiceID("service_one")
+	model := "claude-sonnet-4"
+	ttft, latency, cacheRead := 250, 2000, 60
+	if err := store.InsertRequestRecord(context.Background(), contract.RequestRecord{
+		ID: "request_usage_model_perf", StartedAt: time.Date(2026, 9, 19, 1, 0, 0, 0, time.UTC),
+		Status: contract.RequestStatusSucceeded, InputProtocol: contract.ProtocolOpenAIResponses,
+		ServiceID: &svc, RequestedModel: &model,
+		Streaming: true, FirstTokenMs: &ttft, LatencyMs: &latency,
+		Usage: &contract.Usage{InputTokens: 100, OutputTokens: 80, TotalTokens: 180, CacheReadTokens: &cacheRead},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	response = accessTokenRequest(t, handler, http.MethodGet, UsageSummaryPath+query, "", "")
+	var populated storage.UsageSummary
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &populated) != nil ||
+		len(populated.ByModel) != 1 || populated.ByModel[0].Performance == nil {
+		t.Fatalf("populated usage summary status=%d body=%s", response.Code, response.Body.String())
+	}
+	perf := populated.ByModel[0].Performance
+	if perf.CacheHitRate == nil || *perf.CacheHitRate != 0.6 ||
+		perf.OutputTokensPerSecond == nil || *perf.OutputTokensPerSecond != 40 ||
+		perf.AverageTTFTMs == nil || *perf.AverageTTFTMs != 250 ||
+		perf.AverageLatencyMs == nil || *perf.AverageLatencyMs != 2000 ||
+		perf.CacheSamples != 1 || perf.SpeedSamples != 1 || perf.TTFTSamples != 1 || perf.LatencySamples != 1 {
+		t.Fatalf("unexpected by_model[0].performance=%+v", perf)
 	}
 }

@@ -511,4 +511,19 @@ describe("web command transport", () => {
     }
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it("encodes model stats query parameters cleanly", async () => {
+    respond({ model: "openai/gpt-5.2" });
+    await webInvoke("get_model_stats", {
+      model: "openai/gpt-5.2",
+      from: "2026-11-13T00:00:00+08:00",
+      to: "2026-11-14T00:00:00+08:00",
+      timeZone: "Asia/Shanghai",
+      bucket: "hour",
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/control/v1/model-stats?model=openai%2Fgpt-5.2&from=2026-11-13T00%3A00%3A00%2B08%3A00&to=2026-11-14T00%3A00%3A00%2B08%3A00&time_zone=Asia%2FShanghai&bucket=hour",
+      expect.objectContaining({ method: "GET" }),
+    );
+  });
 });

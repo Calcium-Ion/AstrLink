@@ -1256,7 +1256,12 @@
     "modelProviders_other": "Offered by {{count}} API providers",
     "modelNoProviders": "No API provider lists this model",
     "disabledService": "{{name}} (disabled)",
-    "moreItems": "{{count}} more"
+    "moreItems": "{{count}} more",
+    "modelPerformanceScope": "Aggregates retained successful inference requests for this model in each period. Refreshed every minute; failures, retry children and model discovery are excluded. Missing data is shown as —.",
+    "compareProviders": "Compare providers",
+    "modelStatsLink": "Model statistics",
+    "openModelStats": "View model statistics for {{name}}",
+    "openAllModelStats": "View all model statistics"
   },
   "usageRange": {
     "custom": "Custom",
@@ -1356,6 +1361,7 @@
     "performanceScope": "Aggregates retained successful inference requests for this provider in each period. Refreshed every minute; failures, retry children and model discovery are excluded. Missing data is shown as —.",
     "cacheUtilizationHint": "Cache hit rate = total cache read tokens ÷ total input tokens (including cache reads and writes). Only complete usage with explicitly reported valid cache reads is included; missing cache reporting is not treated as 0%.",
     "performanceSpeedHint": "TPS (tokens/second) = total output tokens ÷ total request latency. Latency includes the wait for the first token, and both streaming and non-streaming requests count. Includes only requests with complete usage and positive output.",
+    "performanceTtftHint": "Average TTFT (time to first token) is the mean wait before the first token across successful streaming requests with a recorded first-token time.",
     "performanceSamples": "Eligible samples: {{cache}} for cache, {{speed}} for TPS.",
     "columnStatus": "Status",
     "columnActions": "Actions",
@@ -6604,6 +6610,51 @@
       "hours_one": "{{count}} h",
       "hours_other": "{{count}} h",
       "hoursMinutes": "{{hours}} h {{minutes}} min"
+    }
+  },
+  "modelStats": {
+    "title": "Model statistics",
+    "viewRequests": "View requests",
+    "activeModels": "Active models",
+    "searchModels": "Filter models",
+    "searchPlaceholder": "Filter by model name…",
+    "loading": "Calculating model statistics…",
+    "loadFailed": "Unable to load model statistics.",
+    "waitingGateway": "Model statistics appear after the gateway is ready.",
+    "emptyTitle": "No model activity in this range",
+    "emptyDescription": "Switch to a wider range or check back after inference requests arrive.",
+    "noUsageInRangeTitle": "No requests for this model in this range",
+    "noUsageInRangeHint": "Try a different range or select another active model on the left.",
+    "requestsCount_one": "{{formatted}} request",
+    "requestsCount_other": "{{formatted}} requests",
+    "metrics": {
+      "tps": "Overall TPS",
+      "tpsDetail_one": "{{formatted}} sample · Output {{output}}",
+      "tpsDetail_other": "{{formatted}} samples · Output {{output}}",
+      "cacheHitRate": "Cache hit rate",
+      "cacheDetail": "Read {{read}} · Write {{write}}",
+      "avgTtft": "Average TTFT",
+      "avgLatency": "Avg latency {{value}}",
+      "totalTokens": "Total tokens",
+      "requestsTrend": "Request trend",
+      "outcomesWithRate": "{{succeeded}} ok · {{failed}} failed ({{rate}})",
+      "outcomes": "{{succeeded}} ok · {{failed}} failed"
+    },
+    "providerCacheTitle": "By provider · Cache hit rate",
+    "clientCallsTitle": "By client · Request share",
+    "noProviderData": "No provider breakdown",
+    "noClientData": "No client breakdown",
+    "providerTableTitle": "Provider breakdown",
+    "providerTableHint": "Click a provider to view requests",
+    "inspectProvider": "View {{model}} requests on {{provider}}",
+    "columns": {
+      "provider": "Provider",
+      "requests": "Requests",
+      "successRate": "Success",
+      "cacheRate": "Cache",
+      "tps": "TPS",
+      "ttft": "TTFT",
+      "tokens": "Tokens"
     }
   }
 }

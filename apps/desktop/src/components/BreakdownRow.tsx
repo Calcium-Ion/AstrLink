@@ -160,7 +160,7 @@ export function BreakdownRow({
       data-slot="breakdown-row"
     >
       {main}
-      <span className="shrink-0 pr-3 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
+      <span className="shrink-0 pr-3 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 has-[[data-state=open]]:opacity-100">
         {action}
       </span>
     </div>

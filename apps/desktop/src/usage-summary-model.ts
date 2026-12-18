@@ -272,12 +272,25 @@ function routesAt(value: unknown): UsageRoute[] {
   });
 }
 
+const performanceTimingKeys = [
+  "average_ttft_ms",
+  "average_latency_ms",
+  "ttft_samples",
+  "latency_samples",
+];
+
 export function parseUsagePerformance(value: unknown): ServicePerformance {
+  // Older cores returned cache and speed metrics without TTFT or latency.
+  const hasTiming =
+    value !== null &&
+    typeof value === "object" &&
+    performanceTimingKeys.some((key) => Object.hasOwn(value, key));
   const object = objectAt(value, [
     "cache_hit_rate",
     "output_tokens_per_second",
     "cache_samples",
     "speed_samples",
+    ...(hasTiming ? performanceTimingKeys : []),
   ]);
   const rate = (
     value: unknown,
@@ -298,7 +311,7 @@ export function parseUsagePerformance(value: unknown): ServicePerformance {
   };
   const cache_samples = count(object.cache_samples);
   const speed_samples = count(object.speed_samples);
-  return {
+  const base: ServicePerformance = {
     cache_samples,
     speed_samples,
     cache_hit_rate: rate(object.cache_hit_rate, cache_samples, 1),
@@ -306,6 +319,16 @@ export function parseUsagePerformance(value: unknown): ServicePerformance {
       object.output_tokens_per_second,
       speed_samples,
     ),
+  };
+  if (!hasTiming) return base;
+  const ttft_samples = count(object.ttft_samples);
+  const latency_samples = count(object.latency_samples);
+  return {
+    ...base,
+    ttft_samples,
+    latency_samples,
+    average_ttft_ms: rate(object.average_ttft_ms, ttft_samples),
+    average_latency_ms: rate(object.average_latency_ms, latency_samples),
   };
 }
 

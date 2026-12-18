@@ -63,6 +63,8 @@ import { PaginatedList } from "@/components/PaginatedList";
 import { StatusBadge } from "@/components/StatusBadge";
 import { StatusDot } from "@/components/StatusDot";
 import { TokenClientMarks } from "@/components/TokenClientMarks";
+import { formatCacheRate } from "@/components/UsagePerformanceDetails";
+import { UsagePerformanceMeter } from "@/components/UsagePerformanceMeter";
 import { UsageRangePicker } from "@/components/UsageRangePicker";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -106,6 +108,7 @@ import { statusLabel, type RequestStatus } from "./request-record-model";
 import { currentLocale, i18n, useT } from "./i18n";
 import { PageHeader } from "./PageHeader";
 import { ScrollWorkspace } from "@/components/ScrollWorkspace";
+import { formatUsageRangeLabel } from "./model-stats-view-model";
 import { placeFloatingCard } from "./place-floating-card";
 import type { Service } from "./service-model";
 import type { ServiceCatalogStatus } from "./ServiceManager";
@@ -121,6 +124,7 @@ import {
   USAGE_RANGE_PRESETS,
   type DayTokenStackSeries,
   type MergedServiceUsage,
+  type ServicePerformance,
   type UsageDayBucket,
   type UsageGroup,
   type UsageRange,
@@ -190,6 +194,7 @@ export function Overview({
   onOpenOnboarding,
   onDismissOnboardingHint,
   showOnboardingHint = false,
+  onOpenModelStats,
   onOpenRecords,
   onOpenService,
   onRefreshServices,
@@ -215,6 +220,8 @@ export function Overview({
   onOpenOnboarding?: () => void;
   onDismissOnboardingHint?: () => void;
   showOnboardingHint?: boolean;
+  /** Dedicated per-model performance and provider comparison view. */
+  onOpenModelStats?: (model?: string) => void;
   /** Request records narrowed to a row; the caller adds the usage range. */
   onOpenRecords: (target: RecordsTarget) => void;
   /** The provider's settings. */
@@ -300,6 +307,16 @@ export function Overview({
     usage.status === "blocked" || usage.status === "error"
       ? undefined
       : summary?.totals;
+  const openModelStatsRef = useRef(onOpenModelStats);
+  openModelStatsRef.current = onOpenModelStats;
+  const hasModelStats = onOpenModelStats !== undefined;
+  const handleTrailModelStats = useMemo(
+    () =>
+      hasModelStats
+        ? (model?: string) => openModelStatsRef.current?.(model)
+        : undefined,
+    [hasModelStats],
+  );
   // The star trail holds its numbers; built once per read so the trail
   // keeps its own renders. Over a day, today's requests would repeat them.
   const trailMetrics = useMemo(
@@ -324,6 +341,11 @@ export function Overview({
   ).filter((row) => row.total_tokens > 0 || row.requests > 0);
   const modelRows = (summary?.by_model ?? []).filter(
     (row) => row.total_tokens > 0 || row.requests > 0,
+  );
+  const usagePeriodLabel = formatUsageRangeLabel(
+    usageRange,
+    t("usageRange.today"),
+    (preset) => t(`overview.range.${preset}`),
   );
   const costs = breakdownCosts(billingSummary);
   const breakdownHeight =
@@ -445,6 +467,7 @@ export function Overview({
                 <UsageStarTrail
                   dayTrail={dayTrail}
                   metrics={trailMetrics}
+                  onOpenModelStats={handleTrailModelStats}
                   status={usage.status}
                   summary={summary}
                 />
@@ -581,7 +604,10 @@ export function Overview({
           </PaginatedList>
         </Panel>
 
-        <Panel aria-labelledby="usage-by-model-heading">
+        <Panel
+          aria-labelledby="usage-by-model-heading"
+          className="@container/breakdown-panel"
+        >
           <PanelHeader
             className={USAGE_BREAKDOWN_HEADER}
             actions={
@@ -600,23 +626,41 @@ export function Overview({
             itemsClassName={breakdownHeight}
             label={t("overview.byModel")}
             footer={
-              <span className="text-xs text-muted-foreground">
-                {usage.status === "ready"
-                  ? t("overview.modelCount", { count: modelRows.length })
-                  : usage.status === "loading"
-                    ? t("overview.aggregatingModels")
-                    : t(
-                        usage.status === "blocked"
-                          ? "overview.waitingGateway"
-                          : "overview.waitingRefresh",
-                      )}
-              </span>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span className="text-xs text-muted-foreground">
+                  {usage.status === "ready"
+                    ? t("overview.modelCount", { count: modelRows.length })
+                    : usage.status === "loading"
+                      ? t("overview.aggregatingModels")
+                      : t(
+                          usage.status === "blocked"
+                            ? "overview.waitingGateway"
+                            : "overview.waitingRefresh",
+                        )}
+                </span>
+                {onOpenModelStats &&
+                modelRows.some((row) => row.id !== null) ? (
+                  <Button
+                    className="h-auto justify-start px-0 py-0 text-xs text-text-secondary has-[>svg]:px-0"
+                    onClick={() => onOpenModelStats()}
+                    size="sm"
+                    type="button"
+                    variant="link"
+                  >
+                    {t("overview.modelStatsLink")}
+                    <ArrowRight aria-hidden="true" className="size-4" />
+                  </Button>
+                ) : null}
+              </div>
             }
           >
             {(visibleRows) => (
               <ModelUsageBody
                 costs={costs.byModel}
+                isReady={isReady}
+                onOpenModelStats={onOpenModelStats}
                 onOpenRecords={onOpenRecords}
+                periodLabel={usagePeriodLabel}
                 rows={modelRows}
                 services={catalog.items}
                 visibleRows={visibleRows}
@@ -2346,7 +2390,10 @@ function ServiceUsageBody({
 
 function ModelUsageBody({
   costs,
+  isReady,
+  onOpenModelStats,
   onOpenRecords,
+  periodLabel,
   rows,
   services,
   visibleRows,
@@ -2354,7 +2401,10 @@ function ModelUsageBody({
   status,
 }: {
   costs: ReadonlyMap<string, BillingAmounts>;
+  isReady: boolean;
+  onOpenModelStats?: (model?: string) => void;
   onOpenRecords: (target: RecordsTarget) => void;
+  periodLabel: string;
   rows: UsageGroup[];
   services: Service[];
   visibleRows: UsageGroup[];
@@ -2407,6 +2457,30 @@ function ModelUsageBody({
           : [];
         return (
           <UsageBreakdownRow
+            action={
+              model ? (
+                <span className="flex size-7 items-center justify-center">
+                  <UsagePerformanceMeter
+                    layout="icon"
+                    onOpenDetails={
+                      onOpenModelStats
+                        ? () => onOpenModelStats(model)
+                        : undefined
+                    }
+                    performance={row.performance}
+                    periodLabel={periodLabel}
+                    ready={isReady}
+                    scopeDescription={t("overview.modelPerformanceScope")}
+                    status={status}
+                    target={{ kind: "model", id: model, name: label }}
+                    testId="model-performance"
+                  />
+                </span>
+              ) : (
+                // Holds the action column so figures align with named models.
+                <span aria-hidden="true" className="block size-7" />
+              )
+            }
             barPercent={breakdownShare(row.total_tokens, tokenTotals(rows))}
             cost={model ? costs.get(model) : undefined}
             hint={
@@ -2442,6 +2516,7 @@ function ModelUsageBody({
             onClick={
               model ? () => onOpenRecords({ models: [model] }) : undefined
             }
+            performance={row.performance}
             requests={row.requests}
             showBar={showBar}
             status={status}
@@ -2576,6 +2651,7 @@ function UsageBreakdownRow({
   labelDetail,
   leading,
   onClick,
+  performance,
   requests,
   showBar,
   status,
@@ -2590,6 +2666,7 @@ function UsageBreakdownRow({
   labelDetail?: ReactNode;
   leading?: ReactNode;
   onClick?: () => void;
+  performance?: ServicePerformance;
   requests: number;
   showBar: boolean;
   status: UsageStatus;
@@ -2601,15 +2678,37 @@ function UsageBreakdownRow({
   // An unpriced row has no amount to show; its title says why.
   const amount = cost && hasBillingAmount(cost) ? billingAmount(cost) : null;
   const requestText = t("overview.requestTimes", { value: requestMetric.text });
+  const showPerformance = status !== "blocked" && status !== "error";
+  const speedText =
+    showPerformance && performance?.output_tokens_per_second != null
+      ? `${performance.output_tokens_per_second.toFixed(1)} tok/s`
+      : null;
+  const cacheText =
+    showPerformance && performance?.cache_hit_rate != null
+      ? `${t("overview.cache")} ${formatCacheRate(performance.cache_hit_rate)}%`
+      : null;
+  const perfText = [speedText, cacheText].filter(Boolean).join(" · ");
+  const detail = (
+    <>
+      {requestText}
+      {perfText ? (
+        <span className="hidden @min-[420px]/breakdown-panel:inline">
+          {` · ${perfText}`}
+        </span>
+      ) : null}
+      {amount ? ` · ${amount}` : null}
+    </>
+  );
   return (
     <BreakdownRow
       action={action}
-      detail={amount ? `${requestText} · ${amount}` : requestText}
+      detail={detail}
       detailTitle={
         [
           requestMetric.title
             ? t("overview.requestTimes", { value: requestMetric.title })
             : "",
+          perfText,
           cost ? billingNoteText(t, cost) : "",
         ]
           .filter(Boolean)

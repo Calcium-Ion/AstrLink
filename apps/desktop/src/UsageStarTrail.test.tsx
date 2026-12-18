@@ -8,7 +8,11 @@ const bridgeMocks = vi.hoisted(() => ({ getUsageSummary: vi.fn() }));
 vi.mock("./bridge", () => bridgeMocks);
 
 import { applyLocale } from "./i18n";
-import { emptyUsageSummary, resolveUsageWindow } from "./usage-range";
+import {
+  emptyUsageSummary,
+  emptyUsageTotals,
+  resolveUsageWindow,
+} from "./usage-range";
 import { resetTrailWeekForTests, UsageStarTrail } from "./UsageStarTrail";
 
 describe("UsageStarTrail", () => {
@@ -89,5 +93,94 @@ describe("UsageStarTrail", () => {
       root.render(<UsageStarTrail status="ready" summary={summary} />),
     );
     expect(container.querySelector(dayRings)).not.toBeNull();
+  });
+
+  it("opens model statistics when clicking a named model or folded rest row", async () => {
+    const summary = emptyUsageSummary(resolveUsageWindow("7d", new Date()));
+    summary.by_model = [
+      {
+        id: "gemini-4-neon",
+        ...emptyUsageTotals(),
+        requests: 50,
+        total_tokens: 400_000,
+      },
+      {
+        id: "claude-opus-5-5",
+        ...emptyUsageTotals(),
+        requests: 20,
+        total_tokens: 100_000,
+      },
+      {
+        id: "claude-haiku-5-5",
+        ...emptyUsageTotals(),
+        requests: 10,
+        total_tokens: 50_000,
+      },
+      {
+        id: "gpt-5.4",
+        ...emptyUsageTotals(),
+        requests: 8,
+        total_tokens: 40_000,
+      },
+      {
+        id: "deepseek-v4",
+        ...emptyUsageTotals(),
+        requests: 6,
+        total_tokens: 30_000,
+      },
+      {
+        id: "qwen-3",
+        ...emptyUsageTotals(),
+        requests: 4,
+        total_tokens: 20_000,
+      },
+    ];
+    const onOpenModelStats = vi.fn();
+
+    await act(async () =>
+      root.render(
+        <UsageStarTrail
+          onOpenModelStats={onOpenModelStats}
+          status="ready"
+          summary={summary}
+        />,
+      ),
+    );
+
+    const geminiRow = container.querySelector<HTMLElement>(
+      "[data-slot='star-trail-model'][data-model='gemini-4-neon'] button",
+    )!;
+    expect(geminiRow).not.toBeNull();
+    await act(async () => geminiRow.click());
+    expect(onOpenModelStats).toHaveBeenCalledWith("gemini-4-neon");
+
+    const restRow = container.querySelector<HTMLElement>(
+      "[data-slot='star-trail-model']:not([data-model]) button",
+    )!;
+    expect(restRow).not.toBeNull();
+    await act(async () => restRow.click());
+    expect(onOpenModelStats).toHaveBeenLastCalledWith(undefined);
+  });
+
+  it("keeps unknown-only folded rows non-clickable", async () => {
+    const summary = emptyUsageSummary(resolveUsageWindow("7d", new Date()));
+    summary.by_model = [
+      { id: null, ...emptyUsageTotals(), requests: 3, total_tokens: 500 },
+    ];
+    const onOpenModelStats = vi.fn();
+
+    await act(async () =>
+      root.render(
+        <UsageStarTrail
+          onOpenModelStats={onOpenModelStats}
+          status="ready"
+          summary={summary}
+        />,
+      ),
+    );
+
+    expect(
+      container.querySelector("[data-slot='star-trail-model'] button"),
+    ).toBeNull();
   });
 });
