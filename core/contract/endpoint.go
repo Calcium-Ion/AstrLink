@@ -58,6 +58,18 @@ func (scheme AuthScheme) Valid() bool {
 	}
 }
 
+// SupportsMultiKey reports whether this authentication scheme accepts a
+// multi-key API pool. Subscriptions, auth-none, and Google service accounts
+// are explicitly excluded.
+func (scheme AuthScheme) SupportsMultiKey() bool {
+	switch scheme {
+	case AuthSchemeBearer, AuthSchemeAnthropicAPIKey, AuthSchemeGoogleAPIKey, AuthSchemeCustomHeader:
+		return true
+	default:
+		return false
+	}
+}
+
 var headerNamePattern = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 var forbiddenCustomAuthHeaders = map[string]struct{}{
 	"Connection":          {},
@@ -159,6 +171,11 @@ func ValidateCredentialRef(value string) error {
 		}
 		if parsed.Host == "plugin" && validPluginCredentialRef(value) {
 			return nil
+		}
+		if parsed.Host == "service" {
+			if _, _, ok := ParseServiceKeyCredentialRef(value); ok {
+				return nil
+			}
 		}
 		identifier := strings.TrimPrefix(parsed.Path, "/")
 		if (parsed.Host != "service" && parsed.Host != "endpoint" && parsed.Host != "subscription") ||

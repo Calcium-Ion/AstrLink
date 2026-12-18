@@ -584,6 +584,23 @@ describe("buildRecordBundle diagnosis context", () => {
     // Without a session there is nothing to anchor the diagnostic to.
     expect(bundle).not.toContain("机器可读诊断");
   });
+
+  it("includes non-secret key attribution in exported multi-key request bundles", () => {
+    const pooledRecord: RequestRecord = {
+      ...record,
+      recovery: {
+        service_key_id: "key_a",
+        service_key_label: "Key A",
+        service_key_hint: "…3c91",
+        delay_ms: 0,
+      },
+    };
+    const bundle = buildRecordBundle(pooledRecord, content, {
+      serviceLabel: "OpenAI Pool",
+      exportedAt,
+    });
+    expect(bundle).toContain("- API 密钥: Key A (…3c91)");
+  });
 });
 
 describe("bundleFilename", () => {

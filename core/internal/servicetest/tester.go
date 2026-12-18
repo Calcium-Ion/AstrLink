@@ -60,7 +60,7 @@ func NewWithDependencies(dependencies ingress.Dependencies, subscriptionBaseURL 
 
 func (tester *Tester) Test(ctx context.Context, service contract.Service, input contract.ServiceTestRequest) (result contract.ServiceTestResult) {
 	started := time.Now()
-	result = contract.ServiceTestResult{ServiceID: service.ID, Protocol: input.Protocol, Model: input.Model, Stream: input.Stream}
+	result = contract.ServiceTestResult{ServiceID: service.ID, KeyID: input.KeyID, Protocol: input.Protocol, Model: input.Model, Stream: input.Stream}
 	defer func() { result.DurationMS = time.Since(started).Milliseconds() }()
 	fail := func(code, message string) contract.ServiceTestResult {
 		result.ErrorCode, result.Message = code, message
@@ -104,6 +104,9 @@ func (tester *Tester) Test(ctx context.Context, service contract.Service, input 
 			return fail("timeout", "Provider test timed out or was cancelled.")
 		}
 		return fail("connection_failed", "Could not connect to the provider. Check its URL, network and TLS configuration.")
+	}
+	if exchange.keyID != "" {
+		result.KeyID = exchange.keyID
 	}
 	response := exchange.response
 	defer response.Body.Close()

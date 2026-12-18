@@ -31,6 +31,7 @@ vi.mock("./components/MarkdownRenderer", async (importOriginal) => {
 });
 
 import { AppErrorBoundary } from "./AppErrorBoundary";
+import { settleClosedLayer } from "./lib/test-layer-settle";
 import { ServiceTestDialog } from "./ServiceTestDialog";
 import type { Service } from "./service-model";
 import { testableCapabilities } from "./service-test-model";
@@ -710,4 +711,292 @@ it("shows the failure reason alongside partial output from an interrupted stream
   const dialog = document.querySelector('[role="dialog"]')!;
   expect(dialog.textContent).toContain("Partial reply");
   expect(dialog.textContent).toContain("Provider response was interrupted.");
+});
+
+it("lets operators test a specific key in a multi-key pool and shows the tested key badge", async () => {
+  const pooled: Service = {
+    ...service,
+    id: "service_pool",
+    name: "OpenAI Pool",
+    http: {
+      base_url: "https://example.com",
+      auth: { scheme: "bearer" },
+      key_strategy: "round_robin",
+      keys: [
+        {
+          id: "key_primary",
+          label: "Primary",
+          enabled: true,
+          credential_hint: "…8f2a",
+        },
+        {
+          id: "key_backup",
+          label: "Backup",
+          enabled: false,
+          credential_hint: "…3b1c",
+        },
+      ],
+    },
+  };
+
+  // Single-key provider does not render a key selector.
+  await act(async () =>
+    root.render(<ServiceTestDialog service={service} onClose={() => {}} />),
+  );
+  expect(document.querySelector('button[aria-label="测试密钥"]')).toBeNull();
+
+  // Multi-key provider with initialKeyId pre-selects that key and sends key_id.
+  mocks.testService.mockResolvedValueOnce({
+    service_id: pooled.id,
+    key_id: "key_backup",
+    protocol: "openai.chat",
+    model: "test-model",
+    stream: true,
+    ok: true,
+    status_code: 200,
+    duration_ms: 85,
+    output: "OK from backup",
+  });
+  await act(async () =>
+    root.render(
+      <ServiceTestDialog
+        initialKeyId="key_backup"
+        service={pooled}
+        onClose={() => {}}
+      />,
+    ),
+  );
+
+  const keyTrigger = document.querySelector<HTMLButtonElement>(
+    'button[aria-label="测试密钥"]',
+  )!;
+  expect(keyTrigger).not.toBeNull();
+  expect(keyTrigger.textContent).toContain("Backup (…3b1c)");
+  expect(keyTrigger.textContent).toContain("已停用");
+
+  await act(async () => button("开始测试").click());
+  expect(mocks.testService).toHaveBeenLastCalledWith(
+    pooled.id,
+    expect.objectContaining({
+      protocol: "openai.chat",
+      model: "test-model",
+      key_id: "key_backup",
+    }),
+    expect.any(String),
+  );
+  expect(
+    document.querySelector('[data-testid="service-test-key-badge"]')
+      ?.textContent,
+  ).toContain("Backup (…3b1c)");
+
+  // Switch back to auto strategy via Select and verify key_id is omitted.
+  mocks.testService.mockResolvedValueOnce({
+    service_id: pooled.id,
+    key_id: "key_primary",
+    protocol: "openai.chat",
+    model: "test-model",
+    stream: true,
+    ok: true,
+    status_code: 200,
+    duration_ms: 60,
+    output: "OK from auto",
+  });
+  await act(async () => keyTrigger.click());
+  const autoOption = [
+    ...document.querySelectorAll<HTMLElement>('[role="option"]'),
+  ].find((item) => item.textContent?.includes("自动按策略选择"))!;
+  await act(async () => autoOption.click());
+  await settleClosedLayer();
+
+  await act(async () => button("开始测试").click());
+  const lastInput = mocks.testService.mock.calls.at(-1)?.[1] as Record<
+    string,
+    unknown
+  >;
+  expect(lastInput.key_id).toBeUndefined();
+  expect(
+    document.querySelector('[data-testid="service-test-key-badge"]')
+      ?.textContent,
+  ).toContain("Primary (…8f2a)");
+});
+
+it("preserves manual key selection across service refreshes and falls back to auto when removed", async () => {
+  const basePooled: Service = {
+    ...service,
+    id: "service_pool_refresh",
+    name: "OpenAI Pool",
+    http: {
+      base_url: "https://example.com",
+      auth: { scheme: "bearer" },
+      key_strategy: "priority",
+      keys: [
+        {
+          id: "key_primary",
+          label: "Primary",
+          enabled: true,
+          credential_hint: "…8f2a",
+        },
+        {
+          id: "key_backup",
+          label: "Backup",
+          enabled: true,
+          credential_hint: "…3b1c",
+        },
+      ],
+    },
+  };
+
+  await act(async () =>
+    root.render(<ServiceTestDialog service={basePooled} onClose={() => {}} />),
+  );
+
+  // Manually pick key_backup.
+  const trigger = document.querySelector<HTMLButtonElement>(
+    'button[aria-label="测试密钥"]',
+  )!;
+  await act(async () => trigger.click());
+  const backupOption = [
+    ...document.querySelectorAll<HTMLElement>('[role="option"]'),
+  ].find((item) => item.textContent?.includes("Backup (…3b1c)"))!;
+  await act(async () => backupOption.click());
+  await settleClosedLayer();
+  expect(trigger.textContent).toContain("Backup (…3b1c)");
+
+  // Re-render with refreshed service.http.keys where key_backup still exists.
+  const refreshedSameKey: Service = {
+    ...basePooled,
+    http: {
+      ...basePooled.http!,
+      keys: basePooled.http!.keys!.map((item) =>
+        item.id === "key_backup" ? { ...item, label: "Backup Renamed" } : item,
+      ),
+    },
+  };
+  await act(async () =>
+    root.render(
+      <ServiceTestDialog service={refreshedSameKey} onClose={() => {}} />,
+    ),
+  );
+  expect(trigger.textContent).toContain("Backup Renamed (…3b1c)");
+
+  // Re-render with key_backup removed -> falls back to auto immediately.
+  const refreshedRemoved: Service = {
+    ...basePooled,
+    http: {
+      ...basePooled.http!,
+      keys: [basePooled.http!.keys![0]],
+    },
+  };
+  await act(async () =>
+    root.render(
+      <ServiceTestDialog service={refreshedRemoved} onClose={() => {}} />,
+    ),
+  );
+  expect(trigger.textContent).toContain("自动按策略选择");
+
+  mocks.testService.mockResolvedValueOnce({
+    service_id: refreshedRemoved.id,
+    key_id: "key_primary",
+    protocol: "openai.chat",
+    model: "test-model",
+    stream: true,
+    ok: true,
+    status_code: 200,
+    duration_ms: 40,
+    output: "OK",
+  });
+  await act(async () => button("开始测试").click());
+  const lastInput = mocks.testService.mock.calls.at(-1)?.[1] as Record<
+    string,
+    unknown
+  >;
+  expect(lastInput.key_id).toBeUndefined();
+});
+
+it("forwards selected key_id in batch model test and shows key badge in row details", async () => {
+  const pooled: Service = {
+    ...service,
+    id: "service_pool_batch",
+    name: "OpenAI Pool",
+    models: ["gpt-4o", "gpt-4.1"],
+    http: {
+      base_url: "https://example.com",
+      auth: { scheme: "bearer" },
+      key_strategy: "priority",
+      keys: [
+        {
+          id: "key_primary",
+          label: "Primary",
+          enabled: true,
+          credential_hint: "…8f2a",
+        },
+        {
+          id: "key_backup",
+          label: "Backup",
+          enabled: true,
+          credential_hint: "…3b1c",
+        },
+      ],
+    },
+  };
+
+  mocks.testService.mockImplementation(async (_serviceId, input) => ({
+    service_id: pooled.id,
+    key_id: input.key_id ?? "key_primary",
+    protocol: input.protocol,
+    model: input.model,
+    stream: input.stream,
+    ok: true,
+    status_code: 200,
+    duration_ms: 75,
+    output: `OK ${input.model}`,
+  }));
+
+  await act(async () =>
+    root.render(
+      <ServiceTestDialog
+        initialKeyId="key_backup"
+        service={pooled}
+        onClose={() => {}}
+      />,
+    ),
+  );
+
+  // Switch to batch mode.
+  const batchToggle = [
+    ...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+  ].find((item) => item.textContent === "批量模型")!;
+  await act(async () => batchToggle.click());
+
+  const startBatchBtn = [
+    ...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+  ].find((item) => item.textContent === "测试 2 个模型")!;
+  await act(async () => {
+    startBatchBtn.click();
+    await Promise.resolve();
+  });
+
+  expect(mocks.testService).toHaveBeenCalledWith(
+    pooled.id,
+    expect.objectContaining({ model: "gpt-4o", key_id: "key_backup" }),
+    expect.any(String),
+  );
+  expect(mocks.testService).toHaveBeenCalledWith(
+    pooled.id,
+    expect.objectContaining({ model: "gpt-4.1", key_id: "key_backup" }),
+    expect.any(String),
+  );
+
+  // Open row detail view for gpt-4o and check the tested key badge.
+  const detailsBtn = document.querySelector<HTMLButtonElement>(
+    'button[aria-label="查看 gpt-4o 的测试响应"]',
+  )!;
+  await act(async () => detailsBtn.click());
+  const batchRoot = document.querySelector(
+    '[data-testid="batch-model-tests"]',
+  )!;
+  expect(
+    batchRoot.querySelector('[data-testid="service-test-key-badge"]')
+      ?.textContent,
+  ).toContain("Backup (…3b1c)");
 });

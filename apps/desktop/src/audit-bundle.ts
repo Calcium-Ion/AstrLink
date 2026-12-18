@@ -16,6 +16,7 @@ import {
   type TrajectoryRow,
   trajectoryChipLabel,
 } from "./request-trajectory-model";
+import { formatKeyAttribution } from "./service-key-pool-model";
 import { buildSkillDiagnosticPayload } from "./skill-diagnostic";
 
 export type BundleFormat = "markdown" | "txt";
@@ -508,6 +509,12 @@ export function buildRecordBundle(
     ? i18n.t("audit.routeLine", { id: record.route_id })
     : "";
   lines.push(bullet(i18n.t("audit.serviceLine", { service, route }), format));
+  const serviceKey = formatKeyAttribution(record.recovery);
+  if (serviceKey) {
+    lines.push(
+      bullet(i18n.t("audit.serviceKeyLine", { key: serviceKey }), format),
+    );
+  }
   if (record.usage) {
     const cacheParts: string[] = [];
     if (record.usage.cache_read_tokens !== undefined) {

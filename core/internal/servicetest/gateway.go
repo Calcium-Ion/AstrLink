@@ -20,6 +20,7 @@ type gatewayExchange struct {
 	headersMS      *int64
 	upstreamStatus int
 	credentials    http.Header
+	keyID          string
 	// media are what a task plugin's provider generated, set before done
 	// closes and read after.
 	media []contract.ServiceTestMedia
@@ -47,6 +48,7 @@ func (tester *Tester) execute(request *http.Request, service contract.Service, i
 		defer stop()
 		err := tester.gateway.ServeServiceTest(capture, request, service, input, baseURL, ingress.ServiceTestObserver{
 			Authorization: func(headers http.Header) { exchange.credentials = headers },
+			KeyID:         func(id string) { exchange.keyID = id },
 			Outbound:      func() { exchange.sentAt = time.Now() },
 			Response: func(status int) {
 				exchange.upstreamStatus = status

@@ -89,20 +89,32 @@ func (handler *Handler) preferChannelBinding(request *http.Request, session *rec
 		event.Reason, event.PreviousServiceID = "expired", binding.ServiceID
 	case found:
 		event.Reason, event.PreviousServiceID = "unavailable", binding.ServiceID
+		firstIdx := -1
 		for i, candidate := range candidates {
-			if candidate.CanonicalService().ID != binding.ServiceID {
-				continue
+			if candidate.CanonicalService().ID == binding.ServiceID {
+				firstIdx = i
+				break
 			}
-			// Stable promotion preserves the configured order of all other services.
-			candidates = append([]endpoint.Resolved(nil), candidates...)
-			copy(candidates[1:i+1], candidates[:i])
-			candidates[0] = candidate
+		}
+		if firstIdx >= 0 {
+			// Stable promotion moves every candidate of the bound service
+			// (including all sibling keys of a multi-key pool) to the front
+			// while preserving the relative order of all other services.
+			promoted := make([]endpoint.Resolved, 0, len(candidates))
+			others := make([]endpoint.Resolved, 0, len(candidates))
+			for _, candidate := range candidates {
+				if candidate.CanonicalService().ID == binding.ServiceID {
+					promoted = append(promoted, candidate)
+				} else {
+					others = append(others, candidate)
+				}
+			}
+			candidates = append(promoted, others...)
 			event.Action, event.Reason, event.ServiceID = "hit", "session_match", binding.ServiceID
-			if i > 0 {
+			if firstIdx > 0 {
 				// Only a promotion overrides the priority order.
 				session.noteRoutingPin(contract.RoutingSelectionSessionBinding, binding.ServiceID)
 			}
-			break
 		}
 	}
 	if err := attempt.store.RecordChannelBindingEvent(ctx, event); err != nil {

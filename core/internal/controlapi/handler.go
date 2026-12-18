@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/QuantumNous/astrlink/core/contract"
 	"github.com/QuantumNous/astrlink/core/internal/accesstoken"
@@ -127,6 +128,13 @@ type Dependencies struct {
 // RateLimitReleaser restores a service after an operator clears its risk.
 type RateLimitReleaser interface {
 	ReleaseRateLimits(contract.ServiceID)
+}
+
+// ServiceKeyPoolInspector is optionally satisfied by *endpoint.StoreResolver
+// to inspect and release per-key cooldowns and in-memory suspensions.
+type ServiceKeyPoolInspector interface {
+	ReleaseKeyRateLimits(contract.ServiceID, string)
+	ServiceKeyCooldowns(contract.ServiceID) map[string]time.Time
 }
 
 // CodingPlanUsage is satisfied by *codingplan.Fetcher.

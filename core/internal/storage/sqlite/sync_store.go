@@ -425,6 +425,20 @@ func (store *Store) ResetBaseline(ctx context.Context) error {
 	return nil
 }
 
+// parseSyncServiceKeyID splits the "<serviceID>/<keyID>" sync identity used by
+// service_key_credentials.
+func parseSyncServiceKeyID(localID string) (contract.ServiceID, string, bool) {
+	serviceRaw, keyID, ok := strings.Cut(localID, "/")
+	if !ok {
+		return "", "", false
+	}
+	serviceID := contract.ServiceID(serviceRaw)
+	if serviceID.Validate() != nil || contract.ValidateServiceKeyID(keyID) != nil {
+		return "", "", false
+	}
+	return serviceID, keyID, true
+}
+
 // ExportCredential returns one credential's plaintext for re-sealing into a
 // package. Only the closed set of sealed tables is accepted.
 func (store *Store) ExportCredential(ctx context.Context, table, key string) ([]byte, error) {
@@ -432,7 +446,17 @@ func (store *Store) ExportCredential(ctx context.Context, table, key string) ([]
 		return nil, fmt.Errorf("%w: %s is not exportable", storage.ErrInvalidArgument, table)
 	}
 	var stored []byte
-	if err := store.db.QueryRowContext(ctx, `SELECT credential_value FROM `+table+` WHERE `+syncTableKeyColumn(table)+` = ?`, key).Scan(&stored); err != nil {
+	var err error
+	if table == serviceKeyCredentialsTable {
+		serviceID, keyID, ok := parseSyncServiceKeyID(key)
+		if !ok {
+			return nil, fmt.Errorf("%w: invalid service key credential id %q", storage.ErrInvalidArgument, key)
+		}
+		err = store.db.QueryRowContext(ctx, `SELECT credential_value FROM service_key_credentials WHERE service_id = ? AND key_id = ?`, serviceID, keyID).Scan(&stored)
+	} else {
+		err = store.db.QueryRowContext(ctx, `SELECT credential_value FROM `+table+` WHERE `+syncTableKeyColumn(table)+` = ?`, key).Scan(&stored)
+	}
+	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("%w: %s %s", secretstore.ErrNotFound, table, key)
 		}
@@ -453,6 +477,18 @@ func (store *Store) ImportCredential(ctx context.Context, table, key string, pla
 	if len(plaintext) == 0 {
 		return fmt.Errorf("%w: empty credential", storage.ErrInvalidArgument)
 	}
+	var serviceKeyServiceID contract.ServiceID
+	var serviceKeyID string
+	if table == serviceKeyCredentialsTable {
+		var ok bool
+		serviceKeyServiceID, serviceKeyID, ok = parseSyncServiceKeyID(key)
+		if !ok {
+			return fmt.Errorf("%w: invalid service key credential id %q", storage.ErrInvalidArgument, key)
+		}
+		if err := validateCredential(plaintext); err != nil {
+			return fmt.Errorf("%w: %v", storage.ErrInvalidArgument, err)
+		}
+	}
 	// A credential that already holds this exact value is left alone. Re-sealing
 	// it would write a new ciphertext — the nonce differs every time — and the
 	// change-log trigger would record a change that never happened, scheduling
@@ -469,11 +505,25 @@ func (store *Store) ImportCredential(ctx context.Context, table, key string, pla
 	if err != nil {
 		return fmt.Errorf("seal imported credential: %w", err)
 	}
+	now := store.now().UTC().Format(time.RFC3339Nano)
+	if table == serviceKeyCredentialsTable {
+		if _, err := store.db.ExecContext(ctx, `INSERT INTO service_key_credentials (service_id, key_id, credential_value, created_at, updated_at, sealed)
+VALUES (?, ?, ?, ?, ?, 1)
+ON CONFLICT(service_id, key_id) DO UPDATE SET credential_value = excluded.credential_value, updated_at = excluded.updated_at, sealed = 1`,
+			serviceKeyServiceID, serviceKeyID, sealed, now, now); err != nil {
+			return fmt.Errorf("write imported service key credential: %w", err)
+		}
+		// A rotated or newly imported key supersedes any local suspension risk
+		// recorded against the previous secret on this device.
+		if _, clearErr := store.ClearServiceKeyRisk(ctx, serviceKeyServiceID, serviceKeyID); clearErr != nil && !errors.Is(clearErr, storage.ErrNotFound) {
+			return clearErr
+		}
+		return nil
+	}
 	statement, err := syncImportStatement(table)
 	if err != nil {
 		return err
 	}
-	now := store.now().UTC().Format(time.RFC3339Nano)
 	args := []any{key, sealed, now}
 	if table == serviceCredentialsTable {
 		// service_credentials keeps both a created_at and an updated_at.
@@ -514,7 +564,7 @@ ON CONFLICT(service_id) DO UPDATE SET credential_value = excluded.credential_val
 // syncExportableTable names the credential tables a package may carry.
 func syncExportableTable(table string) bool {
 	switch table {
-	case serviceCredentialsTable, serviceProxyCredentialsTable, builtinToolCredentialsTable, subscriptionCredentialsTable:
+	case serviceCredentialsTable, serviceKeyCredentialsTable, serviceProxyCredentialsTable, builtinToolCredentialsTable, subscriptionCredentialsTable:
 		return true
 	default:
 		return false

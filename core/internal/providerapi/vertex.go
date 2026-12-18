@@ -44,6 +44,8 @@ func VertexRequest(request *http.Request, connection *contract.HTTPConnection) e
 	}
 	checked := *connection
 	checked.CredentialRef = ""
+	checked.Keys = nil
+	checked.KeyStrategy = ""
 	if err := checked.Validate(""); err != nil {
 		return err
 	}

@@ -83,16 +83,21 @@ type Dependencies struct {
 	// Hostname is how a device with no configured name names itself, defaulting
 	// to the machine's own host name.
 	Hostname func() (string, error)
+	// OnServiceKeyChanged is optional. It runs after sync imports a changed or
+	// removed pooled API key credential so live resolver cooldowns and in-memory
+	// suspensions are cleared.
+	OnServiceKeyChanged func(contract.ServiceID, string)
 }
 
 // Engine runs the configuration sync for one device.
 type Engine struct {
-	store    storage.SyncStore
-	client   *http.Client
-	logf     func(string, ...any)
-	now      func() time.Time
-	leaseTTL time.Duration
-	hostname func() (string, error)
+	store               storage.SyncStore
+	client              *http.Client
+	logf                func(string, ...any)
+	now                 func() time.Time
+	leaseTTL            time.Duration
+	hostname            func() (string, error)
+	onServiceKeyChanged func(contract.ServiceID, string)
 
 	// runMu serializes runs in this process, so a scheduled run and a
 	// user-initiated one never overlap. The remote lock covers other devices;
@@ -134,14 +139,23 @@ func New(dependencies Dependencies) (*Engine, error) {
 		hostname = os.Hostname
 	}
 	return &Engine{
-		store:    dependencies.Store,
-		client:   client,
-		logf:     logf,
-		now:      now,
-		leaseTTL: dependencies.LeaseTTL,
-		hostname: hostname,
-		wake:     make(chan struct{}, 1),
+		store:               dependencies.Store,
+		client:              client,
+		logf:                logf,
+		now:                 now,
+		leaseTTL:            dependencies.LeaseTTL,
+		hostname:            hostname,
+		onServiceKeyChanged: dependencies.OnServiceKeyChanged,
+		wake:                make(chan struct{}, 1),
 	}, nil
+}
+
+// SetOnServiceKeyChanged installs a callback fired when sync rotates or removes
+// a pooled HTTP API key credential.
+func (engine *Engine) SetOnServiceKeyChanged(fn func(contract.ServiceID, string)) {
+	engine.runMu.Lock()
+	engine.onServiceKeyChanged = fn
+	engine.runMu.Unlock()
 }
 
 // RequestRun asks the scheduler to consider a run now rather than at the next
@@ -747,9 +761,9 @@ func (engine *Engine) syncOnce(ctx context.Context) error {
 		// Base first, remote last: a kind this device does not write has to
 		// carry the remote's copy, not the one this device last synced.
 		carryThrough(merged, kinds, base, remoteDoc)
-		merged.Version = syncDocumentVersion(scope.Tokens, base, hasBase, remoteDoc, exists)
 		pruneOrphans(&merged)
-		if err := engine.apply(ctx, merged, scope); err != nil {
+		merged.Version = syncDocumentVersion(scope.Tokens, merged, base, hasBase, remoteDoc, exists)
+		if err := engine.apply(ctx, local, merged, scope); err != nil {
 			return err
 		}
 		encoded, err := merged.Encode()
@@ -837,9 +851,9 @@ func (engine *Engine) forcePush(
 		// out-of-scope tokens or downgrade a remote that has just become v2.
 		published := restrict(local, kinds)
 		carryThrough(published, kinds, sources...)
-		published.Version = syncDocumentVersion(state.Config.Scope.Tokens, base, hasBase, remoteDoc, exists)
-		published.Revision = base.Revision + 1
 		pruneOrphans(&published)
+		published.Version = syncDocumentVersion(state.Config.Scope.Tokens, published, base, hasBase, remoteDoc, exists)
+		published.Revision = base.Revision + 1
 		encoded, err := published.Encode()
 		if err != nil {
 			return fmt.Errorf("encode sync package: %w", err)
@@ -913,16 +927,26 @@ func (engine *Engine) finish(
 	return engine.store.ConsumeForcePush(ctx, state.ForcePushGeneration)
 }
 
-// A scope without tokens can still exchange v1 packages with older devices.
-// Once tokens participate, v2 must persist even after they are deleted or the
-// group is disabled, so an old writer cannot silently remove the group. Also
-// upgrade token entities written by builds that put them in a v1 package.
-func syncDocumentVersion(tokens bool, base Document, hasBase bool, remoteDoc Document, exists bool) int {
-	requiresV2 := func(document Document) bool {
-		return document.Version >= PackageVersion || len(document.Entities[KindAccessToken]) > 0
+// A scope without tokens or pooled key credentials can still exchange v1
+// packages with older devices. Once tokens participate, v2 persists so a v1
+// writer cannot silently drop them. Once pooled key credentials participate,
+// v3 persists so a v2 writer cannot silently drop them.
+func syncDocumentVersion(tokens bool, outgoing Document, base Document, hasBase bool, remoteDoc Document, exists bool) int {
+	requiresV3 := func(document Document) bool {
+		return document.Version >= PackageVersion || len(document.Entities[KindServiceKeyCredential]) > 0
 	}
-	if tokens || (hasBase && requiresV2(base)) || (exists && requiresV2(remoteDoc)) {
+	if len(outgoing.Entities[KindServiceKeyCredential]) > 0 ||
+		(hasBase && requiresV3(base)) ||
+		(exists && requiresV3(remoteDoc)) {
 		return PackageVersion
+	}
+	requiresV2 := func(document Document) bool {
+		return document.Version >= v2PackageVersion || len(document.Entities[KindAccessToken]) > 0
+	}
+	if tokens || len(outgoing.Entities[KindAccessToken]) > 0 ||
+		(hasBase && requiresV2(base)) ||
+		(exists && requiresV2(remoteDoc)) {
+		return v2PackageVersion
 	}
 	return legacyPackageVersion
 }

@@ -80,6 +80,8 @@ export const coreCommands = {
     Services.logoutService(a.serviceId),
   clear_service_risk: (a: { serviceId: string }) =>
     Services.clearServiceRisk(a.serviceId),
+  clear_service_key_risk: (a: { serviceId: string; keyId: string }) =>
+    Services.clearServiceKeyRisk(a.serviceId, a.keyId),
   list_service_risk_events: (a: { serviceId: string; limit?: number | null }) =>
     Services.listServiceRiskEvents(a.serviceId, a.limit ?? null),
 

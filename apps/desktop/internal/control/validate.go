@@ -34,6 +34,23 @@ func ValidateResourceID(value string) error {
 	return nil
 }
 
+// ValidateServiceKeyID checks one key's identifier inside a multi-key HTTP
+// service pool: 3 to 64 ASCII letters, digits, underscores, or hyphens.
+func ValidateServiceKeyID(value string) error {
+	if len(value) < 3 || len(value) > 64 {
+		return errors.New("service key id is invalid")
+	}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		switch {
+		case (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-':
+		default:
+			return errors.New("service key id is invalid")
+		}
+	}
+	return nil
+}
+
 // validateETag checks a quoted resource ETag.
 func validateETag(value string) error {
 	if len(value) < 3 || len(value) > 128 || !strings.HasPrefix(value, `"`) || !strings.HasSuffix(value, `"`) {

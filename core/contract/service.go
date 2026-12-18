@@ -99,11 +99,50 @@ func (kind ServiceKind) IsHTTP() bool {
 // HTTPConnection contains non-secret transport configuration for an HTTP API
 // service. Credential bytes remain in the dedicated local credential table.
 type HTTPConnection struct {
-	BaseURL       string            `json:"base_url"`
-	Auth          ServiceAuth       `json:"auth"`
-	CredentialRef string            `json:"credential_ref,omitempty"`
-	ModelListPath string            `json:"model_list_path,omitempty"`
-	Vertex        *VertexConnection `json:"vertex,omitempty"`
+	BaseURL       string              `json:"base_url"`
+	Auth          ServiceAuth         `json:"auth"`
+	CredentialRef string              `json:"credential_ref,omitempty"`
+	ModelListPath string              `json:"model_list_path,omitempty"`
+	Vertex        *VertexConnection   `json:"vertex,omitempty"`
+	KeyStrategy   KeyRotationStrategy `json:"key_strategy,omitempty"`
+	Keys          []ServiceKey        `json:"keys,omitempty"`
+}
+
+// SupportsMultiKey reports whether this HTTP connection's auth scheme allows a
+// multi-key API pool.
+func (connection HTTPConnection) SupportsMultiKey() bool {
+	return connection.Auth.Scheme.SupportsMultiKey()
+}
+
+// HasKeyPool reports whether this HTTP connection uses a multi-key pool rather
+// than a single credential.
+func (connection HTTPConnection) HasKeyPool() bool {
+	return len(connection.Keys) > 0
+}
+
+// EffectiveKeyStrategy returns the active rotation strategy, defaulting to
+// priority when omitted.
+func (connection HTTPConnection) EffectiveKeyStrategy() KeyRotationStrategy {
+	return connection.KeyStrategy.Effective()
+}
+
+// EffectiveKeys returns a cloned slice of pool keys when multi-key pool mode is
+// active, or nil for single-key connections.
+func (connection HTTPConnection) EffectiveKeys() []ServiceKey {
+	if len(connection.Keys) == 0 {
+		return nil
+	}
+	return slices.Clone(connection.Keys)
+}
+
+// KeyByID finds a configured key slot in the pool by ID.
+func (connection HTTPConnection) KeyByID(keyID string) (ServiceKey, bool) {
+	for _, key := range connection.Keys {
+		if key.ID == keyID {
+			return key, true
+		}
+	}
+	return ServiceKey{}, false
 }
 
 // ValidateModelListPath accepts an absolute URL path appended to base_url for
@@ -165,6 +204,35 @@ func (connection HTTPConnection) Validate(serviceID ServiceID) error {
 		want := "local://service/" + string(serviceID)
 		if connection.CredentialRef != want {
 			return fmt.Errorf("http credential_ref must equal %q", want)
+		}
+	}
+	if connection.KeyStrategy != "" {
+		if !connection.KeyStrategy.Valid() {
+			return fmt.Errorf("unknown key_strategy %q", connection.KeyStrategy)
+		}
+		if !connection.SupportsMultiKey() {
+			return fmt.Errorf("key_strategy requires an API-key authentication scheme")
+		}
+	}
+	if len(connection.Keys) > 0 {
+		if !connection.SupportsMultiKey() {
+			return fmt.Errorf("multi-key pool requires an API-key authentication scheme")
+		}
+		if connection.CredentialRef != "" {
+			return fmt.Errorf("http credential_ref must be empty when keys are configured")
+		}
+		if len(connection.Keys) > MaxServiceKeys {
+			return fmt.Errorf("keys must contain at most %d items", MaxServiceKeys)
+		}
+		seen := make(map[string]struct{}, len(connection.Keys))
+		for index, key := range connection.Keys {
+			if err := key.Validate(serviceID); err != nil {
+				return fmt.Errorf("keys[%d]: %w", index, err)
+			}
+			if _, duplicate := seen[key.ID]; duplicate {
+				return fmt.Errorf("keys[%d]: duplicate key id %q", index, key.ID)
+			}
+			seen[key.ID] = struct{}{}
 		}
 	}
 	return nil
@@ -378,6 +446,26 @@ func (service Service) ResponsesWebSocket() bool {
 	return service.Kind == ServiceKindCodexSubscription
 }
 
+// SupportsMultiKey reports whether this service may configure a multi-key pool.
+// Plugin providers manage their own plugin/task/login credentials and are excluded.
+func (service Service) SupportsMultiKey() bool {
+	return service.Kind.IsHTTP() && service.Kind != ServiceKindPlugin && service.HTTP != nil && service.HTTP.SupportsMultiKey()
+}
+
+// HasKeyPool reports whether this service has an active multi-key pool.
+func (service Service) HasKeyPool() bool {
+	return service.Kind.IsHTTP() && service.HTTP != nil && service.HTTP.HasKeyPool()
+}
+
+// EffectiveKeys returns the pool's keys when active, or nil for single-key and
+// subscription services.
+func (service Service) EffectiveKeys() []ServiceKey {
+	if !service.Kind.IsHTTP() || service.HTTP == nil {
+		return nil
+	}
+	return service.HTTP.EffectiveKeys()
+}
+
 func (service Service) Validate() error {
 	if err := service.Proxy.Validate(service.ID); err != nil {
 		return err
@@ -413,6 +501,9 @@ func (service Service) Validate() error {
 		}
 		if service.HTTP.ModelListPath != "" && service.Kind != ServiceKindCustom {
 			return fmt.Errorf("http: model_list_path is only supported for custom services")
+		}
+		if service.Kind == ServiceKindPlugin && (len(service.HTTP.Keys) > 0 || service.HTTP.KeyStrategy != "") {
+			return fmt.Errorf("http: multi-key pool is not supported for plugin services")
 		}
 	case service.Kind.IsSubscription():
 		if service.Subscription == nil || service.HTTP != nil {

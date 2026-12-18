@@ -312,13 +312,14 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 512,
-      "pattern": "^(?:local://(?:service|subscription)/[a-z][a-z0-9_-]{2,95}|keyring://[A-Za-z0-9._~-]+/[A-Za-z0-9._~!$&'()*+,;=:@/-]*[A-Za-z0-9._~!$&'()*+,;=:@-])$",
+      "pattern": "^(?:local://service/[a-z][a-z0-9_-]{2,95}(?:/key/[A-Za-z0-9_-]{3,64})?|local://subscription/[a-z][a-z0-9_-]{2,95}|keyring://[A-Za-z0-9._~-]+/[A-Za-z0-9._~!$&'()*+,;=:@/-]*[A-Za-z0-9._~!$&'()*+,;=:@-])$",
       "examples": [
         "local://service/service_01",
+        "local://service/service_01/key/key_01",
         "local://subscription/service_codex_01",
         "keyring://astrlink/subscription/service_codex_01"
       ],
-      "description": "Opaque, non-secret credential locator. local://service/<id> is the HTTP-service default; local://subscription/<id> names a subscription account's sealed OAuth tokens; keyring:// remains on subscription accounts whose tokens have not yet moved out of the OS keystore."
+      "description": "Opaque, non-secret credential locator. local://service/<id> is the single-key HTTP-service default; local://service/<id>/key/<key_id> names one key in an HTTP service's multi-key pool; local://subscription/<id> names a subscription account's sealed OAuth tokens; keyring:// remains on subscription accounts whose tokens have not yet moved out of the OS keystore."
     },
     "AuthScheme": {
       "type": "string",

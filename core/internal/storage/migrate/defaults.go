@@ -1569,6 +1569,39 @@ WHERE r.service_id = s.id AND rtrim(r.started_at, 'Z') >= rtrim(s.updated_at, 'Z
 		{Version: 64, Name: "request_client_host", Statements: []string{
 			`ALTER TABLE request_records ADD COLUMN client_host TEXT`,
 		}},
+		{Version: 65, Name: "service_key_credentials", Statements: []string{
+			`CREATE TABLE service_key_credentials (
+    service_id TEXT NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+    key_id TEXT NOT NULL,
+    credential_value BLOB NOT NULL,
+    sealed INTEGER NOT NULL DEFAULT 0 CHECK(sealed IN (0, 1)),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (service_id, key_id),
+    CHECK((sealed = 0 AND length(credential_value) BETWEEN 1 AND 16384)
+       OR (sealed = 1 AND length(credential_value) BETWEEN 30 AND 16413))
+)`,
+			`CREATE TRIGGER service_upstream_pool_key_added AFTER INSERT ON service_key_credentials BEGIN
+    UPDATE service_upstream_revisions SET revision = hex(randomblob(16)) WHERE service_id = NEW.service_id;
+END`,
+			`CREATE TRIGGER service_upstream_pool_key_changed AFTER UPDATE OF updated_at ON service_key_credentials
+WHEN OLD.credential_value IS NOT NEW.credential_value BEGIN
+    UPDATE service_upstream_revisions SET revision = hex(randomblob(16)) WHERE service_id = NEW.service_id;
+END`,
+			`CREATE TRIGGER service_upstream_pool_key_removed AFTER DELETE ON service_key_credentials BEGIN
+    UPDATE service_upstream_revisions SET revision = hex(randomblob(16)) WHERE service_id = OLD.service_id;
+END`,
+			`CREATE TRIGGER config_change_service_key_credentials AFTER INSERT ON service_key_credentials BEGIN
+    INSERT INTO config_change_log (entity_kind, entity_id, changed_at) VALUES ('service_key_credential', NEW.service_id || '/' || NEW.key_id, strftime('%Y-%m-%dT%H:%M:%f000000Z', 'now'));
+END`,
+			`CREATE TRIGGER config_change_service_key_credentials_update AFTER UPDATE ON service_key_credentials BEGIN
+    INSERT INTO config_change_log (entity_kind, entity_id, changed_at) VALUES ('service_key_credential', NEW.service_id || '/' || NEW.key_id, strftime('%Y-%m-%dT%H:%M:%f000000Z', 'now'));
+END`,
+			`CREATE TRIGGER config_change_service_key_credentials_delete AFTER DELETE ON service_key_credentials BEGIN
+    INSERT INTO config_change_log (entity_kind, entity_id, changed_at) VALUES ('service_key_credential', OLD.service_id || '/' || OLD.key_id, strftime('%Y-%m-%dT%H:%M:%f000000Z', 'now'));
+END`,
+			`ALTER TABLE response_affinities ADD COLUMN key_id TEXT NOT NULL DEFAULT ''`,
+		}},
 	}
 }
 

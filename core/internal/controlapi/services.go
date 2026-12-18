@@ -3,6 +3,8 @@ package controlapi
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,7 +16,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/QuantumNous/astrlink/core/contract"
 	"github.com/QuantumNous/astrlink/core/internal/accountauth"
@@ -54,16 +55,27 @@ type serviceCreateRequest struct {
 }
 
 type serviceHTTPInput struct {
-	BaseURL       string                     `json:"base_url"`
-	Auth          json.RawMessage            `json:"auth"`
-	Credential    json.RawMessage            `json:"credential,omitempty"`
-	ModelListPath string                     `json:"model_list_path,omitempty"`
-	Vertex        *contract.VertexConnection `json:"vertex,omitempty"`
+	BaseURL       string                        `json:"base_url"`
+	Auth          json.RawMessage               `json:"auth"`
+	Credential    json.RawMessage               `json:"credential,omitempty"`
+	ModelListPath string                        `json:"model_list_path,omitempty"`
+	Vertex        *contract.VertexConnection    `json:"vertex,omitempty"`
+	KeyStrategy   *contract.KeyRotationStrategy `json:"key_strategy,omitempty"`
+	Keys          json.RawMessage               `json:"keys,omitempty"`
+}
+
+type serviceKeyInput struct {
+	ID                   string `json:"id,omitempty"`
+	Label                string `json:"label,omitempty"`
+	Enabled              *bool  `json:"enabled,omitempty"`
+	Secret               string `json:"secret,omitempty"`
+	KeepSingleCredential bool   `json:"keep_single_credential,omitempty"`
+	ClearRisk            bool   `json:"clear_risk,omitempty"`
 }
 
 type servicePageResponse struct {
-	Items      []contract.Service `json:"items"`
-	NextCursor *string            `json:"next_cursor"`
+	Items      []any   `json:"items"`
+	NextCursor *string `json:"next_cursor"`
 }
 
 func (handler *Handler) publicService(service contract.Service) contract.Service {
@@ -82,8 +94,9 @@ func (handler *Handler) publicService(service contract.Service) contract.Service
 }
 
 // serviceDetail is the operator's single-service read. It adds the saved API
-// key's last characters so the editor can show which key is stored; the hint
-// is derived on each read and never persisted.
+// key's last characters (and per-key hints / live cooldowns for multi-key
+// pools) so the editor can show key status; hints and cooldowns are derived
+// dynamically on read and never persisted.
 type serviceDetail struct {
 	contract.Service
 	HTTP *serviceHTTPDetail `json:"http,omitempty"`
@@ -91,12 +104,68 @@ type serviceDetail struct {
 
 type serviceHTTPDetail struct {
 	contract.HTTPConnection
-	CredentialHint string `json:"credential_hint,omitempty"`
+	CredentialHint string             `json:"credential_hint,omitempty"`
+	Keys           []serviceKeyDetail `json:"keys,omitempty"`
+}
+
+type serviceKeyDetail struct {
+	contract.ServiceKey
+	CredentialHint string     `json:"credential_hint,omitempty"`
+	CooldownUntil  *time.Time `json:"cooldown_until,omitempty"`
+}
+
+func (handler *Handler) serviceKeyPoolInspector() ServiceKeyPoolInspector {
+	if inspector, ok := handler.rateLimits.(ServiceKeyPoolInspector); ok && inspector != nil {
+		return inspector
+	}
+	if inspector, ok := handler.modelResolver.(ServiceKeyPoolInspector); ok && inspector != nil {
+		return inspector
+	}
+	return nil
+}
+
+func (handler *Handler) serviceKeyPoolDetail(request *http.Request, service contract.Service) serviceDetail {
+	isOperator := requestRole(request) >= RoleOperator
+	secrets, hasSecrets := handler.serviceStore.(secretstore.SecretStore)
+	var cooldowns map[string]time.Time
+	if inspector := handler.serviceKeyPoolInspector(); inspector != nil {
+		cooldowns = inspector.ServiceKeyCooldowns(service.ID)
+	}
+	keyDetails := make([]serviceKeyDetail, len(service.HTTP.Keys))
+	for index, key := range service.HTTP.Keys {
+		detail := serviceKeyDetail{ServiceKey: key}
+		if isOperator && hasSecrets && key.CredentialRef != "" {
+			if secret, err := secrets.Get(request.Context(), secretstore.Ref(key.CredentialRef)); err == nil {
+				detail.CredentialHint = contract.CredentialHint(secret)
+				clear(secret)
+			}
+		}
+		if until, ok := cooldowns[key.ID]; ok && !until.IsZero() {
+			u := until.UTC()
+			detail.CooldownUntil = &u
+		}
+		keyDetails[index] = detail
+	}
+	httpCopy := *service.HTTP
+	httpCopy.Keys = nil
+	return serviceDetail{
+		Service: service,
+		HTTP: &serviceHTTPDetail{
+			HTTPConnection: httpCopy,
+			Keys:           keyDetails,
+		},
+	}
 }
 
 func (handler *Handler) serviceDetail(request *http.Request, service contract.Service) any {
 	service = handler.publicService(service)
-	if requestRole(request) < RoleOperator || service.HTTP == nil || service.HTTP.CredentialRef == "" {
+	if service.HTTP == nil {
+		return service
+	}
+	if len(service.HTTP.Keys) > 0 {
+		return handler.serviceKeyPoolDetail(request, service)
+	}
+	if requestRole(request) < RoleOperator || service.HTTP.CredentialRef == "" {
 		return service
 	}
 	if service.HTTP.Auth.Scheme == contract.AuthSchemeGoogleServiceAccount && service.HTTP.Vertex != nil {
@@ -121,7 +190,7 @@ func (handler *Handler) serviceDetail(request *http.Request, service contract.Se
 		}
 		return service
 	}
-	hint := credentialHint(secret)
+	hint := contract.CredentialHint(secret)
 	if hint == "" {
 		return service
 	}
@@ -129,21 +198,6 @@ func (handler *Handler) serviceDetail(request *http.Request, service contract.Se
 		Service: service,
 		HTTP:    &serviceHTTPDetail{HTTPConnection: *service.HTTP, CredentialHint: hint},
 	}
-}
-
-// credentialHint shows the last characters of an API key, like "…a1b2". Short
-// keys get no hint so the suffix never reveals most of one.
-func credentialHint(secret []byte) string {
-	const visibleSuffix = 4
-	if utf8.RuneCount(secret) < 3*visibleSuffix {
-		return ""
-	}
-	start := len(secret)
-	for range visibleSuffix {
-		_, size := utf8.DecodeLastRune(secret[:start])
-		start -= size
-	}
-	return "…" + string(secret[start:])
 }
 
 type authorizationStartRequest struct {
@@ -216,6 +270,18 @@ func (handler *Handler) serviceItem(writer http.ResponseWriter, request *http.Re
 			return
 		}
 		writeError(writer, http.StatusNotFound, "not_found", "control API path not found")
+		return
+	}
+	if len(parts) == 4 && parts[1] == "keys" && parts[3] == "clear-risk" {
+		if request.Method != http.MethodPost {
+			writeMethodNotAllowed(writer, http.MethodPost)
+			return
+		}
+		keyID, keyOK := parseServiceKeyID(writer, parts[2])
+		if !keyOK {
+			return
+		}
+		handler.clearServiceKeyRisk(writer, request, id, keyID)
 		return
 	}
 	if len(parts) > 2 {
@@ -291,9 +357,14 @@ func (handler *Handler) listServices(writer http.ResponseWriter, request *http.R
 		handler.writeStoreError(writer, err)
 		return
 	}
-	response := servicePageResponse{Items: make([]contract.Service, 0, len(page.Items))}
+	response := servicePageResponse{Items: make([]any, 0, len(page.Items))}
 	for _, item := range page.Items {
-		response.Items = append(response.Items, handler.publicService(item.Service))
+		service := handler.publicService(item.Service)
+		if service.HTTP != nil && len(service.HTTP.Keys) > 0 {
+			response.Items = append(response.Items, handler.serviceKeyPoolDetail(request, service))
+			continue
+		}
+		response.Items = append(response.Items, service)
 	}
 	if page.NextCursor != "" {
 		response.NextCursor = &page.NextCursor
@@ -406,12 +477,12 @@ func (handler *Handler) createService(writer http.ResponseWriter, request *http.
 			AuthorizationBoundary: handler.subscriptions.AuthorizationBoundary(),
 		}
 	case input.Kind.IsHTTP():
-		connection, capabilities, mutation, decodeErr := decodeServiceHTTP(input.HTTP, input.Capabilities)
+		connection, capabilities, mutation, decodeErr := decodeServiceHTTP(id, input.HTTP, input.Capabilities)
 		if decodeErr != nil {
 			writeError(writer, http.StatusUnprocessableEntity, "invalid_service", "http service configuration violates the contract")
 			return
 		}
-		defer clear(mutation.Secret)
+		defer clearCredentialMutation(&mutation)
 		if err := handler.validateServiceCapabilities(*input.Kind, capabilities); err != nil {
 			writeError(writer, http.StatusUnprocessableEntity, "invalid_service", err.Error())
 			return
@@ -442,7 +513,7 @@ func (handler *Handler) createService(writer http.ResponseWriter, request *http.
 	}
 	writer.Header().Set("Location", ServicesPath+"/"+string(record.Service.ID))
 	writer.Header().Set("ETag", record.ETag)
-	writeJSON(writer, http.StatusCreated, handler.publicService(record.Service))
+	writeJSON(writer, http.StatusCreated, handler.serviceDetail(request, record.Service))
 }
 
 func (handler *Handler) getService(writer http.ResponseWriter, request *http.Request, id contract.ServiceID) {
@@ -477,11 +548,12 @@ func (handler *Handler) patchService(writer http.ResponseWriter, request *http.R
 	if !decodeControlJSON(writer, request, &patch) {
 		return
 	}
-	service, credential, err := applyServicePatch(current.Service, patch)
+	service, credential, clearedKeyCooldowns, err := applyServicePatch(current.Service, patch)
 	if err != nil {
 		writeError(writer, http.StatusUnprocessableEntity, "invalid_service_patch", "service patch violates the contract")
 		return
 	}
+	defer clearCredentialMutation(&credential)
 	if err := handler.validateServiceCapabilities(service.Kind, service.Capabilities); err != nil {
 		writeError(writer, http.StatusUnprocessableEntity, "invalid_service_patch", err.Error())
 		return
@@ -494,14 +566,18 @@ func (handler *Handler) patchService(writer http.ResponseWriter, request *http.R
 		writeError(writer, http.StatusUnprocessableEntity, "invalid_service_patch", err.Error())
 		return
 	}
-	defer clear(credential.Secret)
 	record, err := handler.serviceStore.UpdateService(request.Context(), service, credential, expectedETag)
 	if err != nil {
 		handler.writeStoreError(writer, err)
 		return
 	}
+	if inspector := handler.serviceKeyPoolInspector(); inspector != nil {
+		for _, keyID := range clearedKeyCooldowns {
+			inspector.ReleaseKeyRateLimits(id, keyID)
+		}
+	}
 	writer.Header().Set("ETag", record.ETag)
-	writeJSON(writer, http.StatusOK, handler.publicService(record.Service))
+	writeJSON(writer, http.StatusOK, handler.serviceDetail(request, record.Service))
 }
 
 func (handler *Handler) deleteService(writer http.ResponseWriter, request *http.Request, id contract.ServiceID) {
@@ -537,6 +613,9 @@ func (handler *Handler) deleteService(writer http.ResponseWriter, request *http.
 	if err := handler.serviceStore.DeleteService(request.Context(), id, expectedETag); err != nil {
 		handler.writeStoreError(writer, err)
 		return
+	}
+	if handler.rateLimits != nil {
+		handler.rateLimits.ReleaseRateLimits(id)
 	}
 	writer.WriteHeader(http.StatusNoContent)
 }
@@ -863,6 +942,30 @@ func (handler *Handler) probeDraftServiceModels(writer http.ResponseWriter, requ
 		secret = []byte(credential.Secret)
 		defer clear(secret)
 	}
+	if httpInput.KeyStrategy != nil {
+		if !httpInput.KeyStrategy.Valid() || !auth.Scheme.SupportsMultiKey() || *input.Kind == contract.ServiceKindPlugin {
+			writeError(writer, http.StatusUnprocessableEntity, "invalid_model_probe", "key_strategy is invalid for this service configuration")
+			return
+		}
+	}
+	var draftKeys []serviceKeyInput
+	if httpInput.Keys != nil && !isJSONNull(httpInput.Keys) {
+		if strictUnmarshal(httpInput.Keys, &draftKeys) != nil || len(draftKeys) > contract.MaxServiceKeys {
+			writeError(writer, http.StatusUnprocessableEntity, "invalid_model_probe", "http.keys is invalid")
+			return
+		}
+		if len(draftKeys) > 0 {
+			if !auth.Scheme.SupportsMultiKey() || *input.Kind == contract.ServiceKindPlugin {
+				writeError(writer, http.StatusUnprocessableEntity, "invalid_model_probe", "multi-key pool is not supported for this service configuration")
+				return
+			}
+			if httpInput.Credential != nil {
+				writeError(writer, http.StatusUnprocessableEntity, "invalid_model_probe", "cannot provide both credential and keys")
+				return
+			}
+		}
+	}
+	var currentService *contract.Service
 	if input.ServiceID != nil {
 		if err := input.ServiceID.Validate(); err != nil {
 			writeError(writer, http.StatusUnprocessableEntity, "invalid_model_probe", "service_id is invalid")
@@ -879,14 +982,124 @@ func (handler *Handler) probeDraftServiceModels(writer http.ResponseWriter, requ
 		}
 		serviceID = *input.ServiceID
 		proxyService = current.Service
-		if len(secret) == 0 {
-			connection.CredentialRef = current.Service.HTTP.CredentialRef
-		}
+		svcCopy := current.Service
+		currentService = &svcCopy
 	}
 	probeContext, err := handler.bindDraftProxy(request.Context(), proxyService, input.Proxy)
 	if err != nil {
 		writeError(writer, http.StatusUnprocessableEntity, "invalid_service_proxy", err.Error())
 		return
+	}
+	if len(draftKeys) > 0 {
+		type draftKeyTarget struct {
+			secret          []byte
+			storedKeyID     string
+			storedKeyRef    string
+			storedSingleRef string
+		}
+		targets := make([]draftKeyTarget, 0, len(draftKeys))
+		defer func() {
+			for index := range targets {
+				clear(targets[index].secret)
+			}
+		}()
+		seenIDs := make(map[string]struct{}, len(draftKeys))
+		promotedCount := 0
+		for _, entry := range draftKeys {
+			if entry.ID != "" {
+				if err := contract.ValidateServiceKeyID(entry.ID); err != nil {
+					writeError(writer, http.StatusUnprocessableEntity, "invalid_model_probe", err.Error())
+					return
+				}
+				if _, dup := seenIDs[entry.ID]; dup {
+					writeError(writer, http.StatusUnprocessableEntity, "invalid_model_probe", "duplicate key id in http.keys")
+					return
+				}
+				seenIDs[entry.ID] = struct{}{}
+			}
+			if entry.KeepSingleCredential {
+				promotedCount++
+				if promotedCount > 1 || entry.Secret != "" || currentService == nil ||
+					currentService.HTTP == nil || currentService.HTTP.CredentialRef == "" || currentService.HasKeyPool() {
+					writeError(writer, http.StatusUnprocessableEntity, "invalid_model_probe", "keep_single_credential requires a legacy single-key service with a stored credential")
+					return
+				}
+			}
+			enabled := true
+			var existing contract.ServiceKey
+			var isExisting bool
+			if entry.ID != "" && currentService != nil && currentService.HTTP != nil {
+				existing, isExisting = currentService.HTTP.KeyByID(entry.ID)
+				if isExisting {
+					enabled = existing.Enabled
+				}
+			}
+			if entry.Enabled != nil {
+				enabled = *entry.Enabled
+			}
+			if !enabled {
+				continue
+			}
+			switch {
+			case entry.Secret != "":
+				targets = append(targets, draftKeyTarget{secret: []byte(entry.Secret)})
+			case entry.KeepSingleCredential:
+				targets = append(targets, draftKeyTarget{storedSingleRef: currentService.HTTP.CredentialRef})
+			case isExisting && existing.CredentialRef != "":
+				targets = append(targets, draftKeyTarget{storedKeyID: existing.ID, storedKeyRef: existing.CredentialRef})
+			}
+		}
+		if len(targets) == 0 {
+			writeServiceModelProbeError(writer, servicemodel.ErrCredentialUnavailable)
+			return
+		}
+		var discovery servicemodel.Discovery
+		var probeErr error
+		for index, target := range targets {
+			attemptConn := connection
+			attemptConn.CredentialRef = ""
+			attemptConn.Keys = nil
+			attemptConn.KeyStrategy = ""
+			switch {
+			case len(target.secret) > 0:
+			case target.storedSingleRef != "":
+				attemptConn.CredentialRef = target.storedSingleRef
+			case target.storedKeyRef != "":
+				attemptConn.Keys = []contract.ServiceKey{{
+					ID:            target.storedKeyID,
+					Enabled:       true,
+					CredentialRef: target.storedKeyRef,
+				}}
+			}
+			discovery, probeErr = handler.serviceModels.ProbeHTTP(
+				probeContext, serviceID, *input.Kind, attemptConn, target.secret, *input.Protocol,
+			)
+			if probeErr == nil {
+				break
+			}
+			if index+1 >= len(targets) || !servicemodel.IsKeyFallbackError(probeErr) {
+				break
+			}
+		}
+		if probeErr != nil {
+			writeServiceModelProbeError(writer, probeErr)
+			return
+		}
+		response := serviceModelProbeResponse{Protocol: *input.Protocol, ModelIDs: discovery.Models, ModelProtocols: discovery.Protocols}
+		if input.ServiceID != nil {
+			response.ServiceID = *input.ServiceID
+		}
+		writeJSON(writer, http.StatusOK, response)
+		return
+	}
+	if currentService != nil && len(secret) == 0 {
+		if auth.Scheme != contract.AuthSchemeNone {
+			connection.CredentialRef = currentService.HTTP.CredentialRef
+		}
+		if httpInput.Keys == nil && auth.Scheme.SupportsMultiKey() && *input.Kind != contract.ServiceKindPlugin {
+			connection.Keys = currentService.HTTP.EffectiveKeys()
+			connection.KeyStrategy = currentService.HTTP.KeyStrategy
+		}
 	}
 	discovery, err := handler.serviceModels.ProbeHTTP(
 		probeContext, serviceID, *input.Kind, connection, secret, *input.Protocol,
@@ -1080,6 +1293,37 @@ func (handler *Handler) requireSubscriptionService(writer http.ResponseWriter, r
 	return true
 }
 
+func (handler *Handler) clearServiceKeyRisk(writer http.ResponseWriter, request *http.Request, id contract.ServiceID, keyID string) {
+	current, err := handler.serviceStore.GetService(request.Context(), id)
+	if err != nil {
+		handler.writeStoreError(writer, err)
+		return
+	}
+	if !current.Service.Kind.IsHTTP() || current.Service.HTTP == nil {
+		writeError(writer, http.StatusConflict, "service_not_http", "service does not support multi-key pool controls")
+		return
+	}
+	if _, found := current.Service.HTTP.KeyByID(keyID); !found {
+		writeError(writer, http.StatusNotFound, "not_found", "service key not found")
+		return
+	}
+	riskStore, ok := handler.serviceStore.(storage.ServiceKeyRiskStore)
+	if !ok {
+		writeError(writer, http.StatusServiceUnavailable, "service_key_risk_unavailable", "service key risk controls are unavailable")
+		return
+	}
+	record, err := riskStore.ClearServiceKeyRisk(request.Context(), id, keyID)
+	if err != nil {
+		handler.writeStoreError(writer, err)
+		return
+	}
+	if inspector := handler.serviceKeyPoolInspector(); inspector != nil {
+		inspector.ReleaseKeyRateLimits(id, keyID)
+	}
+	writer.Header().Set("ETag", record.ETag)
+	writeJSON(writer, http.StatusOK, handler.serviceDetail(request, record.Service))
+}
+
 func (handler *Handler) clearServiceRisk(writer http.ResponseWriter, request *http.Request, id contract.ServiceID) {
 	if !handler.requireSubscriptionService(writer, request, id) {
 		return
@@ -1232,7 +1476,212 @@ func (handler *Handler) validateLocalConversions(capabilities []contract.Capabil
 	return nil
 }
 
+func clearCredentialMutation(mutation *storage.CredentialMutation) {
+	if mutation == nil {
+		return
+	}
+	clear(mutation.Secret)
+	for index := range mutation.KeyUpserts {
+		clear(mutation.KeyUpserts[index].Secret)
+	}
+}
+
+func newServiceKeyID() (string, error) {
+	raw := make([]byte, 8)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	return "key_" + hex.EncodeToString(raw), nil
+}
+
+func decodeCreateServiceKeys(
+	serviceID contract.ServiceID,
+	rawKeys json.RawMessage,
+) ([]contract.ServiceKey, []storage.ServiceKeyCredentialMutation, error) {
+	if isJSONNull(rawKeys) {
+		return nil, nil, fmt.Errorf("keys must be an array")
+	}
+	var inputs []serviceKeyInput
+	if err := strictUnmarshal(rawKeys, &inputs); err != nil {
+		return nil, nil, fmt.Errorf("invalid keys array")
+	}
+	if len(inputs) == 0 {
+		return nil, nil, nil
+	}
+	if len(inputs) > contract.MaxServiceKeys {
+		return nil, nil, fmt.Errorf("keys must contain at most %d items", contract.MaxServiceKeys)
+	}
+	keys := make([]contract.ServiceKey, 0, len(inputs))
+	upserts := make([]storage.ServiceKeyCredentialMutation, 0, len(inputs))
+	seen := make(map[string]struct{}, len(inputs))
+	for _, entry := range inputs {
+		if entry.KeepSingleCredential {
+			return nil, nil, fmt.Errorf("keep_single_credential is only valid when patching an existing service")
+		}
+		if entry.Secret == "" {
+			return nil, nil, fmt.Errorf("new keys require a secret")
+		}
+		keyID := entry.ID
+		if keyID == "" {
+			var err error
+			keyID, err = newServiceKeyID()
+			if err != nil {
+				return nil, nil, fmt.Errorf("allocate key id: %w", err)
+			}
+		} else if err := contract.ValidateServiceKeyID(keyID); err != nil {
+			return nil, nil, err
+		}
+		if _, dup := seen[keyID]; dup {
+			return nil, nil, fmt.Errorf("duplicate key id %q", keyID)
+		}
+		seen[keyID] = struct{}{}
+		enabled := true
+		if entry.Enabled != nil {
+			enabled = *entry.Enabled
+		}
+		keys = append(keys, contract.ServiceKey{
+			ID:            keyID,
+			Label:         strings.TrimSpace(entry.Label),
+			Enabled:       enabled,
+			CredentialRef: contract.ServiceKeyCredentialRef(serviceID, keyID),
+		})
+		upserts = append(upserts, storage.ServiceKeyCredentialMutation{
+			KeyID:  keyID,
+			Secret: []byte(entry.Secret),
+		})
+	}
+	return keys, upserts, nil
+}
+
+func decodePatchServiceKeys(
+	service contract.Service,
+	previousAuthScheme contract.AuthScheme,
+	rawKeys json.RawMessage,
+) ([]contract.ServiceKey, []storage.ServiceKeyCredentialMutation, []string, error) {
+	if isJSONNull(rawKeys) {
+		var removed []string
+		if service.HTTP != nil {
+			for _, existing := range service.HTTP.Keys {
+				removed = append(removed, existing.ID)
+			}
+		}
+		return nil, nil, removed, nil
+	}
+	var inputs []serviceKeyInput
+	if err := strictUnmarshal(rawKeys, &inputs); err != nil {
+		return nil, nil, nil, fmt.Errorf("invalid keys array")
+	}
+	if len(inputs) > contract.MaxServiceKeys {
+		return nil, nil, nil, fmt.Errorf("keys must contain at most %d items", contract.MaxServiceKeys)
+	}
+	existingByID := make(map[string]contract.ServiceKey)
+	if service.HTTP != nil {
+		for _, existing := range service.HTTP.Keys {
+			existingByID[existing.ID] = existing
+		}
+	}
+	keys := make([]contract.ServiceKey, 0, len(inputs))
+	upserts := make([]storage.ServiceKeyCredentialMutation, 0, len(inputs))
+	var clearedCooldowns []string
+	seen := make(map[string]struct{}, len(inputs))
+	promotedCount := 0
+	for _, entry := range inputs {
+		if entry.KeepSingleCredential {
+			promotedCount++
+			if promotedCount > 1 {
+				return nil, nil, nil, fmt.Errorf("only one key may use keep_single_credential")
+			}
+			if entry.Secret != "" {
+				return nil, nil, nil, fmt.Errorf("key cannot set both secret and keep_single_credential")
+			}
+			if service.HTTP == nil || service.HTTP.CredentialRef == "" || len(service.HTTP.Keys) > 0 {
+				return nil, nil, nil, fmt.Errorf("keep_single_credential requires a legacy single-key service with a stored credential")
+			}
+			if !previousAuthScheme.SupportsMultiKey() || (service.Kind == contract.ServiceKindVertex && previousAuthScheme != service.HTTP.Auth.Scheme) {
+				return nil, nil, nil, fmt.Errorf("keep_single_credential cannot reuse credentials across incompatible authentication schemes")
+			}
+		}
+		keyID := entry.ID
+		var existing contract.ServiceKey
+		var isExisting bool
+		if keyID == "" {
+			if entry.Secret == "" && !entry.KeepSingleCredential {
+				return nil, nil, nil, fmt.Errorf("new keys require secret or keep_single_credential")
+			}
+			var err error
+			keyID, err = newServiceKeyID()
+			if err != nil {
+				return nil, nil, nil, fmt.Errorf("allocate key id: %w", err)
+			}
+		} else {
+			if err := contract.ValidateServiceKeyID(keyID); err != nil {
+				return nil, nil, nil, err
+			}
+			existing, isExisting = existingByID[keyID]
+			if !isExisting && entry.Secret == "" && !entry.KeepSingleCredential {
+				return nil, nil, nil, fmt.Errorf("unknown key id %q requires secret", keyID)
+			}
+		}
+		if _, dup := seen[keyID]; dup {
+			return nil, nil, nil, fmt.Errorf("duplicate key id %q", keyID)
+		}
+		seen[keyID] = struct{}{}
+		enabled := true
+		if isExisting {
+			enabled = existing.Enabled
+		}
+		if entry.Enabled != nil {
+			enabled = *entry.Enabled
+		}
+		label := strings.TrimSpace(entry.Label)
+		var risk *contract.ServiceKeyRisk
+		if isExisting && existing.Risk != nil {
+			riskCopy := *existing.Risk
+			risk = &riskCopy
+		}
+		credRef := contract.ServiceKeyCredentialRef(service.ID, keyID)
+		if isExisting && entry.Secret == "" && !entry.KeepSingleCredential {
+			credRef = existing.CredentialRef
+		}
+		switch {
+		case entry.KeepSingleCredential:
+			risk = nil
+			clearedCooldowns = append(clearedCooldowns, keyID)
+			upserts = append(upserts, storage.ServiceKeyCredentialMutation{
+				KeyID:            keyID,
+				PromoteSingleKey: true,
+			})
+		case entry.Secret != "":
+			// Rotating a key's secret clears its persisted risk and live cooldown.
+			risk = nil
+			clearedCooldowns = append(clearedCooldowns, keyID)
+			upserts = append(upserts, storage.ServiceKeyCredentialMutation{
+				KeyID:  keyID,
+				Secret: []byte(entry.Secret),
+			})
+		case entry.ClearRisk:
+			risk = nil
+			clearedCooldowns = append(clearedCooldowns, keyID)
+		}
+		keys = append(keys, contract.ServiceKey{
+			ID:            keyID,
+			Label:         label,
+			Enabled:       enabled,
+			CredentialRef: credRef,
+			Risk:          risk,
+		})
+	}
+	// Release live cooldowns for any removed keys too.
+	for oldID := range existingByID {
+		if _, kept := seen[oldID]; !kept {
+			clearedCooldowns = append(clearedCooldowns, oldID)
+		}
+	}
+	return keys, upserts, clearedCooldowns, nil
+}
+
 func decodeServiceHTTP(
+	serviceID contract.ServiceID,
 	rawHTTP json.RawMessage,
 	rawCapabilities json.RawMessage,
 ) (contract.HTTPConnection, []contract.Capability, storage.CredentialMutation, error) {
@@ -1254,6 +1703,23 @@ func decodeServiceHTTP(
 		return connection, nil, mutation, err
 	}
 	connection = contract.HTTPConnection{BaseURL: input.BaseURL, Auth: auth, ModelListPath: input.ModelListPath, Vertex: input.Vertex}
+	if input.KeyStrategy != nil {
+		connection.KeyStrategy = *input.KeyStrategy
+	}
+	if input.Keys != nil {
+		keys, upserts, err := decodeCreateServiceKeys(serviceID, input.Keys)
+		if err != nil {
+			return connection, nil, mutation, err
+		}
+		if len(keys) > 0 && input.Credential != nil {
+			return connection, nil, mutation, fmt.Errorf("cannot provide both credential and keys")
+		}
+		if len(keys) > 0 {
+			connection.Keys = keys
+			mutation.KeysPresent = true
+			mutation.KeyUpserts = upserts
+		}
+	}
 	if input.Credential != nil {
 		if isJSONNull(input.Credential) {
 			return connection, nil, mutation, fmt.Errorf("credential must be an object")
@@ -1271,10 +1737,11 @@ func decodeServiceHTTP(
 func applyServicePatch(
 	service contract.Service,
 	patch map[string]json.RawMessage,
-) (contract.Service, storage.CredentialMutation, error) {
+) (contract.Service, storage.CredentialMutation, []string, error) {
 	credential := storage.CredentialMutation{}
+	var clearedCooldowns []string
 	if len(patch) == 0 {
-		return service, credential, fmt.Errorf("patch is empty")
+		return service, credential, nil, fmt.Errorf("patch is empty")
 	}
 	allowed := map[string]bool{
 		"proxy": true, "name": true, "enabled": true, "models": true, "failure_policy": true,
@@ -1286,89 +1753,92 @@ func applyServicePatch(
 	}
 	for name, raw := range patch {
 		if !allowed[name] || (isJSONNull(raw) && name != "failure_policy" && name != "proxy") {
-			return service, credential, fmt.Errorf("field %q cannot be patched", name)
+			return service, credential, nil, fmt.Errorf("field %q cannot be patched", name)
 		}
 	}
 	if err := applyServiceProxyInput(&service, &credential, patch["proxy"]); err != nil {
-		return service, credential, err
+		return service, credential, nil, err
 	}
 	if raw, ok := patch["failure_policy"]; ok {
 		service.FailurePolicy = nil
 		if !isJSONNull(raw) {
 			if err := strictUnmarshal(raw, &service.FailurePolicy); err != nil {
-				return service, credential, err
+				return service, credential, nil, err
 			}
 		}
 	}
 	if raw, ok := patch["name"]; ok {
 		if err := strictUnmarshal(raw, &service.Name); err != nil {
-			return service, credential, err
+			return service, credential, nil, err
 		}
 	}
 	if raw, ok := patch["enabled"]; ok {
 		if err := strictUnmarshal(raw, &service.Enabled); err != nil {
-			return service, credential, err
+			return service, credential, nil, err
 		}
 	}
 	if raw, ok := patch["responses_websocket_enabled"]; ok {
 		var enabled bool
 		if err := strictUnmarshal(raw, &enabled); err != nil {
-			return service, credential, err
+			return service, credential, nil, err
 		}
 		service.ResponsesWebSocketEnabled = &enabled
 	}
 	if raw, ok := patch["privacy_trusted"]; ok {
 		if err := strictUnmarshal(raw, &service.PrivacyTrusted); err != nil {
-			return service, credential, err
+			return service, credential, nil, err
 		}
 	}
 	if raw, ok := patch["models"]; ok {
 		models, err := decodeServiceModels(raw)
 		if err != nil {
-			return service, credential, err
+			return service, credential, nil, err
 		}
 		service.Models = models
 	}
 	if raw, ok := patch["model_redirects"]; ok {
 		redirects, err := decodeServiceModelRedirects(raw)
 		if err != nil {
-			return service, credential, err
+			return service, credential, nil, err
 		}
 		service.ModelRedirects = redirects
 	}
 	if raw, ok := patch["model_protocols"]; ok {
 		protocols, err := decodeServiceModelProtocols(service.Kind, raw)
 		if err != nil {
-			return service, credential, err
+			return service, credential, nil, err
 		}
 		service.ModelProtocols = protocols
 	}
 	if raw, ok := patch["capabilities"]; ok {
 		capabilities, err := decodeServiceCapabilities(raw)
 		if err != nil {
-			return service, credential, err
+			return service, credential, nil, err
 		}
 		service.Capabilities = capabilities
 	}
 	if raw, ok := patch["http"]; ok {
 		var fields map[string]json.RawMessage
 		if err := strictUnmarshal(raw, &fields); err != nil || service.HTTP == nil {
-			return service, credential, fmt.Errorf("invalid http patch")
+			return service, credential, nil, fmt.Errorf("invalid http patch")
 		}
 		for name := range fields {
-			if name != "base_url" && name != "auth" && name != "credential" && name != "model_list_path" && name != "vertex" {
-				return service, credential, fmt.Errorf("unknown http field %q", name)
+			if name != "base_url" && name != "auth" && name != "credential" && name != "model_list_path" && name != "vertex" && name != "key_strategy" && name != "keys" {
+				return service, credential, nil, fmt.Errorf("unknown http field %q", name)
 			}
 		}
+		httpCopy := *service.HTTP
+		previousAuthScheme := httpCopy.Auth.Scheme
+		service.HTTP = &httpCopy
 		if value, ok := fields["base_url"]; ok {
 			if isJSONNull(value) || strictUnmarshal(value, &service.HTTP.BaseURL) != nil {
-				return service, credential, fmt.Errorf("invalid base_url")
+				return service, credential, nil, fmt.Errorf("invalid base_url")
 			}
 		}
 		if value, ok := fields["auth"]; ok {
 			auth, err := decodeServiceAuth(value)
 			if err != nil {
-				return service, credential, err
+				return service, credential, nil, err
 			}
 			service.HTTP.Auth = auth
 		}
@@ -1376,27 +1846,62 @@ func applyServicePatch(
 			if isJSONNull(value) {
 				service.HTTP.Vertex = nil
 			} else if strictUnmarshal(value, &service.HTTP.Vertex) != nil {
-				return service, credential, fmt.Errorf("invalid vertex configuration")
+				return service, credential, nil, fmt.Errorf("invalid vertex configuration")
 			}
 		}
 		if value, ok := fields["model_list_path"]; ok {
 			service.HTTP.ModelListPath = ""
 			if !isJSONNull(value) && strictUnmarshal(value, &service.HTTP.ModelListPath) != nil {
-				return service, credential, fmt.Errorf("invalid model_list_path")
+				return service, credential, nil, fmt.Errorf("invalid model_list_path")
 			}
+		}
+		_, hasKeyStrategy := fields["key_strategy"]
+		if value, ok := fields["key_strategy"]; ok {
+			service.HTTP.KeyStrategy = ""
+			if !isJSONNull(value) {
+				if err := strictUnmarshal(value, &service.HTTP.KeyStrategy); err != nil {
+					return service, credential, nil, fmt.Errorf("invalid key_strategy")
+				}
+			}
+		}
+		if value, ok := fields["keys"]; ok {
+			keys, upserts, cleared, err := decodePatchServiceKeys(service, previousAuthScheme, value)
+			if err != nil {
+				return service, credential, nil, err
+			}
+			service.HTTP.Keys = keys
+			if len(keys) > 0 {
+				service.HTTP.CredentialRef = ""
+			} else if !hasKeyStrategy {
+				service.HTTP.KeyStrategy = ""
+			}
+			credential.KeysPresent = true
+			credential.KeyUpserts = upserts
+			clearedCooldowns = append(clearedCooldowns, cleared...)
 		}
 		if value, ok := fields["credential"]; ok {
 			credential.Present = true
 			if !isJSONNull(value) {
 				var input credentialInput
 				if err := strictUnmarshal(value, &input); err != nil || input.Secret == "" {
-					return service, credential, fmt.Errorf("credential.secret must not be empty")
+					return service, credential, nil, fmt.Errorf("credential.secret must not be empty")
 				}
 				credential.Secret = []byte(input.Secret)
+				// Explicitly setting a single credential exits pool mode when keys wasn't also passed.
+				if _, hasKeys := fields["keys"]; !hasKeys && len(service.HTTP.Keys) > 0 {
+					for _, old := range service.HTTP.Keys {
+						clearedCooldowns = append(clearedCooldowns, old.ID)
+					}
+					service.HTTP.Keys = nil
+					if !hasKeyStrategy {
+						service.HTTP.KeyStrategy = ""
+					}
+					credential.KeysPresent = true
+				}
 			}
 		}
 	}
-	return service, credential, nil
+	return service, credential, clearedCooldowns, nil
 }
 
 func parseServiceListOptions(request *http.Request) (storage.ServiceListOptions, error) {
@@ -1449,6 +1954,19 @@ func parseServiceID(writer http.ResponseWriter, rawID string) (contract.ServiceI
 		return "", false
 	}
 	return id, true
+}
+
+func parseServiceKeyID(writer http.ResponseWriter, rawID string) (string, bool) {
+	decodedID, err := url.PathUnescape(rawID)
+	if err != nil || decodedID != rawID {
+		writeError(writer, http.StatusBadRequest, "invalid_service_key_id", "key_id must use its canonical form")
+		return "", false
+	}
+	if err := contract.ValidateServiceKeyID(decodedID); err != nil {
+		writeError(writer, http.StatusBadRequest, "invalid_service_key_id", "key_id is invalid")
+		return "", false
+	}
+	return decodedID, true
 }
 
 func writeMethodNotAllowed(writer http.ResponseWriter, allowed string) {

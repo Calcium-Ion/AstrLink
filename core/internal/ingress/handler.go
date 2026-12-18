@@ -108,6 +108,9 @@ type Dependencies struct {
 	// SubscriptionRisk is optional. It receives classified upstream ban and
 	// quota signals from Claude and Codex subscription accounts.
 	SubscriptionRisk SubscriptionRiskReporter
+	// ServiceKeyRisk is optional. It persists suspension risks for pooled HTTP
+	// API keys when key-level auth or billing errors occur.
+	ServiceKeyRisk storage.ServiceKeyRiskStore
 	// Identities is optional. It learns the client identity of recognized
 	// official Claude Code and Codex requests; nil learns nothing.
 	Identities *accountauth.IdentityRegistry
@@ -187,6 +190,7 @@ type Handler struct {
 	conversionEngine         relaykitbridge.ConversionEngine
 	classifier               Classifier
 	subscriptionRisk         SubscriptionRiskReporter
+	serviceKeyRisk           storage.ServiceKeyRiskStore
 	identities               *accountauth.IdentityRegistry
 	sessionFingerprints      sessionFingerprints
 	claudeOfficial           ClaudeOfficial
@@ -362,6 +366,7 @@ func NewWithDependencies(dependencies Dependencies) *Handler {
 		conversionEngine:      dependencies.ConversionEngine,
 		classifier:            dependencies.Classifier,
 		subscriptionRisk:      dependencies.SubscriptionRisk,
+		serviceKeyRisk:        dependencies.ServiceKeyRisk,
 		identities:            dependencies.Identities,
 	}
 }
@@ -573,13 +578,21 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	if pinned == "" {
 		session.channelBinding = handler.prepareChannelBinding(session, routingSettings, routingSettingsLoaded)
 	}
+	preferredKeyID := ""
+	if classified.PreviousResponseID != "" {
+		if affinity, found, _ := handler.lookupResponseAffinity(request.Context(), classified); found {
+			preferredKeyID = affinity.KeyID
+		}
+	}
 	resolveRequest := endpoint.ResolveRequest{
-		Protocol:      classified.Protocol,
-		Model:         classified.routingModel(),
-		Streaming:     classified.Streaming,
-		Continuation:  classified.PreviousResponseID != "",
-		AllCandidates: session.channelBinding != nil || responsesWSTurnFromContext(request.Context()) != nil || builtinInternalFrom(request.Context()) != nil,
-		Service:       pinned,
+		Protocol:       classified.Protocol,
+		Model:          classified.routingModel(),
+		Streaming:      classified.Streaming,
+		Continuation:   classified.PreviousResponseID != "",
+		AllCandidates:  session.channelBinding != nil || responsesWSTurnFromContext(request.Context()) != nil || builtinInternalFrom(request.Context()) != nil,
+		Service:        pinned,
+		SessionID:      string(session.sessionID),
+		PreferredKeyID: preferredKeyID,
 	}
 	candidates, err := handler.resolveCandidates(request.Context(), resolveRequest)
 	if err != nil {
@@ -632,7 +645,7 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	candidates = handler.preferChannelBinding(request, session, candidates)
 	classified, candidates = handler.routeExtensions(request.Context(), session, classified, resolveRequest, candidates)
 	if len(candidates) > 1 && candidates[0].Failover != nil && !candidates[0].Failover.Enabled {
-		candidates = candidates[:1]
+		candidates = endpoint.KeepFirstServiceCandidates(candidates)
 	}
 	handler.executeCandidates(outWriter, request, classified, candidates)
 }

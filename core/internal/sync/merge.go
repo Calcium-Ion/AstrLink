@@ -27,10 +27,14 @@ import (
 
 // PackageVersion is the newest payload version this build writes and reads.
 // Version 2 protects access tokens from version 1 writers, which drop unknown
-// entity kinds. The encrypted envelope's format is unchanged.
-const PackageVersion = 2
+// entity kinds. Version 3 protects pooled HTTP API key credentials from
+// version 2 writers. The encrypted envelope's format is unchanged.
+const PackageVersion = 3
 
-const legacyPackageVersion = 1
+const (
+	legacyPackageVersion = 1
+	v2PackageVersion     = 2
+)
 
 // Entity kinds a package carries.
 //
@@ -52,6 +56,7 @@ const legacyPackageVersion = 1
 const (
 	KindService                = "service"
 	KindServiceCredential      = "service_credential"
+	KindServiceKeyCredential   = "service_key_credential"
 	KindServiceProxyCredential = "service_proxy_credential"
 	KindBuiltinToolCredential  = "builtin_tool_credential"
 	KindPolicy                 = "policy"
@@ -64,6 +69,7 @@ func Kinds() []string {
 	return []string{
 		KindService,
 		KindServiceCredential,
+		KindServiceKeyCredential,
 		KindServiceProxyCredential,
 		KindBuiltinToolCredential,
 		KindPolicy,
@@ -74,7 +80,7 @@ func Kinds() []string {
 
 // CredentialKinds are the kinds whose Entity carries Secret.
 func CredentialKinds() []string {
-	return []string{KindServiceCredential, KindServiceProxyCredential, KindBuiltinToolCredential}
+	return []string{KindServiceCredential, KindServiceKeyCredential, KindServiceProxyCredential, KindBuiltinToolCredential}
 }
 
 // IsCredentialKind reports whether a kind carries a sealed value rather than a
@@ -168,7 +174,7 @@ func Decode(encoded []byte) (Document, error) {
 	if err := json.Unmarshal(encoded, &document); err != nil {
 		return Document{}, fmt.Errorf("sync package is not readable: %w", err)
 	}
-	if document.Version != legacyPackageVersion && document.Version != PackageVersion {
+	if document.Version < legacyPackageVersion || document.Version > PackageVersion {
 		return Document{}, fmt.Errorf("sync package version %d is unsupported", document.Version)
 	}
 	if document.Entities == nil {

@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"time"
 
 	"github.com/QuantumNous/astrlink/core/contract"
 )
@@ -33,4 +34,19 @@ type ServiceStore interface {
 	ListServices(context.Context, ServiceListOptions) (ServicePage, error)
 	UpdateService(context.Context, contract.Service, CredentialMutation, string) (ServiceRecord, error)
 	DeleteService(context.Context, contract.ServiceID, string) error
+}
+
+// ServiceKeyRiskCondition guards ReportServiceKeyRisk against stale
+// observations from requests that started before a key rotation or manual
+// risk clear. Zero fields are ignored.
+type ServiceKeyRiskCondition struct {
+	UpstreamRevision string
+	AttemptStartedAt time.Time
+}
+
+// ServiceKeyRiskStore records and clears persistent suspension risk on one key
+// of a multi-key HTTP service without replacing unrelated service fields.
+type ServiceKeyRiskStore interface {
+	ReportServiceKeyRisk(context.Context, contract.ServiceID, string, contract.ServiceKeyRisk, ...ServiceKeyRiskCondition) (ServiceRecord, error)
+	ClearServiceKeyRisk(context.Context, contract.ServiceID, string) (ServiceRecord, error)
 }

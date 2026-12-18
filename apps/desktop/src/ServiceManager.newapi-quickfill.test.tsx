@@ -8,6 +8,7 @@ const bridgeMocks = vi.hoisted(() => ({
   beginServiceAuthorization: vi.fn(),
   cancelServiceAuthorization: vi.fn(),
   cancelServiceTest: vi.fn(),
+  clearServiceKeyRisk: vi.fn(),
   clearServiceRisk: vi.fn(),
   completeServiceAuthorization: vi.fn(),
   createService: vi.fn(),

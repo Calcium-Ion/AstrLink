@@ -8,10 +8,12 @@ const bridgeMocks = vi.hoisted(() => ({
   beginServiceAuthorization: vi.fn(),
   cancelServiceAuthorization: vi.fn(),
   cancelServiceTest: vi.fn(),
+  clearServiceKeyRisk: vi.fn(),
   clearServiceRisk: vi.fn(),
   completeServiceAuthorization: vi.fn(),
   createService: vi.fn(),
   deleteService: vi.fn(),
+  fetchCustomModelList: vi.fn(),
   getService: vi.fn(),
   getServiceOrder: vi
     .fn()
@@ -8439,6 +8441,1044 @@ describe("ServiceManager", () => {
         cleared.mockRestore();
         visibility.mockRestore();
       }
+    });
+  });
+
+  describe("multi-key pool mode", () => {
+    const futureCooldown = new Date(Date.now() + 45_000).toISOString();
+    const pooledOpenAI: Service = {
+      id: "service_openai_pool",
+      name: "OpenAI Pool",
+      kind: "openai",
+      enabled: true,
+      models: ["gpt-4o"],
+      capabilities: [
+        { protocol: "openai.chat", mode: "native", streaming: true },
+        { protocol: "openai.models", mode: "native", streaming: false },
+      ],
+      http: {
+        base_url: "https://api.openai.com/v1",
+        auth: { scheme: "bearer" },
+        key_strategy: "round_robin",
+        keys: [
+          {
+            id: "key_primary",
+            label: "Primary",
+            enabled: true,
+            credential_ref:
+              "local://service/service_openai_pool/key/key_primary",
+            credential_hint: "…8f2a",
+          },
+          {
+            id: "key_cooling",
+            label: "Backup",
+            enabled: true,
+            credential_ref:
+              "local://service/service_openai_pool/key/key_cooling",
+            credential_hint: "…3b1c",
+            cooldown_until: futureCooldown,
+          },
+          {
+            id: "key_bad",
+            label: "Revoked",
+            enabled: true,
+            credential_ref: "local://service/service_openai_pool/key/key_bad",
+            credential_hint: "…9c0d",
+            risk: {
+              state: "suspended",
+              code: "invalid_api_key",
+              message: "Invalid key reported by upstream",
+              http_status: 401,
+              observed_at: timestamp,
+            },
+          },
+        ],
+      },
+      created_at: timestamp,
+      updated_at: timestamp,
+    };
+
+    const legacySingleOpenAI: Service = {
+      id: "service_openai_single",
+      name: "OpenAI Single",
+      kind: "openai",
+      enabled: true,
+      models: ["gpt-4o"],
+      capabilities: [
+        { protocol: "openai.chat", mode: "native", streaming: true },
+        { protocol: "openai.models", mode: "native", streaming: false },
+      ],
+      http: {
+        base_url: "https://api.openai.com/v1",
+        auth: { scheme: "bearer" },
+        credential_ref: "local://service/service_openai_single",
+        credential_hint: "…1234",
+      },
+      created_at: timestamp,
+      updated_at: timestamp,
+    };
+
+    function setValue(input: HTMLInputElement, value: string): void {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+
+    function pasteText(text: string): Event {
+      const event = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "clipboardData", {
+        configurable: true,
+        value: {
+          getData: (type: string) =>
+            type === "text" || type === "text/plain" ? text : "",
+        },
+      });
+      return event;
+    }
+
+    it("renders multi-key list cards, expands inline key actions, and keeps single-key cards unchanged", async () => {
+      const onRefresh = vi.fn().mockResolvedValue(undefined);
+      const onServiceSaved = vi.fn();
+      const onViewChange = vi.fn();
+      bridgeMocks.getServiceOrder.mockResolvedValue({
+        service_ids: [pooledOpenAI.id, legacySingleOpenAI.id],
+        etag: '"order"',
+      });
+
+      await act(async () => {
+        root.render(
+          <WorkspaceSnapshotProvider sessionKey={null}>
+            <ServiceManager
+              catalogError={null}
+              catalogStatus="ready"
+              isReady
+              onDirtyChange={() => {}}
+              onRefresh={onRefresh}
+              onServiceRemoved={() => {}}
+              onServiceSaved={onServiceSaved}
+              onViewChange={onViewChange}
+              protocols={[]}
+              services={[pooledOpenAI, legacySingleOpenAI]}
+              view={{ kind: "list" }}
+            />
+          </WorkspaceSnapshotProvider>,
+        );
+        await Promise.resolve();
+      });
+
+      // Warning banner reflects suspended pool keys.
+      expect(
+        container.querySelector('[data-testid="service-key-risk-summary"]')
+          ?.textContent,
+      ).toContain("1");
+
+      // Single-key HTTP card remains unchanged.
+      const singleCard = packageCard("OpenAI Single");
+      expect(
+        singleCard.querySelector('[data-testid="service-key-count-badge"]'),
+      ).toBeNull();
+      expect(
+        singleCard.querySelector('[data-testid="service-keys-expand"]'),
+      ).toBeNull();
+
+      // Multi-key card shows count badge, strategy badge, health summary & segmented bar.
+      const poolCard = packageCard("OpenAI Pool");
+      expect(
+        poolCard.querySelector('[data-testid="service-key-count-badge"]')
+          ?.textContent,
+      ).toBe("3 把 Key");
+      expect(
+        poolCard.querySelector('[data-testid="service-key-strategy-badge"]')
+          ?.textContent,
+      ).toBe("轮询");
+      expect(poolCard.textContent).toContain("1 / 3 把 Key 可用");
+      const segments = poolCard.querySelectorAll(
+        '[data-testid="key-pool-health-bar"] > span',
+      );
+      expect(
+        [...segments].map((seg) => seg.getAttribute("data-status")),
+      ).toEqual(["active", "cooling", "suspended"]);
+
+      // Expand key pool tray.
+      const expandBtn = poolCard.querySelector<HTMLButtonElement>(
+        '[data-testid="service-keys-expand"]',
+      )!;
+      await act(async () => expandBtn.click());
+
+      const tray = container.querySelector<HTMLElement>(
+        '[data-testid="service-key-pool-tray"]',
+      )!;
+      expect(tray).not.toBeNull();
+      const rows = tray.querySelectorAll<HTMLElement>(
+        '[data-testid="service-key-row"]',
+      );
+      expect(rows).toHaveLength(3);
+      expect(rows[0].textContent).toContain("Primary");
+      expect(rows[0].textContent).toContain("…8f2a");
+      expect(rows[1].textContent).toContain("429 ·");
+      expect(rows[2].textContent).toContain("密钥无效");
+
+      // Clear risk on suspended key.
+      bridgeMocks.clearServiceKeyRisk.mockResolvedValueOnce({
+        service: pooledOpenAI,
+        etag,
+      });
+      const restoreBtn = rows[2].querySelector<HTMLButtonElement>(
+        '[data-testid="service-key-clear-risk"]',
+      )!;
+      await act(async () => {
+        restoreBtn.click();
+        await Promise.resolve();
+      });
+      expect(bridgeMocks.clearServiceKeyRisk).toHaveBeenCalledWith(
+        pooledOpenAI.id,
+        "key_bad",
+      );
+      expect(onRefresh).toHaveBeenCalled();
+
+      // Toggle key enabled switch via PATCH with ETag.
+      bridgeMocks.getService.mockResolvedValueOnce({
+        service: pooledOpenAI,
+        etag,
+      });
+      bridgeMocks.updateService.mockResolvedValueOnce({
+        service: pooledOpenAI,
+        etag: '"v2"',
+      });
+      const firstToggle = rows[0].querySelector<HTMLButtonElement>(
+        '[data-testid="service-key-toggle"]',
+      )!;
+      await act(async () => {
+        firstToggle.click();
+        await Promise.resolve();
+      });
+      expect(bridgeMocks.updateService).toHaveBeenCalledWith(
+        pooledOpenAI.id,
+        etag,
+        {
+          http: {
+            keys: [
+              { id: "key_primary", label: "Primary", enabled: false },
+              { id: "key_cooling", label: "Backup", enabled: true },
+              { id: "key_bad", label: "Revoked", enabled: true },
+            ],
+          },
+        },
+      );
+
+      // Per-key Test button opens ServiceTestDialog pre-selected to key_cooling.
+      const testCoolingBtn = rows[1].querySelector<HTMLButtonElement>(
+        '[data-testid="service-key-test"]',
+      )!;
+      await act(async () => testCoolingBtn.click());
+      const testDialog = document.querySelector('[role="dialog"]')!;
+      expect(testDialog).not.toBeNull();
+      const keySelect = testDialog.querySelector<HTMLButtonElement>(
+        'button[aria-label="测试密钥"]',
+      )!;
+      expect(keySelect.textContent).toContain("Backup (…3b1c)");
+      const closeBtn = [
+        ...testDialog.querySelectorAll<HTMLButtonElement>("button"),
+      ].find((btn) => btn.textContent === "关闭")!;
+      await act(async () => closeBtn.click());
+      await settleClosedLayer();
+
+      // Inline "+ 添加 Key" navigates to edit view on connection tab.
+      const addKeyBtn = tray.querySelector<HTMLButtonElement>(
+        '[data-testid="service-key-pool-add"]',
+      )!;
+      await act(async () => addKeyBtn.click());
+      expect(onViewChange).toHaveBeenCalledWith({
+        kind: "edit",
+        serviceId: pooledOpenAI.id,
+        tab: "connection",
+      });
+    });
+
+    it("creates a multi-key provider and probes draft upstream models with http.keys", async () => {
+      const onRefresh = vi.fn().mockResolvedValue(undefined);
+      const onServiceSaved = vi.fn();
+      const onViewChange = vi.fn();
+      bridgeMocks.probeDraftServiceModels.mockResolvedValue({
+        protocol: "openai.models",
+        model_ids: ["gpt-4o", "gpt-4.1"],
+      });
+      bridgeMocks.createService.mockResolvedValue({
+        service: pooledOpenAI,
+        etag,
+      });
+
+      await act(async () => {
+        root.render(
+          <WorkspaceSnapshotProvider sessionKey={null}>
+            <ServiceManager
+              catalogError={null}
+              catalogStatus="ready"
+              isReady
+              onDirtyChange={() => {}}
+              onRefresh={onRefresh}
+              onServiceRemoved={() => {}}
+              onServiceSaved={onServiceSaved}
+              onViewChange={onViewChange}
+              protocols={[]}
+              services={[]}
+              view={{ kind: "create", serviceKind: "openai" }}
+            />
+          </WorkspaceSnapshotProvider>,
+        );
+        await Promise.resolve();
+      });
+
+      // Enter multi-key mode from single-key input.
+      const enablePoolBtn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="enable-multi-key"]',
+      )!;
+      await act(async () => enablePoolBtn.click());
+
+      // Select round_robin strategy.
+      const poolPanel = container.querySelector<HTMLElement>(
+        '[data-testid="service-keys-pool"]',
+      )!;
+      const rrBtn = [
+        ...poolPanel.querySelectorAll<HTMLButtonElement>("button"),
+      ].find((btn) => btn.textContent === "轮询均摊")!;
+      await act(async () => rrBtn.click());
+
+      // Fill both key rows.
+      const labelInputs = poolPanel.querySelectorAll<HTMLInputElement>(
+        '[data-testid="editor-key-label"]',
+      );
+      const secretInputs = poolPanel.querySelectorAll<HTMLInputElement>(
+        '[data-testid="editor-key-secret"]',
+      );
+      await act(async () => {
+        setValue(labelInputs[0], "Main");
+        setValue(secretInputs[0], "tok-alpha-1");
+        setValue(labelInputs[1], "Backup");
+        setValue(secretInputs[1], "tok-beta-2");
+      });
+
+      // Switch to Models tab and fetch upstream models.
+      const modelsTab = container.querySelector<HTMLButtonElement>(
+        '[data-testid="service-editor-tab-models"]',
+      )!;
+      await act(async () => modelsTab.click());
+      await clickButton("获取模型列表");
+
+      expect(bridgeMocks.probeDraftServiceModels).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: "openai",
+          protocol: "openai.models",
+          http: expect.objectContaining({
+            key_strategy: "round_robin",
+            keys: [
+              { label: "Main", enabled: true, secret: "tok-alpha-1" },
+              { label: "Backup", enabled: true, secret: "tok-beta-2" },
+            ],
+          }),
+        }),
+      );
+      const probedHTTP = bridgeMocks.probeDraftServiceModels.mock.calls[0][0]
+        .http as Record<string, unknown>;
+      expect(probedHTTP.credential).toBeUndefined();
+
+      // Apply discovered models and save.
+      await act(async () => applySelectedButton().click());
+      await settleClosedLayer();
+
+      const submitBtn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="service-submit"]',
+      )!;
+      await act(async () => {
+        submitBtn.click();
+        await Promise.resolve();
+      });
+
+      expect(bridgeMocks.createService).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: "openai",
+          http: expect.objectContaining({
+            key_strategy: "round_robin",
+            keys: [
+              { label: "Main", enabled: true, secret: "tok-alpha-1" },
+              { label: "Backup", enabled: true, secret: "tok-beta-2" },
+            ],
+          }),
+        }),
+      );
+      const createdHTTP = bridgeMocks.createService.mock.calls[0][0]
+        .http as Record<string, unknown>;
+      expect(createdHTTP.credential).toBeUndefined();
+    });
+
+    it("promotes a legacy single-key provider via button or multi-line paste with keep_single_credential", async () => {
+      const onRefresh = vi.fn().mockResolvedValue(undefined);
+      bridgeMocks.getService.mockResolvedValue({
+        service: legacySingleOpenAI,
+        etag,
+      });
+      bridgeMocks.updateService.mockResolvedValue({
+        service: pooledOpenAI,
+        etag: '"v2"',
+      });
+
+      await act(async () => {
+        root.render(
+          <WorkspaceSnapshotProvider sessionKey={null}>
+            <ServiceManager
+              catalogError={null}
+              catalogStatus="ready"
+              isReady
+              onDirtyChange={() => {}}
+              onRefresh={onRefresh}
+              onServiceRemoved={() => {}}
+              onServiceSaved={() => {}}
+              onViewChange={() => {}}
+              protocols={[]}
+              services={[legacySingleOpenAI]}
+              view={{ kind: "edit", serviceId: legacySingleOpenAI.id }}
+            />
+          </WorkspaceSnapshotProvider>,
+        );
+        await Promise.resolve();
+      });
+
+      // Paste two lines directly into the single API Key input.
+      const singleSecretInput = container.querySelector<HTMLInputElement>(
+        'input[type="password"]',
+      )!;
+      await act(async () => {
+        singleSecretInput.dispatchEvent(pasteText("tok-extra-1\ntok-extra-2"));
+      });
+
+      const poolPanel = container.querySelector<HTMLElement>(
+        '[data-testid="service-keys-pool"]',
+      )!;
+      expect(poolPanel).not.toBeNull();
+      expect(
+        poolPanel.querySelector('[data-testid="editor-key-promoted"]')
+          ?.textContent,
+      ).toContain("…1234");
+      expect(
+        poolPanel.querySelectorAll('[data-testid="editor-key-row"]'),
+      ).toHaveLength(3);
+      expect(notifyMocks.success).toHaveBeenCalled();
+
+      // Save PATCH and verify keep_single_credential is sent without http.credential.
+      const submitBtn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="service-submit"]',
+      )!;
+      await act(async () => {
+        submitBtn.click();
+        await Promise.resolve();
+      });
+
+      expect(bridgeMocks.updateService).toHaveBeenCalledWith(
+        legacySingleOpenAI.id,
+        etag,
+        expect.objectContaining({
+          http: expect.objectContaining({
+            key_strategy: "priority",
+            keys: [
+              { enabled: true, keep_single_credential: true },
+              { enabled: true, secret: "tok-extra-1" },
+              { enabled: true, secret: "tok-extra-2" },
+            ],
+          }),
+        }),
+      );
+      const patchedHTTP = bridgeMocks.updateService.mock.calls[0][2]
+        .http as Record<string, unknown>;
+      expect(patchedHTTP.credential).toBeUndefined();
+    });
+
+    it("clears pool keys when authScheme changes to none and refreshes etag after editor key recovery", async () => {
+      const customPooled: Service = {
+        ...pooledOpenAI,
+        id: "service_custom_pool",
+        name: "Custom Pool",
+        kind: "custom",
+      };
+      const restoredCustom: Service = {
+        ...customPooled,
+        http: {
+          ...customPooled.http!,
+          keys: customPooled.http!.keys!.map((item) =>
+            item.id === "key_bad" ? { ...item, risk: undefined } : item,
+          ),
+        },
+      };
+      bridgeMocks.getService.mockResolvedValue({
+        service: customPooled,
+        etag: '"v1"',
+      });
+      bridgeMocks.clearServiceKeyRisk.mockResolvedValue({
+        service: restoredCustom,
+        etag: '"v2"',
+      });
+      bridgeMocks.updateService.mockResolvedValue({
+        service: {
+          ...restoredCustom,
+          http: {
+            base_url: customPooled.http!.base_url,
+            auth: { scheme: "none" },
+          },
+        },
+        etag: '"v3"',
+      });
+
+      await act(async () => {
+        root.render(
+          <WorkspaceSnapshotProvider sessionKey={null}>
+            <ServiceManager
+              catalogError={null}
+              catalogStatus="ready"
+              isReady
+              onDirtyChange={() => {}}
+              onRefresh={vi.fn().mockResolvedValue(undefined)}
+              onServiceRemoved={() => {}}
+              onServiceSaved={() => {}}
+              onViewChange={() => {}}
+              protocols={[]}
+              services={[customPooled]}
+              view={{ kind: "edit", serviceId: customPooled.id }}
+            />
+          </WorkspaceSnapshotProvider>,
+        );
+        await Promise.resolve();
+      });
+
+      // Clear risk inside the editor and verify fresh ETag is retained.
+      const clearButtons = container.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="editor-key-clear-risk"]',
+      );
+      expect(clearButtons.length).toBeGreaterThanOrEqual(2);
+      await act(async () => {
+        clearButtons[1].click();
+        await Promise.resolve();
+      });
+      expect(bridgeMocks.clearServiceKeyRisk).toHaveBeenCalledWith(
+        customPooled.id,
+        "key_bad",
+      );
+
+      // Change auth scheme to "none" -> exits multi-key pool mode.
+      const authTrigger = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="认证方式"]',
+      )!;
+      await act(async () => authTrigger.click());
+      const noneOption = [
+        ...document.querySelectorAll<HTMLElement>('[role="option"]'),
+      ].find((item) => item.textContent?.includes("无需认证"))!;
+      await act(async () => noneOption.click());
+      await settleClosedLayer();
+
+      expect(
+        container.querySelector('[data-testid="service-keys-pool"]'),
+      ).toBeNull();
+
+      // Save -> sends refreshed ETag '"v2"' and clears keys/key_strategy.
+      const submitBtn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="service-submit"]',
+      )!;
+      await act(async () => {
+        submitBtn.click();
+        await Promise.resolve();
+      });
+      expect(bridgeMocks.updateService).toHaveBeenCalledWith(
+        customPooled.id,
+        '"v2"',
+        expect.objectContaining({
+          http: expect.objectContaining({
+            auth: { scheme: "none" },
+            keys: null,
+            key_strategy: null,
+          }),
+        }),
+      );
+    });
+
+    it("keeps focus in label input after clicking Multi-Key Pool and does not steal focus back", async () => {
+      await act(async () => {
+        root.render(
+          <WorkspaceSnapshotProvider sessionKey={null}>
+            <ServiceManager
+              catalogError={null}
+              catalogStatus="ready"
+              isReady
+              onDirtyChange={() => {}}
+              onRefresh={vi.fn().mockResolvedValue(undefined)}
+              onServiceRemoved={() => {}}
+              onServiceSaved={() => {}}
+              onViewChange={() => {}}
+              protocols={[]}
+              services={[]}
+              view={{ kind: "create", serviceKind: "openai" }}
+            />
+          </WorkspaceSnapshotProvider>,
+        );
+        await Promise.resolve();
+      });
+
+      const enablePoolBtn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="enable-multi-key"]',
+      )!;
+      await act(async () => enablePoolBtn.click());
+
+      const labels = container.querySelectorAll<HTMLInputElement>(
+        '[data-testid="editor-key-label"]',
+      );
+      await act(async () => {
+        labels[0].focus();
+      });
+      for (const next of ["P", "Pr", "Pri", "Primary"]) {
+        await act(async () => {
+          setValue(labels[0], next);
+        });
+        expect(document.activeElement).toBe(labels[0]);
+      }
+      expect(labels[0].value).toBe("Primary");
+    });
+
+    it("ticks list card and expanded key tray cooldowns down live until expiry", async () => {
+      vi.useFakeTimers();
+      try {
+        const start = new Date("2026-12-18T08:00:00Z");
+        vi.setSystemTime(start);
+        const coolingService: Service = {
+          ...pooledOpenAI,
+          id: "service_pool_tick",
+          name: "Ticking Pool",
+          http: {
+            base_url: "https://api.openai.com/v1",
+            auth: { scheme: "bearer" },
+            key_strategy: "priority",
+            keys: [
+              {
+                id: "key_cool",
+                label: "CoolKey",
+                enabled: true,
+                credential_ref:
+                  "local://service/service_pool_tick/key/key_cool",
+                credential_hint: "…8f2a",
+                cooldown_until: new Date(start.getTime() + 3_000).toISOString(),
+              },
+            ],
+          },
+        };
+        bridgeMocks.getServiceOrder.mockResolvedValue({
+          service_ids: [coolingService.id],
+          etag: '"order"',
+        });
+
+        await act(async () => {
+          root.render(
+            <WorkspaceSnapshotProvider sessionKey={null}>
+              <ServiceManager
+                catalogError={null}
+                catalogStatus="ready"
+                isReady
+                onDirtyChange={() => {}}
+                onRefresh={vi.fn().mockResolvedValue(undefined)}
+                onServiceRemoved={() => {}}
+                onServiceSaved={() => {}}
+                onViewChange={() => {}}
+                protocols={[]}
+                services={[coolingService]}
+                view={{ kind: "list" }}
+              />
+            </WorkspaceSnapshotProvider>,
+          );
+          await Promise.resolve();
+        });
+
+        const card = packageCard("Ticking Pool");
+        expect(card.textContent).toContain("0 / 1 把 Key 可用");
+        expect(card.textContent).toContain("1 冷却中 (3s)");
+
+        await act(async () => {
+          card
+            .querySelector<HTMLButtonElement>(
+              '[data-testid="service-keys-expand"]',
+            )!
+            .click();
+        });
+        const tray = container.querySelector<HTMLElement>(
+          '[data-testid="service-key-pool-tray"]',
+        )!;
+        expect(tray.textContent).toContain("429 · 3s");
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1_000);
+        });
+        expect(card.textContent).toContain("1 冷却中 (2s)");
+        expect(tray.textContent).toContain("429 · 2s");
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(2_000);
+        });
+        expect(card.textContent).toContain("1 / 1 把 Key 可用");
+        expect(tray.textContent).not.toContain("429 ·");
+        expect(tray.textContent).toContain("可用");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("keeps form clean on editor key risk clear and preserves unsaved edits when saving", async () => {
+      const onDirtyChange = vi.fn();
+      const restoredService: Service = {
+        ...pooledOpenAI,
+        http: {
+          ...pooledOpenAI.http!,
+          keys: pooledOpenAI.http!.keys!.map((item) =>
+            item.id === "key_bad" ? { ...item, risk: undefined } : item,
+          ),
+        },
+      };
+      bridgeMocks.getService.mockResolvedValue({
+        service: pooledOpenAI,
+        etag: '"v1"',
+      });
+      bridgeMocks.clearServiceKeyRisk.mockResolvedValue({
+        service: restoredService,
+        etag: '"v2"',
+      });
+      bridgeMocks.updateService.mockResolvedValue({
+        service: restoredService,
+        etag: '"v3"',
+      });
+
+      await act(async () => {
+        root.render(
+          <WorkspaceSnapshotProvider sessionKey={null}>
+            <ServiceManager
+              catalogError={null}
+              catalogStatus="ready"
+              isReady
+              onDirtyChange={onDirtyChange}
+              onRefresh={vi.fn().mockResolvedValue(undefined)}
+              onServiceRemoved={() => {}}
+              onServiceSaved={() => {}}
+              onViewChange={() => {}}
+              protocols={[]}
+              services={[pooledOpenAI]}
+              view={{ kind: "edit", serviceId: pooledOpenAI.id }}
+            />
+          </WorkspaceSnapshotProvider>,
+        );
+        await Promise.resolve();
+      });
+
+      // Clear risk on clean form -> dirty stays false!
+      onDirtyChange.mockClear();
+      const clearButtons = container.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="editor-key-clear-risk"]',
+      );
+      await act(async () => {
+        clearButtons[1].click();
+        await Promise.resolve();
+      });
+      expect(onDirtyChange).not.toHaveBeenCalledWith(true);
+
+      // Now make unsaved edits (label, strategy, new key), clear another risk, and save.
+      const poolPanel = container.querySelector<HTMLElement>(
+        '[data-testid="service-keys-pool"]',
+      )!;
+      const stickyBtn = [
+        ...poolPanel.querySelectorAll<HTMLButtonElement>("button"),
+      ].find((btn) => btn.textContent === "会话粘性")!;
+      await act(async () => stickyBtn.click());
+      const labelInputs = poolPanel.querySelectorAll<HTMLInputElement>(
+        '[data-testid="editor-key-label"]',
+      );
+      await act(async () => setValue(labelInputs[0], "Primary Edited"));
+      await act(async () => {
+        poolPanel
+          .querySelector<HTMLButtonElement>('[data-testid="keys-add-row"]')!
+          .click();
+      });
+      const secretInputs = poolPanel.querySelectorAll<HTMLInputElement>(
+        '[data-testid="editor-key-secret"]',
+      );
+      await act(async () => setValue(secretInputs[0], "tok-added-after-clear"));
+
+      const remainingClear = poolPanel.querySelector<HTMLButtonElement>(
+        '[data-testid="editor-key-clear-risk"]',
+      )!;
+      bridgeMocks.clearServiceKeyRisk.mockResolvedValueOnce({
+        service: restoredService,
+        etag: '"v2b"',
+      });
+      await act(async () => {
+        remainingClear.click();
+        await Promise.resolve();
+      });
+
+      const submitBtn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="service-submit"]',
+      )!;
+      await act(async () => {
+        submitBtn.click();
+        await Promise.resolve();
+      });
+
+      expect(bridgeMocks.updateService).toHaveBeenCalledWith(
+        pooledOpenAI.id,
+        '"v2b"',
+        expect.objectContaining({
+          http: expect.objectContaining({
+            key_strategy: "sticky",
+            keys: [
+              { id: "key_primary", label: "Primary Edited", enabled: true },
+              { id: "key_cooling", label: "Backup", enabled: true },
+              { id: "key_bad", label: "Revoked", enabled: true },
+              { enabled: true, secret: "tok-added-after-clear" },
+            ],
+          }),
+        }),
+      );
+    });
+
+    it("omits keep_single_credential when a promoted legacy slot is rotated before save", async () => {
+      bridgeMocks.getService.mockResolvedValue({
+        service: legacySingleOpenAI,
+        etag: '"v1"',
+      });
+      bridgeMocks.updateService.mockResolvedValue({
+        service: pooledOpenAI,
+        etag: '"v2"',
+      });
+
+      await act(async () => {
+        root.render(
+          <WorkspaceSnapshotProvider sessionKey={null}>
+            <ServiceManager
+              catalogError={null}
+              catalogStatus="ready"
+              isReady
+              onDirtyChange={() => {}}
+              onRefresh={vi.fn().mockResolvedValue(undefined)}
+              onServiceRemoved={() => {}}
+              onServiceSaved={() => {}}
+              onViewChange={() => {}}
+              protocols={[]}
+              services={[legacySingleOpenAI]}
+              view={{ kind: "edit", serviceId: legacySingleOpenAI.id }}
+            />
+          </WorkspaceSnapshotProvider>,
+        );
+        await Promise.resolve();
+      });
+
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="enable-multi-key"]')!
+          .click();
+      });
+
+      const poolPanel = container.querySelector<HTMLElement>(
+        '[data-testid="service-keys-pool"]',
+      )!;
+      // Rotate promoted legacy row 1 with a brand new secret.
+      await act(async () => {
+        poolPanel
+          .querySelector<HTMLButtonElement>(
+            '[data-testid="editor-key-rotate"]',
+          )!
+          .click();
+      });
+      const secrets = poolPanel.querySelectorAll<HTMLInputElement>(
+        '[data-testid="editor-key-secret"]',
+      );
+      await act(async () => {
+        setValue(secrets[0], "tok-rotated-legacy");
+        setValue(secrets[1], "tok-second-slot");
+      });
+
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="service-submit"]')!
+          .click();
+        await Promise.resolve();
+      });
+
+      expect(bridgeMocks.updateService).toHaveBeenCalledWith(
+        legacySingleOpenAI.id,
+        '"v1"',
+        expect.objectContaining({
+          http: expect.objectContaining({
+            keys: [
+              { enabled: true, secret: "tok-rotated-legacy" },
+              { enabled: true, secret: "tok-second-slot" },
+            ],
+          }),
+        }),
+      );
+    });
+
+    it("refreshes without calling updateService when toggling a concurrently removed pool key", async () => {
+      const onRefresh = vi.fn().mockResolvedValue(undefined);
+      bridgeMocks.getServiceOrder.mockResolvedValue({
+        service_ids: [pooledOpenAI.id],
+        etag: '"order"',
+      });
+      // Simulate backend where key_primary was already removed concurrently.
+      bridgeMocks.getService.mockResolvedValueOnce({
+        service: {
+          ...pooledOpenAI,
+          http: {
+            ...pooledOpenAI.http!,
+            keys: pooledOpenAI.http!.keys!.filter(
+              (item) => item.id !== "key_primary",
+            ),
+          },
+        },
+        etag: '"v9"',
+      });
+
+      await act(async () => {
+        root.render(
+          <WorkspaceSnapshotProvider sessionKey={null}>
+            <ServiceManager
+              catalogError={null}
+              catalogStatus="ready"
+              isReady
+              onDirtyChange={() => {}}
+              onRefresh={onRefresh}
+              onServiceRemoved={() => {}}
+              onServiceSaved={() => {}}
+              onViewChange={() => {}}
+              protocols={[]}
+              services={[pooledOpenAI]}
+              view={{ kind: "list" }}
+            />
+          </WorkspaceSnapshotProvider>,
+        );
+        await Promise.resolve();
+      });
+
+      await act(async () => {
+        packageCard("OpenAI Pool")
+          .querySelector<HTMLButtonElement>(
+            '[data-testid="service-keys-expand"]',
+          )!
+          .click();
+      });
+      const firstToggle = container.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="service-key-toggle"]',
+      )[0];
+      await act(async () => {
+        firstToggle.click();
+        await Promise.resolve();
+      });
+
+      expect(bridgeMocks.updateService).not.toHaveBeenCalled();
+      expect(onRefresh).toHaveBeenCalled();
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        "无法更新该 Key 的状态。",
+      );
+    });
+
+    it("probes custom provider model_list_path with multi-key pool credentials", async () => {
+      bridgeMocks.fetchCustomModelList.mockResolvedValue({
+        model_ids: ["custom-m1"],
+        warnings: [],
+      });
+
+      await act(async () => {
+        root.render(
+          <WorkspaceSnapshotProvider sessionKey={null}>
+            <ServiceManager
+              catalogError={null}
+              catalogStatus="ready"
+              isReady
+              onDirtyChange={() => {}}
+              onRefresh={vi.fn().mockResolvedValue(undefined)}
+              onServiceRemoved={() => {}}
+              onServiceSaved={() => {}}
+              onViewChange={() => {}}
+              protocols={[]}
+              services={[]}
+              view={{ kind: "create", serviceKind: "custom" }}
+            />
+          </WorkspaceSnapshotProvider>,
+        );
+        await Promise.resolve();
+      });
+
+      // Set base URL and auth scheme (bearer).
+      const urlInput = container.querySelector<HTMLInputElement>(
+        'input[aria-label="API 地址"]',
+      )!;
+      await act(async () => setValue(urlInput, "https://custom.example.com"));
+
+      const authTrigger = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="认证方式"]',
+      )!;
+      await act(async () => authTrigger.click());
+      const bearerOption = [
+        ...document.querySelectorAll<HTMLElement>('[role="option"]'),
+      ].find((item) => item.textContent?.includes("Bearer"))!;
+      await act(async () => bearerOption.click());
+      await settleClosedLayer();
+
+      // Switch to multi-key pool and fill keys.
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="enable-multi-key"]')!
+          .click();
+      });
+      const poolPanel = container.querySelector<HTMLElement>(
+        '[data-testid="service-keys-pool"]',
+      )!;
+      const secrets = poolPanel.querySelectorAll<HTMLInputElement>(
+        '[data-testid="editor-key-secret"]',
+      );
+      await act(async () => {
+        setValue(secrets[0], "tok-custom-1");
+        setValue(secrets[1], "tok-custom-2");
+      });
+
+      // Expand Advanced settings and fill custom model_list_path.
+      const advancedSummary = container.querySelector<HTMLElement>(
+        '[data-testid="service-advanced"] summary',
+      )!;
+      await act(async () => advancedSummary.click());
+      const modelListPathInput = container.querySelector<HTMLInputElement>(
+        'input[placeholder="/v1/models"]',
+      )!;
+      await act(async () => setValue(modelListPathInput, "/custom/models"));
+
+      // Fetch upstream models on Models tab.
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-testid="service-editor-tab-models"]',
+          )!
+          .click();
+      });
+      await clickButton("获取模型列表");
+
+      expect(bridgeMocks.fetchCustomModelList).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: "custom",
+          http: expect.objectContaining({
+            base_url: "https://custom.example.com",
+            model_list_path: "/custom/models",
+            key_strategy: "priority",
+            keys: [
+              { enabled: true, secret: "tok-custom-1" },
+              { enabled: true, secret: "tok-custom-2" },
+            ],
+          }),
+        }),
+      );
+      const probedHTTP = bridgeMocks.fetchCustomModelList.mock.calls[0][0]
+        .http as Record<string, unknown>;
+      expect(probedHTTP.credential).toBeUndefined();
     });
   });
 });

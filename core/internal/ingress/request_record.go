@@ -845,6 +845,9 @@ func (session *recordSession) noteSelected(candidate endpoint.Resolved, plan con
 		session.recovery = &contract.RequestRecovery{}
 	}
 	session.recovery.UpstreamModel = model
+	session.recovery.ServiceKeyID = candidate.KeyID
+	session.recovery.ServiceKeyLabel = candidate.KeyLabel
+	session.recovery.ServiceKeyHint = candidate.KeyHint
 	endpointID := candidate.Service.ID
 	session.endpointID = &endpointID
 	session.servedName = candidate.CanonicalService().Name

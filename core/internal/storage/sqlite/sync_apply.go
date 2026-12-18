@@ -22,6 +22,7 @@ import (
 const (
 	syncKindService                = "service"
 	syncKindServiceCredential      = "service_credential"
+	syncKindServiceKeyCredential   = "service_key_credential"
 	syncKindServiceProxyCredential = "service_proxy_credential"
 	syncKindBuiltinToolCredential  = "builtin_tool_credential"
 	syncKindPolicy                 = "policy"
@@ -226,6 +227,7 @@ func (store *Store) SyncBindCredentialRefs(ctx context.Context) (err error) {
 // credentialPresence is which of a service's credentials this device holds.
 type credentialPresence struct {
 	api, proxy, subscription bool
+	keyIDs                   map[string]bool
 }
 
 func (store *Store) credentialPresenceTx(ctx context.Context, transaction *sql.Tx, id contract.ServiceID) (credentialPresence, error) {
@@ -239,6 +241,24 @@ func (store *Store) credentialPresenceTx(ctx context.Context, transaction *sql.T
 	}
 	if presence.subscription, err = rowExistsTx(ctx, transaction, `SELECT EXISTS(SELECT 1 FROM subscription_credentials WHERE service_id = ?)`, id); err != nil {
 		return presence, err
+	}
+	rows, err := transaction.QueryContext(ctx, `SELECT key_id FROM service_key_credentials WHERE service_id = ?`, id)
+	if err != nil {
+		return presence, fmt.Errorf("read service key credential presence: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var keyID string
+		if err := rows.Scan(&keyID); err != nil {
+			return presence, fmt.Errorf("scan service key credential presence: %w", err)
+		}
+		if presence.keyIDs == nil {
+			presence.keyIDs = make(map[string]bool)
+		}
+		presence.keyIDs[keyID] = true
+	}
+	if err := rows.Err(); err != nil {
+		return presence, fmt.Errorf("iterate service key credential presence: %w", err)
 	}
 	return presence, nil
 }
@@ -265,9 +285,22 @@ func rebindServiceRefs(id contract.ServiceID, document []byte, presence credenti
 	if service.HTTP != nil {
 		connection := *service.HTTP
 		service.HTTP = &connection
-		connection.CredentialRef = ""
-		if presence.api {
-			connection.CredentialRef = localServiceRef(id)
+		if len(connection.Keys) > 0 {
+			connection.CredentialRef = ""
+			keys := make([]contract.ServiceKey, len(connection.Keys))
+			for index, key := range connection.Keys {
+				key.CredentialRef = ""
+				if presence.keyIDs[key.ID] {
+					key.CredentialRef = contract.ServiceKeyCredentialRef(id, key.ID)
+				}
+				keys[index] = key
+			}
+			connection.Keys = keys
+		} else {
+			connection.CredentialRef = ""
+			if presence.api {
+				connection.CredentialRef = localServiceRef(id)
+			}
 		}
 	}
 	if service.Proxy != nil {
@@ -326,6 +359,37 @@ func (store *Store) syncWriteService(ctx context.Context, localID string, docume
 	}
 	if unchanged {
 		return nil
+	}
+	// Preserve device-local key risk state on existing key slots while writing
+	// updated configuration from the remote package.
+	if service.HTTP != nil && len(service.HTTP.Keys) > 0 {
+		var existingRaw string
+		if err := store.db.QueryRowContext(ctx, `SELECT document_json FROM services WHERE id = ?`, id).Scan(&existingRaw); err == nil {
+			if existing, decErr := decodeServiceRecord(string(id), []byte(existingRaw)); decErr == nil && existing.Service.HTTP != nil && len(existing.Service.HTTP.Keys) > 0 {
+				localRisk := make(map[string]*contract.ServiceKeyRisk, len(existing.Service.HTTP.Keys))
+				for _, key := range existing.Service.HTTP.Keys {
+					if key.Risk != nil {
+						riskCopy := *key.Risk
+						localRisk[key.ID] = &riskCopy
+					}
+				}
+				if len(localRisk) > 0 {
+					connection := *service.HTTP
+					keys := make([]contract.ServiceKey, len(connection.Keys))
+					copy(keys, connection.Keys)
+					for index := range keys {
+						if risk, ok := localRisk[keys[index].ID]; ok {
+							keys[index].Risk = risk
+						}
+					}
+					connection.Keys = keys
+					service.HTTP = &connection
+					if reencoded, encErr := encodeService(service); encErr == nil {
+						encoded = reencoded
+					}
+				}
+			}
+		}
 	}
 	now := store.now().UTC().Format(time.RFC3339Nano)
 	// A merged document never carries a plan: the plan is what this device's
@@ -409,6 +473,15 @@ func decodeSyncedService(id contract.ServiceID, document []byte) (contract.Servi
 		connection := *service.HTTP
 		service.HTTP = &connection
 		connection.CredentialRef = ""
+		if len(connection.Keys) > 0 {
+			keys := make([]contract.ServiceKey, len(connection.Keys))
+			for index, key := range connection.Keys {
+				key.CredentialRef = ""
+				key.Risk = nil
+				keys[index] = key
+			}
+			connection.Keys = keys
+		}
 	}
 	if service.Proxy != nil {
 		proxy := *service.Proxy

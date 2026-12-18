@@ -1,4 +1,5 @@
 import { ArrowRight } from "@/components/icons";
+import { Badge } from "@/components/ui/badge";
 import { useT } from "../i18n";
 import {
   statusLabel,
@@ -6,6 +7,7 @@ import {
   type RequestRecord,
   type RequestRecovery,
 } from "../request-record-model";
+import { formatKeyAttribution } from "../service-key-pool-model";
 
 export function RecoveryDetails({
   value,
@@ -17,6 +19,7 @@ export function RecoveryDetails({
 }) {
   const t = useT();
   if (!value) return null;
+  const serviceKey = formatKeyAttribution(value);
   return (
     <dl className="grid gap-2 text-xs">
       {value.path_name ? (
@@ -25,6 +28,16 @@ export function RecoveryDetails({
           <dd>{value.path_name}</dd>
           <dd className="break-all text-muted-foreground">
             {value.path_version} · {value.step_id}
+          </dd>
+        </div>
+      ) : null}
+      {serviceKey ? (
+        <div data-testid="recovery-service-key">
+          <dt className="text-muted-foreground">{t("failure.serviceKey")}</dt>
+          <dd className="mt-0.5">
+            <Badge className="max-w-full font-mono" variant="secondary">
+              {serviceKey}
+            </Badge>
           </dd>
         </div>
       ) : null}
@@ -117,16 +130,32 @@ export function RecoveryChain({
         const service = record.service_id
           ? (serviceNames[record.service_id] ?? record.service_id)
           : t("records.selectingService");
+        const serviceKey = formatKeyAttribution(record.recovery);
+        const statusText =
+          record.http_status !== null && record.http_status !== undefined
+            ? `${record.http_status} · ${statusLabel(record.status)}`
+            : statusLabel(record.status);
         return (
           <li key={record.id} className="flex min-w-0 items-center gap-2">
             {index > 0 ? <ArrowRight className="size-3.5" /> : null}
-            <span>
-              {action ? `${t(`failure.chain.${action}`)} ` : ""}
-              {service}
-              {record.recovery?.upstream_model
-                ? ` / ${record.recovery.upstream_model}`
-                : ""}{" "}
-              · {statusLabel(record.status)}
+            <span className="flex flex-wrap items-center gap-1">
+              <span>
+                {action ? `${t(`failure.chain.${action}`)} ` : ""}
+                {service}
+                {record.recovery?.upstream_model
+                  ? ` / ${record.recovery.upstream_model}`
+                  : ""}
+              </span>
+              {serviceKey ? (
+                <Badge
+                  className="font-mono"
+                  data-testid="recovery-chain-key"
+                  variant="secondary"
+                >
+                  {serviceKey}
+                </Badge>
+              ) : null}
+              <span>· {statusText}</span>
             </span>
           </li>
         );

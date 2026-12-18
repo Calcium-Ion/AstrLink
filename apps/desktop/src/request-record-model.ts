@@ -304,6 +304,9 @@ export interface RequestRecovery {
   path_version?: string;
   step_id?: string;
   upstream_model?: string;
+  service_key_id?: string;
+  service_key_label?: string;
+  service_key_hint?: string;
   action?: "retry" | "failover";
   reason?: string;
   delay_ms: number;
@@ -1356,6 +1359,9 @@ function parseRecovery(value: unknown, path: string): RequestRecovery {
   if (record.action) result.action = record.action as RequestRecovery["action"];
   for (const key of [
     "upstream_model",
+    "service_key_id",
+    "service_key_label",
+    "service_key_hint",
     "reason",
     "stop_reason",
     "path_id",
@@ -1365,8 +1371,15 @@ function parseRecovery(value: unknown, path: string): RequestRecovery {
   ] as const) {
     if (record[key] !== undefined) {
       const text = stringAt(record[key], `${path}.${key}`);
-      if ([...text].length > (key === "upstream_model" ? 256 : 128))
-        invalid(`${path}.${key}`, "tooLong");
+      const maxLen =
+        key === "upstream_model"
+          ? 256
+          : key === "service_key_hint"
+            ? 16
+            : key === "service_key_id" || key === "service_key_label"
+              ? 64
+              : 128;
+      if ([...text].length > maxLen) invalid(`${path}.${key}`, "tooLong");
       result[key] = text;
     }
   }

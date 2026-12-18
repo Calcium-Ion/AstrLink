@@ -390,10 +390,18 @@ end
   GET\ /control/v1/services/{service_id}/usage
   POST\ /control/v1/services/{service_id}/usage/reset
   POST\ /control/v1/services/{service_id}/risk/clear
+  POST\ /control/v1/services/{service_id}/keys/{key_id}/clear-risk
   GET\ /control/v1/services/{service_id}/risk-events
 ].each do |operation|
   raise "missing implemented service operation #{operation}" unless implemented_operations.include?(operation)
 end
+key_strategy_values = openapi.dig("components", "schemas", "KeyRotationStrategy", "enum")
+raise "KeyRotationStrategy values drifted" unless key_strategy_values == %w[priority round_robin sticky]
+key_risk_codes = openapi.dig("components", "schemas", "ServiceKeyRisk", "properties", "code", "enum")
+raise "ServiceKeyRisk codes drifted" unless key_risk_codes == %w[invalid_api_key insufficient_quota auth_forbidden payment_required]
+service_key_ref = openapi.dig("components", "schemas", "ServiceKey", "properties", "credential_ref")
+raise "ServiceKey credential_ref must be canonical" unless service_key_ref.fetch("pattern") ==
+                                                           "^local://service/[a-z][a-z0-9_-]{2,95}/key/[A-Za-z0-9_-]{3,64}$"
 %w[/control/v1/endpoints /control/v1/subscription-accounts].each do |retired_path|
   raise "retired split service path remains: #{retired_path}" if openapi.fetch("paths").key?(retired_path)
 end

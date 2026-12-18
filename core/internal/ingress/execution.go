@@ -222,6 +222,9 @@ func (handler *Handler) executeCandidatesWithTest(
 			plan = test.plan
 		} else if planType == contract.PlanTypeRelayKit || convertTo != "" {
 			if handler.conversionEngine == nil {
+				if candidate.KeyID != "" {
+					schedule.excludeService(candidate.Service.ID)
+				}
 				last = executionFailure{kind: executionFailureCapability, endpointID: candidate.Service.ID}
 				records.noteCandidateRejected(last.endpointID, last.code())
 				continue
@@ -241,6 +244,9 @@ func (handler *Handler) executeCandidatesWithTest(
 			})
 		}
 		if planErr != nil {
+			if candidate.KeyID != "" {
+				schedule.excludeService(candidate.Service.ID)
+			}
 			var capabilityErr *planner.CapabilityUnavailableError
 			if errors.As(planErr, &capabilityErr) ||
 				errors.Is(planErr, planner.ErrEndpointDisabled) {
@@ -517,6 +523,9 @@ func (handler *Handler) executeCandidatesWithTest(
 			proxyContext, authorizeErr = networkproxy.Bind(proxyContext, candidate.Service, handler.proxyCredentials)
 			attemptRequest = attemptRequest.WithContext(proxyContext)
 		}
+		// Capture attempt start before reading the key secret so any subsequent
+		// key rotation or manual risk clear supersedes this attempt's risk report.
+		attemptStartedAt := time.Now().UTC()
 		if loopback != nil && authorizeErr == nil {
 			// The CLI's own credential goes upstream unchanged.
 			headers = http.Header{"Authorization": loopback.authorization}
@@ -546,10 +555,18 @@ func (handler *Handler) executeCandidatesWithTest(
 		if test != nil && test.observer.Authorization != nil {
 			test.observer.Authorization(headers.Clone())
 		}
+		if candidate.KeyID != "" && candidate.KeyHint == "" && headers != nil {
+			authSecret := extractAuthHeaderSecret(authorizationEndpoint.Auth, headers)
+			candidate.KeyHint = contract.CredentialHint(authSecret)
+			clear(authSecret)
+		}
 		baseURL, parseErr := url.Parse(candidate.BaseURL)
 		if parseErr != nil {
 			finishPrivacy()
 			_ = attemptRequest.Body.Close()
+			if candidate.KeyID != "" {
+				schedule.excludeService(candidate.Service.ID)
+			}
 			last = executionFailure{
 				kind:       executionFailureConfiguration,
 				err:        parseErr,
@@ -856,16 +873,47 @@ func (handler *Handler) executeCandidatesWithTest(
 						}
 					}
 				}
+				preferPoolSwitch := false
+				var keyRisk *contract.ServiceKeyRisk
+				var keyRetryDelay time.Duration
+				if test == nil && candidate.KeyID != "" && candidate.Service.Kind.IsHTTP() {
+					if serviceKeyRiskStatus(status) {
+						authSecret := extractAuthHeaderSecret(authorizationEndpoint.Auth, headers)
+						keyRisk, keyRetryDelay = inspectServiceKeyRisk(status, response, inspect, time.Now(), authSecret, responseRetryAfter)
+						clear(authSecret)
+					}
+					if keyRisk != nil {
+						handler.reportServiceKeyRisk(request.Context(), candidate, *keyRisk, attemptStartedAt)
+						schedule.excludeCandidate(candidateIndex)
+						action = contract.FailureFailover
+						preferPoolSwitch = true
+					} else if status == http.StatusTooManyRequests || status == 529 {
+						preferPoolSwitch = true
+					} else if status == http.StatusUnauthorized || status == http.StatusPaymentRequired {
+						preferPoolSwitch = true
+					} else if !isKeyScopedHTTPStatus(status) {
+						// Service-level HTTP outages (e.g. 500/502/503/504/408) affect
+						// the host, not just one key: skip sibling keys so failover
+						// advances directly to backup providers.
+						schedule.excludeSiblingKeys(candidateIndex)
+					}
+				}
 				retryAfter := responseRetryAfter
+				if keyRetryDelay > retryAfter {
+					retryAfter = keyRetryDelay
+				}
 				if startFailure != nil {
 					retryAfter = coolOverload(startFailure.event, retryAfter)
 				}
 				if risk.scope == subscriptionRiskModel {
 					retryAfter = max(retryAfter, risk.cooldown)
 				}
-				if test == nil && status == http.StatusTooManyRequests {
+				if test == nil && keyRisk == nil && (status == http.StatusTooManyRequests || (candidate.KeyID != "" && status == 529)) {
 					if cooldown, ok := handler.resolver.(endpoint.RateLimitController); ok {
 						duration := max(retryAfter, time.Duration(policy.InitialDelayMS)*time.Millisecond)
+						if status == 529 && duration == 0 {
+							duration = streamOverloadCooldown
+						}
 						if until := risk.observation.PausedUntil; accountBlocked && until != nil {
 							// Hold concurrent in-flight requests off this route until the
 							// persisted pause is visible to their next resolution.
@@ -879,7 +927,7 @@ func (handler *Handler) executeCandidatesWithTest(
 					repairedTargets[repairTarget] = repaired
 					recovering = true
 				} else {
-					recovering = schedule.recover(candidateIndex, action, retryAfter)
+					recovering = schedule.recoverPool(candidateIndex, action, retryAfter, preferPoolSwitch)
 				}
 				if recovering {
 					// Keep only a small complete error for the rare case where every
@@ -1048,6 +1096,11 @@ func (handler *Handler) executeCandidatesWithTest(
 						rememberContext := context.WithoutCancel(request.Context())
 						handler.rememberResponseAffinity(rememberContext, session, candidate, plan)
 						handler.rememberChannelBinding(rememberContext, session, candidate)
+						if candidate.KeyID != "" && session.sessionID != "" {
+							if controller, ok := handler.resolver.(endpoint.KeyPoolController); ok {
+								controller.RecordKeySuccess(candidate.Service.ID, string(session.sessionID), candidate.KeyID)
+							}
+						}
 					}
 				} else if session.recovery == nil || session.recovery.StopReason == "" {
 					// The upstream ended the stream with an error after it
@@ -1103,6 +1156,9 @@ func (handler *Handler) executeCandidatesWithTest(
 		}
 		var targetErr *transport.TargetError
 		if errors.As(forwardErr, &targetErr) {
+			if candidate.KeyID != "" {
+				schedule.excludeService(candidate.Service.ID)
+			}
 			last = executionFailure{
 				kind:       executionFailureConfiguration,
 				err:        forwardErr,
@@ -1111,6 +1167,9 @@ func (handler *Handler) executeCandidatesWithTest(
 			continue
 		}
 		if relayConversionFailed {
+			if candidate.KeyID != "" {
+				schedule.excludeSiblingKeys(candidateIndex)
+			}
 			last = executionFailure{
 				kind:       executionFailureConversionFailed,
 				err:        forwardErr,
@@ -1159,6 +1218,11 @@ func (handler *Handler) executeCandidatesWithTest(
 		action := policy.NetworkError
 		if isUpstreamTimeout(forwardErr) {
 			action = policy.ResponseTimeout
+		}
+		if candidate.KeyID != "" {
+			// Network errors and timeouts are service-level outages; do not
+			// burn attempt budget across sibling keys of the unreachable host.
+			schedule.excludeSiblingKeys(candidateIndex)
 		}
 		if !schedule.recover(candidateIndex, action, 0) {
 			recordSession.noteRecoveryStop(schedule.stopReason)

@@ -126,7 +126,10 @@
       }
     },
     "emptyTitle": "テスト結果はまだありません",
-    "generating": "生成の完了を待っています（最大 5 分）…"
+    "generating": "生成の完了を待っています（最大 5 分）…",
+    "key": "API キー",
+    "keyAuto": "自動（プール戦略に従う）",
+    "testedKey": "キー: {{key}}"
   },
   "common": {
     "previousPage": "前のページ",
@@ -1762,6 +1765,101 @@
       "window": "枠",
       "resets": "{{time}} にリセット",
       "failed": "残高を取得できませんでした。"
+    },
+    "keyPool": {
+      "title": "API キー プール",
+      "enableMode": "マルチキーモード",
+      "exitMode": "単一キーに戻す",
+      "addKey": "キーを追加",
+      "batchPaste": "一括貼り付け",
+      "fallbackLabel": "Key #{{index}}",
+      "keyCount_one": "{{count}} 個のキー",
+      "keyCount_other": "{{count}} 個のキー",
+      "availableSummary": "{{available}} / {{total}} キー利用可能",
+      "allAvailable": "有効なキーはすべて正常",
+      "allDisabled": "すべてのキーが無効",
+      "coolingCount": "{{count}} クールダウン中 ({{time}})",
+      "suspendedCount": "{{count}} 一時停止",
+      "disabledCount": "{{count}} 無効",
+      "expandKeys": "キーを展開",
+      "collapseKeys": "閉じる",
+      "expandKeysNamed": "{{name}} のキープールを展開",
+      "collapseKeysNamed": "{{name}} のキープールを閉じる",
+      "trayLabel": "{{name}} の API キープール",
+      "healthBarLabel": "キープール状態: 利用可能 {{available}}、クールダウン {{cooling}}、停止 {{suspended}}、無効 {{disabled}}",
+      "strategyLabel": "キーローテーション戦略",
+      "strategies": {
+        "priority": "優先順",
+        "round_robin": "ラウンドロビン",
+        "sticky": "スティッキー"
+      },
+      "strategiesShort": {
+        "priority": "優先順",
+        "round_robin": "ラウンドロビン",
+        "sticky": "スティッキー"
+      },
+      "columnOrder": "順序",
+      "columnLabel": "ラベル",
+      "columnSecret": "API キー",
+      "columnStatus": "状態",
+      "columnEnabled": "有効",
+      "columnActions": "操作",
+      "moveUp": "{{name}} を上へ移動",
+      "moveDown": "{{name}} を下へ移動",
+      "labelPlaceholder": "ラベル（任意）",
+      "labelAria": "{{name}} のラベル",
+      "secretAria": "{{name}} の API キー",
+      "savedBadge": "保存済み",
+      "promotedLegacy": "既存のキーを維持",
+      "promotedLegacyHint": "既存のキー ({{hint}})",
+      "replaceSecret": "変更",
+      "newSecretPlaceholder": "新しい API キーを入力",
+      "statusActive": "利用可能",
+      "statusCooling": "429 · {{time}}",
+      "statusPendingSave": "未保存",
+      "statusWillRestore": "保存時に復旧",
+      "clearCooldown": "クールダウン解除",
+      "restoreKey": "復旧",
+      "clearRiskAria": "{{name}} を復旧",
+      "testKeyAria": "{{name}} をテスト",
+      "toggleKeyAria": "{{name}} を有効化",
+      "removeKeyAria": "{{name}} を削除",
+      "emptyTitle": "プールに API キーがありません",
+      "emptyHint": "API キーを 1 つ以上追加するか、一括貼り付けで取り込んでください。",
+      "limitReached": "最大 {{max}} 個のキー上限に達しました。",
+      "risk": {
+        "invalid_api_key": "無効な API キー",
+        "insufficient_quota": "クォータ不足",
+        "auth_forbidden": "アクセス拒否",
+        "payment_required": "支払いが必要",
+        "genericSuspended": "一時停止"
+      },
+      "suspendedSummary_one": "アップストリームエラーにより API キー {{count}} 件の振り分けが停止しています。",
+      "suspendedSummary_other": "アップストリームエラーにより API キー {{count}} 件の振り分けが停止しています。",
+      "riskClearedToast": "{{name}} の振り分けを再開しました。",
+      "riskClearFailed": "この API キーを復旧できませんでした。",
+      "keyEnabledToast": "{{name}} を有効にしました。",
+      "keyDisabledToast": "{{name}} を無効にしました。",
+      "keyToggleFailed": "キーの状態を更新できませんでした。",
+      "batchDialogTitle": "API キーを一括貼り付け",
+      "batchDialogDescription": "1 行につき 1 つの API キーを貼り付けてください。空行と重複は自動で除外されます。",
+      "batchPlaceholder": "sk-...\nsk-...\nsk-...",
+      "batchTextareaAria": "取り込む API キー一覧",
+      "batchPreviewValid": "{{count}} 件を取り込み可能",
+      "batchPreviewDuplicate": "重複 {{count}} 件を除外",
+      "batchPreviewTruncated": "上限（{{max}}）超過 {{count}} 件を除外",
+      "batchImportAction": "{{count}} 件を取り込む",
+      "batchImportedToast": "{{count}} 件の API キーをプールに取り込みました。",
+      "batchImportedWithSkipsToast": "{{count}} 件の API キーを取り込みました（重複・上限超過 {{skipped}} 件を除外）。",
+      "batchNoneValidToast": "貼り付け内容に取り込み可能な新しい API キーがありませんでした。",
+      "validation": {
+        "unsupported": "このプロバイダーまたは認証方式はマルチキープールに対応していません。",
+        "empty": "API キーを 1 つ以上追加してください。",
+        "tooMany": "1 つのプロバイダーに保存できる API キーは最大 {{max}} 件です。",
+        "missingSecret": "新規追加したすべての API キーにキー値を入力してください。",
+        "labelInvalid": "キーラベルは制御文字を含まない 64 文字以内で入力してください。",
+        "secretInvalid": "API キーに制御文字を含めることはできず、16 KB を超えることはできません。"
+      }
     }
   },
   "packages": {
@@ -3410,7 +3508,8 @@
       "ttft": "TTFT",
       "tokens": "トークン",
       "size": "サイズ"
-    }
+    },
+    "serviceKeyLine": "API キー: {{key}}"
   },
   "trajectory": {
     "timeline": "呼び出しタイムライン",
@@ -3844,7 +3943,8 @@
       "failover": "切り替え"
     },
     "failoverOnly": "ABC: 失敗後に切り替え",
-    "onceHint": "ABC は次のプロバイダーへの切り替えを優先します。次に利用できるプロバイダーがない場合は、最後に呼び出したプロバイダーで再試行します。エラールール、再試行回数、バックオフ、合計試行回数の上限に従います。リクエストの修復は独立して動作します。"
+    "onceHint": "ABC は次のプロバイダーへの切り替えを優先します。次に利用できるプロバイダーがない場合は、最後に呼び出したプロバイダーで再試行します。エラールール、再試行回数、バックオフ、合計試行回数の上限に従います。リクエストの修復は独立して動作します。",
+    "serviceKey": "使用キー"
   },
   "routingDecision": {
     "title": "ルーティングの手順",

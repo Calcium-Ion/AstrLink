@@ -309,6 +309,45 @@ export function validVertexConnection(vertex: VertexConnection): boolean {
   );
 }
 
+export type KeyRotationStrategy = "priority" | "round_robin" | "sticky";
+
+export type ServiceKeyRiskState = "suspended";
+
+export type ServiceKeyRiskCode =
+  | "invalid_api_key"
+  | "insufficient_quota"
+  | "auth_forbidden"
+  | "payment_required";
+
+export interface ServiceKeyRisk {
+  state: ServiceKeyRiskState;
+  code: ServiceKeyRiskCode;
+  message?: string;
+  http_status?: number;
+  observed_at: string;
+}
+
+export interface ServiceKey {
+  id: string;
+  label?: string;
+  enabled: boolean;
+  credential_ref?: string;
+  /** Saved key's last characters ("…a1b2"); only on operator reads. */
+  credential_hint?: string;
+  /** Active in-memory rate-limit cooldown deadline for this key, if any. */
+  cooldown_until?: string;
+  risk?: ServiceKeyRisk;
+}
+
+export interface ServiceKeyInput {
+  id?: string;
+  label?: string;
+  enabled?: boolean;
+  secret?: string;
+  keep_single_credential?: boolean;
+  clear_risk?: boolean;
+}
+
 export interface HTTPServiceConnection {
   base_url: string;
   auth: ServiceAuth;
@@ -317,6 +356,8 @@ export interface HTTPServiceConnection {
   model_list_path?: string;
   /** Saved key's last characters ("…a1b2"); only on a single-service read. */
   credential_hint?: string;
+  key_strategy?: KeyRotationStrategy;
+  keys?: ServiceKey[];
 }
 
 export interface SubscriptionServiceConnection {
@@ -455,6 +496,8 @@ export type HTTPServiceCreateInput = {
     credential?: { secret: string };
     vertex?: VertexConnection;
     model_list_path?: string;
+    key_strategy?: KeyRotationStrategy;
+    keys?: ServiceKeyInput[];
   };
   capabilities: ServiceCapability[];
   /** Required for kind plugin. */
@@ -482,6 +525,8 @@ export type ServicePatchInput = {
     credential?: { secret: string } | null;
     vertex?: VertexConnection | null;
     model_list_path?: string | null;
+    key_strategy?: KeyRotationStrategy | null;
+    keys?: ServiceKeyInput[] | null;
   };
   capabilities?: ServiceCapability[];
 };
@@ -508,6 +553,20 @@ const resourceIDPattern = /^[a-z][a-z0-9_-]{2,95}$/;
 const protocolIDPattern = /^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/;
 const headerNamePattern = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const localCredentialRefPattern = /^local:\/\/service\/[a-z][a-z0-9_-]{2,95}$/;
+const serviceKeyIDPattern = /^[A-Za-z0-9_-]{3,64}$/;
+const localServiceKeyCredentialRefPattern =
+  /^local:\/\/service\/[a-z][a-z0-9_-]{2,95}\/key\/[A-Za-z0-9_-]{3,64}$/;
+const keyRotationStrategies = new Set<KeyRotationStrategy>([
+  "priority",
+  "round_robin",
+  "sticky",
+]);
+const serviceKeyRiskCodes = new Set<ServiceKeyRiskCode>([
+  "invalid_api_key",
+  "insufficient_quota",
+  "auth_forbidden",
+  "payment_required",
+]);
 // Accounts keep their OAuth tokens sealed in Core's database; accounts not
 // migrated yet still name the OS keystore.
 const subscriptionCredentialRefPattern =
@@ -707,6 +766,117 @@ function parseModelProtocols(
   });
 }
 
+function parseServiceKeyRisk(value: unknown, path: string): ServiceKeyRisk {
+  const risk = objectAt(value, path);
+  keysAt(
+    risk,
+    ["state", "code", "observed_at"],
+    ["message", "http_status"],
+    path,
+  );
+  const state = stringAt(risk.state, `${path}.state`, 1, 32);
+  if (state !== "suspended") {
+    invalid(`${path}.state`, "must be suspended");
+  }
+  const code = stringAt(risk.code, `${path}.code`, 1, 64);
+  if (!serviceKeyRiskCodes.has(code as ServiceKeyRiskCode)) {
+    invalid(`${path}.code`, "unknown service key risk code");
+  }
+  const observedAt = timestampAt(risk.observed_at, `${path}.observed_at`);
+  let message: string | undefined;
+  if (Object.hasOwn(risk, "message")) {
+    message = stringAt(risk.message, `${path}.message`, 0, 240);
+    if (credentialLeakPattern.test(message)) {
+      invalid(`${path}.message`, "must not contain credential material");
+    }
+  }
+  let httpStatus: number | undefined;
+  if (Object.hasOwn(risk, "http_status")) {
+    if (
+      typeof risk.http_status !== "number" ||
+      !Number.isInteger(risk.http_status) ||
+      risk.http_status < 100 ||
+      risk.http_status > 599
+    ) {
+      invalid(`${path}.http_status`, "must be an HTTP status");
+    }
+    httpStatus = risk.http_status;
+  }
+  return {
+    state: "suspended",
+    code: code as ServiceKeyRiskCode,
+    observed_at: observedAt,
+    ...(message ? { message } : {}),
+    ...(httpStatus !== undefined ? { http_status: httpStatus } : {}),
+  };
+}
+
+function parseServiceKey(value: unknown, path: string): ServiceKey {
+  const item = objectAt(value, path);
+  keysAt(
+    item,
+    ["id", "enabled"],
+    ["label", "credential_ref", "credential_hint", "cooldown_until", "risk"],
+    path,
+  );
+  const id = stringAt(item.id, `${path}.id`, 3, 64);
+  if (!serviceKeyIDPattern.test(id)) {
+    invalid(`${path}.id`, "invalid service key id");
+  }
+  if (typeof item.enabled !== "boolean") {
+    invalid(`${path}.enabled`, "must be a boolean");
+  }
+  const enabled = item.enabled;
+  let label: string | undefined;
+  if (Object.hasOwn(item, "label")) {
+    label = stringAt(item.label, `${path}.label`, 0, 64);
+  }
+  let credentialRef: string | undefined;
+  if (Object.hasOwn(item, "credential_ref")) {
+    credentialRef = stringAt(
+      item.credential_ref,
+      `${path}.credential_ref`,
+      1,
+      512,
+    );
+    if (!localServiceKeyCredentialRefPattern.test(credentialRef)) {
+      invalid(
+        `${path}.credential_ref`,
+        "must use local://service/<id>/key/<key_id>",
+      );
+    }
+  }
+  let credentialHint: string | undefined;
+  if (Object.hasOwn(item, "credential_hint")) {
+    credentialHint = stringAt(
+      item.credential_hint,
+      `${path}.credential_hint`,
+      2,
+      16,
+    );
+    if (!credentialHint.startsWith("…")) {
+      invalid(`${path}.credential_hint`, "must be a saved-key display hint");
+    }
+  }
+  let cooldownUntil: string | undefined;
+  if (Object.hasOwn(item, "cooldown_until")) {
+    cooldownUntil = timestampAt(item.cooldown_until, `${path}.cooldown_until`);
+  }
+  let risk: ServiceKeyRisk | undefined;
+  if (Object.hasOwn(item, "risk")) {
+    risk = parseServiceKeyRisk(item.risk, `${path}.risk`);
+  }
+  return {
+    id,
+    enabled,
+    ...(label ? { label } : {}),
+    ...(credentialRef ? { credential_ref: credentialRef } : {}),
+    ...(credentialHint ? { credential_hint: credentialHint } : {}),
+    ...(cooldownUntil ? { cooldown_until: cooldownUntil } : {}),
+    ...(risk ? { risk } : {}),
+  };
+}
+
 function parseHTTPConnection(
   value: unknown,
   path: string,
@@ -715,7 +885,14 @@ function parseHTTPConnection(
   keysAt(
     connection,
     ["base_url", "auth"],
-    ["credential_ref", "model_list_path", "credential_hint", "vertex"],
+    [
+      "credential_ref",
+      "model_list_path",
+      "credential_hint",
+      "vertex",
+      "key_strategy",
+      "keys",
+    ],
     path,
   );
   const baseURL = stringAt(connection.base_url, `${path}.base_url`, 1, 2048);
@@ -790,6 +967,28 @@ function parseHTTPConnection(
   }
   if (vertex && credentialHint)
     invalid(path, "Vertex credentials must not have a key hint");
+  let keyStrategy: KeyRotationStrategy | undefined;
+  if (Object.hasOwn(connection, "key_strategy")) {
+    const rawStrategy = stringAt(
+      connection.key_strategy,
+      `${path}.key_strategy`,
+      1,
+      32,
+    );
+    if (!keyRotationStrategies.has(rawStrategy as KeyRotationStrategy)) {
+      invalid(`${path}.key_strategy`, "unknown key rotation strategy");
+    }
+    keyStrategy = rawStrategy as KeyRotationStrategy;
+  }
+  let keys: ServiceKey[] | undefined;
+  if (Object.hasOwn(connection, "keys")) {
+    if (!Array.isArray(connection.keys) || connection.keys.length > 64) {
+      invalid(`${path}.keys`, "must be an array of at most 64 keys");
+    }
+    keys = connection.keys.map((entry, index) =>
+      parseServiceKey(entry, `${path}.keys[${index}]`),
+    );
+  }
   return {
     base_url: baseURL,
     auth,
@@ -797,6 +996,8 @@ function parseHTTPConnection(
     ...(credentialRef ? { credential_ref: credentialRef } : {}),
     ...(modelListPath ? { model_list_path: modelListPath } : {}),
     ...(credentialHint ? { credential_hint: credentialHint } : {}),
+    ...(keyStrategy ? { key_strategy: keyStrategy } : {}),
+    ...(keys ? { keys } : {}),
   };
 }
 

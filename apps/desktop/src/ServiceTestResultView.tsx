@@ -1,5 +1,7 @@
 import type { ReactNode } from "react";
 import { useT } from "./i18n";
+import type { ServiceKey } from "./service-model";
+import { serviceKeyDisplayWithHint } from "./service-key-pool-model";
 import type { ServiceTestResult } from "./service-test-model";
 import { EmptyState } from "./components/EmptyState";
 import { FormMessage } from "./components/FormMessage";
@@ -22,6 +24,7 @@ export function ServiceTestResultView({
   blocked,
   stream = true,
   generates = false,
+  serviceKeys,
   leading,
 }: {
   result?: ServiceTestResult | null;
@@ -33,9 +36,19 @@ export function ServiceTestResultView({
   stream?: boolean;
   /** The provider is a task plugin's: the test waits for what it generates. */
   generates?: boolean;
+  serviceKeys?: readonly ServiceKey[];
   leading?: ReactNode;
 }) {
   const t = useT();
+  const testedKeyLabel = (() => {
+    const keyId = result?.key_id;
+    if (!keyId) return null;
+    const index = serviceKeys?.findIndex((item) => item.id === keyId) ?? -1;
+    if (index >= 0 && serviceKeys) {
+      return serviceKeyDisplayWithHint(serviceKeys[index], index);
+    }
+    return keyId;
+  })();
   const formatSeconds = (value: number | null | undefined) =>
     value == null ? "—" : `${(value / 1000).toFixed(2)} s`;
   const firstTokenWait =
@@ -91,6 +104,16 @@ export function ServiceTestResultView({
             </StatusBadge>
             {result && result.status_code > 0 ? (
               <Badge variant="outline">HTTP {result.status_code}</Badge>
+            ) : null}
+            {testedKeyLabel ? (
+              <Badge
+                className="max-w-44 truncate font-mono"
+                data-testid="service-test-key-badge"
+                title={testedKeyLabel}
+                variant="secondary"
+              >
+                {t("serviceTest.testedKey", { key: testedKeyLabel })}
+              </Badge>
             ) : null}
           </div>
         </ActionGroup>

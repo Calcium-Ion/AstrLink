@@ -291,6 +291,8 @@ func (b *bridge) cases() []bridgeCase {
 			method: post, path: "/control/v1/services/service_a/logout", timeout: short, limit: normal, etag: strongTag, reply: service},
 		{name: "clear_service_risk", call: func(ctx context.Context) (any, error) { return s.ClearServiceRisk(ctx, "service_a") },
 			method: post, path: "/control/v1/services/service_a/risk/clear", timeout: short, limit: normal, etag: strongTag, reply: service},
+		{name: "clear_service_key_risk", call: func(ctx context.Context) (any, error) { return s.ClearServiceKeyRisk(ctx, "service_a", "key_01") },
+			method: post, path: "/control/v1/services/service_a/keys/key_01/clear-risk", timeout: short, limit: normal, etag: strongTag, reply: service},
 		{name: "list_service_risk_events", call: func(ctx context.Context) (any, error) {
 			return s.ListServiceRiskEvents(ctx, "service_a", ptr(uint32(20)))
 		}, method: get, path: "/control/v1/services/service_a/risk-events?limit=20", timeout: short, limit: normal, reply: `{"items":[]}`},

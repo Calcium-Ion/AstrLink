@@ -20,6 +20,7 @@ import (
 // sealed = 1, so reads refuse a sealed = 0 row.
 const (
 	serviceCredentialsTable      = "service_credentials"
+	serviceKeyCredentialsTable   = "service_key_credentials"
 	accessTokenSecretsTable      = "local_access_token_secrets"
 	builtinToolCredentialsTable  = "builtin_tool_credentials"
 	serviceProxyCredentialsTable = "service_proxy_credentials"
@@ -32,8 +33,12 @@ const (
 	maxSubscriptionCredentialLen = 65_536
 )
 
+func serviceKeyAAD(serviceID contract.ServiceID, keyID string) string {
+	return string(serviceID) + "/" + keyID
+}
+
 type secretColumn struct {
-	table, key, value string
+	table, key, secondKey, value string
 	// flagged tables carry a sealed column; subscription_credentials is
 	// sealed from its first row.
 	flagged bool
@@ -41,6 +46,7 @@ type secretColumn struct {
 
 var secretColumns = []secretColumn{
 	{table: serviceCredentialsTable, key: "service_id", value: "credential_value", flagged: true},
+	{table: serviceKeyCredentialsTable, key: "service_id", secondKey: "key_id", value: "credential_value", flagged: true},
 	{table: accessTokenSecretsTable, key: "token_id", value: "token_value", flagged: true},
 	{table: builtinToolCredentialsTable, key: "kind", value: "credential_value", flagged: true},
 	{table: serviceProxyCredentialsTable, key: "service_id", value: "credential_value", flagged: true},
@@ -89,8 +95,9 @@ func (store *Store) SealPlaintextSecrets(ctx context.Context) (sealed int, err e
 
 func (store *Store) sealPlaintextColumnTx(ctx context.Context, transaction *sql.Tx, column secretColumn) (int, error) {
 	type plaintextRow struct {
-		key   string
-		value []byte
+		key       string
+		secondKey string
+		value     []byte
 	}
 	var pending []plaintextRow
 	defer func() {
@@ -98,14 +105,22 @@ func (store *Store) sealPlaintextColumnTx(ctx context.Context, transaction *sql.
 			clear(row.value)
 		}
 	}()
-	rows, err := transaction.QueryContext(ctx, fmt.Sprintf(`SELECT %s, %s FROM %s WHERE sealed = 0`,
-		column.key, column.value, column.table))
+	query := fmt.Sprintf(`SELECT %s, %s FROM %s WHERE sealed = 0`, column.key, column.value, column.table)
+	if column.secondKey != "" {
+		query = fmt.Sprintf(`SELECT %s, %s, %s FROM %s WHERE sealed = 0`, column.key, column.secondKey, column.value, column.table)
+	}
+	rows, err := transaction.QueryContext(ctx, query)
 	if err != nil {
 		return 0, fmt.Errorf("read plaintext %s: %w", column.table, err)
 	}
 	for rows.Next() {
 		var row plaintextRow
-		if err := rows.Scan(&row.key, &row.value); err != nil {
+		if column.secondKey != "" {
+			err = rows.Scan(&row.key, &row.secondKey, &row.value)
+		} else {
+			err = rows.Scan(&row.key, &row.value)
+		}
+		if err != nil {
 			_ = rows.Close()
 			return 0, fmt.Errorf("read plaintext %s: %w", column.table, err)
 		}
@@ -118,12 +133,22 @@ func (store *Store) sealPlaintextColumnTx(ctx context.Context, transaction *sql.
 		return 0, fmt.Errorf("read plaintext %s: %w", column.table, err)
 	}
 	for _, row := range pending {
-		sealedValue, err := store.keys.sealColumn(column.table, row.key, row.value)
+		aadKey := row.key
+		if column.secondKey != "" {
+			aadKey = row.key + "/" + row.secondKey
+		}
+		sealedValue, err := store.keys.sealColumn(column.table, aadKey, row.value)
 		if err != nil {
 			return 0, fmt.Errorf("seal %s: %w", column.table, err)
 		}
-		if _, err := transaction.ExecContext(ctx, fmt.Sprintf(`UPDATE %s SET %s = ?, sealed = 1 WHERE %s = ? AND sealed = 0`,
-			column.table, column.value, column.key), sealedValue, row.key); err != nil {
+		if column.secondKey != "" {
+			_, err = transaction.ExecContext(ctx, fmt.Sprintf(`UPDATE %s SET %s = ?, sealed = 1 WHERE %s = ? AND %s = ? AND sealed = 0`,
+				column.table, column.value, column.key, column.secondKey), sealedValue, row.key, row.secondKey)
+		} else {
+			_, err = transaction.ExecContext(ctx, fmt.Sprintf(`UPDATE %s SET %s = ?, sealed = 1 WHERE %s = ? AND sealed = 0`,
+				column.table, column.value, column.key), sealedValue, row.key)
+		}
+		if err != nil {
 			return 0, fmt.Errorf("seal %s: %w", column.table, err)
 		}
 	}
@@ -167,7 +192,11 @@ func (store *Store) LocalDataStatus(ctx context.Context) (contract.LocalDataStat
 }
 
 func (store *Store) countUnreadable(ctx context.Context, column secretColumn) (int, error) {
-	rows, err := store.db.QueryContext(ctx, fmt.Sprintf(`SELECT %s, %s FROM %s`, column.key, column.value, column.table))
+	keyExpr := column.key
+	if column.secondKey != "" {
+		keyExpr = column.key + " || '/' || " + column.secondKey
+	}
+	rows, err := store.db.QueryContext(ctx, fmt.Sprintf(`SELECT %s, %s FROM %s`, keyExpr, column.value, column.table))
 	if err != nil {
 		return 0, fmt.Errorf("read sealed %s: %w", column.table, err)
 	}
@@ -227,6 +256,88 @@ func (store *Store) getServiceCredential(ctx context.Context, ref secretstore.Re
 		return nil, fmt.Errorf("%w: %v", storagecontract.ErrInvalidRecord, err)
 	}
 	return secret, nil
+}
+
+// putServiceKeyCredentialTx seals and writes one pooled API key.
+func (store *Store) putServiceKeyCredentialTx(ctx context.Context, transaction *sql.Tx, serviceID contract.ServiceID, keyID string, secret []byte, now string) error {
+	if err := contract.ValidateServiceKeyID(keyID); err != nil {
+		return fmt.Errorf("%w: %v", storagecontract.ErrInvalidArgument, err)
+	}
+	if err := validateCredential(secret); err != nil {
+		return err
+	}
+	sealed, err := store.keys.sealColumn(serviceKeyCredentialsTable, serviceKeyAAD(serviceID, keyID), secret)
+	if err != nil {
+		return fmt.Errorf("seal service key credential: %w", err)
+	}
+	if _, err := transaction.ExecContext(ctx, `INSERT INTO service_key_credentials (service_id, key_id, credential_value, created_at, updated_at, sealed)
+VALUES (?, ?, ?, ?, ?, 1)
+ON CONFLICT(service_id, key_id) DO UPDATE SET credential_value = excluded.credential_value, updated_at = excluded.updated_at, sealed = 1`,
+		serviceID, keyID, sealed, now, now); err != nil {
+		return fmt.Errorf("write service key credential: %w", err)
+	}
+	return nil
+}
+
+func (store *Store) getServiceKeyCredential(ctx context.Context, ref secretstore.Ref, serviceID contract.ServiceID, keyID string) ([]byte, error) {
+	var stored []byte
+	var sealed bool
+	if err := store.db.QueryRowContext(ctx, `SELECT credential_value, sealed FROM service_key_credentials WHERE service_id = ? AND key_id = ?`, serviceID, keyID).Scan(&stored, &sealed); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("%w: %s", secretstore.ErrNotFound, ref)
+		}
+		return nil, fmt.Errorf("read service key credential: %w", err)
+	}
+	secret, err := store.openSecret(serviceKeyCredentialsTable, serviceKeyAAD(serviceID, keyID), stored, sealed)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateCredential(secret); err != nil {
+		clear(secret)
+		return nil, fmt.Errorf("%w: %v", storagecontract.ErrInvalidRecord, err)
+	}
+	return secret, nil
+}
+
+func (store *Store) deleteServiceKeyCredential(ctx context.Context, ref secretstore.Ref, serviceID contract.ServiceID, keyID string) error {
+	result, err := store.db.ExecContext(ctx, `DELETE FROM service_key_credentials WHERE service_id = ? AND key_id = ?`, serviceID, keyID)
+	if err != nil {
+		return fmt.Errorf("delete service key credential: %w", err)
+	}
+	deleted, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("read service key credential delete result: %w", err)
+	}
+	if deleted == 0 {
+		return fmt.Errorf("%w: %s", secretstore.ErrNotFound, ref)
+	}
+	return nil
+}
+
+// promoteServiceCredentialToKeyTx atomically moves a legacy single-key secret
+// from service_credentials to service_key_credentials under keyID, re-sealing
+// it under the target table's AAD, and removes the old service_credentials row.
+func (store *Store) promoteServiceCredentialToKeyTx(ctx context.Context, transaction *sql.Tx, serviceID contract.ServiceID, keyID, now string) error {
+	var stored []byte
+	var sealed bool
+	if err := transaction.QueryRowContext(ctx, `SELECT credential_value, sealed FROM service_credentials WHERE service_id = ?`, serviceID).Scan(&stored, &sealed); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("%w: no existing single-key credential to promote", storagecontract.ErrInvalidArgument)
+		}
+		return fmt.Errorf("read service credential for promotion: %w", err)
+	}
+	plaintext, err := store.openSecret(serviceCredentialsTable, string(serviceID), stored, sealed)
+	if err != nil {
+		return fmt.Errorf("open service credential for promotion: %w", err)
+	}
+	defer clear(plaintext)
+	if err := store.putServiceKeyCredentialTx(ctx, transaction, serviceID, keyID, plaintext, now); err != nil {
+		return err
+	}
+	if _, err := transaction.ExecContext(ctx, `DELETE FROM service_credentials WHERE service_id = ?`, serviceID); err != nil {
+		return fmt.Errorf("delete promoted service credential: %w", err)
+	}
+	return nil
 }
 
 // subscriptionCredential serves local://subscription/<service id>: one

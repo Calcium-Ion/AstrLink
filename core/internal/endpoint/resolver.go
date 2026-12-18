@@ -110,6 +110,12 @@ type ResolveRequest struct {
 	// Service limits routing to the one API provider the client named. No
 	// other provider serves the request or takes over when it fails.
 	Service contract.ServiceID
+	// SessionID identifies the logical conversation for sticky multi-key
+	// selection. Empty falls back to round-robin on sticky pools.
+	SessionID string
+	// PreferredKeyID asks a multi-key pool to try this key first when eligible
+	// (for example, previous_response_id continuation affinity).
+	PreferredKeyID string
 }
 
 type Resolved struct {
@@ -130,6 +136,13 @@ type Resolved struct {
 	// routing model.
 	UpstreamModel  string
 	RequestedModel string
+	// KeyID, KeyLabel, KeyHint, and KeyCredentialRef identify the chosen key
+	// slot when the candidate comes from a multi-key HTTP service pool. All are
+	// empty for single-key and subscription services.
+	KeyID            string
+	KeyLabel         string
+	KeyHint          string
+	KeyCredentialRef string
 }
 
 func (resolved Resolved) CanonicalService() contract.Service {
@@ -162,7 +175,17 @@ func (resolved Resolved) AuthorizationEndpoint() (contract.Endpoint, error) {
 		return contract.Endpoint{}, fmt.Errorf("resolved service is empty")
 	}
 	if service.Kind.IsHTTP() {
-		return service.EndpointView()
+		endpointView, err := service.EndpointView()
+		if err != nil {
+			return contract.Endpoint{}, err
+		}
+		if resolved.KeyCredentialRef != "" {
+			endpointView.CredentialRef = resolved.KeyCredentialRef
+			if err := endpointView.Validate(); err != nil {
+				return contract.Endpoint{}, err
+			}
+		}
+		return endpointView, nil
 	}
 	if service.Subscription == nil {
 		return contract.Endpoint{}, fmt.Errorf("subscription service %q has no connection", service.ID)
@@ -222,4 +245,15 @@ func (UnavailableResolver) Resolve(context.Context, ResolveRequest) (Resolved, e
 type RateLimitController interface {
 	RecordRateLimit(Resolved, time.Duration)
 	RateLimitedUntil(Resolved) time.Time
+}
+
+// KeyPoolController exposes live per-key pool controls for multi-key HTTP
+// services: releasing cooldowns/suspensions, reading active cooldown deadlines,
+// marking immediate in-memory suspensions, and recording sticky session hits.
+type KeyPoolController interface {
+	ReleaseKeyRateLimits(contract.ServiceID, string)
+	ServiceKeyCooldowns(contract.ServiceID) map[string]time.Time
+	MarkKeySuspended(contract.ServiceID, string, ...time.Time)
+	ClearStaleKeySuspension(contract.ServiceID, string, time.Time)
+	RecordKeySuccess(contract.ServiceID, string, string)
 }

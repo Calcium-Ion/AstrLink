@@ -1384,6 +1384,13 @@ export const Services = {
     return call("Services.CancelServiceTest", serviceID, testID);
   },
   /**
+   * ClearServiceKeyRisk clears persistent suspension risk and live rate-limit
+   * cooldown for one key in a multi-key HTTP provider.
+   */
+  clearServiceKeyRisk(serviceID: string, keyID: string): Promise<ServiceRecord> {
+    return call("Services.ClearServiceKeyRisk", serviceID, keyID);
+  },
+  /**
    * ClearServiceRisk restores scheduling for a subscription paused by an
    * upstream risk signal. Core keeps the credentials and records a cleared
    * event.

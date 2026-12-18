@@ -98,6 +98,10 @@ func (schedule *recoverySchedule) next(ctx context.Context) (int, bool) {
 				}
 			}
 		}
+	} else if schedule.policy.MaxAttempts > 1 {
+		if next := schedule.nextPoolKey(index); next >= 0 {
+			schedule.nextIndex = next
+		}
 	}
 	return index, true
 }
@@ -130,29 +134,105 @@ func (schedule *recoverySchedule) repair(index int) bool {
 	return true
 }
 
+// excludeCandidate removes only one candidate (such as a suspended pooled key)
+// from this request while leaving sibling keys of the same service eligible.
+func (schedule *recoverySchedule) excludeCandidate(index int) {
+	if index < 0 || index >= len(schedule.candidates) {
+		return
+	}
+	schedule.selected[index] = true
+	schedule.retryable[index] = false
+	schedule.excluded[index] = true
+}
+
+// nextPoolKey returns the index of the next unselected key belonging to the
+// same multi-key HTTP service as candidates[index], or -1 if none remains.
+func (schedule *recoverySchedule) nextPoolKey(index int) int {
+	if index < 0 || index >= len(schedule.candidates) {
+		return -1
+	}
+	current := schedule.candidates[index]
+	if current.KeyID == "" {
+		return -1
+	}
+	serviceID := current.CanonicalService().ID
+	for next, candidate := range schedule.candidates {
+		if next != index && !schedule.selected[next] &&
+			candidate.KeyID != "" && candidate.CanonicalService().ID == serviceID {
+			return next
+		}
+	}
+	return -1
+}
+
+// excludeSiblingKeys removes all remaining sibling keys belonging to the same
+// multi-key HTTP service as candidates[index], leaving candidates[index] itself
+// eligible for any configured same-target retry while ensuring failover advances
+// immediately to the next backup service on service-level outages (5xx/network/timeout).
+func (schedule *recoverySchedule) excludeSiblingKeys(index int) {
+	if index < 0 || index >= len(schedule.candidates) {
+		return
+	}
+	current := schedule.candidates[index]
+	if current.KeyID == "" {
+		return
+	}
+	serviceID := current.CanonicalService().ID
+	schedule.excludeCandidates(func(i int, candidate endpoint.Resolved) bool {
+		return i != index && candidate.KeyID != "" && candidate.CanonicalService().ID == serviceID
+	})
+}
+
 // excludeService removes every remaining route of a paused account from this
 // request, including routes for other protocols or models.
 func (schedule *recoverySchedule) excludeService(id contract.ServiceID) {
-	schedule.exclude(func(service contract.Service) bool { return service.ID == id })
+	schedule.excludeCandidates(func(_ int, candidate endpoint.Resolved) bool {
+		return candidate.CanonicalService().ID == id
+	})
 }
 
 // excludeKind removes every remaining route of one service kind from this
 // request, the failed route included.
 func (schedule *recoverySchedule) excludeKind(kind contract.ServiceKind) {
-	schedule.exclude(func(service contract.Service) bool { return service.Kind == kind })
+	schedule.excludeCandidates(func(_ int, candidate endpoint.Resolved) bool {
+		return candidate.CanonicalService().Kind == kind
+	})
 }
 
-func (schedule *recoverySchedule) exclude(match func(contract.Service) bool) {
+func (schedule *recoverySchedule) excludeCandidates(match func(int, endpoint.Resolved) bool) {
 	for index, candidate := range schedule.candidates {
-		if match(candidate.CanonicalService()) {
+		if match(index, candidate) {
 			schedule.selected[index] = true
 			schedule.retryable[index] = false
 			schedule.excluded[index] = true
 		}
 	}
+	if schedule.nextIndex >= 0 && schedule.excluded[schedule.nextIndex] {
+		schedule.nextIndex = -1
+		if schedule.maySwitch {
+			for next := range schedule.counts {
+				if !schedule.selected[next] {
+					schedule.nextIndex = next
+					break
+				}
+			}
+			if schedule.nextIndex < 0 && (schedule.policy.Strategy == contract.FailoverFirst || schedule.policy.Strategy == contract.FailoverOnly) {
+				for next := range schedule.counts {
+					if schedule.retryable[next] {
+						schedule.nextIndex = next
+						break
+					}
+				}
+			}
+		}
+	}
 }
 
 func (schedule *recoverySchedule) recover(index int, action contract.FailureAction, retryAfter time.Duration) bool {
+	return schedule.recoverPool(index, action, retryAfter, false)
+}
+
+func (schedule *recoverySchedule) recoverPool(index int, action contract.FailureAction, retryAfter time.Duration, preferPoolSwitch bool) bool {
 	schedule.nextIndex = -1
 	schedule.delay = 0
 	schedule.stopReason = "error_rule"
@@ -188,6 +268,14 @@ func (schedule *recoverySchedule) recover(index int, action contract.FailureActi
 		schedule.stopReason = ""
 		schedule.delay = max(time.Until(schedule.readyAt[next]), 0)
 		return true
+	}
+	// On a multi-key pool auth/billing/rate-limit failure, switch immediately to
+	// the next healthy key of the same service without wasting retry backoff on
+	// the bad/throttled key, even when cross-provider failover is disabled.
+	if preferPoolSwitch {
+		if next := schedule.nextPoolKey(index); next >= 0 {
+			return choose(next)
+		}
 	}
 	if schedule.retryable[index] && (!canSwitch || schedule.policy.Strategy == contract.RetryFirst) {
 		return choose(index)

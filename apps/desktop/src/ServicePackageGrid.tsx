@@ -12,6 +12,7 @@ import {
   ChevronUp,
   Ellipsis,
   Flask,
+  Plus,
   RotateCcw,
   ShieldCheck,
 } from "@/components/icons";
@@ -33,6 +34,8 @@ import {
   SortableGrid,
   type SortableGridHandle,
 } from "@/components/SortableGrid";
+import { StatusBadge } from "@/components/StatusBadge";
+import { StatusDot, type StatusTone } from "@/components/StatusDot";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -77,12 +80,26 @@ import {
   windowMoney,
 } from "./service-package-model";
 import {
+  effectiveKeyStrategy,
+  formatCooldownRemaining,
+  hasServiceKeyPool,
+  keyCooldownRemainingSeconds,
+  keyDisplayLabel,
+  keyHealthStatus,
+  MAX_SERVICE_KEYS,
+  serviceKeyRiskLabel,
+  summarizeKeyPool,
+  type ServiceKeyHealthStatus,
+  type ServiceKeyPoolSummary,
+} from "./service-key-pool-model";
+import {
   activeServiceRisk,
   hasPlanUsage,
   serviceKindLabel,
   serviceStatusLabel,
   subscriptionRiskLabel,
   type Service,
+  type ServiceKey,
 } from "./service-model";
 import type { SubscriptionProvider } from "./subscription-model";
 import {
@@ -114,6 +131,14 @@ export interface ServiceCardActions {
   /** Asks to spend one of a subscription's quota resets. */
   reset: (service: Service) => void;
   test: (service: Service) => void;
+  /** Opens connection test pre-selected to one key in a multi-key pool. */
+  testKey: (service: Service, keyId: string) => void;
+  /** Clears persisted risk and live cooldown on one pool key. */
+  clearKeyRisk: (service: Service, keyId: string) => void;
+  /** Enables or disables one key in a multi-key pool. */
+  toggleKey: (service: Service, keyId: string, enabled: boolean) => void;
+  /** Opens the provider editor on Connection ready to add a new pool key. */
+  addKey: (service: Service) => void;
   toggle: (service: Service) => void;
   login: (service: Service) => void;
   billing: (service: Service) => void;
@@ -160,6 +185,16 @@ type ServiceDot = "positive" | "pending" | "negative" | "neutral";
 
 function serviceDot(service: Service, now: Date): ServiceDot {
   if (!service.enabled) return "neutral";
+  if (hasServiceKeyPool(service)) {
+    const summary = summarizeKeyPool(service.http!.keys!, now);
+    if (summary.available === 0) {
+      if (summary.suspended > 0) return "negative";
+      if (summary.cooling > 0) return "pending";
+      return "neutral";
+    }
+    if (summary.suspended > 0 || summary.cooling > 0) return "pending";
+    return "positive";
+  }
   const risk = activeServiceRisk(service, now);
   if (risk?.state === "suspended") return "negative";
   const status = service.subscription?.status;
@@ -864,11 +899,39 @@ function ServiceName({ service, env }: { service: Service; env: CardEnv }) {
   );
 }
 
-/** The line under a service's name: an active risk, else its address. */
+/** The line under a service's name: an active risk, pool meta, else its address. */
 function ServiceSubline({ service, env }: { service: Service; env: CardEnv }) {
   const risk = env.actions.risk(service);
   if (risk) return <div className="flex min-w-0">{risk}</div>;
+  const poolKeys = service.http?.keys;
   const detail = env.actions.detail(service);
+  if (poolKeys && poolKeys.length > 0) {
+    const strategy = effectiveKeyStrategy(service.http?.key_strategy);
+    return (
+      <div className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
+        <Badge
+          className="shrink-0 px-1.5 py-0 text-micro font-medium tabular-nums"
+          data-testid="service-key-count-badge"
+          variant="secondary"
+        >
+          {env.t("services.keyPool.keyCount", { count: poolKeys.length })}
+        </Badge>
+        <Badge
+          className="shrink-0 px-1.5 py-0 text-micro font-medium"
+          data-testid="service-key-strategy-badge"
+          variant="outline"
+        >
+          {env.t(`services.keyPool.strategiesShort.${strategy}`)}
+        </Badge>
+        <span
+          className="min-w-0 truncate"
+          title={service.http?.base_url ?? detail}
+        >
+          {detail}
+        </span>
+      </div>
+    );
+  }
   return (
     <div
       className="min-w-0 truncate text-xs text-muted-foreground"
@@ -876,6 +939,281 @@ function ServiceSubline({ service, env }: { service: Service; env: CardEnv }) {
     >
       {detail}
     </div>
+  );
+}
+
+const keySegmentClasses: Record<ServiceKeyHealthStatus, string> = {
+  active: "bg-success",
+  cooling: "bg-warning",
+  suspended: "bg-destructive",
+  disabled: "bg-muted-foreground/35",
+};
+
+const keyStatusTones: Record<ServiceKeyHealthStatus, StatusTone> = {
+  active: "positive",
+  cooling: "pending",
+  suspended: "negative",
+  disabled: "neutral",
+};
+
+const MAX_DISCRETE_HEALTH_SEGMENTS = 16;
+
+function KeyPoolHealthBar({
+  keys,
+  now,
+  summary,
+  label,
+}: {
+  keys: readonly ServiceKey[];
+  now: Date;
+  summary: ServiceKeyPoolSummary;
+  label: string;
+}) {
+  if (keys.length <= MAX_DISCRETE_HEALTH_SEGMENTS) {
+    return (
+      <div
+        aria-label={label}
+        className="flex h-2.5 w-full gap-0.5 overflow-hidden rounded-full"
+        data-testid="key-pool-health-bar"
+        role="img"
+      >
+        {keys.map((key) => {
+          const status = keyHealthStatus(key, now);
+          return (
+            <span
+              className={cn(
+                "h-full flex-1 rounded-sm",
+                keySegmentClasses[status],
+              )}
+              data-status={status}
+              key={key.id}
+            />
+          );
+        })}
+      </div>
+    );
+  }
+  const rawBuckets: Array<{ status: ServiceKeyHealthStatus; count: number }> = [
+    { status: "active", count: summary.available },
+    { status: "cooling", count: summary.cooling },
+    { status: "suspended", count: summary.suspended },
+    { status: "disabled", count: summary.disabled },
+  ];
+  const buckets = rawBuckets.filter((bucket) => bucket.count > 0);
+
+  return (
+    <div
+      aria-label={label}
+      className="flex h-2.5 w-full gap-px overflow-hidden rounded-full bg-muted"
+      data-testid="key-pool-health-bar"
+      role="img"
+    >
+      {buckets.map((bucket) => (
+        <span
+          className={cn("h-full", keySegmentClasses[bucket.status])}
+          data-status={bucket.status}
+          key={bucket.status}
+          style={{ width: `${(bucket.count / summary.total) * 100}%` }}
+        />
+      ))}
+    </div>
+  );
+}
+
+function KeyPoolSummaryArea({
+  service,
+  env,
+}: {
+  service: Service;
+  env: CardEnv;
+}) {
+  const { t, now } = env;
+  const keys = service.http?.keys ?? [];
+  const summary = summarizeKeyPool(keys, now);
+  const tone = dotTones[serviceDot(service, now)];
+  const statusText = !service.enabled
+    ? t("common.disabled")
+    : t("services.keyPool.availableSummary", {
+        available: summary.available,
+        total: summary.total,
+      });
+  const captionParts: string[] = [];
+  if (summary.cooling > 0) {
+    captionParts.push(
+      t("services.keyPool.coolingCount", {
+        count: summary.cooling,
+        time: formatCooldownRemaining(summary.soonestCooldownSeconds ?? 0),
+      }),
+    );
+  }
+  if (summary.suspended > 0) {
+    captionParts.push(
+      t("services.keyPool.suspendedCount", { count: summary.suspended }),
+    );
+  }
+  if (summary.disabled > 0) {
+    captionParts.push(
+      t("services.keyPool.disabledCount", { count: summary.disabled }),
+    );
+  }
+  const captionStart =
+    summary.enabled === 0
+      ? t("services.keyPool.allDisabled")
+      : captionParts.length > 0
+        ? captionParts.join(" · ")
+        : t("services.keyPool.allAvailable");
+
+  return (
+    <QuotaSummary
+      bar={
+        <KeyPoolHealthBar
+          keys={keys}
+          label={t("services.keyPool.healthBarLabel", {
+            available: summary.available,
+            cooling: summary.cooling,
+            suspended: summary.suspended,
+            disabled: summary.disabled,
+          })}
+          now={now}
+          summary={summary}
+        />
+      }
+      captionStart={captionStart}
+      status={statusText}
+      tone={tone}
+    />
+  );
+}
+
+function ServiceKeyPoolTray({
+  service,
+  env,
+  trayID,
+}: {
+  service: Service;
+  env: CardEnv;
+  trayID: string;
+}) {
+  const { t, now, ready, actingID, actions } = env;
+  const keys = service.http?.keys ?? [];
+  const acting = actingID === service.id;
+  const strategy = effectiveKeyStrategy(service.http?.key_strategy);
+  const summary = summarizeKeyPool(keys, now);
+
+  return (
+    <section
+      aria-label={t("services.keyPool.trayLabel", { name: service.name })}
+      className="grid min-w-0 gap-2.5 rounded-xl border bg-muted/40 p-3 motion-safe:animate-[panel-reveal_220ms_cubic-bezier(0.22,1,0.36,1)]"
+      data-testid="service-key-pool-tray"
+      id={trayID}
+    >
+      <div className="grid max-h-72 gap-1.5 overflow-y-auto overscroll-contain">
+        {keys.map((key, index) => {
+          const label = keyDisplayLabel(key, index);
+          const status = keyHealthStatus(key, now);
+          const tone = keyStatusTones[status];
+          const cooldownSec = keyCooldownRemainingSeconds(key, now);
+          const statusLabel =
+            status === "active"
+              ? t("services.keyPool.statusActive")
+              : status === "cooling"
+                ? t("services.keyPool.statusCooling", {
+                    time: formatCooldownRemaining(cooldownSec),
+                  })
+                : status === "suspended"
+                  ? serviceKeyRiskLabel(key.risk?.code)
+                  : t("common.disabled");
+
+          return (
+            <div
+              className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border bg-card px-3 py-2"
+              data-key-id={key.id}
+              data-testid="service-key-row"
+              key={key.id}
+            >
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <StatusDot tone={tone} />
+                <span className="min-w-0 truncate text-xs font-medium">
+                  {label}
+                </span>
+                {key.credential_hint ? (
+                  <code className="shrink-0 rounded-sm bg-muted px-1.5 py-0.5 font-mono text-micro text-muted-foreground">
+                    {key.credential_hint}
+                  </code>
+                ) : null}
+                <StatusBadge
+                  title={status === "suspended" ? key.risk?.message : undefined}
+                  tone={tone}
+                >
+                  {statusLabel}
+                </StatusBadge>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {status === "cooling" || status === "suspended" ? (
+                  <Button
+                    className="h-6 px-2 text-xs"
+                    data-testid="service-key-clear-risk"
+                    disabled={!ready || acting}
+                    onClick={() => actions.clearKeyRisk(service, key.id)}
+                    size="xs"
+                    type="button"
+                    variant="outline"
+                  >
+                    {t(
+                      status === "cooling"
+                        ? "services.keyPool.clearCooldown"
+                        : "services.keyPool.restoreKey",
+                    )}
+                  </Button>
+                ) : null}
+                <IconButton
+                  data-testid="service-key-test"
+                  disabled={!ready || acting}
+                  label={t("services.keyPool.testKeyAria", { name: label })}
+                  onClick={() => actions.testKey(service, key.id)}
+                  size="icon-xs"
+                  type="button"
+                >
+                  <Flask aria-hidden="true" />
+                </IconButton>
+                <Switch
+                  aria-label={t("services.keyPool.toggleKeyAria", {
+                    name: label,
+                  })}
+                  checked={key.enabled}
+                  data-testid="service-key-toggle"
+                  disabled={!ready || acting}
+                  onCheckedChange={(checked) =>
+                    actions.toggleKey(service, key.id, checked)
+                  }
+                  size="sm"
+                />
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 pt-0.5">
+        <span className="text-xs text-muted-foreground tabular-nums">
+          {t(`services.keyPool.strategies.${strategy}`)} ·{" "}
+          {t("services.keyPool.availableSummary", {
+            available: summary.available,
+            total: summary.total,
+          })}
+        </span>
+        <Button
+          data-testid="service-key-pool-add"
+          disabled={!ready || acting || keys.length >= MAX_SERVICE_KEYS}
+          onClick={() => actions.addKey(service)}
+          size="xs"
+          type="button"
+          variant="outline"
+        >
+          <Plus aria-hidden="true" />
+          {t("services.keyPool.addKey")}
+        </Button>
+      </div>
+    </section>
   );
 }
 
@@ -958,17 +1296,52 @@ function ServiceFooter({
   quota,
   env,
   periodLabel,
+  keyPoolExpanded = false,
+  keyPoolTrayID,
+  onToggleKeyPool,
 }: {
   service: Service;
   quota: CardQuota;
   env: CardEnv;
   periodLabel: string;
+  keyPoolExpanded?: boolean;
+  keyPoolTrayID?: string;
+  onToggleKeyPool?: () => void;
 }) {
   const { t, actions, ready, actingID } = env;
+  const pooled = hasServiceKeyPool(service);
   return (
     <>
       <CardCost env={env} periodLabel={periodLabel} services={[service]} />
       <span className="ml-auto flex shrink-0 items-center gap-1.5">
+        {pooled && onToggleKeyPool ? (
+          <Button
+            aria-controls={keyPoolExpanded ? keyPoolTrayID : undefined}
+            aria-expanded={keyPoolExpanded}
+            aria-label={t(
+              keyPoolExpanded
+                ? "services.keyPool.collapseKeysNamed"
+                : "services.keyPool.expandKeysNamed",
+              { name: service.name },
+            )}
+            className="h-auto shrink-0 gap-0.5 p-0 text-xs font-medium"
+            data-testid="service-keys-expand"
+            onClick={onToggleKeyPool}
+            type="button"
+            variant="link"
+          >
+            {t(
+              keyPoolExpanded
+                ? "services.keyPool.collapseKeys"
+                : "services.keyPool.expandKeys",
+            )}
+            {keyPoolExpanded ? (
+              <ChevronUp aria-hidden="true" className="size-3" />
+            ) : (
+              <ChevronDown aria-hidden="true" className="size-3" />
+            )}
+          </Button>
+        ) : null}
         {hasPlanUsage(service) ? (
           <ResetButton env={env} quota={quota} service={service} />
         ) : null}
@@ -992,6 +1365,9 @@ function ServiceCard({
   periodLabel,
   compact = false,
   packageID,
+  keyPoolExpanded = false,
+  keyPoolTrayID,
+  onToggleKeyPool,
 }: {
   service: Service;
   env: CardEnv;
@@ -999,8 +1375,12 @@ function ServiceCard({
   periodLabel: string;
   compact?: boolean;
   packageID?: string;
+  keyPoolExpanded?: boolean;
+  keyPoolTrayID?: string;
+  onToggleKeyPool?: () => void;
 }) {
   const quota = serviceQuota(env.usage[service.id], env.now.getTime());
+  const pooled = hasServiceKeyPool(service);
   return (
     <PackageCardShell
       actions={
@@ -1016,6 +1396,9 @@ function ServiceCard({
       footer={
         <ServiceFooter
           env={env}
+          keyPoolExpanded={keyPoolExpanded}
+          keyPoolTrayID={keyPoolTrayID}
+          onToggleKeyPool={onToggleKeyPool}
           periodLabel={periodLabel}
           quota={quota}
           service={service}
@@ -1033,12 +1416,16 @@ function ServiceCard({
         </>
       }
     >
-      <QuotaArea
-        env={env}
-        hasUsage={hasPlanUsage(service)}
-        quota={quota}
-        services={[service]}
-      />
+      {pooled ? (
+        <KeyPoolSummaryArea env={env} service={service} />
+      ) : (
+        <QuotaArea
+          env={env}
+          hasUsage={hasPlanUsage(service)}
+          quota={quota}
+          services={[service]}
+        />
+      )}
     </PackageCardShell>
   );
 }
@@ -1273,6 +1660,14 @@ function PackageSection({
   const expanded = cards.find(
     (card) => card.id === expandedID && card.services.length > 1,
   );
+  const expandedKeyPool = !expanded
+    ? cards.find(
+        (card) =>
+          card.id === expandedID &&
+          card.services.length === 1 &&
+          hasServiceKeyPool(card.services[0]),
+      )
+    : undefined;
   return (
     <section
       aria-labelledby={headingID}
@@ -1307,7 +1702,18 @@ function PackageSection({
                   />
                 ),
               }
-            : null
+            : expandedKeyPool
+              ? {
+                  id: expandedKeyPool.id,
+                  content: (
+                    <ServiceKeyPoolTray
+                      env={env}
+                      service={expandedKeyPool.services[0]}
+                      trayID={trayID}
+                    />
+                  ),
+                }
+              : null
         }
         columns={columns}
         disabled={reorderDisabled}
@@ -1332,6 +1738,13 @@ function PackageSection({
             <ServiceCard
               env={env}
               handle={handle}
+              keyPoolExpanded={card.id === expandedKeyPool?.id}
+              keyPoolTrayID={trayID}
+              onToggleKeyPool={
+                hasServiceKeyPool(card.services[0])
+                  ? () => onToggleExpanded(card.id)
+                  : undefined
+              }
               packageID={card.id}
               periodLabel={periodLabel}
               service={card.services[0]}
@@ -1430,6 +1843,10 @@ export function ServicePackageGrid({
       usage[service.id]?.usage?.plan_type,
       service.subscription?.provider,
     ),
+    ...(service.http?.keys?.flatMap((key) => [
+      key.label,
+      key.credential_hint,
+    ]) ?? []),
     ...service.models,
   ];
   const filtered = !!query.trim() || filter !== "all";

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/astrlink/core/contract"
@@ -39,6 +40,7 @@ func inScope(scope contract.SyncScope) map[string]bool {
 	}
 	if scope.Services && scope.Credentials {
 		kinds[KindServiceCredential] = true
+		kinds[KindServiceKeyCredential] = true
 		kinds[KindServiceProxyCredential] = true
 		kinds[KindBuiltinToolCredential] = true
 	}
@@ -203,14 +205,58 @@ func carryThrough(merged Document, kinds map[string]bool, sources ...Document) {
 }
 
 // pruneOrphans drops a credential or price binding whose provider is not in the
-// package. The merge resolves a provider and its dependants separately, so a
-// provider deleted by an older change can briefly leave them behind.
+// package, as well as pooled key credentials whose owning service or key slot
+// was removed. The merge resolves a provider and its dependants separately, so
+// a provider or key deleted by an older change can briefly leave them behind.
 func pruneOrphans(document *Document) {
 	for _, kind := range []string{KindPricingConfig, KindServiceCredential, KindServiceProxyCredential} {
 		entities := document.Entities[kind]
 		for id := range entities {
 			if _, ok := document.Get(KindService, id); !ok {
 				delete(entities, id)
+			}
+		}
+	}
+	if keyEntities := document.Entities[KindServiceKeyCredential]; len(keyEntities) > 0 {
+		serviceKeys := make(map[string]map[string]bool)
+		keysForService := func(serviceID string) map[string]bool {
+			if cached, ok := serviceKeys[serviceID]; ok {
+				return cached
+			}
+			svc, exists := document.Get(KindService, serviceID)
+			if !exists || len(svc.Document) == 0 {
+				serviceKeys[serviceID] = nil
+				return nil
+			}
+			var parsed struct {
+				HTTP *struct {
+					Keys []struct {
+						ID string `json:"id"`
+					} `json:"keys"`
+				} `json:"http"`
+			}
+			if err := json.Unmarshal(svc.Document, &parsed); err != nil || parsed.HTTP == nil {
+				serviceKeys[serviceID] = nil
+				return nil
+			}
+			ids := make(map[string]bool, len(parsed.HTTP.Keys))
+			for _, key := range parsed.HTTP.Keys {
+				if key.ID != "" {
+					ids[key.ID] = true
+				}
+			}
+			serviceKeys[serviceID] = ids
+			return ids
+		}
+		for id := range keyEntities {
+			serviceID, keyID, ok := strings.Cut(id, "/")
+			if !ok || serviceID == "" || keyID == "" {
+				delete(keyEntities, id)
+				continue
+			}
+			keys := keysForService(serviceID)
+			if !keys[keyID] {
+				delete(keyEntities, id)
 			}
 		}
 	}
@@ -223,13 +269,13 @@ func pruneOrphans(document *Document) {
 // Only the kinds this device's settings select are written. A kind the settings
 // exclude is carried by the package but left alone here, so leaving a setting
 // off never deletes data on the device that kept it on.
-func (engine *Engine) apply(ctx context.Context, merged Document, scope contract.SyncScope) error {
+func (engine *Engine) apply(ctx context.Context, localDoc Document, merged Document, scope contract.SyncScope) error {
 	kinds := inScope(scope)
 	local, err := engine.currentEntities(ctx, kinds)
 	if err != nil {
 		return err
 	}
-	if err := engine.writeEntities(ctx, merged, local, kinds); err != nil {
+	if err := engine.writeEntities(ctx, localDoc, merged, local, kinds); err != nil {
 		return err
 	}
 	if err := engine.deleteEntities(ctx, merged, local, kinds); err != nil {
@@ -247,6 +293,17 @@ func (engine *Engine) apply(ctx context.Context, merged Document, scope contract
 	// The references are bound last, once every credential row the merge decided
 	// on is in place, so a reference never names a row that is not there.
 	return engine.store.SyncBindCredentialRefs(ctx)
+}
+
+func (engine *Engine) notifyServiceKeyChanged(localID string) {
+	if engine.onServiceKeyChanged == nil {
+		return
+	}
+	serviceID, keyID, ok := strings.Cut(localID, "/")
+	if !ok || serviceID == "" || keyID == "" {
+		return
+	}
+	engine.onServiceKeyChanged(contract.ServiceID(serviceID), keyID)
 }
 
 // currentEntities is what this device holds now, keyed by kind and id, so the
@@ -269,7 +326,7 @@ func (engine *Engine) currentEntities(ctx context.Context, kinds map[string]bool
 	return held, nil
 }
 
-func (engine *Engine) writeEntities(ctx context.Context, merged Document, held map[string]map[string]bool, kinds map[string]bool) error {
+func (engine *Engine) writeEntities(ctx context.Context, localDoc Document, merged Document, held map[string]map[string]bool, kinds map[string]bool) error {
 	// Providers first: every other kind references them, and a credential or a
 	// price binding for a provider that is not written yet has nowhere to go.
 	order := []string{KindService, KindPolicy, KindPricingConfig, KindAccessToken}
@@ -282,7 +339,7 @@ func (engine *Engine) writeEntities(ctx context.Context, merged Document, held m
 			if entity.Deleted {
 				continue
 			}
-			if err := engine.writeEntity(ctx, kind, id, entity); err != nil {
+			if err := engine.writeEntity(ctx, localDoc, kind, id, entity); err != nil {
 				return err
 			}
 		}
@@ -290,7 +347,7 @@ func (engine *Engine) writeEntities(ctx context.Context, merged Document, held m
 	return nil
 }
 
-func (engine *Engine) writeEntity(ctx context.Context, kind, id string, entity Entity) error {
+func (engine *Engine) writeEntity(ctx context.Context, localDoc Document, kind, id string, entity Entity) error {
 	if kind == KindAccessToken {
 		return engine.writeAccessToken(ctx, id, entity)
 	}
@@ -302,6 +359,12 @@ func (engine *Engine) writeEntity(ctx context.Context, kind, id string, entity E
 		defer clear(plaintext)
 		if err := engine.store.SyncImportCredential(ctx, kind, id, plaintext); err != nil {
 			return err
+		}
+		if kind == KindServiceKeyCredential {
+			prev, existed := localDoc.Get(KindServiceKeyCredential, id)
+			if !existed || prev.Secret != entity.Secret {
+				engine.notifyServiceKeyChanged(id)
+			}
 		}
 		return engine.store.DeleteTombstone(ctx, kind, id)
 	}
@@ -366,6 +429,9 @@ func (engine *Engine) deleteEntities(ctx context.Context, merged Document, held 
 			if IsCredentialKind(kind) {
 				if err := engine.store.SyncDeleteCredential(ctx, kind, id); err != nil {
 					return err
+				}
+				if kind == KindServiceKeyCredential {
+					engine.notifyServiceKeyChanged(id)
 				}
 			} else if err := engine.store.SyncDeleteEntity(ctx, kind, id); err != nil {
 				return err

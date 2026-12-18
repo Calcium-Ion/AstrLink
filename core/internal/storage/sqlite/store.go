@@ -61,7 +61,12 @@ type Store struct {
 	settleDeferred sync.Map
 	// chunker moves finished request bodies into session chunks.
 	chunker auditChunkWorker
-	now     func() time.Time
+	// keyRiskCleared remembers recent manual ClearServiceKeyRisk timestamps so
+	// an in-flight stale risk report from an earlier attempt cannot immediately
+	// re-suspend a just-cleared key.
+	keyRiskClearedMu sync.Mutex
+	keyRiskCleared   map[string]time.Time
+	now              func() time.Time
 }
 
 // Option configures Open.
@@ -656,6 +661,9 @@ func (store *Store) Get(ctx context.Context, ref secretstore.Ref) ([]byte, error
 	if strings.HasPrefix(string(ref), pluginRefPrefix) {
 		return store.pluginCredential(ctx, ref)
 	}
+	if serviceID, keyID, ok := contract.ParseServiceKeyCredentialRef(string(ref)); ok {
+		return store.getServiceKeyCredential(ctx, ref, serviceID, keyID)
+	}
 	id, err := localServiceID(ref)
 	if err != nil {
 		return nil, err
@@ -671,6 +679,24 @@ func (store *Store) Put(ctx context.Context, ref secretstore.Ref, secret []byte)
 	if strings.HasPrefix(string(ref), subscriptionRefPrefix) {
 		_, err := store.subscriptionCredential(ctx, ref, "put", secret)
 		return err
+	}
+	if serviceID, keyID, ok := contract.ParseServiceKeyCredentialRef(string(ref)); ok {
+		if err := validateCredential(secret); err != nil {
+			return err
+		}
+		transaction, err := store.db.BeginTx(ctx, nil)
+		if err != nil {
+			return fmt.Errorf("begin service key credential write: %w", err)
+		}
+		defer rollbackOnError(transaction, &err)
+		now := store.now().UTC().Format(time.RFC3339Nano)
+		if err = store.putServiceKeyCredentialTx(ctx, transaction, serviceID, keyID, secret, now); err != nil {
+			return err
+		}
+		if err = transaction.Commit(); err != nil {
+			return fmt.Errorf("commit service key credential write: %w", err)
+		}
+		return nil
 	}
 	id, err := localServiceID(ref)
 	if err != nil {
@@ -702,6 +728,9 @@ func (store *Store) Delete(ctx context.Context, ref secretstore.Ref) error {
 	if strings.HasPrefix(string(ref), subscriptionRefPrefix) {
 		_, err := store.subscriptionCredential(ctx, ref, "delete", nil)
 		return err
+	}
+	if serviceID, keyID, ok := contract.ParseServiceKeyCredentialRef(string(ref)); ok {
+		return store.deleteServiceKeyCredential(ctx, ref, serviceID, keyID)
 	}
 	id, err := localServiceID(ref)
 	if err != nil {

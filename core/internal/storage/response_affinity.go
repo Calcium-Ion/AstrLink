@@ -7,6 +7,7 @@ import (
 
 type ResponseAffinity struct {
 	ServiceID        contract.ServiceID
+	KeyID            string
 	UpstreamModel    string
 	UpstreamProtocol contract.ProtocolID
 	PlanType         contract.PlanType

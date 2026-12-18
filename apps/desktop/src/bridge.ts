@@ -745,6 +745,8 @@ export interface CustomModelListInput {
     base_url: string;
     auth: import("./service-model").ServiceAuth;
     credential?: { secret: string };
+    key_strategy?: import("./service-model").KeyRotationStrategy;
+    keys?: import("./service-model").ServiceKeyInput[];
     model_list_path: string;
   };
 }
@@ -859,6 +861,20 @@ export async function clearServiceRisk(
   requireNativeBridge();
   return parseServiceRecord(
     await invoke<unknown>("clear_service_risk", { serviceId }),
+  );
+}
+
+/**
+ * Clears persisted suspension risk and live cooldown for one key slot in a
+ * multi-key HTTP provider pool.
+ */
+export async function clearServiceKeyRisk(
+  serviceId: string,
+  keyId: string,
+): Promise<ServiceRecord> {
+  requireNativeBridge();
+  return parseServiceRecord(
+    await invoke<unknown>("clear_service_key_risk", { serviceId, keyId }),
   );
 }
 

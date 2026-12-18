@@ -126,7 +126,10 @@
       }
     },
     "emptyTitle": "No test result yet",
-    "generating": "Waiting for the generation to finish (up to 5 minutes)…"
+    "generating": "Waiting for the generation to finish (up to 5 minutes)…",
+    "key": "API key",
+    "keyAuto": "Auto (pool strategy)",
+    "testedKey": "Key: {{key}}"
   },
   "common": {
     "previousPage": "Previous page",
@@ -1762,6 +1765,101 @@
       "window": "Quota",
       "resets": "resets {{time}}",
       "failed": "Could not read the balance."
+    },
+    "keyPool": {
+      "title": "API Key Pool",
+      "enableMode": "Multi-Key Pool",
+      "exitMode": "Single key",
+      "addKey": "Add Key",
+      "batchPaste": "Batch Paste",
+      "fallbackLabel": "Key #{{index}}",
+      "keyCount_one": "{{count}} key",
+      "keyCount_other": "{{count}} keys",
+      "availableSummary": "{{available}} / {{total}} keys available",
+      "allAvailable": "All enabled keys healthy",
+      "allDisabled": "All keys disabled",
+      "coolingCount": "{{count}} cooling ({{time}})",
+      "suspendedCount": "{{count}} suspended",
+      "disabledCount": "{{count}} disabled",
+      "expandKeys": "Expand keys",
+      "collapseKeys": "Collapse",
+      "expandKeysNamed": "Expand keys for {{name}}",
+      "collapseKeysNamed": "Collapse keys for {{name}}",
+      "trayLabel": "API keys for {{name}}",
+      "healthBarLabel": "Key pool health: {{available}} available, {{cooling}} cooling, {{suspended}} suspended, {{disabled}} disabled",
+      "strategyLabel": "Key rotation strategy",
+      "strategies": {
+        "priority": "Priority",
+        "round_robin": "Round Robin",
+        "sticky": "Sticky"
+      },
+      "strategiesShort": {
+        "priority": "Priority",
+        "round_robin": "Round Robin",
+        "sticky": "Sticky"
+      },
+      "columnOrder": "Order",
+      "columnLabel": "Label",
+      "columnSecret": "API Key",
+      "columnStatus": "Status",
+      "columnEnabled": "Enabled",
+      "columnActions": "Actions",
+      "moveUp": "Move {{name}} up",
+      "moveDown": "Move {{name}} down",
+      "labelPlaceholder": "Optional label",
+      "labelAria": "Label for {{name}}",
+      "secretAria": "API key for {{name}}",
+      "savedBadge": "Saved",
+      "promotedLegacy": "Current key kept",
+      "promotedLegacyHint": "Current key ({{hint}})",
+      "replaceSecret": "Replace",
+      "newSecretPlaceholder": "Enter replacement API key",
+      "statusActive": "Available",
+      "statusCooling": "429 · {{time}}",
+      "statusPendingSave": "Unsaved",
+      "statusWillRestore": "Will restore",
+      "clearCooldown": "Clear cooldown",
+      "restoreKey": "Restore",
+      "clearRiskAria": "Restore {{name}}",
+      "testKeyAria": "Test {{name}}",
+      "toggleKeyAria": "Enable {{name}}",
+      "removeKeyAria": "Remove {{name}}",
+      "emptyTitle": "No API keys in pool",
+      "emptyHint": "Add at least one API key or batch-paste multiple keys.",
+      "limitReached": "Maximum of {{max}} keys reached.",
+      "risk": {
+        "invalid_api_key": "Invalid API key",
+        "insufficient_quota": "Quota exhausted",
+        "auth_forbidden": "Access forbidden",
+        "payment_required": "Payment required",
+        "genericSuspended": "Suspended"
+      },
+      "suspendedSummary_one": "{{count}} API key in a provider pool is suspended by an upstream error.",
+      "suspendedSummary_other": "{{count}} API keys across provider pools are suspended by upstream errors.",
+      "riskClearedToast": "Restored {{name}}.",
+      "riskClearFailed": "Could not restore this API key.",
+      "keyEnabledToast": "Enabled {{name}}.",
+      "keyDisabledToast": "Disabled {{name}}.",
+      "keyToggleFailed": "Could not update key status.",
+      "batchDialogTitle": "Batch Paste API Keys",
+      "batchDialogDescription": "Paste one API key per line. Blank lines and duplicates are skipped automatically.",
+      "batchPlaceholder": "sk-...\nsk-...\nsk-...",
+      "batchTextareaAria": "API keys to import",
+      "batchPreviewValid": "{{count}} ready to import",
+      "batchPreviewDuplicate": "{{count}} duplicate skipped",
+      "batchPreviewTruncated": "{{count}} over limit ({{max}})",
+      "batchImportAction": "Import {{count}}",
+      "batchImportedToast": "Imported {{count}} API keys into the pool.",
+      "batchImportedWithSkipsToast": "Imported {{count}} API keys ({{skipped}} duplicate or over limit skipped).",
+      "batchNoneValidToast": "No new API keys found in pasted text.",
+      "validation": {
+        "unsupported": "Multi-key pool is not supported for this provider or authentication scheme.",
+        "empty": "Add at least one API key.",
+        "tooMany": "A provider can hold at most {{max}} API keys.",
+        "missingSecret": "Every new API key must have a key value.",
+        "labelInvalid": "Key labels must be at most 64 characters without control characters.",
+        "secretInvalid": "API keys cannot contain control characters or exceed 16 KB."
+      }
     }
   },
   "packages": {
@@ -3410,7 +3508,8 @@
       "ttft": "TTFT",
       "tokens": "Tokens",
       "size": "Size"
-    }
+    },
+    "serviceKeyLine": "API key: {{key}}"
   },
   "trajectory": {
     "timeline": "Call timeline",
@@ -3844,7 +3943,8 @@
       "failover": "Switch to"
     },
     "failoverOnly": "ABC: switch after failure",
-    "onceHint": "ABC tries the next provider first. When no further provider is available, it retries the last provider called, subject to error rules, retry counts, backoff, and the total attempt limit. Request repair works independently."
+    "onceHint": "ABC tries the next provider first. When no further provider is available, it retries the last provider called, subject to error rules, retry counts, backoff, and the total attempt limit. Request repair works independently.",
+    "serviceKey": "API key"
   },
   "routingDecision": {
     "title": "Routing steps",

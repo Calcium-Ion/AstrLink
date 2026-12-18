@@ -4,6 +4,7 @@ import { RoutingSteps } from "./components/RoutingSteps";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { ChevronRight, LockKeyhole } from "@/components/icons";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConversationIndicator } from "@/components/ConversationIndicator";
 import { ModelLabel } from "@/components/ModelLabel";
@@ -57,6 +58,7 @@ import {
   trajectoryChipLabel,
 } from "./request-trajectory-model";
 import { PolicyKindTable } from "./PolicyKindTable";
+import { formatKeyAttribution } from "./service-key-pool-model";
 import { protocolEntryPath } from "./service-presets";
 import { chipDotClass } from "./trajectory-chip";
 import {
@@ -145,6 +147,7 @@ export function TrajectoryInspector({
   const title =
     client?.summary ?? record.requested_model ?? t("records.unspecifiedModel");
   const outcome = result?.result ?? "";
+  const serviceKey = formatKeyAttribution(record.recovery);
   const hideRestoreBody = chain.some((item) => item.chip === "RESULT");
 
   return (
@@ -161,6 +164,16 @@ export function TrajectoryInspector({
             className="text-xs font-medium"
             service={service}
           />
+          {serviceKey ? (
+            <Badge
+              className="max-w-44 truncate font-mono"
+              data-testid="inspector-service-key"
+              title={serviceKey}
+              variant="secondary"
+            >
+              {serviceKey}
+            </Badge>
+          ) : null}
           <span className="flex min-w-0 max-w-full items-center gap-1.5">
             <strong
               className="min-w-0 truncate text-xs font-medium"

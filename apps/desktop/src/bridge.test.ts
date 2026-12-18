@@ -71,6 +71,7 @@ import {
   updatePrivacyPolicy,
   beginServiceAuthorization,
   cancelServiceAuthorization,
+  clearServiceKeyRisk,
   clearServiceRisk,
   listServiceRiskEvents,
   logoutService,
@@ -1596,6 +1597,44 @@ describe("desktop bridge contract", () => {
     await expect(clearServiceRisk(service.id)).rejects.toThrow(
       /Invalid Service IPC response/,
     );
+
+    const pooledService = {
+      id: "service_openai_pool",
+      name: "OpenAI Pool",
+      kind: "openai",
+      enabled: true,
+      models: ["gpt-4o"],
+      capabilities: [
+        { protocol: "openai.chat", mode: "native", streaming: true },
+      ],
+      http: {
+        base_url: "https://api.example.com",
+        auth: { scheme: "bearer" },
+        key_strategy: "round_robin",
+        keys: [
+          {
+            id: "key_01",
+            label: "Primary",
+            enabled: true,
+            credential_ref: "local://service/service_openai_pool/key/key_01",
+            credential_hint: "…1a2b",
+          },
+        ],
+      },
+      created_at: "2026-07-28T08:00:00Z",
+      updated_at: "2026-07-28T08:05:00Z",
+    };
+    invokeMock.mockResolvedValueOnce({ service: pooledService, etag });
+    await expect(
+      clearServiceKeyRisk(pooledService.id, "key_01"),
+    ).resolves.toEqual({
+      service: pooledService,
+      etag,
+    });
+    expect(invokeMock).toHaveBeenLastCalledWith("clear_service_key_risk", {
+      serviceId: pooledService.id,
+      keyId: "key_01",
+    });
 
     const event = {
       id: 3,

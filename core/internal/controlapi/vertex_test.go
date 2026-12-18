@@ -242,3 +242,74 @@ func TestVertexImplicitProjectCanBeReadAndSwitchedToExpress(t *testing.T) {
 		t.Fatalf("switched with stored API key: %d %s", invalid.Code, invalid.Body)
 	}
 }
+
+func TestVertexServiceAccountSwitchToExpressMultiKeyPool(t *testing.T) {
+	store, handler := newServiceHandler(t, "service_vertex_pool")
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	account, _ := json.Marshal(map[string]string{
+		"type":         "service_account",
+		"project_id":   "key-project",
+		"client_email": "test@key-project.iam.gserviceaccount.com",
+		"private_key":  string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})),
+	})
+	secret, _ := json.Marshal(string(account))
+	created := serviceRequestForTest(t, handler, http.MethodPost, ServicesPath, "application/json",
+		`{"name":"Vertex Pool","kind":"vertex","http":{"base_url":"https://us-east5-aiplatform.googleapis.com","auth":{"scheme":"google_service_account"},"credential":{"secret":`+string(secret)+`}},"models":["gemini-2.5-pro"],"capabilities":[{"protocol":"google.generate_content","mode":"native","streaming":true}]}`,
+		"")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create vertex service account: %d %s", created.Code, created.Body)
+	}
+	path := ServicesPath + "/service_vertex_pool"
+
+	// Promoting the Service Account JSON into an Express API key pool slot must be rejected.
+	promoteRejected := serviceRequestForTest(t, handler, http.MethodPatch, path, "application/merge-patch+json",
+		`{"http":{"base_url":"https://aiplatform.googleapis.com","auth":{"scheme":"google_api_key"},"vertex":null,"key_strategy":"round_robin","keys":[{"label":"BadPromote","enabled":true,"keep_single_credential":true}]}}`,
+		created.Header().Get("ETag"))
+	if promoteRejected.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("promote SA JSON across auth scheme switch: status=%d body=%s", promoteRejected.Code, promoteRejected.Body)
+	}
+
+	// Switching from Service Account -> Express multi-key pool with fresh secrets succeeds.
+	switched := serviceRequestForTest(t, handler, http.MethodPatch, path, "application/merge-patch+json",
+		`{"http":{"base_url":"https://aiplatform.googleapis.com","auth":{"scheme":"google_api_key"},"vertex":null,"key_strategy":"round_robin","keys":[{"label":"Key 1","enabled":true,"secret":"vertex-express-pool-key-1111"},{"label":"Key 2","enabled":true,"secret":"vertex-express-pool-key-2222"}]}}`,
+		created.Header().Get("ETag"))
+	if switched.Code != http.StatusOK {
+		t.Fatalf("switch vertex SA -> Express multi-key pool: status=%d body=%s", switched.Code, switched.Body)
+	}
+	record, err := store.GetService(t.Context(), "service_vertex_pool")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !record.Service.VertexExpress() || len(record.Service.HTTP.Keys) != 2 || record.Service.HTTP.KeyStrategy != contract.KeyStrategyRoundRobin {
+		t.Fatalf("unexpected Vertex Express pool service: %+v", record.Service.HTTP)
+	}
+	// Old single service_credentials row must be cleaned up.
+	if _, err := store.Get(t.Context(), secretstore.Ref("local://service/service_vertex_pool")); err == nil {
+		t.Fatal("legacy vertex service account credential survived switch to Express pool")
+	}
+	// Both new keys authorize with X-Goog-Api-Key and pass VertexRequest envelope validation.
+	auth := endpoint.NewServiceAuthorizer(store, nil)
+	for index, want := range []string{"vertex-express-pool-key-1111", "vertex-express-pool-key-2222"} {
+		resolved := endpoint.Resolved{
+			Service:          record.Service,
+			BaseURL:          record.Service.HTTP.BaseURL,
+			KeyID:            record.Service.HTTP.Keys[index].ID,
+			KeyCredentialRef: record.Service.HTTP.Keys[index].CredentialRef,
+		}
+		ep, err := resolved.AuthorizationEndpoint()
+		if err != nil {
+			t.Fatal(err)
+		}
+		headers, err := auth.Headers(t.Context(), ep, nil)
+		if err != nil || headers.Get("X-Goog-Api-Key") != want {
+			t.Fatalf("key %d auth = %q, %v; want %q", index, headers.Get("X-Goog-Api-Key"), err, want)
+		}
+	}
+}

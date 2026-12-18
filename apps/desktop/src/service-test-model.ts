@@ -14,6 +14,7 @@ export interface ServiceTestInput {
   model: string;
   stream: boolean;
   prompt?: string;
+  key_id?: string;
 }
 /** A file a test produced, as a task plugin's provider generates one. */
 export interface ServiceTestMedia {
@@ -140,6 +141,7 @@ export function parseServiceTestResult(value: unknown): ServiceTestResult {
   const item = value as Record<string, unknown>;
   if (
     typeof item.service_id !== "string" ||
+    (item.key_id !== undefined && typeof item.key_id !== "string") ||
     typeof item.model !== "string" ||
     !serviceTestProtocols.includes(item.protocol as ServiceTestProtocol) ||
     typeof item.stream !== "boolean" ||

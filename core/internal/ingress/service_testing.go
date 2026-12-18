@@ -16,6 +16,7 @@ import (
 // Authorization contains secrets and must never be logged or persisted.
 type ServiceTestObserver struct {
 	Authorization func(http.Header)
+	KeyID         func(string)
 	Outbound      func()
 	Response      func(int)
 	// WrapResponseBody bounds upstream consumption before restoration buffers it.
@@ -112,10 +113,52 @@ func (handler *Handler) ServeServiceTest(
 		ThinkingSignatureRecovery: &disabled, OpenAIReasoningRecovery: &disabled,
 		OpenAIFunctionOutputRecovery: &disabled,
 	}
+	serviceKeyID := ""
+	serviceKeyLabel := ""
+	serviceKeyCredentialRef := ""
+	if service.HasKeyPool() {
+		var selectedKey *contract.ServiceKey
+		if input.KeyID != "" {
+			if found, ok := service.HTTP.KeyByID(input.KeyID); ok {
+				selectedKey = &found
+			}
+		} else {
+			for index := range service.HTTP.Keys {
+				key := &service.HTTP.Keys[index]
+				if key.Enabled && !key.Risk.Blocks() && key.CredentialRef != "" {
+					selectedKey = key
+					break
+				}
+			}
+			if selectedKey == nil {
+				for index := range service.HTTP.Keys {
+					key := &service.HTTP.Keys[index]
+					if key.CredentialRef != "" {
+						selectedKey = key
+						break
+					}
+				}
+			}
+		}
+		if selectedKey != nil {
+			serviceKeyID = selectedKey.ID
+			serviceKeyLabel = selectedKey.Label
+			serviceKeyCredentialRef = selectedKey.CredentialRef
+			if observer.KeyID != nil {
+				observer.KeyID(selectedKey.ID)
+			}
+		}
+	}
 	candidate := endpoint.Resolved{
-		Service: service, BaseURL: baseURL, Mode: mode, PlanType: planType,
-		FailurePolicy: &policy,
-		Failover:      &contract.FailoverPolicy{Enabled: false, Strategy: contract.RetryFirst, MaxAttempts: 1},
+		Service:          service,
+		BaseURL:          baseURL,
+		Mode:             mode,
+		PlanType:         planType,
+		KeyID:            serviceKeyID,
+		KeyLabel:         serviceKeyLabel,
+		KeyCredentialRef: serviceKeyCredentialRef,
+		FailurePolicy:    &policy,
+		Failover:         &contract.FailoverPolicy{Enabled: false, Strategy: contract.RetryFirst, MaxAttempts: 1},
 	}
 	session.noteSelected(candidate, execution.plan)
 	handler.executeCandidatesWithTest(outWriter, request, classified, []endpoint.Resolved{candidate}, execution)

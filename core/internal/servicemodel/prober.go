@@ -150,6 +150,9 @@ func (prober *Prober) ProbeHTTP(
 	if kind == contract.ServiceKindVertex && connection.Auth.Scheme != contract.AuthSchemeGoogleServiceAccount {
 		return Discovery{}, ErrUnsupported
 	}
+	if connection.Auth.Scheme != contract.AuthSchemeNone && len(credential) == 0 && len(connection.Keys) > 0 {
+		return prober.probeHTTPKeyPool(probeContext, kind, connection, protocol)
+	}
 	secret := append([]byte(nil), credential...)
 	defer func() { clear(secret) }()
 	if connection.Auth.Scheme != contract.AuthSchemeNone && len(secret) == 0 {
@@ -183,6 +186,16 @@ func (prober *Prober) ProbeHTTP(
 		}
 		return prober.probeVertex(probeContext, connection, token)
 	}
+	return prober.probeHTTPWithSecret(probeContext, kind, connection, secret, protocol)
+}
+
+func (prober *Prober) probeHTTPWithSecret(
+	probeContext context.Context,
+	kind contract.ServiceKind,
+	connection contract.HTTPConnection,
+	secret []byte,
+	protocol contract.ProtocolID,
+) (Discovery, error) {
 	headers, err := authorizationHeaders(providerapi.Auth(kind, protocol, connection.Auth), secret)
 	if err != nil {
 		return Discovery{}, err
@@ -198,6 +211,83 @@ func (prober *Prober) ProbeHTTP(
 	return prober.probeHTTPPages(probeContext, baseURL.String(), headers, protocol, kind == contract.ServiceKindAnthropic, connection.ModelListPath, false)
 }
 
+func probeEligibleKeyRefs(connection contract.HTTPConnection) []string {
+	refs := make([]string, 0, len(connection.Keys))
+	for _, key := range connection.Keys {
+		if key.Enabled && !key.Risk.Blocks() && key.CredentialRef != "" {
+			refs = append(refs, key.CredentialRef)
+		}
+	}
+	return refs
+}
+
+// IsKeyFallbackError reports whether a model-discovery failure is attributable
+// to a specific API key (missing credential, 401/402/403 auth/billing, or
+// 429/529 rate-limit/overload) and warrants trying the next key in a pool.
+func IsKeyFallbackError(err error) bool {
+	return probeErrorAllowsKeyFallback(err)
+}
+
+func probeErrorAllowsKeyFallback(err error) bool {
+	if errors.Is(err, ErrCredentialUnavailable) {
+		return true
+	}
+	if !errors.Is(err, ErrUpstream) {
+		return false
+	}
+	msg := err.Error()
+	for _, status := range []string{"status 401", "status 402", "status 403", "status 429", "status 529"} {
+		if strings.Contains(msg, status) {
+			return true
+		}
+	}
+	return false
+}
+
+func (prober *Prober) probeHTTPKeyPool(
+	probeContext context.Context,
+	kind contract.ServiceKind,
+	connection contract.HTTPConnection,
+	protocol contract.ProtocolID,
+) (Discovery, error) {
+	if prober == nil || prober.secrets == nil {
+		return Discovery{}, ErrCredentialUnavailable
+	}
+	refs := probeEligibleKeyRefs(connection)
+	if len(refs) == 0 {
+		return Discovery{}, ErrCredentialUnavailable
+	}
+	var lastErr error
+	for index, rawRef := range refs {
+		ref, err := secretstore.ParseRef(rawRef)
+		if err != nil {
+			lastErr = ErrCredentialUnavailable
+			continue
+		}
+		secret, err := prober.secrets.Get(probeContext, ref)
+		if err != nil {
+			if errors.Is(probeContext.Err(), context.DeadlineExceeded) {
+				return Discovery{}, context.DeadlineExceeded
+			}
+			lastErr = fmt.Errorf("%w: %v", ErrCredentialUnavailable, err)
+			continue
+		}
+		discovery, probeErr := prober.probeHTTPWithSecret(probeContext, kind, connection, secret, protocol)
+		clear(secret)
+		if probeErr == nil {
+			return discovery, nil
+		}
+		lastErr = probeErr
+		if index+1 >= len(refs) || !probeErrorAllowsKeyFallback(probeErr) {
+			return Discovery{}, probeErr
+		}
+	}
+	if lastErr != nil {
+		return Discovery{}, lastErr
+	}
+	return Discovery{}, ErrCredentialUnavailable
+}
+
 // probePlugin asks the plugin that adapts a provider for its models, with
 // the provider's key.
 func (prober *Prober) probePlugin(ctx context.Context, service contract.Service) (Discovery, error) {
@@ -206,6 +296,41 @@ func (prober *Prober) probePlugin(ctx context.Context, service contract.Service)
 	}
 	probeContext, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
+	if service.HTTP.Auth.Scheme != contract.AuthSchemeNone && len(service.HTTP.Keys) > 0 {
+		if prober.secrets == nil {
+			return Discovery{}, ErrCredentialUnavailable
+		}
+		refs := probeEligibleKeyRefs(*service.HTTP)
+		if len(refs) == 0 {
+			return Discovery{}, ErrCredentialUnavailable
+		}
+		var lastErr error
+		for index, rawRef := range refs {
+			ref, err := secretstore.ParseRef(rawRef)
+			if err != nil {
+				lastErr = ErrCredentialUnavailable
+				continue
+			}
+			secret, err := prober.secrets.Get(probeContext, ref)
+			if err != nil {
+				lastErr = fmt.Errorf("%w: %v", ErrCredentialUnavailable, err)
+				continue
+			}
+			discovery, probeErr := prober.probePluginWithSecret(probeContext, service, secret)
+			clear(secret)
+			if probeErr == nil {
+				return discovery, nil
+			}
+			lastErr = probeErr
+			if index+1 >= len(refs) || !probeErrorAllowsKeyFallback(probeErr) {
+				return Discovery{}, probeErr
+			}
+		}
+		if lastErr != nil {
+			return Discovery{}, lastErr
+		}
+		return Discovery{}, ErrCredentialUnavailable
+	}
 	var secret []byte
 	if service.HTTP.Auth.Scheme != contract.AuthSchemeNone {
 		if service.HTTP.CredentialRef == "" || prober.secrets == nil {
@@ -220,6 +345,10 @@ func (prober *Prober) probePlugin(ctx context.Context, service contract.Service)
 		}
 		defer clear(secret)
 	}
+	return prober.probePluginWithSecret(probeContext, service, secret)
+}
+
+func (prober *Prober) probePluginWithSecret(probeContext context.Context, service contract.Service, secret []byte) (Discovery, error) {
 	headers, err := authorizationHeaders(service.HTTP.Auth, secret)
 	if err != nil {
 		return Discovery{}, err

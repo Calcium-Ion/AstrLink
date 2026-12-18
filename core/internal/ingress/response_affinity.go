@@ -36,7 +36,13 @@ func (handler *Handler) rememberResponseAffinity(ctx context.Context, session *r
 	if model == "" {
 		model = session.classified.routingModel()
 	}
-	binding := storage.ResponseAffinity{ServiceID: candidate.CanonicalService().ID, UpstreamModel: model, UpstreamProtocol: plan.UpstreamProtocol, PlanType: plan.Type}
+	binding := storage.ResponseAffinity{
+		ServiceID:        candidate.CanonicalService().ID,
+		KeyID:            candidate.KeyID,
+		UpstreamModel:    model,
+		UpstreamProtocol: plan.UpstreamProtocol,
+		PlanType:         plan.Type,
+	}
 	key := affinityKey{string(principal), session.outputResponseID}
 	handler.affinities.mu.Lock()
 	if handler.affinities.entries == nil {
@@ -63,9 +69,9 @@ func (handler *Handler) rememberResponseAffinity(ctx context.Context, session *r
 	}
 }
 
-func (handler *Handler) bindResponseAffinity(ctx context.Context, request Request, candidates []endpoint.Resolved) ([]endpoint.Resolved, error) {
+func (handler *Handler) lookupResponseAffinity(ctx context.Context, request Request) (storage.ResponseAffinity, bool, error) {
 	if request.PreviousResponseID == "" || (request.Protocol != contract.ProtocolOpenAIResponses && request.Protocol != contract.ProtocolOpenAIResponsesCompact) {
-		return candidates, nil
+		return storage.ResponseAffinity{}, false, nil
 	}
 	principal, _ := AccessTokenIDFromContext(ctx)
 	key := affinityKey{string(principal), request.PreviousResponseID}
@@ -84,11 +90,22 @@ func (handler *Handler) bindResponseAffinity(ctx context.Context, request Reques
 			var err error
 			binding, found, err = store.GetResponseAffinity(lookupCtx, key.principal, key.responseID)
 			if err != nil {
-				return nil, fmt.Errorf("response affinity could not be loaded")
+				return storage.ResponseAffinity{}, false, fmt.Errorf("response affinity could not be loaded")
 			}
 		}
 	}
-	var selected *endpoint.Resolved
+	return binding, found, nil
+}
+
+func (handler *Handler) bindResponseAffinity(ctx context.Context, request Request, candidates []endpoint.Resolved) ([]endpoint.Resolved, error) {
+	if request.PreviousResponseID == "" || (request.Protocol != contract.ProtocolOpenAIResponses && request.Protocol != contract.ProtocolOpenAIResponsesCompact) {
+		return candidates, nil
+	}
+	binding, found, err := handler.lookupResponseAffinity(ctx, request)
+	if err != nil {
+		return nil, err
+	}
+	var matched []endpoint.Resolved
 	if found {
 		for _, candidate := range candidates {
 			model := candidate.UpstreamModel
@@ -108,21 +125,39 @@ func (handler *Handler) bindResponseAffinity(ctx context.Context, request Reques
 			}
 			compatibleProtocol := protocol == binding.UpstreamProtocol || (protocol == contract.ProtocolOpenAIResponsesCompact && binding.UpstreamProtocol == contract.ProtocolOpenAIResponses)
 			if candidate.CanonicalService().ID == binding.ServiceID && model == binding.UpstreamModel && compatibleProtocol && planType == binding.PlanType {
-				copy := candidate
-				selected = &copy
+				matched = append(matched, candidate)
+			}
+		}
+	}
+	if len(matched) == 0 {
+		return nil, fmt.Errorf("the previous response belongs to an unavailable or unknown API provider; use its original API provider or start a new conversation")
+	}
+	// Prefer the exact key that produced previous_response_id when present.
+	if binding.KeyID != "" {
+		for index, candidate := range matched {
+			if candidate.KeyID == binding.KeyID {
+				if index > 0 {
+					copy(matched[1:index+1], matched[:index])
+					matched[0] = candidate
+				}
 				break
 			}
 		}
 	}
-	if selected == nil {
-		return nil, fmt.Errorf("the previous response belongs to an unavailable or unknown API provider; use its original API provider or start a new conversation")
+	// If multiple candidates belong to the same pooled service, keep sibling
+	// keys only if the original key was unavailable or fails; cross-provider
+	// failover remains disabled.
+	for index := range matched {
+		policy := contract.DefaultFailoverPolicy()
+		if matched[index].Failover != nil {
+			policy = *matched[index].Failover
+		}
+		policy.Enabled = false
+		matched[index].Failover = &policy
 	}
-	policy := contract.DefaultFailoverPolicy()
-	if selected.Failover != nil {
-		policy = *selected.Failover
+	recordSessionFromContext(ctx).noteRoutingPin(contract.RoutingSelectionResponseAffinity, matched[0].CanonicalService().ID)
+	if matched[0].KeyID == "" {
+		return matched[:1], nil
 	}
-	policy.Enabled = false
-	selected.Failover = &policy
-	recordSessionFromContext(ctx).noteRoutingPin(contract.RoutingSelectionResponseAffinity, selected.CanonicalService().ID)
-	return []endpoint.Resolved{*selected}, nil
+	return matched, nil
 }

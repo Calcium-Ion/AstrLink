@@ -19,6 +19,7 @@ import { ModelLabel } from "@/components/ModelLabel";
 import { Panel } from "@/components/Panel";
 import { SegmentedControl } from "@/components/SegmentedControl";
 import { StatusBadge } from "@/components/StatusBadge";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -58,6 +59,7 @@ import {
 import { formatDuration } from "./request-live-model";
 import type { ResponseOutput } from "./response-preview-model";
 import type { TrajectoryRow } from "./request-trajectory-model";
+import { formatKeyAttribution } from "./service-key-pool-model";
 
 // The body pane takes the remaining height but keeps enough to read and to
 // reach its view controls; below that the inspector body scrolls instead. A
@@ -164,6 +166,7 @@ export function UpstreamInspector({
   const errors = responseErrors(preview);
   const upstreamModel =
     record.recovery?.upstream_model ?? record.model_redirect?.to ?? null;
+  const serviceKey = formatKeyAttribution(record.recovery);
   const same = sameContent(response, auditContent?.response_content ?? null);
 
   return (
@@ -177,8 +180,21 @@ export function UpstreamInspector({
         note={same ? t("audit.sameAsClient") : null}
         status={row.status}
       />
-      {meta || upstreamModel ? (
+      {meta || upstreamModel || serviceKey ? (
         <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+          {serviceKey ? (
+            <span
+              className="flex min-w-0 items-center gap-1.5"
+              data-testid="inspector-upstream-key"
+            >
+              <span className="shrink-0 text-muted-foreground">
+                {t("failure.serviceKey")}
+              </span>
+              <Badge className="font-mono" variant="secondary">
+                {serviceKey}
+              </Badge>
+            </span>
+          ) : null}
           {upstreamModel && upstreamModel !== record.requested_model ? (
             <span className="flex min-w-0 items-center gap-1.5">
               <span className="shrink-0 text-muted-foreground">

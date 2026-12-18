@@ -25,19 +25,28 @@ func (store *Store) SyncEntities(ctx context.Context, kind string) ([]storage.Sy
 	}
 	switch kind {
 	case syncKindService:
-		// The plan of a subscription account is what this device's usage
-		// reads reported; another device observes its own.
-		return store.syncDocuments(ctx, kind, times, `SELECT id, CASE
+		// The plan of a subscription account and per-key suspension risks are
+		// device-local runtime observations; another device observes its own.
+		entities, err := store.syncDocuments(ctx, kind, times, `SELECT id, CASE
     WHEN NOT json_valid(document_json) THEN document_json
     WHEN json_type(document_json, '$.subscription.plan_type') IS NULL THEN document_json
     ELSE json_remove(document_json, '$.subscription.plan_type') END
 FROM services`)
+		if err != nil {
+			return nil, err
+		}
+		for index := range entities {
+			entities[index].Document = stripServiceLocalKeyRisk(entities[index].Document)
+		}
+		return entities, nil
 	case syncKindPolicy:
 		return store.syncDocuments(ctx, kind, times, `SELECT id, document_json FROM policies`)
 	case syncKindPricingConfig:
 		return store.syncDocuments(ctx, kind, times, `SELECT service_id, document_json FROM pricing_configs`)
 	case syncKindServiceCredential:
 		return store.syncSecrets(ctx, kind, times, `SELECT service_id, credential_value, sealed FROM service_credentials`, serviceCredentialsTable)
+	case syncKindServiceKeyCredential:
+		return store.syncSecrets(ctx, kind, times, `SELECT service_id || '/' || key_id, credential_value, sealed FROM service_key_credentials`, serviceKeyCredentialsTable)
 	case syncKindServiceProxyCredential:
 		return store.syncSecrets(ctx, kind, times, `SELECT service_id, credential_value, sealed FROM service_proxy_credentials`, serviceProxyCredentialsTable)
 	case syncKindBuiltinToolCredential:
@@ -229,6 +238,9 @@ func syncEntityTimeQuery(kind string) string {
 	case syncKindServiceCredential:
 		return `SELECT credential.service_id, ` + later("service.updated_at", "credential.updated_at") + `
 FROM service_credentials credential JOIN services service ON service.id = credential.service_id`
+	case syncKindServiceKeyCredential:
+		return `SELECT credential.service_id || '/' || credential.key_id, ` + later("service.updated_at", "credential.updated_at") + `
+FROM service_key_credentials credential JOIN services service ON service.id = credential.service_id`
 	case syncKindServiceProxyCredential:
 		change := lastChange(syncKindServiceProxyCredential, "credential.service_id")
 		return `SELECT credential.service_id, ` + later("service.updated_at", change) + `
@@ -276,6 +288,16 @@ func (store *Store) SyncDeleteCredential(ctx context.Context, kind, localID stri
 	if err != nil {
 		return err
 	}
+	if table == serviceKeyCredentialsTable {
+		serviceID, keyID, ok := parseSyncServiceKeyID(localID)
+		if !ok {
+			return fmt.Errorf("%w: invalid service key credential id %q", storage.ErrInvalidArgument, localID)
+		}
+		if _, err := store.db.ExecContext(ctx, `DELETE FROM service_key_credentials WHERE service_id = ? AND key_id = ?`, serviceID, keyID); err != nil {
+			return fmt.Errorf("delete synced service key credential: %w", err)
+		}
+		return nil
+	}
 	statement := `DELETE FROM ` + table + ` WHERE ` + syncTableKeyColumn(table) + ` = ?`
 	if _, err := store.db.ExecContext(ctx, statement, localID); err != nil {
 		return fmt.Errorf("delete synced credential: %w", err)
@@ -288,6 +310,8 @@ func syncCredentialTable(kind string) (string, error) {
 	switch kind {
 	case syncKindServiceCredential:
 		return serviceCredentialsTable, nil
+	case syncKindServiceKeyCredential:
+		return serviceKeyCredentialsTable, nil
 	case syncKindServiceProxyCredential:
 		return serviceProxyCredentialsTable, nil
 	case syncKindBuiltinToolCredential:
@@ -295,4 +319,38 @@ func syncCredentialTable(kind string) (string, error) {
 	default:
 		return "", fmt.Errorf("%w: %s is not a credential kind", storage.ErrInvalidArgument, kind)
 	}
+}
+
+func stripServiceLocalKeyRisk(document []byte) []byte {
+	var parsed map[string]any
+	if err := json.Unmarshal(document, &parsed); err != nil || parsed == nil {
+		return document
+	}
+	httpObj, ok := parsed["http"].(map[string]any)
+	if !ok {
+		return document
+	}
+	keys, ok := httpObj["keys"].([]any)
+	if !ok || len(keys) == 0 {
+		return document
+	}
+	changed := false
+	for _, entry := range keys {
+		keyObj, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		if _, hasRisk := keyObj["risk"]; hasRisk {
+			delete(keyObj, "risk")
+			changed = true
+		}
+	}
+	if !changed {
+		return document
+	}
+	encoded, err := json.Marshal(parsed)
+	if err != nil {
+		return document
+	}
+	return encoded
 }

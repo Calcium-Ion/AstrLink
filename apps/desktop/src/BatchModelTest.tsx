@@ -226,6 +226,7 @@ export function BatchModelTest({
               cancelled={current?.state === "cancelled"}
               stream={current?.result?.stream ?? input.stream}
               generates={service.plugin?.provider === "task"}
+              serviceKeys={service.http?.keys}
               leading={
                 <>
                   <Button

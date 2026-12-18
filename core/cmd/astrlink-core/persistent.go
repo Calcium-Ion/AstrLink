@@ -281,6 +281,7 @@ func openPersistentCore(ctx context.Context, options persistentOptions) (*persis
 	resolver.WithRuntimeProfile(contract.RuntimeProfile{RelayKitAvailable: true, Edges: conversionEngine.Edges()})
 	resolver.WithSubscriptionBaseURL(subscriptionManager.APIBaseURL())
 	resolver.WithUsageCache(subscriptionManager)
+	syncEngine.SetOnServiceKeyChanged(resolver.ReleaseKeyRateLimits)
 	vertexTokens := vertexauth.New(nil)
 	requestMetadata := metadata.NewRegistry(store)
 	if err := requestMetadata.Refresh(ctx); err != nil {
@@ -320,6 +321,7 @@ func openPersistentCore(ctx context.Context, options persistentOptions) (*persis
 		MaxRequestBodyMiB:        options.maxRequestBodyMiB,
 		ResponseStartTimeout:     options.responseStartTimeout,
 		SubscriptionRisk:         subscriptionRiskReporter{manager: subscriptionManager},
+		ServiceKeyRisk:           store,
 		Identities:               identities,
 		ClaudeOfficial:           claudeOfficial.serving(),
 	}

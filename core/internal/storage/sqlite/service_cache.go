@@ -88,6 +88,13 @@ func cloneCachedServiceRecord(record storagecontract.ServiceRecord) storagecontr
 	}
 	if service.HTTP != nil {
 		service.HTTP.Vertex = cloneServicePointer(service.HTTP.Vertex)
+		if service.HTTP.Keys != nil {
+			keys := slices.Clone(service.HTTP.Keys)
+			for index := range keys {
+				keys[index].Risk = cloneServicePointer(keys[index].Risk)
+			}
+			service.HTTP.Keys = keys
+		}
 	}
 	service.FailurePolicy = cloneServicePointer(service.FailurePolicy)
 	if policy := service.FailurePolicy; policy != nil {

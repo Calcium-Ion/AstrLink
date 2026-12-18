@@ -2525,4 +2525,70 @@ describe("shared global recovery settings", () => {
     ).toHaveLength(2);
     expect(container.querySelectorAll("li")).toHaveLength(3);
   });
+
+  it("shows non-secret key attribution on single attempts and multi-key failover chains", async () => {
+    await act(async () =>
+      root.render(
+        <RecoveryDetails
+          value={{
+            upstream_model: "gpt-4o",
+            service_key_id: "key_a",
+            service_key_label: "Key A",
+            service_key_hint: "…3c91",
+            action: "failover",
+            reason: "http_429",
+            delay_ms: 0,
+          }}
+        />,
+      ),
+    );
+    expect(
+      container.querySelector('[data-testid="recovery-service-key"]')
+        ?.textContent,
+    ).toContain("Key A (…3c91)");
+
+    const multiKeyAttempts = [
+      {
+        id: "req_1",
+        service_id: "svc_pool",
+        attempt_index: 1,
+        http_status: 429,
+        status: "failed",
+        recovery: {
+          service_key_id: "key_a",
+          service_key_label: "Key A",
+          service_key_hint: "…3c91",
+          action: "failover",
+          delay_ms: 0,
+        },
+      },
+      {
+        id: "req_2",
+        service_id: "svc_pool",
+        attempt_index: 2,
+        http_status: 200,
+        status: "succeeded",
+        recovery: {
+          service_key_id: "key_b",
+          service_key_label: "Key B",
+          service_key_hint: "…6b19",
+          delay_ms: 0,
+        },
+      },
+    ] as RequestRecord[];
+    await act(async () =>
+      root.render(
+        <RecoveryChain
+          records={multiKeyAttempts}
+          serviceNames={{ svc_pool: "OpenAI Pool" }}
+        />,
+      ),
+    );
+    const keyBadges = [
+      ...container.querySelectorAll('[data-testid="recovery-chain-key"]'),
+    ].map((el) => el.textContent);
+    expect(keyBadges).toEqual(["Key A (…3c91)", "Key B (…6b19)"]);
+    expect(container.textContent).toContain("429");
+    expect(container.textContent).toContain("200");
+  });
 });

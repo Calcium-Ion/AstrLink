@@ -126,7 +126,10 @@
       }
     },
     "emptyTitle": "还没有测试结果",
-    "generating": "正在等待生成完成，最长 5 分钟…"
+    "generating": "正在等待生成完成，最长 5 分钟…",
+    "key": "测试密钥",
+    "keyAuto": "自动按策略选择",
+    "testedKey": "密钥: {{key}}"
   },
   "common": {
     "previousPage": "上一页",
@@ -1762,6 +1765,101 @@
       "window": "额度",
       "resets": "{{time}} 重置",
       "failed": "读取余额失败。"
+    },
+    "keyPool": {
+      "title": "API 密钥池",
+      "enableMode": "多 Key 模式",
+      "exitMode": "切回单 Key",
+      "addKey": "添加 Key",
+      "batchPaste": "批量粘贴",
+      "fallbackLabel": "Key #{{index}}",
+      "keyCount_one": "{{count}} 把 Key",
+      "keyCount_other": "{{count}} 把 Key",
+      "availableSummary": "{{available}} / {{total}} 把 Key 可用",
+      "allAvailable": "全部已启用 Key 可用",
+      "allDisabled": "所有 Key 均已停用",
+      "coolingCount": "{{count}} 冷却中 ({{time}})",
+      "suspendedCount": "{{count}} 已暂停",
+      "disabledCount": "{{count}} 已停用",
+      "expandKeys": "展开 Key",
+      "collapseKeys": "收起",
+      "expandKeysNamed": "展开 {{name}} 的密钥池",
+      "collapseKeysNamed": "收起 {{name}} 的密钥池",
+      "trayLabel": "{{name}} 的 API 密钥池",
+      "healthBarLabel": "密钥池健康度：{{available}} 可用，{{cooling}} 冷却中，{{suspended}} 已暂停，{{disabled}} 已停用",
+      "strategyLabel": "密钥轮换策略",
+      "strategies": {
+        "priority": "顺序优先",
+        "round_robin": "轮询均摊",
+        "sticky": "会话粘性"
+      },
+      "strategiesShort": {
+        "priority": "顺序优先",
+        "round_robin": "轮询",
+        "sticky": "会话粘性"
+      },
+      "columnOrder": "顺序",
+      "columnLabel": "备注",
+      "columnSecret": "密钥",
+      "columnStatus": "状态",
+      "columnEnabled": "启用",
+      "columnActions": "操作",
+      "moveUp": "上移 {{name}}",
+      "moveDown": "下移 {{name}}",
+      "labelPlaceholder": "备注（可选）",
+      "labelAria": "{{name}} 的备注",
+      "secretAria": "{{name}} 的密钥",
+      "savedBadge": "已保存",
+      "promotedLegacy": "沿用原密钥",
+      "promotedLegacyHint": "沿用原密钥 ({{hint}})",
+      "replaceSecret": "更换",
+      "newSecretPlaceholder": "输入新的 API Key",
+      "statusActive": "可用",
+      "statusCooling": "429 · {{time}}",
+      "statusPendingSave": "待保存",
+      "statusWillRestore": "保存后恢复",
+      "clearCooldown": "解除冷却",
+      "restoreKey": "恢复",
+      "clearRiskAria": "恢复 {{name}}",
+      "testKeyAria": "测试 {{name}}",
+      "toggleKeyAria": "启用 {{name}}",
+      "removeKeyAria": "删除 {{name}}",
+      "emptyTitle": "密钥池中暂无 API Key",
+      "emptyHint": "请至少添加 1 把 API Key，或通过批量粘贴导入。",
+      "limitReached": "已达到最多 {{max}} 把 Key 的上限。",
+      "risk": {
+        "invalid_api_key": "密钥无效",
+        "insufficient_quota": "额度不足",
+        "auth_forbidden": "权限受限",
+        "payment_required": "余额不足",
+        "genericSuspended": "已暂停"
+      },
+      "suspendedSummary_one": "有 {{count}} 把 API Key 因上游错误已暂停调度。",
+      "suspendedSummary_other": "有 {{count}} 把 API Key 因上游错误已暂停调度。",
+      "riskClearedToast": "已恢复 {{name}} 的调度。",
+      "riskClearFailed": "无法恢复该 API Key。",
+      "keyEnabledToast": "已启用 {{name}}。",
+      "keyDisabledToast": "已停用 {{name}}。",
+      "keyToggleFailed": "无法更新该 Key 的状态。",
+      "batchDialogTitle": "批量粘贴 API Key",
+      "batchDialogDescription": "每行粘贴一个 API Key，自动忽略空行并去重。",
+      "batchPlaceholder": "sk-...\nsk-...\nsk-...",
+      "batchTextareaAria": "待导入的 API Key 列表",
+      "batchPreviewValid": "识别到 {{count}} 把可用 Key",
+      "batchPreviewDuplicate": "已去重 {{count}} 把",
+      "batchPreviewTruncated": "超出上限（{{max}}）忽略 {{count}} 把",
+      "batchImportAction": "导入 {{count}} 把",
+      "batchImportedToast": "已导入 {{count}} 把 API Key 到密钥池。",
+      "batchImportedWithSkipsToast": "已导入 {{count}} 把 API Key（已跳过 {{skipped}} 把重复或超限密钥）。",
+      "batchNoneValidToast": "粘贴内容中没有可导入的新 API Key。",
+      "validation": {
+        "unsupported": "当前提供商或认证方式不支持多 Key 池模式。",
+        "empty": "请至少添加 1 把 API Key。",
+        "tooMany": "每个提供商最多支持 {{max}} 把 API Key。",
+        "missingSecret": "每把新增的 API Key 都需要填写密钥内容。",
+        "labelInvalid": "Key 备注不能超过 64 个字符且不能包含控制字符。",
+        "secretInvalid": "API Key 不能包含控制字符，且长度不能超过 16 KB。"
+      }
     }
   },
   "packages": {
@@ -3410,7 +3508,8 @@
       "ttft": "首 token",
       "tokens": "Token",
       "size": "大小"
-    }
+    },
+    "serviceKeyLine": "API 密钥: {{key}}"
   },
   "trajectory": {
     "timeline": "调用时间线",
@@ -3844,7 +3943,8 @@
       "failover": "切换到"
     },
     "failoverOnly": "ABC：失败后换下一家",
-    "onceHint": "ABC 模式优先换下一家。没有可用的下一家时，按错误规则在最后调用的 API 提供商重试，遵守重试次数、退避等待和总尝试次数限制。请求修复独立生效。"
+    "onceHint": "ABC 模式优先换下一家。没有可用的下一家时，按错误规则在最后调用的 API 提供商重试，遵守重试次数、退避等待和总尝试次数限制。请求修复独立生效。",
+    "serviceKey": "使用密钥"
   },
   "routingDecision": {
     "title": "路由过程",

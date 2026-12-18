@@ -1,7 +1,7 @@
 import { BatchModelTest } from "./BatchModelTest";
 import { SegmentedControl } from "./components/SegmentedControl";
 import { ServiceTestResultView } from "./ServiceTestResultView";
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { cancelServiceTest, testService } from "./bridge";
 import { defaultModel } from "./client-delivery-model";
 import {
@@ -11,6 +11,13 @@ import {
   SERVICE_TEST_INVALID_ID_ERROR,
 } from "./service-test-cancellation";
 import { notify } from "./notify";
+import {
+  formatCooldownRemaining,
+  keyCooldownRemainingSeconds,
+  keyHealthStatus,
+  serviceKeyDisplayWithHint,
+  serviceKeyRiskLabel,
+} from "./service-key-pool-model";
 import type { Service } from "./service-model";
 import {
   testableCapabilities,
@@ -48,15 +55,19 @@ import {
   DialogTitle,
 } from "./components/ui/dialog";
 
+const AUTO_KEY_VALUE = "auto:pool";
+
 interface TestSettingsProps {
   showModel?: boolean;
   service: Service;
   protocol: ServiceTestProtocol;
   model: string;
+  selectedKeyId: string;
   prompt: string;
   stream: boolean;
   running: boolean;
   onModel: (value: string) => void;
+  onKeyChange: (value: string) => void;
   onProtocol: (value: string) => void;
   onPrompt: (value: string) => void;
   onStream: (value: boolean) => void;
@@ -67,18 +78,48 @@ function TestSettings({
   service,
   protocol,
   model,
+  selectedKeyId,
   prompt,
   stream,
   running,
   onModel,
+  onKeyChange,
   onProtocol,
   onPrompt,
   onStream,
 }: TestSettingsProps) {
   const t = useT();
   const id = useId();
+  const now = new Date();
   const capabilities = testableCapabilities(service, model);
   const capability = capabilities.find((item) => item.protocol === protocol);
+  const poolKeys = service.http?.keys ?? [];
+  const keyOptions =
+    poolKeys.length > 0
+      ? [
+          { value: AUTO_KEY_VALUE, label: t("serviceTest.keyAuto") },
+          ...poolKeys.map((key, index) => {
+            const base = serviceKeyDisplayWithHint(key, index);
+            const status = keyHealthStatus(key, now);
+            const suffix =
+              status === "disabled"
+                ? t("common.disabled")
+                : status === "suspended"
+                  ? serviceKeyRiskLabel(key.risk?.code)
+                  : status === "cooling"
+                    ? t("services.keyPool.statusCooling", {
+                        time: formatCooldownRemaining(
+                          keyCooldownRemainingSeconds(key, now),
+                        ),
+                      })
+                    : null;
+            return {
+              value: key.id,
+              label: suffix ? `${base} · ${suffix}` : base,
+            };
+          }),
+        ]
+      : [];
   return (
     <div className="grid gap-4">
       {showModel ? (
@@ -93,6 +134,19 @@ function TestSettings({
             emptyMessage={t("serviceTest.noMatchingModels")}
             disabled={running}
             onValueChange={onModel}
+          />
+        </Field>
+      ) : null}
+      {keyOptions.length > 0 ? (
+        <Field label={t("serviceTest.key")}>
+          <FilterSelect
+            ariaLabel={t("serviceTest.key")}
+            label=""
+            className="w-full"
+            disabled={running}
+            value={selectedKeyId}
+            options={keyOptions}
+            onChange={onKeyChange}
           />
         </Field>
       ) : null}
@@ -163,17 +217,46 @@ function TestSettings({
 
 export function ServiceTestDialog({
   service,
+  initialKeyId = null,
   onClose,
 }: {
   service: Service;
+  initialKeyId?: string | null;
   onClose: () => void;
 }) {
   const t = useT();
   const capabilities = testableCapabilities(service);
+  const poolKeys = service.http?.keys ?? [];
   const [protocol, setProtocol] = useState<ServiceTestProtocol>(
     (capabilities[0]?.protocol ?? "openai.responses") as ServiceTestProtocol,
   );
   const [model, setModel] = useState(defaultModel(service.models, [service]));
+  const [selectedKeyId, setSelectedKeyId] = useState<string>(() =>
+    initialKeyId && poolKeys.some((item) => item.id === initialKeyId)
+      ? initialKeyId
+      : AUTO_KEY_VALUE,
+  );
+  const poolKeysRef = useRef(poolKeys);
+  poolKeysRef.current = poolKeys;
+  useEffect(() => {
+    setSelectedKeyId(
+      initialKeyId &&
+        poolKeysRef.current.some((item) => item.id === initialKeyId)
+        ? initialKeyId
+        : AUTO_KEY_VALUE,
+    );
+  }, [initialKeyId, service.id]);
+  const selectedKeyExists =
+    selectedKeyId === AUTO_KEY_VALUE ||
+    poolKeys.some((item) => item.id === selectedKeyId);
+  const effectiveSelectedKeyId = selectedKeyExists
+    ? selectedKeyId
+    : AUTO_KEY_VALUE;
+  useEffect(() => {
+    if (!selectedKeyExists) {
+      setSelectedKeyId(AUTO_KEY_VALUE);
+    }
+  }, [selectedKeyExists]);
   const [stream, setStream] = useState(capabilities[0]?.streaming ?? false);
   const [prompt, setPrompt] = useState("");
   const [running, setRunning] = useState(false);
@@ -210,11 +293,18 @@ export function ServiceTestDialog({
     service,
     protocol,
     model,
+    selectedKeyId: effectiveSelectedKeyId,
     prompt,
     stream,
     running: busy,
     onModel: (value) => {
       setModel(value);
+      setResult(null);
+      setCancelled(false);
+      setError(null);
+    },
+    onKeyChange: (value) => {
+      setSelectedKeyId(value);
       setResult(null);
       setCancelled(false);
       setError(null);
@@ -263,6 +353,9 @@ export function ServiceTestDialog({
             model: model.trim(),
             stream,
             ...(prompt.trim() ? { prompt: prompt.trim() } : {}),
+            ...(effectiveSelectedKeyId !== AUTO_KEY_VALUE
+              ? { key_id: effectiveSelectedKeyId }
+              : {}),
           },
           id,
         ),
@@ -407,6 +500,7 @@ export function ServiceTestDialog({
                 blocked={blocked}
                 stream={stream}
                 generates={service.plugin?.provider === "task"}
+                serviceKeys={service.http?.keys}
               />
             </section>
           </div>
@@ -462,6 +556,9 @@ export function ServiceTestDialog({
               protocol,
               stream,
               ...(prompt.trim() ? { prompt: prompt.trim() } : {}),
+              ...(effectiveSelectedKeyId !== AUTO_KEY_VALUE
+                ? { key_id: effectiveSelectedKeyId }
+                : {}),
             }}
             blocked={service.kind === "vertex" ? null : blocked}
             settings={<TestSettings {...settings} showModel={false} />}

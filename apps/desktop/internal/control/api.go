@@ -597,6 +597,19 @@ func (s Services) ClearServiceRisk(ctx context.Context, serviceID string) (Servi
 	return s.record(ctx, http.MethodPost, path, nil, "")
 }
 
+// ClearServiceKeyRisk clears persistent suspension risk and live rate-limit
+// cooldown for one key in a multi-key HTTP provider.
+func (s Services) ClearServiceKeyRisk(ctx context.Context, serviceID, keyID string) (ServiceRecord, error) {
+	if err := ValidateServiceKeyID(keyID); err != nil {
+		return ServiceRecord{}, err
+	}
+	path, err := servicePath(serviceID, "/keys/"+keyID+"/clear-risk")
+	if err != nil {
+		return ServiceRecord{}, err
+	}
+	return s.record(ctx, http.MethodPost, path, nil, "")
+}
+
 // ListServiceRiskEvents lists a subscription's recent upstream risk
 // events, newest first.
 func (s Services) ListServiceRiskEvents(ctx context.Context, serviceID string, limit *uint32) (json.RawMessage, error) {

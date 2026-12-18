@@ -14,6 +14,7 @@ type ServiceTestRequest struct {
 	Model    string     `json:"model"`
 	Stream   bool       `json:"stream"`
 	Prompt   string     `json:"prompt,omitempty"`
+	KeyID    string     `json:"key_id,omitempty"`
 }
 
 func (input ServiceTestRequest) Validate(service Service) error {
@@ -25,6 +26,17 @@ func (input ServiceTestRequest) Validate(service Service) error {
 	}
 	if !utf8.ValidString(input.Prompt) || utf8.RuneCountInString(input.Prompt) > 2000 {
 		return fmt.Errorf("prompt must contain at most 2000 characters")
+	}
+	if input.KeyID != "" {
+		if err := ValidateServiceKeyID(input.KeyID); err != nil {
+			return fmt.Errorf("key_id: %w", err)
+		}
+		if !service.HasKeyPool() {
+			return fmt.Errorf("key_id is only supported for services with a multi-key pool")
+		}
+		if _, found := service.HTTP.KeyByID(input.KeyID); !found {
+			return fmt.Errorf("selected key_id %q does not exist on this service", input.KeyID)
+		}
 	}
 	if service.Kind == ServiceKindCodexSubscription && !input.Stream {
 		return fmt.Errorf("Codex subscription tests require streaming")
@@ -56,6 +68,7 @@ func SupportsServiceTest(protocol ProtocolID) bool {
 
 type ServiceTestResult struct {
 	ServiceID  ServiceID  `json:"service_id"`
+	KeyID      string     `json:"key_id,omitempty"`
 	Protocol   ProtocolID `json:"protocol"`
 	Model      string     `json:"model"`
 	Stream     bool       `json:"stream"`

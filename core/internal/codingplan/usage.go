@@ -354,11 +354,32 @@ func (fetcher *Fetcher) lookup(ctx context.Context, service contract.Service, en
 	return usage, nil
 }
 
+// usageCredentialRef selects the credential reference for plan quota lookups:
+// the single credential for legacy services, or the first enabled non-suspended
+// pooled key (falling back to the first pooled key with a credential) for
+// multi-key services.
+func usageCredentialRef(connection contract.HTTPConnection) string {
+	if len(connection.Keys) == 0 {
+		return connection.CredentialRef
+	}
+	for _, key := range connection.Keys {
+		if key.Enabled && !key.Risk.Blocks() && key.CredentialRef != "" {
+			return key.CredentialRef
+		}
+	}
+	for _, key := range connection.Keys {
+		if key.CredentialRef != "" {
+			return key.CredentialRef
+		}
+	}
+	return ""
+}
+
 // revisionOf names the stored settings a snapshot was read with. Every edit
 // bumps UpdatedAt, so a replaced key is never answered with the old key's
 // quota.
 func revisionOf(service contract.Service) string {
-	return service.UpdatedAt.UTC().Format(time.RFC3339Nano) + "\x00" + service.HTTP.BaseURL + "\x00" + service.HTTP.CredentialRef
+	return service.UpdatedAt.UTC().Format(time.RFC3339Nano) + "\x00" + service.HTTP.BaseURL + "\x00" + usageCredentialRef(*service.HTTP)
 }
 
 func originOf(endpoint string) string {
@@ -383,10 +404,11 @@ func retryAfter(value string, now time.Time) time.Duration {
 }
 
 func (fetcher *Fetcher) apiKey(ctx context.Context, connection contract.HTTPConnection) ([]byte, error) {
-	if connection.Auth.Scheme == contract.AuthSchemeNone || connection.CredentialRef == "" || fetcher.secrets == nil {
+	credRef := usageCredentialRef(connection)
+	if connection.Auth.Scheme == contract.AuthSchemeNone || credRef == "" || fetcher.secrets == nil {
 		return nil, ErrCredentialUnavailable
 	}
-	ref, err := secretstore.ParseRef(connection.CredentialRef)
+	ref, err := secretstore.ParseRef(credRef)
 	if err != nil {
 		return nil, ErrCredentialUnavailable
 	}
@@ -394,6 +416,7 @@ func (fetcher *Fetcher) apiKey(ctx context.Context, connection contract.HTTPConn
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrCredentialUnavailable, err)
 	}
+	defer clear(secret)
 	value := strings.TrimSpace(string(secret))
 	if value == "" || strings.ContainsAny(value, "\r\n") {
 		return nil, ErrCredentialUnavailable

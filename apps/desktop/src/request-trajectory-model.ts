@@ -15,6 +15,7 @@ import {
   type RequestRecord,
   type RequestStatus,
 } from "./request-record-model";
+import { formatKeyAttribution } from "./service-key-pool-model";
 
 export type TrajectoryLane = "client" | "gateway" | "upstream";
 export type TrajectoryChip =
@@ -574,6 +575,8 @@ export interface TrajectoryRow {
   /** Set on PLUGIN rows: the plugin's key and its name for the event. */
   plugin?: string;
   title?: string;
+  /** Non-secret pool key attribution on multi-key upstream/route attempts. */
+  serviceKey?: string;
 }
 
 export const TIMELINE_GAP_COLLAPSE_MS = 2000;
@@ -1204,7 +1207,17 @@ function rowFromEvent(
       : null;
   const policy =
     event.kind === "privacy" ? parsePolicySummary(event.summary) : null;
-  const summary = rowSummary(event, compression, policy);
+  const serviceKey =
+    event.kind === "upstream" || event.kind === "routed"
+      ? formatKeyAttribution(record.recovery)
+      : null;
+  const baseSummary = rowSummary(event, compression, policy);
+  const summary =
+    event.kind === "upstream" && serviceKey && !baseSummary.includes(serviceKey)
+      ? baseSummary
+        ? `${serviceKey} · ${baseSummary}`
+        : serviceKey
+      : baseSummary;
   return {
     id: `${record.id}:${event.kind}:${event.started_at}:${event.attempt_index}`,
     requestId: record.id,
@@ -1226,6 +1239,7 @@ function rowFromEvent(
       ? { plugin: event.plugin }
       : {}),
     ...(event.kind === "plugin" && event.title ? { title: event.title } : {}),
+    ...(serviceKey ? { serviceKey } : {}),
   };
 }
 

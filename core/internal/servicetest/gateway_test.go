@@ -546,3 +546,62 @@ func TestGatewayUsesSavedInstanceProxy(t *testing.T) {
 	}
 	_ = onlyGatewayRecord(t, store)
 }
+
+func TestGatewayMultiKeyAutoTestReportsSelectedKeyID(t *testing.T) {
+	ctx := context.Background()
+	store := gatewayStore(t)
+	now := time.Now().UTC()
+	service := timingService()
+	service.HTTP.Auth = contract.ServiceAuth{Scheme: contract.AuthSchemeBearer}
+	service.HTTP.CredentialRef = ""
+	service.HTTP.KeyStrategy = contract.KeyStrategyPriority
+	service.HTTP.Keys = []contract.ServiceKey{
+		{
+			ID:            "key_suspended",
+			Label:         "Suspended",
+			Enabled:       true,
+			CredentialRef: contract.ServiceKeyCredentialRef(service.ID, "key_suspended"),
+			Risk: &contract.ServiceKeyRisk{
+				State:      contract.ServiceKeyRiskSuspended,
+				Code:       contract.ServiceKeyRiskCodeInvalidAPIKey,
+				ObservedAt: now,
+			},
+		},
+		{
+			ID:            "key_healthy",
+			Label:         "Healthy",
+			Enabled:       true,
+			CredentialRef: contract.ServiceKeyCredentialRef(service.ID, "key_healthy"),
+		},
+	}
+	if _, err := store.CreateService(ctx, service, storage.CredentialMutation{
+		KeysPresent: true,
+		KeyUpserts: []storage.ServiceKeyCredentialMutation{
+			{KeyID: "key_suspended", Secret: []byte("sk-suspended-key-1111")},
+			{KeyID: "key_healthy", Secret: []byte("sk-healthy-key-2222")},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var gotAuth string
+	deps := gatewayDependencies(t, store)
+	deps.Authorizer = endpoint.NewServiceAuthorizer(store, nil)
+	deps.Forwarder = transport.New(timingTransport(func(request *http.Request) (*http.Response, error) {
+		gotAuth = request.Header.Get("Authorization")
+		_, _ = io.Copy(io.Discard, request.Body)
+		return gatewayReply("OK", false), nil
+	}))
+	result := NewWithDependencies(deps, nil).Test(ctx, service, contract.ServiceTestRequest{
+		Protocol: contract.ProtocolOpenAIChat,
+		Model:    "test",
+	})
+	if !result.OK || result.Output != "OK" {
+		t.Fatalf("result=%+v", result)
+	}
+	if gotAuth != "Bearer sk-healthy-key-2222" {
+		t.Fatalf("Authorization = %q, want Bearer sk-healthy-key-2222", gotAuth)
+	}
+	if result.KeyID != "key_healthy" {
+		t.Fatalf("result.KeyID = %q, want key_healthy", result.KeyID)
+	}
+}

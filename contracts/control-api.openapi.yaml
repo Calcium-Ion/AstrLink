@@ -86,6 +86,7 @@ x-astrlink-implementation:
     - GET /control/v1/services/{service_id}/usage
     - POST /control/v1/services/{service_id}/usage/reset
     - POST /control/v1/services/{service_id}/risk/clear
+    - POST /control/v1/services/{service_id}/keys/{key_id}/clear-risk
     - GET /control/v1/services/{service_id}/risk-events
     - GET /control/v1/service-packages
     - PATCH /control/v1/service-packages/{package_id}
@@ -1415,6 +1416,40 @@ paths:
           $ref: "#/components/responses/Conflict"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
+  /control/v1/services/{service_id}/keys/{key_id}/clear-risk:
+    x-astrlink-implementation-status: implemented
+    parameters:
+      - $ref: "#/components/parameters/ServiceId"
+      - $ref: "#/components/parameters/ServiceKeyId"
+    post:
+      x-astrlink-role: operator
+      tags: [Services]
+      operationId: clearServiceKeyRisk
+      summary: Clear persistent suspension risk and live cooldown for one key in a multi-key HTTP provider.
+      description: |
+        Clears persisted `http.keys[].risk` and any in-memory rate-limit
+        cooldown or suspension mark for the named key of an HTTP API-key
+        provider. Stored key credentials remain untouched.
+      responses:
+        "200":
+          description: Updated service details with the key's risk and cooldown cleared.
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Service"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
   /control/v1/services/{service_id}/risk-events:
     x-astrlink-implementation-status: implemented
     parameters:
@@ -4156,6 +4191,15 @@ components:
       required: true
       schema:
         $ref: ./protocol-capabilities.schema.json#/$defs/ResourceId
+    ServiceKeyId:
+      name: key_id
+      in: path
+      required: true
+      schema:
+        type: string
+        minLength: 3
+        maxLength: 64
+        pattern: "^[A-Za-z0-9_-]{3,64}$"
     AccessTokenId:
       name: token_id
       in: path
@@ -5822,6 +5866,20 @@ components:
           type: string
           maxLength: 256
           description: Actual model used by this attempt. Privileged local metadata; never injected into public inference errors.
+        service_key_id:
+          type: string
+          minLength: 3
+          maxLength: 64
+          pattern: "^[A-Za-z0-9_-]{3,64}$"
+          description: Non-secret key pool slot identifier that served this attempt, when the service uses a multi-key pool.
+        service_key_label:
+          type: string
+          maxLength: 64
+          description: Non-secret user label of the key slot that served this attempt.
+        service_key_hint:
+          type: string
+          maxLength: 16
+          description: Non-secret trailing display hint (e.g. "…8f2a") of the key that served this attempt.
         action:
           type: string
           enum: [retry, failover]
@@ -5886,6 +5944,95 @@ components:
           pattern: "^(?:global|us|eu|[a-z]+-[a-z]+[0-9]+)$"
       additionalProperties: false
       description: Project and location for Vertex service account authentication, with the official base_url for this location. Omit for Express API keys. Saved service account connections without this object infer the project from the key and the location from base_url. Service accounts support Gemini, Messages and Chat; Express supports Gemini. Responses entries require conversion to a supported upstream format.
+    KeyRotationStrategy:
+      type: string
+      enum: [priority, round_robin, sticky]
+      description: Selection strategy for a multi-key HTTP API provider pool. Defaults to priority when omitted.
+    ServiceKeyRisk:
+      type: object
+      required: [state, code, observed_at]
+      properties:
+        state:
+          type: string
+          enum: [suspended]
+        code:
+          type: string
+          enum:
+            [
+              invalid_api_key,
+              insufficient_quota,
+              auth_forbidden,
+              payment_required,
+            ]
+        message:
+          type: string
+          maxLength: 240
+          description: Sanitized single-line upstream error excerpt; never contains credential material.
+        http_status:
+          type: integer
+          minimum: 100
+          maximum: 599
+        observed_at:
+          type: string
+          format: date-time
+      additionalProperties: false
+    ServiceKey:
+      type: object
+      required: [id, enabled]
+      properties:
+        id:
+          type: string
+          minLength: 3
+          maxLength: 64
+          pattern: "^[A-Za-z0-9_-]{3,64}$"
+        label:
+          type: string
+          maxLength: 64
+        enabled:
+          type: boolean
+        credential_ref:
+          type: string
+          pattern: "^local://service/[a-z][a-z0-9_-]{2,95}/key/[A-Za-z0-9_-]{3,64}$"
+          readOnly: true
+        credential_hint:
+          type: string
+          maxLength: 16
+          pattern: "^…"
+          readOnly: true
+          description: Last four characters of the saved API key prefixed with an ellipsis; returned on operator service reads (both single-service reads and service lists) and omitted for observers or keys shorter than twelve characters.
+        cooldown_until:
+          type: string
+          format: date-time
+          readOnly: true
+          description: Live in-memory rate-limit cooldown deadline for this key, if active.
+        risk:
+          $ref: "#/components/schemas/ServiceKeyRisk"
+      additionalProperties: false
+    ServiceKeyInput:
+      type: object
+      properties:
+        id:
+          type: string
+          minLength: 3
+          maxLength: 64
+          pattern: "^[A-Za-z0-9_-]{3,64}$"
+        label:
+          type: string
+          maxLength: 64
+        enabled:
+          type: boolean
+        secret:
+          type: string
+          minLength: 1
+          maxLength: 16384
+          writeOnly: true
+        keep_single_credential:
+          type: boolean
+          description: When promoting a legacy single-key HTTP service to multi-key mode, atomically moves its existing single credential into this key slot.
+        clear_risk:
+          type: boolean
+          description: Clear persisted risk and live cooldown on an existing key without replacing its secret.
+      additionalProperties: false
     HTTPServiceConnection:
       type: object
       required: [base_url, auth]
@@ -5916,6 +6063,14 @@ components:
             Last four characters of the saved API key, prefixed with an ellipsis.
             Returned only on the operator's single-service read and never persisted;
             keys shorter than twelve characters have no hint.
+        key_strategy:
+          $ref: "#/components/schemas/KeyRotationStrategy"
+        keys:
+          type: array
+          maxItems: 64
+          items:
+            $ref: "#/components/schemas/ServiceKey"
+          description: Multi-key pool slots for HTTP API-key providers; omitted for single-key providers.
       additionalProperties: false
     SubscriptionServiceConnection:
       type: object
@@ -6127,6 +6282,13 @@ components:
           $ref: ./protocol-capabilities.schema.json#/$defs/ServiceAuth
         credential:
           $ref: "#/components/schemas/CredentialInput"
+        key_strategy:
+          $ref: "#/components/schemas/KeyRotationStrategy"
+        keys:
+          type: array
+          maxItems: 64
+          items:
+            $ref: "#/components/schemas/ServiceKeyInput"
       additionalProperties: false
     ServicePlugin:
       type: object
@@ -6247,6 +6409,19 @@ components:
             - $ref: "#/components/schemas/CredentialInput"
             - type: "null"
               description: Remove the stored HTTP credential.
+        key_strategy:
+          oneOf:
+            - $ref: "#/components/schemas/KeyRotationStrategy"
+            - type: "null"
+              description: Reset key rotation strategy to default priority.
+        keys:
+          oneOf:
+            - type: array
+              maxItems: 64
+              items:
+                $ref: "#/components/schemas/ServiceKeyInput"
+            - type: "null"
+              description: Exit multi-key pool mode and remove pool key credentials.
       additionalProperties: false
     ServicePatch:
       type: object
@@ -10531,6 +10706,12 @@ components:
           type: string
           maxLength: 2000
           description: Defaults to 'Reply with OK.' when omitted or blank.
+        key_id:
+          type: string
+          minLength: 3
+          maxLength: 64
+          pattern: "^[A-Za-z0-9_-]{3,64}$"
+          description: Optional key slot ID to test on a multi-key HTTP service.
     ServiceTestResult:
       type: object
       additionalProperties: false
@@ -10548,6 +10729,12 @@ components:
       properties:
         service_id:
           $ref: ./protocol-capabilities.schema.json#/$defs/ResourceId
+        key_id:
+          type: string
+          minLength: 3
+          maxLength: 64
+          pattern: "^[A-Za-z0-9_-]{3,64}$"
+          description: Key slot ID tested when targeting a multi-key HTTP service.
         protocol:
           $ref: "#/components/schemas/ServiceTestProtocol"
         model:

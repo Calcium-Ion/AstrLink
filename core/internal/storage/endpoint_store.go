@@ -38,6 +38,15 @@ type EndpointPage struct {
 	NextCursor string
 }
 
+// ServiceKeyCredentialMutation describes a credential write for one slot in a
+// multi-key HTTP service pool. Either Secret is supplied, or PromoteSingleKey
+// moves the service's existing single-key credential into KeyID atomically.
+type ServiceKeyCredentialMutation struct {
+	KeyID            string
+	Secret           []byte
+	PromoteSingleKey bool
+}
+
 // CredentialMutation distinguishes an omitted credential update from explicit
 // deletion. Secret bytes never enter the Endpoint JSON document.
 type CredentialMutation struct {
@@ -45,6 +54,8 @@ type CredentialMutation struct {
 	Proxy        *contract.ProxyCredential
 	Present      bool
 	Secret       []byte
+	KeysPresent  bool
+	KeyUpserts   []ServiceKeyCredentialMutation
 }
 
 type EndpointStore interface {

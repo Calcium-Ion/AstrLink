@@ -120,6 +120,8 @@ function segment(value: unknown, pattern: RegExp): string {
   return value;
 }
 const service = (a: Args) => `/services/${id(a, "serviceId")}`;
+const serviceKeyIdPattern = /^[A-Za-z0-9_-]{3,64}$/;
+const serviceKeyId = (a: Args) => segment(a.keyId, serviceKeyIdPattern);
 // Package IDs carry `:` and provider-reported plan keys, so they are escaped
 // as one path segment instead of matched against the resource ID shape.
 function packageID(args: Args): string {
@@ -354,6 +356,12 @@ const commands: Record<string, Command> = {
   ),
   clear_service_risk: route(
     (a) => `${service(a)}/risk/clear`,
+    "POST",
+    undefined,
+    "service",
+  ),
+  clear_service_key_risk: route(
+    (a) => `${service(a)}/keys/${serviceKeyId(a)}/clear-risk`,
     "POST",
     undefined,
     "service",

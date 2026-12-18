@@ -1698,4 +1698,53 @@ describe("TrajectoryInspectorWindow", () => {
       "审计密钥",
     );
   });
+
+  it("displays non-secret key attribution in the inspector header and upstream/route views", async () => {
+    const pooledRecord: RequestRecord = {
+      ...record,
+      id: "req_pooled_key",
+      recovery: {
+        service_key_id: "key_alpha",
+        service_key_label: "Key Alpha",
+        service_key_hint: "…3c91",
+        delay_ms: 0,
+      },
+    };
+    const upstreamRow = {
+      ...row,
+      id: "req_pooled_key:upstream:1",
+      requestId: pooledRecord.id,
+      chip: "UPSTREAM" as const,
+      lane: "upstream" as const,
+    };
+    bridgeMocks.getRequestAuditContent.mockResolvedValue({
+      ...rawContent,
+      request_id: pooledRecord.id,
+    });
+    await render();
+
+    await act(async () => {
+      pushSelection({ row: upstreamRow, record: pooledRecord });
+    });
+    await flush();
+
+    expect(
+      container.querySelector('[data-testid="inspector-service-key"]')
+        ?.textContent,
+    ).toBe("Key Alpha (…3c91)");
+    expect(
+      container.querySelector('[data-testid="inspector-upstream-key"]')
+        ?.textContent,
+    ).toContain("Key Alpha (…3c91)");
+
+    const routeTab = [
+      ...container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+    ].find((tab) => tab.textContent?.includes("路由"));
+    expect(routeTab).toBeDefined();
+    await act(async () => routeTab!.click());
+    expect(
+      container.querySelector('[data-testid="recovery-service-key"]')
+        ?.textContent,
+    ).toContain("Key Alpha (…3c91)");
+  });
 });

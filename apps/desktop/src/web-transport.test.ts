@@ -55,6 +55,12 @@ describe("web command transport", () => {
       "/services/svc_one/risk/clear",
       "service",
     ],
+    [
+      "clear_service_key_risk",
+      { serviceId: "svc_one", keyId: "key_01" },
+      "/services/svc_one/keys/key_01/clear-risk",
+      "service",
+    ],
   ])("wraps %s with the HTTP ETag", async (command, args, path, wrapper) => {
     respond({ id: "one" }, 200, { ETag: '"v2"' });
     expect(
