@@ -14,6 +14,7 @@ import {
   StarTrailChart,
   type StarTrailChartArc,
 } from "@/components/StarTrailChart";
+import { Button } from "@/components/ui/button";
 import {
   Tooltip,
   TooltipContent,
@@ -477,14 +478,15 @@ function ModelLine({
       >
         <Tooltip>
           <TooltipTrigger asChild>
-            <button
+            <Button
               aria-label={actionHint}
-              className="-mx-1.5 grid h-6 w-[calc(100%+0.75rem)] min-w-0 cursor-pointer grid-cols-[1rem_minmax(0,9rem)_minmax(2rem,1fr)_4rem_2.25rem] items-center gap-2 rounded-sm px-1.5 text-left text-xs transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
+              className="-mx-1.5 grid h-6 w-[calc(100%+0.75rem)] min-w-0 cursor-pointer grid-cols-[1rem_minmax(0,9rem)_minmax(2rem,1fr)_4rem_2.25rem] items-center justify-start gap-2 rounded-sm px-1.5 text-left text-xs font-normal text-foreground hover:bg-muted hover:text-foreground"
               onClick={() => onOpenModelStats(row.id ?? undefined)}
               type="button"
+              variant="ghost"
             >
               {cells}
-            </button>
+            </Button>
           </TooltipTrigger>
           <TooltipContent sideOffset={4}>{actionHint}</TooltipContent>
         </Tooltip>
