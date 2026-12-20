@@ -2803,7 +2803,7 @@ paths:
       tags: [Routes]
       operationId: listServicePackages
       summary: List service packages in routing order.
-      description: Every configured service, disabled ones included, grouped the way routing groups them. Subscription accounts with the same provider and the same plan form one package. The plan is the one the account's last usage read reported; it is kept across restarts and cleared when the account signs out or into another provider account. An account whose plan is not known yet joins its provider's unknown package. Every other service is a package of its own. Membership is derived on every read and never stored. A package sits where its earliest member is in the service order.
+      description: Every configured service, disabled ones included, grouped the way routing groups them. All subscription accounts of the same provider form one package regardless of their plan (subscription:<provider>). Every other service is a package of its own (service:<service_id>). Membership is derived on every read and never stored. A package sits where its earliest member is in the service order.
       responses:
         "200":
           description: Packages in routing order; service_ids keep the service order.
@@ -2824,7 +2824,7 @@ paths:
       - name: package_id
         in: path
         required: true
-        description: Package ID, URL-escaped, for example subscription%3Aclaude%3Amax_20x.
+        description: Package ID, URL-escaped, for example subscription%3Aclaude.
         schema:
           $ref: "#/components/schemas/ServicePackageId"
     patch:
@@ -2832,7 +2832,7 @@ paths:
       tags: [Routes]
       operationId: updateServicePackage
       summary: Choose how routing orders the accounts of one package.
-      description: The strategy is saved in the routing settings and applies to new requests. Choosing auto removes the saved entry. Only packages the current services form can be changed, and saving drops the saved strategies of packages they no longer form.
+      description: The strategy and preferred account are saved in the routing settings and apply to new requests. Choosing auto removes the saved strategy entry; setting preferred_service_id to null or empty removes the saved preferred account. Only packages the current services form can be changed, and saving prunes stale saved strategies and preferred accounts for unformed packages or removed members.
       requestBody:
         required: true
         content:
@@ -2841,7 +2841,7 @@ paths:
               $ref: "#/components/schemas/ServicePackagePatch"
       responses:
         "200":
-          description: The package with its new strategy.
+          description: The package with its updated strategy and preferred account.
           content:
             application/json:
               schema:
@@ -5902,14 +5902,10 @@ components:
     ServicePackageId:
       type: string
       maxLength: 104
-      pattern: "^(?:service:[a-z][a-z0-9_-]{2,95}|subscription:(?:codex|claude|grok|antigravity|copilot|droid):\\S(?:.*\\S)?)$"
-      description: service:<service_id> for a single service, or subscription:<provider>:<plan> for subscription accounts, where provider is codex, claude, grok, antigravity, copilot or droid and plan is the lowercase plan key, up to 64 characters, or unknown.
+      pattern: "^(?:service:[a-z][a-z0-9_-]{2,95}|subscription:(?:codex|claude|grok|antigravity|copilot|droid)(?::\\S(?:.*\\S)?)?)$"
+      description: service:<service_id> for a single service, or subscription:<provider> for all subscription accounts of one provider (codex, claude, grok, antigravity, copilot or droid). Legacy subscription:<provider>:<plan> IDs remain valid for stored settings compatibility.
       examples:
-        [
-          "subscription:claude:max_20x",
-          "subscription:codex:unknown",
-          "service:svc_openai",
-        ]
+        ["subscription:claude", "subscription:codex", "service:svc_openai"]
     ServicePackageList:
       type: object
       additionalProperties: false
@@ -5930,7 +5926,7 @@ components:
         kind:
           type: string
           enum: [subscription, service]
-          description: subscription groups the accounts of one provider and plan; service is one other service.
+          description: subscription groups all accounts of one provider; service is one other service.
         provider:
           type: string
           enum:
@@ -5947,7 +5943,7 @@ components:
           type: string
           minLength: 1
           maxLength: 64
-          description: Plan the accounts' last usage read reported, lowercase and trimmed. Omitted for service packages and while the plan is not known.
+          description: Shared normalized plan when every member of a subscription package has the same known plan. Omitted for service packages, when no plan is known, or when members have mixed plans.
         service_ids:
           type: array
           minItems: 1
@@ -5957,23 +5953,33 @@ components:
             $ref: ./protocol-capabilities.schema.json#/$defs/ResourceId
         strategy:
           $ref: "#/components/schemas/ServicePackageStrategy"
+        preferred_service_id:
+          $ref: ./protocol-capabilities.schema.json#/$defs/ResourceId
+          description: Preferred member service ID for this package. Present only when configured and still a member of service_ids.
     ServicePackageStrategy:
       type: string
-      enum: [auto, soonest_reset, most_remaining]
+      enum: [auto, preferred, soonest_reset, most_remaining]
       default: auto
       description: |
         How routing orders the accounts of a package. It reads only each account's last cached usage and never contacts a provider. An account's binding window is its 5-hour or weekly window with less left; a window whose reset time has passed counts as unused.
+        - auto: accounts with more than 10% left go first by soonest reset, then accounts with 10% or less by most remaining.
+        - preferred: the preferred account (or the first member in service order when unset) goes first while not exhausted, including when its cached usage is unknown; remaining non-exhausted accounts follow in auto order (more than 10% left by soonest reset, then 10% or less by most remaining, then unknown quota in service order), followed by exhausted accounts earliest reset first (with the preferred account breaking ties first).
         - soonest_reset: the account whose binding window resets first goes first.
         - most_remaining: the account with the most left goes first.
-        - auto: accounts with more than 10% left go first by soonest reset, then accounts with 10% or less by most remaining.
-        In every strategy, accounts at their limit follow the accounts with quota left, earliest reset first, and accounts without cached usage come last in the service order. Ties keep the service order. Exclusions and rate-limit cooldowns still apply, and a conversation bound to an account stays on it.
+        In auto, soonest_reset, and most_remaining, accounts at their limit follow accounts with quota left, earliest reset first, and accounts without cached usage come last in the service order. Ties keep the service order. Exclusions and rate-limit cooldowns still apply, and a conversation bound to an account stays on it.
     ServicePackagePatch:
       type: object
       additionalProperties: false
-      required: [strategy]
+      minProperties: 1
       properties:
         strategy:
           $ref: "#/components/schemas/ServicePackageStrategy"
+        preferred_service_id:
+          description: Preferred member service ID for this package. Set to null or an empty string to clear.
+          oneOf:
+            - $ref: ./protocol-capabilities.schema.json#/$defs/ResourceId
+            - { type: string, const: "" }
+            - { type: "null" }
     RequestRecovery:
       type: object
       required: [delay_ms]

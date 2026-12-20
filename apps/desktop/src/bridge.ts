@@ -538,12 +538,13 @@ export async function updateServiceOrder(
 
 export const PACKAGE_STRATEGIES = [
   "auto",
+  "preferred",
   "soonest_reset",
   "most_remaining",
 ] as const;
 export type PackageStrategy = (typeof PACKAGE_STRATEGIES)[number];
 /**
- * Accounts of one provider and plan, or a single service. The core derives
+ * Accounts of one provider, or a single service. The core derives
  * membership; `service_ids` keep their routing order.
  */
 export interface ServicePackage {
@@ -553,18 +554,32 @@ export interface ServicePackage {
   plan_type?: string;
   service_ids: string[];
   strategy: PackageStrategy;
+  preferred_service_id?: string;
 }
-// Plan keys are whatever the provider reports, lowercased, so only the prefix
-// and the absence of control characters are checked here.
-const packageIDPattern = /^(service|subscription):\P{Cc}{1,400}$/u;
+export interface ServicePackagePatch {
+  strategy?: PackageStrategy;
+  preferred_service_id?: string | null;
+}
+const resourceIDPattern = /^[a-z][a-z0-9_-]{2,95}$/;
+// Accepts service:<id>, subscription:<provider>, and legacy
+// subscription:<provider>:<plan> IDs.
+const packageIDPattern =
+  /^(?:service:[a-z][a-z0-9_-]{2,95}|subscription:[a-z]+(?::\P{Cc}{1,128})?)$/u;
 export function isPackageStrategy(value: unknown): value is PackageStrategy {
   return PACKAGE_STRATEGIES.includes(value as PackageStrategy);
 }
 export function parseServicePackage(value: unknown): ServicePackage {
   if (!value || typeof value !== "object")
     throw new Error("Invalid service package");
-  const { id, kind, provider, plan_type, service_ids, strategy } =
-    value as ServicePackage;
+  const {
+    id,
+    kind,
+    provider,
+    plan_type,
+    service_ids,
+    strategy,
+    preferred_service_id,
+  } = value as ServicePackage;
   if (
     typeof id !== "string" ||
     !packageIDPattern.test(id) ||
@@ -575,11 +590,14 @@ export function parseServicePackage(value: unknown): ServicePackage {
     service_ids.length === 0 ||
     service_ids.some(
       (serviceID) =>
-        typeof serviceID !== "string" ||
-        !/^[a-z][a-z0-9_-]{2,95}$/.test(serviceID),
+        typeof serviceID !== "string" || !resourceIDPattern.test(serviceID),
     ) ||
     new Set(service_ids).size !== service_ids.length ||
-    !isPackageStrategy(strategy)
+    !isPackageStrategy(strategy) ||
+    (preferred_service_id !== undefined &&
+      (typeof preferred_service_id !== "string" ||
+        !resourceIDPattern.test(preferred_service_id) ||
+        !service_ids.includes(preferred_service_id)))
   )
     throw new Error("Invalid service package");
   return {
@@ -589,6 +607,7 @@ export function parseServicePackage(value: unknown): ServicePackage {
     ...(plan_type ? { plan_type } : {}),
     service_ids,
     strategy,
+    ...(preferred_service_id ? { preferred_service_id } : {}),
   };
 }
 export function parseServicePackages(value: unknown): ServicePackage[] {
@@ -607,16 +626,49 @@ export async function getServicePackages(): Promise<ServicePackage[]> {
   requireNativeBridge();
   return parseServicePackages(await invoke("get_service_packages"));
 }
+export async function updateServicePackage(
+  packageId: string,
+  patch: ServicePackagePatch,
+): Promise<ServicePackage> {
+  requireNativeBridge();
+  if (
+    !packageIDPattern.test(packageId) ||
+    !patch ||
+    typeof patch !== "object" ||
+    Array.isArray(patch)
+  )
+    throw new Error("Invalid service package");
+  const payload: ServicePackagePatch = {};
+  for (const key of Object.keys(patch)) {
+    if (key !== "strategy" && key !== "preferred_service_id")
+      throw new Error("Invalid service package");
+  }
+  if (patch.strategy !== undefined) {
+    if (!isPackageStrategy(patch.strategy))
+      throw new Error("Invalid service package");
+    payload.strategy = patch.strategy;
+  }
+  if (patch.preferred_service_id !== undefined) {
+    if (
+      patch.preferred_service_id !== null &&
+      patch.preferred_service_id !== "" &&
+      (typeof patch.preferred_service_id !== "string" ||
+        !resourceIDPattern.test(patch.preferred_service_id))
+    )
+      throw new Error("Invalid service package");
+    payload.preferred_service_id = patch.preferred_service_id;
+  }
+  if (Object.keys(payload).length === 0)
+    throw new Error("Invalid service package");
+  return parseServicePackage(
+    await invoke("update_service_package", { packageId, patch: payload }),
+  );
+}
 export async function updateServicePackageStrategy(
   packageId: string,
   strategy: PackageStrategy,
 ): Promise<ServicePackage> {
-  requireNativeBridge();
-  if (!packageIDPattern.test(packageId) || !isPackageStrategy(strategy))
-    throw new Error("Invalid service package");
-  return parseServicePackage(
-    await invoke("update_service_package", { packageId, strategy }),
-  );
+  return updateServicePackage(packageId, { strategy });
 }
 
 export async function getService(serviceId: string): Promise<ServiceRecord> {

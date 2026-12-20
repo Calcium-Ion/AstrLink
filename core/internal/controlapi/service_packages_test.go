@@ -83,19 +83,19 @@ func TestServicePackagesListAndStoreStrategies(t *testing.T) {
 	var wire struct {
 		Packages []map[string]json.RawMessage `json:"packages"`
 	}
-	if err := json.Unmarshal(response.Body.Bytes(), &wire); err != nil || len(wire.Packages) != 3 {
+	if err := json.Unmarshal(response.Body.Bytes(), &wire); err != nil || len(wire.Packages) != 2 {
 		t.Fatalf("GET body = %s (%v)", response.Body.String(), err)
 	}
-	// An unknown plan is left out rather than guessed.
-	unknownKeys := slices.Sorted(func(yield func(string) bool) {
-		for key := range wire.Packages[2] {
+	// Mixed/unknown plans and unset preferred_service_id are omitted from wire JSON.
+	codexKeys := slices.Sorted(func(yield func(string) bool) {
+		for key := range wire.Packages[1] {
 			if !yield(key) {
 				return
 			}
 		}
 	})
-	if want := []string{"id", "kind", "provider", "service_ids", "strategy"}; !reflect.DeepEqual(unknownKeys, want) {
-		t.Fatalf("unknown plan package keys = %v, want %v", unknownKeys, want)
+	if want := []string{"id", "kind", "provider", "service_ids", "strategy"}; !reflect.DeepEqual(codexKeys, want) {
+		t.Fatalf("codex package keys = %v, want %v", codexKeys, want)
 	}
 	var listed contract.ServicePackageList
 	decode(t, response, &listed)
@@ -103,12 +103,8 @@ func TestServicePackagesListAndStoreStrategies(t *testing.T) {
 	want := []contract.ServicePackage{
 		{ID: "service:service_http", Kind: contract.ServicePackageKindService, ServiceIDs: []contract.ServiceID{"service_http"}, Strategy: auto},
 		{
-			ID: "subscription:codex:plus", Kind: contract.ServicePackageKindSubscription, Provider: codex, PlanType: "plus",
-			ServiceIDs: []contract.ServiceID{"service_plus_a", "service_plus_b"}, Strategy: auto,
-		},
-		{
-			ID: "subscription:codex:unknown", Kind: contract.ServicePackageKindSubscription, Provider: codex,
-			ServiceIDs: []contract.ServiceID{"service_codex_new"}, Strategy: auto,
+			ID: "subscription:codex", Kind: contract.ServicePackageKindSubscription, Provider: codex,
+			ServiceIDs: []contract.ServiceID{"service_plus_a", "service_codex_new", "service_plus_b"}, Strategy: auto,
 		},
 	}
 	if !reflect.DeepEqual(listed.Packages, want) {
@@ -116,7 +112,7 @@ func TestServicePackagesListAndStoreStrategies(t *testing.T) {
 	}
 
 	// The desktop escapes the colons; Go clients leave them as they are.
-	for _, path := range []string{ServicePackagesPath + "/subscription%3Acodex%3Aplus", ServicePackagesPath + "/subscription:codex:plus"} {
+	for _, path := range []string{ServicePackagesPath + "/subscription%3Acodex", ServicePackagesPath + "/subscription:codex"} {
 		response = controlRequest(t, handler, http.MethodPatch, path, "application/merge-patch+json", `{"strategy":"most_remaining"}`, "")
 		if response.Code != http.StatusOK {
 			t.Fatalf("PATCH %s: %d %s", path, response.Code, response.Body.String())
@@ -129,62 +125,117 @@ func TestServicePackagesListAndStoreStrategies(t *testing.T) {
 			t.Fatalf("PATCH %s = %#v", path, updated)
 		}
 	}
-	strategies := func() map[string]contract.PackageStrategy {
+	storedSettings := func() contract.RoutingSettings {
 		t.Helper()
 		settings, err := store.GetRoutingSettings(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return settings.PackageStrategies
+		return settings
 	}
-	if got := strategies(); !reflect.DeepEqual(got, map[string]contract.PackageStrategy{"subscription:codex:plus": contract.PackageStrategyMostRemaining}) {
+	if got := storedSettings().PackageStrategies; !reflect.DeepEqual(got, map[string]contract.PackageStrategy{"subscription:codex": contract.PackageStrategyMostRemaining}) {
 		t.Fatalf("stored strategies = %v", got)
 	}
-	listed = contract.ServicePackageList{}
-	decode(t, controlRequest(t, handler, http.MethodGet, ServicePackagesPath, "", "", ""), &listed)
-	if listed.Packages[1].Strategy != contract.PackageStrategyMostRemaining {
-		t.Fatalf("listed strategy = %q", listed.Packages[1].Strategy)
+
+	// Atomic combined PATCH sets strategy="preferred" and preferred_service_id in one round-trip.
+	response = controlRequest(t, handler, http.MethodPatch, ServicePackagesPath+"/subscription%3Acodex", "application/merge-patch+json", `{"strategy":"preferred","preferred_service_id":"service_plus_b"}`, "")
+	if response.Code != http.StatusOK {
+		t.Fatalf("PATCH combined preferred: %d %s", response.Code, response.Body.String())
+	}
+	var combined contract.ServicePackage
+	decode(t, response, &combined)
+	prefB := contract.ServiceID("service_plus_b")
+	wantCombined := want[1]
+	wantCombined.Strategy = contract.PackageStrategyPreferred
+	wantCombined.PreferredServiceID = &prefB
+	if !reflect.DeepEqual(combined, wantCombined) {
+		t.Fatalf("PATCH combined = %#v, want %#v", combined, wantCombined)
 	}
 
-	// Routing settings keep the strategies but neither show nor take them.
+	listed = contract.ServicePackageList{}
+	decode(t, controlRequest(t, handler, http.MethodGet, ServicePackagesPath, "", "", ""), &listed)
+	if !reflect.DeepEqual(listed.Packages[1], wantCombined) {
+		t.Fatalf("listed package = %#v, want %#v", listed.Packages[1], wantCombined)
+	}
+
+	// Patching only preferred_service_id keeps the existing strategy.
+	response = controlRequest(t, handler, http.MethodPatch, ServicePackagesPath+"/subscription:codex", "application/merge-patch+json", `{"preferred_service_id":"service_plus_a"}`, "")
+	if response.Code != http.StatusOK {
+		t.Fatalf("PATCH preferred only: %d %s", response.Code, response.Body.String())
+	}
+	var updatedPref contract.ServicePackage
+	decode(t, response, &updatedPref)
+	prefA := contract.ServiceID("service_plus_a")
+	wantPrefA := wantCombined
+	wantPrefA.PreferredServiceID = &prefA
+	if !reflect.DeepEqual(updatedPref, wantPrefA) {
+		t.Fatalf("PATCH preferred only = %#v, want %#v", updatedPref, wantPrefA)
+	}
+
+	// Routing settings keep strategies and preferred services but neither show nor take them.
 	response = controlRequest(t, handler, http.MethodGet, RoutingSettingsPath, "", "", "")
-	if response.Code != http.StatusOK || strings.Contains(response.Body.String(), "package_strategies") {
+	if response.Code != http.StatusOK || strings.Contains(response.Body.String(), "package_strategies") || strings.Contains(response.Body.String(), "package_preferred_services") {
 		t.Fatalf("GET routing settings: %d %s", response.Code, response.Body.String())
 	}
 	response = controlRequest(t, handler, http.MethodPatch, RoutingSettingsPath, "application/merge-patch+json", `{"max_attempts":7}`, "")
-	if response.Code != http.StatusOK || strings.Contains(response.Body.String(), "package_strategies") || len(strategies()) != 1 {
-		t.Fatalf("PATCH routing settings: %d %s, strategies %v", response.Code, response.Body.String(), strategies())
+	settings := storedSettings()
+	if response.Code != http.StatusOK || strings.Contains(response.Body.String(), "package_strategies") || strings.Contains(response.Body.String(), "package_preferred_services") || len(settings.PackageStrategies) != 1 || len(settings.PackagePreferredServices) != 1 {
+		t.Fatalf("PATCH routing settings: %d %s, strategies=%v preferred=%v", response.Code, response.Body.String(), settings.PackageStrategies, settings.PackagePreferredServices)
 	}
-	response = controlRequest(t, handler, http.MethodPatch, RoutingSettingsPath, "application/merge-patch+json", `{"package_strategies":{}}`, "")
-	if response.Code != http.StatusUnprocessableEntity || len(strategies()) != 1 {
-		t.Fatalf("PATCH routing settings package_strategies: %d %s", response.Code, response.Body.String())
+	for _, body := range []string{`{"package_strategies":{}}`, `{"package_preferred_services":{}}`} {
+		response = controlRequest(t, handler, http.MethodPatch, RoutingSettingsPath, "application/merge-patch+json", body, "")
+		settings = storedSettings()
+		if response.Code != http.StatusUnprocessableEntity || len(settings.PackageStrategies) != 1 || len(settings.PackagePreferredServices) != 1 {
+			t.Fatalf("PATCH routing settings %s: %d %s", body, response.Code, response.Body.String())
+		}
 	}
 
-	// auto is the default, so choosing it drops the entry.
-	response = controlRequest(t, handler, http.MethodPatch, ServicePackagesPath+"/subscription:codex:plus", "application/merge-patch+json", `{"strategy":"auto"}`, "")
-	if response.Code != http.StatusOK || strategies() != nil {
-		t.Fatalf("PATCH auto: %d %s, strategies %v", response.Code, response.Body.String(), strategies())
+	// Clearing preferred_service_id with null drops the preferred entry while keeping strategy.
+	response = controlRequest(t, handler, http.MethodPatch, ServicePackagesPath+"/subscription:codex", "application/merge-patch+json", `{"preferred_service_id":null}`, "")
+	if response.Code != http.StatusOK {
+		t.Fatalf("PATCH clear preferred null: %d %s", response.Code, response.Body.String())
+	}
+	var cleared contract.ServicePackage
+	decode(t, response, &cleared)
+	if cleared.Strategy != contract.PackageStrategyPreferred || cleared.PreferredServiceID != nil || storedSettings().PackagePreferredServices != nil {
+		t.Fatalf("PATCH clear preferred null = %#v, stored=%v", cleared, storedSettings().PackagePreferredServices)
+	}
+
+	// Clearing preferred_service_id with empty string also drops the entry.
+	response = controlRequest(t, handler, http.MethodPatch, ServicePackagesPath+"/subscription:codex", "application/merge-patch+json", `{"preferred_service_id":"service_plus_a"}`, "")
+	if response.Code != http.StatusOK {
+		t.Fatalf("PATCH restore preferred: %d %s", response.Code, response.Body.String())
+	}
+	response = controlRequest(t, handler, http.MethodPatch, ServicePackagesPath+"/subscription:codex", "application/merge-patch+json", `{"preferred_service_id":""}`, "")
+	if response.Code != http.StatusOK || storedSettings().PackagePreferredServices != nil {
+		t.Fatalf("PATCH clear preferred empty: %d %s, stored=%v", response.Code, response.Body.String(), storedSettings().PackagePreferredServices)
+	}
+
+	// auto is the default, so choosing it drops the strategy entry.
+	response = controlRequest(t, handler, http.MethodPatch, ServicePackagesPath+"/subscription:codex", "application/merge-patch+json", `{"strategy":"auto"}`, "")
+	if response.Code != http.StatusOK || storedSettings().PackageStrategies != nil {
+		t.Fatalf("PATCH auto: %d %s, strategies %v", response.Code, response.Body.String(), storedSettings().PackageStrategies)
 	}
 }
 
-// TestServicePackageUpdatePrunesOnlyVanishedPackages checks that saving a
-// strategy drops the strategies of packages no service forms any more, and
-// keeps a package whose account has only a plan stored by an earlier usage
-// read, as after a restart.
-func TestServicePackageUpdatePrunesOnlyVanishedPackages(t *testing.T) {
+// TestServicePackageUpdatePrunesStalePackagesAndRemovedMembers checks that
+// saving drops stale entries for unformed packages (including legacy 3-part
+// plan keys) and removed member service IDs while keeping live packages and
+// stored plans across restarts.
+func TestServicePackageUpdatePrunesStalePackagesAndRemovedMembers(t *testing.T) {
 	store, handler := newServicePackagesHandler(t)
 	ctx := context.Background()
 	now := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
 	expires := now.Add(time.Hour)
 	if err := store.PutSubscriptionAccount(ctx, contract.SubscriptionAccount{
-		ID: "service_pro_stored", DisplayName: "Pro", Provider: contract.SubscriptionProviderOpenAICodex,
-		Status: contract.SubscriptionStatusConnected, ProviderAccountID: "acct_pro",
-		CredentialRef: "local://subscription/service_pro_stored", Capabilities: contract.DefaultOpenAICodexCapabilities(),
+		ID: "service_claude_stored", DisplayName: "Claude Max", Provider: contract.SubscriptionProviderClaudeCode,
+		Status: contract.SubscriptionStatusConnected, ProviderAccountID: "acct_claude",
+		CredentialRef: "local://subscription/service_claude_stored", Capabilities: contract.SubscriptionProviderClaudeCode.Capabilities(),
 		TokenExpiresAt: &expires, CreatedAt: now, UpdatedAt: now,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if wrote, err := store.ObserveSubscriptionPlan(ctx, "service_pro_stored", "acct_pro", "pro"); err != nil || !wrote {
+	if wrote, err := store.ObserveSubscriptionPlan(ctx, "service_claude_stored", "acct_claude", "max_20x"); err != nil || !wrote {
 		t.Fatalf("ObserveSubscriptionPlan() = %v, %v", wrote, err)
 	}
 	settings, err := store.GetRoutingSettings(ctx)
@@ -192,10 +243,17 @@ func TestServicePackageUpdatePrunesOnlyVanishedPackages(t *testing.T) {
 		t.Fatal(err)
 	}
 	settings.PackageStrategies = map[string]contract.PackageStrategy{
+		"subscription:codex":      contract.PackageStrategyMostRemaining,
 		"subscription:codex:plus": contract.PackageStrategyMostRemaining,
-		"subscription:codex:pro":  contract.PackageStrategySoonestReset,
-		"subscription:codex:team": contract.PackageStrategyMostRemaining,
+		"subscription:claude":     contract.PackageStrategySoonestReset,
+		"subscription:grok":       contract.PackageStrategyMostRemaining,
 		"service:service_gone":    contract.PackageStrategySoonestReset,
+	}
+	settings.PackagePreferredServices = map[string]contract.ServiceID{
+		"subscription:codex":      "service_plus_a",
+		"subscription:claude":     "service_removed_member",
+		"subscription:codex:plus": "service_plus_a",
+		"service:service_gone":    "service_gone",
 	}
 	if err := store.UpdateRoutingSettings(ctx, settings); err != nil {
 		t.Fatal(err)
@@ -206,42 +264,55 @@ func TestServicePackageUpdatePrunesOnlyVanishedPackages(t *testing.T) {
 		t.Fatalf("PATCH: %d %s", response.Code, response.Body.String())
 	}
 	settings, err = store.GetRoutingSettings(ctx)
-	want := map[string]contract.PackageStrategy{
-		"service:service_http":    contract.PackageStrategySoonestReset,
-		"subscription:codex:plus": contract.PackageStrategyMostRemaining,
-		"subscription:codex:pro":  contract.PackageStrategySoonestReset,
+	wantStrategies := map[string]contract.PackageStrategy{
+		"service:service_http": contract.PackageStrategySoonestReset,
+		"subscription:codex":   contract.PackageStrategyMostRemaining,
+		"subscription:claude":  contract.PackageStrategySoonestReset,
 	}
-	if err != nil || !reflect.DeepEqual(settings.PackageStrategies, want) {
-		t.Fatalf("stored strategies = %v (%v), want %v", settings.PackageStrategies, err, want)
+	wantPreferred := map[string]contract.ServiceID{
+		"subscription:codex": "service_plus_a",
+	}
+	if err != nil || !reflect.DeepEqual(settings.PackageStrategies, wantStrategies) || !reflect.DeepEqual(settings.PackagePreferredServices, wantPreferred) {
+		t.Fatalf("stored strategies=%v preferred=%v (%v), want strategies=%v preferred=%v",
+			settings.PackageStrategies, settings.PackagePreferredServices, err, wantStrategies, wantPreferred)
 	}
 	var listed contract.ServicePackageList
 	decode(t, controlRequest(t, handler, http.MethodGet, ServicePackagesPath, "", "", ""), &listed)
-	index := slices.IndexFunc(listed.Packages, func(pkg contract.ServicePackage) bool { return pkg.ID == "subscription:codex:pro" })
-	if index < 0 || !reflect.DeepEqual(listed.Packages[index].ServiceIDs, []contract.ServiceID{"service_pro_stored"}) ||
-		listed.Packages[index].Strategy != contract.PackageStrategySoonestReset {
-		t.Fatalf("packages = %#v, want the stored-plan package with its strategy", listed.Packages)
+	index := slices.IndexFunc(listed.Packages, func(pkg contract.ServicePackage) bool { return pkg.ID == "subscription:claude" })
+	if index < 0 || listed.Packages[index].PlanType != "max_20x" ||
+		!reflect.DeepEqual(listed.Packages[index].ServiceIDs, []contract.ServiceID{"service_claude_stored"}) ||
+		listed.Packages[index].Strategy != contract.PackageStrategySoonestReset ||
+		listed.Packages[index].PreferredServiceID != nil {
+		t.Fatalf("packages = %#v, want subscription:claude with stored plan and pruned preferred", listed.Packages)
 	}
 }
 
 func TestServicePackagesRejectBadRequests(t *testing.T) {
 	store, handler := newServicePackagesHandler(t)
-	plus := ServicePackagesPath + "/subscription:codex:plus"
+	codexPkg := ServicePackagesPath + "/subscription:codex"
 	for _, test := range []struct {
 		method, path, contentType, body string
 		code                            int
 		errorCode, allow                string
 	}{
 		{http.MethodPatch, ServicePackagesPath + "/service:service_missing", "application/merge-patch+json", `{"strategy":"auto"}`, http.StatusNotFound, "not_found", ""},
-		{http.MethodPatch, ServicePackagesPath + "/subscription:claude:pro", "application/merge-patch+json", `{"strategy":"auto"}`, http.StatusNotFound, "not_found", ""},
+		{http.MethodPatch, ServicePackagesPath + "/subscription:claude", "application/merge-patch+json", `{"strategy":"auto"}`, http.StatusNotFound, "not_found", ""},
+		{http.MethodPatch, ServicePackagesPath + "/subscription:codex:plus", "application/merge-patch+json", `{"strategy":"auto"}`, http.StatusNotFound, "not_found", ""},
 		{http.MethodPatch, ServicePackagesPath + "/service:service_http/x", "application/merge-patch+json", `{"strategy":"auto"}`, http.StatusNotFound, "not_found", ""},
 		{http.MethodPatch, ServicePackagesPath + "/service:service%2Fhttp", "application/merge-patch+json", `{"strategy":"auto"}`, http.StatusNotFound, "not_found", ""},
-		{http.MethodPatch, plus, "application/merge-patch+json", `{"strategy":"fastest"}`, http.StatusUnprocessableEntity, "invalid_package_strategy", ""},
-		{http.MethodPatch, plus, "application/merge-patch+json", `{"strategy":null}`, http.StatusUnprocessableEntity, "invalid_package_strategy", ""},
-		{http.MethodPatch, plus, "application/merge-patch+json", `{}`, http.StatusUnprocessableEntity, "invalid_package_strategy", ""},
-		{http.MethodPatch, plus, "application/merge-patch+json", `{"strategy":"auto","service_ids":[]}`, http.StatusBadRequest, "invalid_json", ""},
-		{http.MethodPatch, plus, "application/json", `{"strategy":"auto"}`, http.StatusUnsupportedMediaType, "unsupported_media_type", ""},
+		{http.MethodPatch, codexPkg, "application/merge-patch+json", `{"strategy":"fastest"}`, http.StatusUnprocessableEntity, "invalid_package_strategy", ""},
+		{http.MethodPatch, codexPkg, "application/merge-patch+json", `{"strategy":null}`, http.StatusUnprocessableEntity, "invalid_package_strategy", ""},
+		{http.MethodPatch, codexPkg, "application/merge-patch+json", `{"strategy":123}`, http.StatusUnprocessableEntity, "invalid_package_strategy", ""},
+		{http.MethodPatch, codexPkg, "application/merge-patch+json", `{}`, http.StatusUnprocessableEntity, "invalid_package_patch", ""},
+		{http.MethodPatch, codexPkg, "application/merge-patch+json", `{"preferred_service_id":"service_http"}`, http.StatusUnprocessableEntity, "invalid_preferred_service", ""},
+		{http.MethodPatch, codexPkg, "application/merge-patch+json", `{"preferred_service_id":"service_missing"}`, http.StatusUnprocessableEntity, "invalid_preferred_service", ""},
+		{http.MethodPatch, codexPkg, "application/merge-patch+json", `{"preferred_service_id":"Bad ID"}`, http.StatusUnprocessableEntity, "invalid_preferred_service", ""},
+		{http.MethodPatch, codexPkg, "application/merge-patch+json", `{"preferred_service_id":123}`, http.StatusUnprocessableEntity, "invalid_preferred_service", ""},
+		{http.MethodPatch, codexPkg, "application/merge-patch+json", `{"strategy":"preferred","preferred_service_id":"service_http"}`, http.StatusUnprocessableEntity, "invalid_preferred_service", ""},
+		{http.MethodPatch, codexPkg, "application/merge-patch+json", `{"strategy":"auto","service_ids":[]}`, http.StatusBadRequest, "invalid_json", ""},
+		{http.MethodPatch, codexPkg, "application/json", `{"strategy":"auto"}`, http.StatusUnsupportedMediaType, "unsupported_media_type", ""},
 		{http.MethodPost, ServicePackagesPath, "application/json", `{}`, http.StatusMethodNotAllowed, "method_not_allowed", http.MethodGet},
-		{http.MethodGet, plus, "", "", http.StatusMethodNotAllowed, "method_not_allowed", http.MethodPatch},
+		{http.MethodGet, codexPkg, "", "", http.StatusMethodNotAllowed, "method_not_allowed", http.MethodPatch},
 	} {
 		response := controlRequest(t, handler, test.method, test.path, test.contentType, test.body, "")
 		var envelope errorEnvelope
@@ -251,15 +322,15 @@ func TestServicePackagesRejectBadRequests(t *testing.T) {
 		}
 	}
 	settings, err := store.GetRoutingSettings(context.Background())
-	if err != nil || settings.PackageStrategies != nil {
-		t.Fatalf("rejected requests stored strategies %v (%v)", settings.PackageStrategies, err)
+	if err != nil || settings.PackageStrategies != nil || settings.PackagePreferredServices != nil {
+		t.Fatalf("rejected requests stored strategies=%v preferred=%v (%v)", settings.PackageStrategies, settings.PackagePreferredServices, err)
 	}
 
 	// Without a resolver the surface answers 503.
 	_, bare := newRouteHandler(t)
 	for _, test := range []struct{ method, path, contentType, body string }{
 		{http.MethodGet, ServicePackagesPath, "", ""},
-		{http.MethodPatch, plus, "application/merge-patch+json", `{"strategy":"auto"}`},
+		{http.MethodPatch, codexPkg, "application/merge-patch+json", `{"strategy":"auto"}`},
 	} {
 		response := controlRequest(t, bare, test.method, test.path, test.contentType, test.body, "")
 		var envelope errorEnvelope

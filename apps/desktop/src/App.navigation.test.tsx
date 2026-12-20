@@ -72,6 +72,9 @@ const bridgeMocks = vi.hoisted(() => ({
   listAccessTokenUsage: vi.fn().mockResolvedValue({ items: [] }),
   listServices: vi.fn(),
   getServicePackages: vi.fn().mockResolvedValue([]),
+  updateServicePackage: vi.fn(),
+  updateServicePackageStrategy: vi.fn(),
+  PACKAGE_STRATEGIES: ["auto", "preferred", "soonest_reset", "most_remaining"],
   listPrivacyModelInstallations: vi.fn(),
   listPrivacyPolicies: vi.fn(),
   listPlugins: vi.fn(async () => ({ plugins: [] })),
@@ -2551,5 +2554,106 @@ describe("App workspace navigation", () => {
     await act(async () => footerLink.click());
     expect(workspace.getAttribute("data-page")).toBe("modelStats");
     expect(button("概览").getAttribute("aria-current")).toBe("page");
+  });
+
+  it("opens subscription accounts workspace, keeps Providers active, and stays on page after toggling an account", async () => {
+    const codexA = {
+      id: "service_codex_a",
+      name: "Codex A",
+      kind: "codex_subscription" as const,
+      enabled: true,
+      models: ["gpt-5"],
+      capabilities: [],
+      subscription: {
+        provider: "openai_codex" as const,
+        status: "connected" as const,
+        account_hint: "work-a",
+      },
+      created_at: "2026-10-01T00:00:00Z",
+      updated_at: "2026-10-01T00:00:00Z",
+    };
+    const codexB = {
+      ...codexA,
+      id: "service_codex_b",
+      name: "Codex B",
+      subscription: {
+        provider: "openai_codex" as const,
+        status: "connected" as const,
+        account_hint: "work-b",
+      },
+    };
+    bridgeMocks.listServices.mockResolvedValue({
+      items: [codexA, codexB],
+      next_cursor: null,
+    });
+    bridgeMocks.getServiceOrder.mockResolvedValue({
+      service_ids: [codexA.id, codexB.id],
+      etag: '"ord"',
+    });
+    bridgeMocks.getServicePackages.mockResolvedValue([
+      {
+        id: "subscription:codex",
+        kind: "subscription",
+        provider: "openai_codex",
+        service_ids: [codexA.id, codexB.id],
+        strategy: "auto",
+      },
+    ]);
+    bridgeMocks.getServiceUsage.mockImplementation(async (id: string) => ({
+      service_id: id,
+      fetched_at: "2026-10-01T12:00:00Z",
+      plan_type: id === codexA.id ? "pro" : "plus",
+      primary: { used_percent: 25, limit_window_seconds: 18_000 },
+    }));
+    bridgeMocks.getService.mockResolvedValueOnce({
+      service: codexB,
+      etag: '"e1"',
+    });
+    bridgeMocks.updateService.mockResolvedValueOnce({
+      service: { ...codexB, enabled: false },
+      etag: '"e2"',
+    });
+
+    await renderApp();
+    await act(async () => button("提供商").click());
+    for (let i = 0; i < 4; i++) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+
+    const manageAll = container.querySelector<HTMLButtonElement>(
+      '[data-testid="subscription-manage-all"]',
+    );
+    if (!manageAll) throw new Error("Missing subscription-manage-all button");
+    await act(async () => manageAll.click());
+
+    const workspace = container.querySelector<HTMLElement>(
+      '[data-slot="workspace"]',
+    )!;
+    expect(workspace.getAttribute("data-page")).toBe("subscriptionAccounts");
+    expect(workspace.className).toContain("overflow-hidden");
+    expect(workspaceHeading().textContent).toBe("订阅账号");
+    expect(button("提供商").getAttribute("aria-current")).toBe("page");
+
+    // Toggling an account switch must keep the user on SubscriptionAccountsView.
+    const switchBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="package-account"][aria-label="Codex B"] [role="switch"]',
+    )!;
+    await act(async () => switchBtn.click());
+    for (let i = 0; i < 4; i++) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+    expect(workspace.getAttribute("data-page")).toBe("subscriptionAccounts");
+
+    // Clicking back returns to the Services list cleanly.
+    const backBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="提供商"]',
+    )!;
+    await act(async () => backBtn.click());
+    expect(workspace.getAttribute("data-page")).toBe("list");
+    expect(button("提供商").getAttribute("aria-current")).toBe("page");
   });
 });

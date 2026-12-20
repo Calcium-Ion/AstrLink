@@ -97,28 +97,47 @@ describe("web command transport", () => {
       }),
     );
   });
-  it("escapes a package ID as one path segment and merge-patches its strategy", async () => {
+  it("escapes a package ID as one path segment and merge-patches its config", async () => {
     respond({
-      id: "subscription:claude:max_20x",
+      id: "subscription:claude",
       kind: "subscription",
       provider: "claude_code",
       plan_type: "max_20x",
       service_ids: ["svc_one"],
-      strategy: "auto",
+      strategy: "preferred",
+      preferred_service_id: "svc_one",
     });
     await webInvoke("update_service_package", {
-      packageId: "subscription:claude:max_20x",
-      strategy: "auto",
+      packageId: "subscription:claude",
+      patch: { strategy: "preferred", preferred_service_id: "svc_one" },
     });
     expect(fetchMock).toHaveBeenCalledWith(
-      "/control/v1/service-packages/subscription%3Aclaude%3Amax_20x",
+      "/control/v1/service-packages/subscription%3Aclaude",
       expect.objectContaining({
         method: "PATCH",
         headers: {
           "Content-Type": "application/merge-patch+json",
           "X-AstrLink-Console": "1",
         },
-        body: '{"strategy":"auto"}',
+        body: '{"strategy":"preferred","preferred_service_id":"svc_one"}',
+      }),
+    );
+    respond({
+      id: "subscription:claude",
+      kind: "subscription",
+      provider: "claude_code",
+      service_ids: ["svc_one"],
+      strategy: "preferred",
+    });
+    await webInvoke("update_service_package", {
+      packageId: "subscription:claude",
+      patch: { preferred_service_id: null },
+    });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/control/v1/service-packages/subscription%3Aclaude",
+      expect.objectContaining({
+        method: "PATCH",
+        body: '{"preferred_service_id":null}',
       }),
     );
     respond({ packages: [] });
@@ -128,12 +147,18 @@ describe("web command transport", () => {
       expect.objectContaining({ method: "GET" }),
     );
     fetchMock.mockClear();
-    await expect(
-      webInvoke("update_service_package", {
-        packageId: "../services/svc_one",
-        strategy: "auto",
-      }),
-    ).rejects.toThrow("Invalid package ID");
+    for (const invalidId of [
+      "../services/svc_one",
+      "subscription:claude:",
+      "subscription:claude/x",
+    ]) {
+      await expect(
+        webInvoke("update_service_package", {
+          packageId: invalidId,
+          patch: { strategy: "auto" },
+        }),
+      ).rejects.toThrow("Invalid package ID");
+    }
     expect(fetchMock).not.toHaveBeenCalled();
   });
   it("keeps repeated token and model query parameters and encodes cursors", async () => {

@@ -230,9 +230,13 @@ func (b *bridge) cases() []bridgeCase {
 		{name: "get_service_packages", call: func(ctx context.Context) (any, error) { return s.GetServicePackages(ctx) },
 			method: get, path: "/control/v1/service-packages", timeout: short, limit: normal, reply: `{"packages":[]}`},
 		{name: "update_service_package", call: func(ctx context.Context) (any, error) {
-			return s.UpdateServicePackage(ctx, "subscription:claude:max 20x", "most_remaining")
-		}, method: patch, path: "/control/v1/service-packages/subscription%3Aclaude%3Amax%2020x", body: `{"strategy":"most_remaining"}`,
-			timeout: short, limit: normal, reply: `{"id":"subscription:claude:max 20x"}`},
+			return s.UpdateServicePackage(ctx, "subscription:claude", raw(`{"strategy":"preferred","preferred_service_id":"service_a"}`))
+		}, method: patch, path: "/control/v1/service-packages/subscription%3Aclaude", body: `{"strategy":"preferred","preferred_service_id":"service_a"}`,
+			timeout: short, limit: normal, reply: `{"id":"subscription:claude","strategy":"preferred","preferred_service_id":"service_a"}`},
+		{name: "update_service_package_clear_preferred", call: func(ctx context.Context) (any, error) {
+			return s.UpdateServicePackage(ctx, "subscription:claude", raw(`{"preferred_service_id":null}`))
+		}, method: patch, path: "/control/v1/service-packages/subscription%3Aclaude", body: `{"preferred_service_id":null}`,
+			timeout: short, limit: normal, reply: `{"id":"subscription:claude","strategy":"preferred"}`},
 		{name: "get_service", call: func(ctx context.Context) (any, error) { return s.GetService(ctx, "service_a") },
 			method: get, path: "/control/v1/services/service_a", timeout: short, limit: normal, etag: strongTag, reply: service},
 		{name: "create_service", call: func(ctx context.Context) (any, error) {
@@ -555,7 +559,23 @@ func TestForwardedCommandsCheckArgumentsBeforeCallingCore(t *testing.T) {
 		"get_service traversal":     func() error { _, err := s.GetService(ctx, "../x"); return err },
 		"update_service_order dup":  func() error { _, err := s.UpdateServiceOrder(ctx, []string{"a", "a"}, strongTag); return err },
 		"update_service_order weak": func() error { _, err := s.UpdateServiceOrder(ctx, []string{"a"}, `W/"1"`); return err },
-		"update_service_package":    func() error { _, err := s.UpdateServicePackage(ctx, "other:x:y", "most_remaining"); return err },
+		"update_service_package id": func() error {
+			_, err := s.UpdateServicePackage(ctx, "other:x:y", raw(`{"strategy":"most_remaining"}`))
+			return err
+		},
+		"update_service_package empty": func() error { _, err := s.UpdateServicePackage(ctx, "subscription:claude", raw(`{}`)); return err },
+		"update_service_package strategy": func() error {
+			_, err := s.UpdateServicePackage(ctx, "subscription:claude", raw(`{"strategy":"fastest"}`))
+			return err
+		},
+		"update_service_package preferred": func() error {
+			_, err := s.UpdateServicePackage(ctx, "subscription:claude", raw(`{"preferred_service_id":"Bad ID"}`))
+			return err
+		},
+		"update_service_package unknown": func() error {
+			_, err := s.UpdateServicePackage(ctx, "subscription:claude", raw(`{"strategy":"auto","extra":1}`))
+			return err
+		},
 		"create_service proxy secret": func() error {
 			_, err := s.CreateService(ctx, raw(`{"proxy":{"mode":"custom","url":"http://u:p@proxy"}}`))
 			return err

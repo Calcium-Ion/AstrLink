@@ -186,10 +186,11 @@ func normalizeRoutingSettings(settings contract.RoutingSettings) contract.Routin
 }
 
 // routingSettingsView is the routing settings document as this route returns
-// it. Package strategies stay stored but belong to the service-packages
-// route, which reads and changes them.
+// it. Package strategies and preferred accounts stay stored but belong to the
+// service-packages route, which reads and changes them.
 func routingSettingsView(settings contract.RoutingSettings) contract.RoutingSettings {
 	settings = normalizeRoutingSettings(settings)
 	settings.PackageStrategies = nil
+	settings.PackagePreferredServices = nil
 	return settings
 }

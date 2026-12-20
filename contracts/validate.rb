@@ -601,4 +601,35 @@ raise "local privacy model probe must accept only one path" unless local_probe.f
                                                                local_probe.fetch("properties").keys == %w[path] &&
                                                                local_probe.fetch("additionalProperties") == false
 
+package_id_pattern = Regexp.new(openapi.dig("components", "schemas", "ServicePackageId", "pattern"))
+%w[
+  service:svc_openai
+  subscription:codex
+  subscription:claude
+  subscription:grok
+  subscription:antigravity
+  subscription:copilot
+  subscription:droid
+  subscription:claude:max_20x
+  subscription:codex:unknown
+].each do |package_id|
+  raise "ServicePackageId rejects #{package_id}" unless package_id_pattern.match?(package_id)
+end
+["", "subscription:", "subscription:codex:", "subscription:other", "service:Bad ID", "subscription:codex: plus"].each do |package_id|
+  raise "ServicePackageId accepts #{package_id.inspect}" if package_id_pattern.match?(package_id)
+end
+package_strategies = openapi.dig("components", "schemas", "ServicePackageStrategy", "enum")
+raise "ServicePackageStrategy enum drifted" unless package_strategies == %w[auto preferred soonest_reset most_remaining]
+service_package_props = openapi.dig("components", "schemas", "ServicePackage", "properties")
+raise "ServicePackage must expose optional preferred_service_id" unless service_package_props.key?("preferred_service_id") &&
+                                                                        !openapi.dig("components", "schemas", "ServicePackage", "required").include?("preferred_service_id")
+service_package_patch = openapi.dig("components", "schemas", "ServicePackagePatch")
+preferred_patch_choices = service_package_patch.dig("properties", "preferred_service_id", "oneOf")
+raise "ServicePackagePatch contract drifted" unless service_package_patch.fetch("additionalProperties") == false &&
+                                                    service_package_patch.fetch("minProperties") == 1 &&
+                                                    service_package_patch.fetch("properties").keys.sort == %w[preferred_service_id strategy] &&
+                                                    preferred_patch_choices.is_a?(Array) &&
+                                                    preferred_patch_choices.include?({ "type" => "null" }) &&
+                                                    preferred_patch_choices.include?({ "type" => "string", "const" => "" })
+
 puts "validated #{reference_count} local $ref values, frozen fixtures, Alpha relay invariants, retired routing operations, and audit patch semantics"

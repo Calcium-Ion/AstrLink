@@ -46,25 +46,69 @@ func TestServiceRiskEventsPathBoundsTheLimit(t *testing.T) {
 }
 
 func TestPackageIDsAndStrategiesAreCheckedBeforePatching(t *testing.T) {
-	for _, id := range []string{"service:service_a", "subscription:claude:max_20x", "subscription:codex:unknown"} {
+	for _, id := range []string{
+		"service:service_a",
+		"subscription:claude",
+		"subscription:codex",
+		"subscription:claude:max_20x",
+		"subscription:codex:unknown",
+	} {
 		if err := validatePackageID(id); err != nil {
 			t.Errorf("%q: %v", id, err)
 		}
 	}
-	for _, id := range []string{"service:bad/path", "subscription:claude", "subscription::pro", "subscription:claude:\npro", "other:claude:pro"} {
+	for _, id := range []string{
+		"service:bad/path",
+		"subscription:",
+		"subscription:claude:",
+		"subscription::pro",
+		"subscription:claude:\npro",
+		"subscription:claude/x",
+		"other:claude",
+		"other:claude:pro",
+	} {
 		if validatePackageID(id) == nil {
 			t.Errorf("%q accepted", id)
 		}
 	}
-	if got := PercentEncodeQuery("subscription:claude:max 20x"); got != "subscription%3Aclaude%3Amax%2020x" {
+	if got := PercentEncodeQuery("subscription:claude"); got != "subscription%3Aclaude" {
 		t.Errorf("encoded package id = %q", got)
 	}
-	if err := validatePackageStrategy("most_remaining"); err != nil {
-		t.Error(err)
+	if got := PercentEncodeQuery("subscription:claude:max 20x"); got != "subscription%3Aclaude%3Amax%2020x" {
+		t.Errorf("encoded legacy package id = %q", got)
+	}
+	for _, strategy := range []string{"auto", "preferred", "soonest_reset", "most_remaining"} {
+		if err := validatePackageStrategy(strategy); err != nil {
+			t.Errorf("strategy %q: %v", strategy, err)
+		}
 	}
 	for _, strategy := range []string{"", "fastest"} {
 		if validatePackageStrategy(strategy) == nil {
 			t.Errorf("strategy %q accepted", strategy)
+		}
+	}
+	for name, patch := range map[string]any{
+		"strategy only":       map[string]any{"strategy": "preferred"},
+		"preferred only":      map[string]any{"preferred_service_id": "service_a"},
+		"combined":            map[string]any{"strategy": "preferred", "preferred_service_id": "service_a"},
+		"clear preferred nil": map[string]any{"preferred_service_id": nil},
+		"clear preferred str": map[string]any{"preferred_service_id": ""},
+	} {
+		if err := validateServicePackagePatch(patch); err != nil {
+			t.Errorf("patch %s: %v", name, err)
+		}
+	}
+	for name, patch := range map[string]any{
+		"empty":         map[string]any{},
+		"not object":    []any{"auto"},
+		"bad strategy":  map[string]any{"strategy": "fastest"},
+		"null strategy": map[string]any{"strategy": nil},
+		"bad preferred": map[string]any{"preferred_service_id": "Bad ID"},
+		"non-str pref":  map[string]any{"preferred_service_id": 42},
+		"unknown field": map[string]any{"strategy": "auto", "extra": true},
+	} {
+		if validateServicePackagePatch(patch) == nil {
+			t.Errorf("invalid patch %s accepted", name)
 		}
 	}
 }

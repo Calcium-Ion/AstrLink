@@ -22,13 +22,18 @@ import {
   ServicePackageGrid,
   type CardBilling,
   type ServiceCardActions,
+  type StrategyControl,
 } from "./ServicePackageGrid";
+import { SubscriptionAccountsView } from "./SubscriptionAccountsView";
 import { useQuotaEstimates } from "./use-quota-estimates";
 import { useCooldownClock } from "./use-cooldown-clock";
 import { useServicePackages } from "./use-service-packages";
 import {
   cardEnabled,
+  nextSubscriptionAccountName,
   packageCards,
+  subscriptionPackageIdForKind,
+  subscriptionProviderBrands,
   type ServiceFilter,
 } from "./service-package-model";
 import { useBillingSummary } from "./BillingOverview";
@@ -60,6 +65,7 @@ import {
   Route,
   ScanText,
   SlidersHorizontal,
+  SquareStack,
 } from "@/components/icons";
 
 import { ChoiceCard } from "@/components/ChoiceCard";
@@ -83,7 +89,7 @@ import { DataRow } from "@/components/DataRow";
 import { ServiceKindIcon } from "@/components/ServiceKindIcon";
 import { ServiceKindLabel } from "@/components/ServiceKindLabel";
 import { StatusBadge } from "@/components/StatusBadge";
-import { StatusDot } from "@/components/StatusDot";
+import { StatusDot, type StatusTone } from "@/components/StatusDot";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -241,6 +247,7 @@ import {
   type ServicePatchInput,
   type ServicePlugin,
   type ServiceRecord,
+  type SubscriptionServiceCreateInput,
   type SubscriptionServiceKind,
 } from "./service-model";
 import type { PluginList, PluginProvider, PluginTask } from "./plugin-model";
@@ -301,6 +308,11 @@ export function pluginProviderChoices(
 
 export type ServiceManagerView =
   | { kind: "list" }
+  | {
+      kind: "subscriptionAccounts";
+      /** Optional package ID to focus when opening the accounts workspace. */
+      packageId?: string;
+    }
   /** The provider type is picked in a dialog before the editor opens. */
   | {
       kind: "create";
@@ -408,8 +420,17 @@ function serviceTypeOptionLabel(kind: ServiceKind): string {
   return serviceKindLabel(kind);
 }
 
-function serviceKindPickerHint(kind: ServiceKind): string {
-  if (isSubscriptionKind(kind)) return subscriptionOauthLabel(kind);
+function serviceKindPickerHint(kind: ServiceKind, existingCount = 0): string {
+  if (isSubscriptionKind(kind)) {
+    const auth = subscriptionOauthLabel(kind);
+    const multi =
+      existingCount > 0
+        ? i18n.t("services.kindPickerSubscriptionExisting", {
+            count: existingCount,
+          })
+        : i18n.t("services.kindPickerSubscriptionMulti");
+    return `${auth} · ${multi}`;
+  }
   if (kind === "newapi") return i18n.t("services.kindPickerNewapiHint");
   if (kind === "magpie") return i18n.t("services.kindPickerMagpieHint");
   if (kind === "openai_compatible") return "Chat · Completions · Models";
@@ -421,11 +442,12 @@ function serviceKindPickerHint(kind: ServiceKind): string {
 
 function serviceKindPickerOption(
   kind: ServiceKind,
+  countsByKind?: ReadonlyMap<ServiceKind, number>,
 ): DialogPickerOption<ServiceKind> {
   return {
     value: kind,
     label: serviceKindLabel(kind),
-    description: serviceKindPickerHint(kind),
+    description: serviceKindPickerHint(kind, countsByKind?.get(kind) ?? 0),
     icon: <ServiceKindIcon kind={kind} size={20} />,
   };
 }
@@ -438,19 +460,27 @@ const subscriptionPlanKinds: ServiceKind[] = [
 /** Gateways that front other providers' accounts behind one address. */
 const gatewayKinds: ServiceKind[] = ["newapi", "magpie"];
 
-function serviceKindPickerGroups(): DialogPickerGroup<ServiceKind>[] {
+function serviceKindPickerGroups(
+  services?: readonly Service[],
+): DialogPickerGroup<ServiceKind>[] {
+  const countsByKind = new Map<ServiceKind, number>();
+  for (const service of services ?? []) {
+    countsByKind.set(service.kind, (countsByKind.get(service.kind) ?? 0) + 1);
+  }
+  const toOption = (kind: ServiceKind) =>
+    serviceKindPickerOption(kind, countsByKind);
   return [
     {
       label: i18n.t("services.groupSubscription"),
-      options: subscriptionPlanKinds.map(serviceKindPickerOption),
+      options: subscriptionPlanKinds.map(toOption),
     },
     {
       label: i18n.t("services.groupGateway"),
-      options: gatewayKinds.map(serviceKindPickerOption),
+      options: gatewayKinds.map(toOption),
     },
     {
       label: i18n.t("services.groupPayAsYouGo"),
-      options: payAsYouGoPresetIDs.map(serviceKindPickerOption),
+      options: payAsYouGoPresetIDs.map(toOption),
     },
     {
       label: i18n.t("services.groupAdvanced"),
@@ -461,9 +491,20 @@ function serviceKindPickerGroups(): DialogPickerGroup<ServiceKind>[] {
             !codingPlanPresetIDs.includes(kind) &&
             !payAsYouGoPresetIDs.includes(kind),
         )
-        .map(serviceKindPickerOption),
+        .map(toOption),
     },
   ];
+}
+
+function siblingAccountDotTone(service: Service, now: Date): StatusTone {
+  if (!service.enabled) return "neutral";
+  const risk = activeServiceRisk(service, now);
+  if (risk?.state === "suspended") return "negative";
+  const status = service.subscription?.status;
+  if (status === "needs_reauth" || status === "error") return "negative";
+  if (risk || status === "authorizing" || status === "disconnected")
+    return "pending";
+  return "positive";
 }
 
 /** What the picker calls a plugin's provider. */
@@ -562,6 +603,7 @@ export function ServiceKindPickerDialog({
   onOpenChange,
   onSelect,
   open,
+  services,
 }: {
   /** Lists importing from agent tool configs first when given. */
   onLocalImport?: () => void;
@@ -573,6 +615,8 @@ export function ServiceKindPickerDialog({
     initialConnection?: NewAPIChannelConnection,
   ) => void;
   open: boolean;
+  /** Existing services used to show per-provider subscription account counts. */
+  services?: readonly Service[];
 }) {
   const t = useT();
   // The providers the enabled plugins adapt, read each time the picker opens.
@@ -613,7 +657,7 @@ export function ServiceKindPickerDialog({
     window.addEventListener("paste", onPaste);
     return () => window.removeEventListener("paste", onPaste);
   }, [onOpenChange, onSelect, open]);
-  const groups: DialogPickerGroup<string>[] = serviceKindPickerGroups();
+  const groups: DialogPickerGroup<string>[] = serviceKindPickerGroups(services);
   if (choices.length > 0)
     groups.push({
       label: t("services.groupPlugins"),
@@ -746,6 +790,21 @@ function defaultAuthorizationFlow(
   return flows.length === 1 ? flows[0] : null;
 }
 
+/**
+ * Authorization flow for direct "+ Add account" cloning: uses the provider's
+ * single flow when unambiguous, or its primary flow (e.g. browser OAuth for
+ * Codex, which automatically falls back to Device Code if loopback is busy).
+ */
+function quickAddAuthorizationFlow(
+  kind: SubscriptionServiceKind,
+  mode: SubscriptionMode | undefined,
+): AuthorizationFlow {
+  return (
+    defaultAuthorizationFlow(kind, mode) ??
+    accountAuthorizationFlows(subscriptionKindProviders[kind], mode)[0]!
+  );
+}
+
 function officialClaude(service: Service | null | undefined): boolean {
   return (
     service?.kind === "claude_subscription" &&
@@ -833,6 +892,7 @@ const riskNoticeKinds: ReadonlySet<ServiceKind> = new Set<ServiceKind>([
 type RiskStart =
   | { kind: "create"; serviceKind: ServiceKind }
   | { kind: "login"; service: Service; flow: AuthorizationFlow }
+  | { kind: "quickAdd"; service: Service }
   | null;
 
 /** The notice for a kind: the consequence first, why, then the rest. */
@@ -1643,11 +1703,13 @@ export function ServiceManager({
   onLocalImport,
   accessTokens = [],
 }: ServiceManagerProps) {
+  const isOverviewView =
+    view.kind === "list" || view.kind === "subscriptionAccounts";
   const routingDefaults = useRoutingDefaults(isReady);
   const gatewayTimeout = useGatewayResponseTimeout();
   const serviceOrder = useServiceOrder(
     services,
-    isReady && view.kind === "list" && catalogStatus === "ready",
+    isReady && isOverviewView && catalogStatus === "ready",
     onRefresh,
   );
   const t = useT();
@@ -1669,6 +1731,7 @@ export function ServiceManager({
   const [loadingRecord, setLoadingRecord] = useState(false);
   const [saving, setSaving] = useState(false);
   const [actionID, setActionID] = useState<string | null>(null);
+  const addingAccountRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmAction, setConfirmAction] = useState<ConfirmAction>(null);
   const strandedTokens =
@@ -1737,12 +1800,12 @@ export function ServiceManager({
     usageEpoch,
   );
   const servicePackages = useServicePackages(
-    isReady && view.kind === "list" && catalogStatus === "ready",
+    isReady && isOverviewView && catalogStatus === "ready",
     services,
     usageByService,
   );
   const quotaEstimates = useQuotaEstimates(
-    isReady && view.kind === "list",
+    isReady && isOverviewView,
     usageByService,
   );
   // A refresh moves the window's end to now, like the other list reads.
@@ -1780,7 +1843,7 @@ export function ServiceManager({
   const pendingAddKeyServiceID = useRef<string | null>(null);
   const activeCooldownUntils = useMemo(
     () =>
-      view.kind === "list"
+      isOverviewView
         ? services.flatMap((service) =>
             (service.http?.keys ?? []).map((key) => key.cooldown_until),
           )
@@ -1789,7 +1852,7 @@ export function ServiceManager({
               item.clearRisk ? undefined : item.cooldownUntil,
             )
           : [],
-    [draft.keyPoolEnabled, draft.keys, services, view.kind],
+    [draft.keyPoolEnabled, draft.keys, isOverviewView, services],
   );
   const now = useCooldownClock(activeCooldownUntils);
   const [terminalService, setTerminalService] = useState<Service | null>(null);
@@ -1867,7 +1930,7 @@ export function ServiceManager({
   useEffect(() => {
     pendingUsageIDs.current.clear();
     setRefreshingUsageIDs(new Set());
-    if (view.kind !== "list" || !isReady) return;
+    if (!isOverviewView || !isReady) return;
     const ids = connectedUsageIDs === "" ? [] : connectedUsageIDs.split("\0");
     const generation = usageGeneration.current + 1;
     usageGeneration.current = generation;
@@ -1897,17 +1960,15 @@ export function ServiceManager({
     };
   }, [
     connectedUsageIDs,
+    isOverviewView,
     isReady,
     usageEpoch,
-    view.kind,
     setUsageByService,
     loadServiceUsage,
   ]);
 
   const dirty =
-    view.kind !== "list" &&
-    baseline !== null &&
-    draftSignature(draft) !== baseline;
+    !isOverviewView && baseline !== null && draftSignature(draft) !== baseline;
 
   useEffect(() => {
     onDirtyChange(dirty);
@@ -1927,7 +1988,7 @@ export function ServiceManager({
     setEditorTab(requestedEditorTab);
     setCustomSite(false);
     setClearingKeyID(null);
-    if (view.kind === "list") {
+    if (isOverviewView) {
       pendingAddKeyServiceID.current = null;
       setFocusKeyToken(0);
       setEditing(null);
@@ -2164,7 +2225,7 @@ export function ServiceManager({
     savingOrder: serviceOrder.saving,
   };
   useEffect(() => {
-    if (view.kind !== "list" || !isReady || !hasRiskPolledServices) return;
+    if (!isOverviewView || !isReady || !hasRiskPolledServices) return;
     const timer = window.setInterval(() => {
       const current = riskPollState.current;
       if (document.visibilityState !== "visible") return;
@@ -2181,7 +2242,7 @@ export function ServiceManager({
       void current.onRefresh();
     }, SERVICE_RISK_POLL_INTERVAL_MS);
     return () => window.clearInterval(timer);
-  }, [hasRiskPolledServices, isReady, view.kind]);
+  }, [hasRiskPolledServices, isOverviewView, isReady]);
 
   const selectKind = (kind: ServiceKind) => {
     const next = draftForKind(kind, protocols, conversionEngine);
@@ -2683,6 +2744,111 @@ export function ServiceManager({
     }
   };
 
+  /**
+   * Clones an existing subscription account's configuration (models, redirects,
+   * protocols, capabilities, proxy, trust, failure policy, and Claude mode) and
+   * starts OAuth immediately right over the current list/accounts view.
+   */
+  const quickAddSubscriptionAccount = async (
+    templateService: Service,
+    riskAccepted = false,
+  ) => {
+    if (
+      !isReady ||
+      !isSubscriptionKind(templateService.kind) ||
+      addingAccountRef.current
+    ) {
+      return;
+    }
+    if (riskNoticeKinds.has(templateService.kind) && !riskAccepted) {
+      setRiskStart({ kind: "quickAdd", service: templateService });
+      return;
+    }
+    addingAccountRef.current = true;
+    setActionID(templateService.id);
+    setError(null);
+    try {
+      const templateRecord = await getService(templateService.id);
+      const source = templateRecord.service;
+      if (!isSubscriptionKind(source.kind)) return;
+      const mode: SubscriptionMode | undefined =
+        source.kind === "claude_subscription"
+          ? officialClaude(source)
+            ? "official"
+            : "legacy"
+          : undefined;
+      const proxyDraftValue = proxyDraft(source.proxy);
+      const droppedProxyCredentials =
+        source.proxy?.mode === "custom" && Boolean(source.proxy.credential_ref);
+      const input: SubscriptionServiceCreateInput = {
+        ...(proxyDraftValue.mode !== "inherit"
+          ? { proxy: proxyInput(proxyDraftValue) }
+          : {}),
+        name: nextSubscriptionAccountName(source.kind, services),
+        kind: source.kind,
+        ...(mode ? { subscription_mode: mode } : {}),
+        enabled: true,
+        ...(source.responses_websocket_enabled !== undefined
+          ? { responses_websocket_enabled: source.responses_websocket_enabled }
+          : {}),
+        ...(source.privacy_trusted ? { privacy_trusted: true } : {}),
+        models: [...source.models],
+        ...(source.model_redirects && source.model_redirects.length > 0
+          ? {
+              model_redirects: source.model_redirects.map((redirect) => ({
+                ...redirect,
+              })),
+            }
+          : {}),
+        ...(source.model_protocols && source.model_protocols.length > 0
+          ? {
+              model_protocols: source.model_protocols.map((entry) => ({
+                ...entry,
+              })),
+            }
+          : {}),
+        ...(source.failure_policy
+          ? { failure_policy: source.failure_policy }
+          : {}),
+        // Omitted capabilities default to the provider's canonical native set.
+        ...(source.capabilities.some((capability) => capability.convert_to)
+          ? {
+              capabilities: source.capabilities.map((capability) => ({
+                ...capability,
+              })),
+            }
+          : {}),
+      };
+      const record = await createService(input);
+      if (droppedProxyCredentials) {
+        notify.warning(
+          t("services.quickAddProxyCredentialsNotice", {
+            name: record.service.name,
+          }),
+        );
+      }
+      const flow = quickAddAuthorizationFlow(source.kind, mode);
+      try {
+        importedAfterLogin.current.delete(record.service.id);
+        const authorization = await beginServiceAuthorization(
+          record.service.id,
+          flow,
+        );
+        presentAuthorization(record.service, flow, authorization.session);
+      } catch (cause) {
+        notify.success(t("services.addedLaterLogin"));
+        setError(errorMessage(cause, t("services.addedOauthFailed")));
+      }
+      onServiceSaved(record.service);
+      await onRefresh();
+    } catch (cause) {
+      setError(errorMessage(cause, t("services.saveFailed")));
+    } finally {
+      addingAccountRef.current = false;
+      setActionID(null);
+    }
+  };
+
   const cancelAuthorization = async (service: Service) => {
     setActionID(service.id);
     setError(null);
@@ -2975,7 +3141,7 @@ export function ServiceManager({
     !kindPickerOpen;
 
   const canPasteNewAPIInEditor =
-    view.kind !== "list" &&
+    !isOverviewView &&
     editorTab === "connection" &&
     supportsNewAPIChannelConn &&
     isReady &&
@@ -3056,6 +3222,8 @@ export function ServiceManager({
         if (start?.kind === "create") void save(true);
         else if (start?.kind === "login")
           void authorize(start.service, start.flow, true);
+        else if (start?.kind === "quickAdd")
+          void quickAddSubscriptionAccount(start.service, true);
       }}
       open={riskStart !== null}
       title={riskNotice.title}
@@ -3063,7 +3231,208 @@ export function ServiceManager({
     />
   );
 
-  if (view.kind === "list") {
+  // Rendered in both overview and editor views so quick-adding a sibling account
+  // from inside Create/Edit opens the OAuth/Device Code/Claude CLI dialog right away.
+  const authorizationModal = authorizationDialog ? (
+    <Dialog open onOpenChange={(open) => !open && setAuthorizationDialog(null)}>
+      <DialogContent className="max-w-[460px] sm:max-w-[460px]">
+        <DialogHeader>
+          <DialogTitle>
+            {authorizationDialog.session.flow === "claude_cli"
+              ? t("services.claudeCLI.loginTitle")
+              : authorizationDialog.session.flow === "authorization_code"
+                ? t("services.claudeOauth")
+                : t("services.deviceCodeTitle")}
+          </DialogTitle>
+          <DialogDescription>
+            {authorizationDialog.session.flow === "claude_cli"
+              ? isWebEdition
+                ? t("services.claudeCLI.loginHintServer")
+                : t("services.claudeCLI.loginHintDesktop")
+              : authorizationDialog.session.flow === "authorization_code"
+                ? t("services.claudeOauthHint")
+                : deviceCodeDescription(authorizationDialog.session.provider)}
+          </DialogDescription>
+        </DialogHeader>
+        {authorizationDialog.requestedFlow === "browser" ? (
+          <FormMessage tone="warning">
+            {t("services.portsBusyAuto")}
+          </FormMessage>
+        ) : null}
+        {authorizationDialog.session.status === "pending" &&
+        (authorizationDialog.session.flow === "authorization_code" ||
+          authorizationDialog.session.flow === "claude_cli") ? (
+          <form
+            className="grid gap-4"
+            onSubmit={async (event) => {
+              event.preventDefault();
+              const active = authorizationDialog;
+              setActionID(active.service.id);
+              setError(null);
+              const code = authorizationCode;
+              setAuthorizationCode("");
+              try {
+                const session = await completeServiceAuthorization(
+                  active.service.id,
+                  active.session.id,
+                  code,
+                );
+                setAuthorizationDialog((current) =>
+                  current?.session.id === active.session.id
+                    ? { ...current, session }
+                    : current,
+                );
+                await onRefresh();
+              } catch (cause) {
+                setError(errorMessage(cause, t("services.codeExchangeFailed")));
+              } finally {
+                setActionID(null);
+              }
+            }}
+          >
+            <Field
+              htmlFor="claude-authorization-code"
+              label={t("services.authorizationCode")}
+            >
+              <Input
+                id="claude-authorization-code"
+                aria-label={t("services.authorizationCode")}
+                type="password"
+                autoComplete="off"
+                placeholder={
+                  authorizationDialog.session.flow === "claude_cli"
+                    ? undefined
+                    : "code#state"
+                }
+                value={authorizationCode}
+                maxLength={8192}
+                onChange={(event) => setAuthorizationCode(event.target.value)}
+              />
+            </Field>
+            {error ? <FormMessage tone="error">{error}</FormMessage> : null}
+            <DialogFooter>
+              <Button
+                variant="outline"
+                type="button"
+                disabled={actionID === authorizationDialog.service.id}
+                onClick={() =>
+                  void cancelAuthorization(authorizationDialog.service)
+                }
+              >
+                {t("services.cancelLogin")}
+              </Button>
+              <Button
+                variant="outline"
+                type="button"
+                onClick={() => void reopenAuthorizationPage()}
+              >
+                {t("services.reopenLogin")}
+              </Button>
+              <Button
+                type="submit"
+                disabled={
+                  !authorizationCode.trim() ||
+                  actionID === authorizationDialog.service.id
+                }
+              >
+                {t("services.completeLogin")}
+              </Button>
+            </DialogFooter>
+          </form>
+        ) : authorizationDialog.session.status === "pending" &&
+          authorizationDialog.session.device_code ? (
+          <>
+            <p className="text-sm leading-6 text-muted-foreground">
+              {authorizationDialog.session.provider === "xai_grok"
+                ? t("services.grokEnterDeviceCode")
+                : authorizationDialog.session.provider === "github_copilot"
+                  ? t("services.copilotEnterDeviceCode")
+                  : authorizationDialog.session.provider === "factory_droid"
+                    ? t("services.droidEnterDeviceCode")
+                    : t("services.enterDeviceCode")}
+            </p>
+            <div className="flex items-center justify-between gap-3 rounded-md border border-primary/20 bg-accent p-3">
+              <code className="font-mono text-xl font-semibold tracking-[0.08em] text-accent-foreground select-all">
+                {authorizationDialog.session.device_code.user_code}
+              </code>
+              <Button
+                variant="outline"
+                onClick={() =>
+                  copyFeedback.copy(
+                    "codex-device-code",
+                    authorizationDialog.session.device_code?.user_code ?? "",
+                  )
+                }
+                type="button"
+              >
+                {copyButtonLabel(
+                  copyFeedback,
+                  "codex-device-code",
+                  t("services.copyCode"),
+                )}
+              </Button>
+            </div>
+            <small className="mt-2 block text-xs text-muted-foreground">
+              {authorizationDialog.session.provider === "xai_grok"
+                ? t("services.grokDeviceHint")
+                : authorizationDialog.session.provider === "github_copilot"
+                  ? t("services.copilotDeviceHint")
+                  : authorizationDialog.session.provider === "factory_droid"
+                    ? t("services.droidDeviceHint")
+                    : t("services.deviceDisabledHint")}
+            </small>
+            <DialogFooter>
+              <Button
+                variant="outline"
+                disabled={actionID === authorizationDialog.service.id}
+                onClick={() =>
+                  void cancelAuthorization(authorizationDialog.service)
+                }
+                type="button"
+              >
+                {t("services.cancelLogin")}
+              </Button>
+              <Button
+                onClick={() => void reopenAuthorizationPage()}
+                type="button"
+              >
+                {t("services.reopenLogin")}
+              </Button>
+            </DialogFooter>
+          </>
+        ) : (
+          <>
+            <p className="text-sm text-muted-foreground" role="status">
+              {authorizationDialog.session.status === "failed"
+                ? authorizationDialog.session.error?.code ===
+                  "copilot_not_entitled"
+                  ? t("services.copilotNotEntitled")
+                  : authorizationDialog.session.error?.code ===
+                      "factory_no_organization"
+                    ? t("services.droidNoOrganization")
+                    : (authorizationDialog.session.error?.message ??
+                      t("services.deviceFailed"))
+                : authorizationDialog.session.status === "expired"
+                  ? t("services.deviceExpired")
+                  : authorizationDialog.session.status === "cancelled"
+                    ? t("services.deviceCancelled")
+                    : t("services.loginDone")}
+            </p>
+            <DialogFooter>
+              <Button
+                onClick={() => setAuthorizationDialog(null)}
+                type="button"
+              >
+                {t("common.close")}
+              </Button>
+            </DialogFooter>
+          </>
+        )}
+      </DialogContent>
+    </Dialog>
+  ) : null;
+
+  if (view.kind === "list" || view.kind === "subscriptionAccounts") {
     const busy = catalogStatus === "loading";
     const suspendedCount = services.filter(
       (service) =>
@@ -3103,6 +3472,14 @@ export function ServiceManager({
           >
             {t("services.editAction")}
           </DropdownMenuItem>
+          {isSubscriptionKind(service.kind) ? (
+            <DropdownMenuItem
+              disabled={acting || !isReady || actionID !== null}
+              onSelect={() => void quickAddSubscriptionAccount(service)}
+            >
+              {t("packages.addSameProviderAccount")}
+            </DropdownMenuItem>
+          ) : null}
           {subscription?.status === "authorizing" ? (
             <>
               <DropdownMenuItem
@@ -3157,6 +3534,14 @@ export function ServiceManager({
         </>
       );
     };
+    const strategyControl: StrategyControl = {
+      savingID: servicePackages.savingID,
+      error: servicePackages.strategyError,
+      onChange: (id, strategy) =>
+        void servicePackages.setStrategy(id, strategy),
+      onSetPreferred: (packageId, serviceId, strategy) =>
+        void servicePackages.setPreferred(packageId, serviceId, strategy),
+    };
     const cardActions: ServiceCardActions = {
       menu: serviceMenu,
       risk: (service) => {
@@ -3202,8 +3587,12 @@ export function ServiceManager({
         for (const service of members)
           if (hasPlanUsage(service)) void loadServiceUsage(service.id, true);
       },
-      addAccount: (service) =>
-        onViewChange({ kind: "create", serviceKind: service.kind }),
+      addAccount: (service) => void quickAddSubscriptionAccount(service),
+      managePackage: (packageId) =>
+        onViewChange({
+          kind: "subscriptionAccounts",
+          ...(packageId ? { packageId } : {}),
+        }),
       addSubscription: () => setKindPickerOpen(true),
       addRelay: () => setKindPickerOpen(true),
       clearFilters: () => {
@@ -3211,11 +3600,12 @@ export function ServiceManager({
         setServiceFilter("all");
       },
     };
+    const refreshAll = () => {
+      setUsageEpoch((value) => value + 1);
+      void onRefresh();
+    };
     return (
-      <section
-        className="@container gutter-frame flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden"
-        aria-labelledby="service-heading"
-      >
+      <div className="flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden">
         {billingService !== null ? (
           <PricingWorkspace
             services={services}
@@ -3235,231 +3625,262 @@ export function ServiceManager({
             })
           }
           open={kindPickerOpen}
+          services={services}
         />
-        <PageHeader
-          variant="compact"
-          className="flex-wrap gap-y-2 @max-[360px]:gap-2"
-          title={t("services.title")}
-          titleId="service-heading"
-          titleSuffix={
-            <SegmentedControl<ServiceFilter>
-              label={t("services.filterStatus")}
-              onValueChange={setServiceFilter}
-              options={[
-                {
-                  value: "all",
-                  label: t("services.filterAll"),
-                  count: cards.length,
-                },
-                {
-                  value: "enabled",
-                  label: t("services.filterEnabled"),
-                  count: enabledCards,
-                },
-                {
-                  value: "disabled",
-                  label: t("services.filterDisabled"),
-                  count: cards.length - enabledCards,
-                },
-              ]}
-              value={serviceFilter}
-            />
-          }
-          actionsClassName="ml-auto min-w-0 shrink flex-wrap justify-end gap-1.5"
-          actions={
-            <>
-              <SearchInput
-                className="w-56 @max-[720px]:w-44"
-                clearLabel={t("common.clearSearch")}
-                label={t("services.searchServices")}
-                onValueChange={setQuery}
-                placeholder={t("services.searchServicesPlaceholder")}
-                value={query}
-              />
-              <UsageRangeSelect
-                label={t("services.performanceRange")}
-                preset={performancePreset}
-                onChange={setPerformancePreset}
-                size="default"
-              />
-              <ServiceOrderHelp
-                providerCount={services.length}
-                ready={isReady && catalogStatus === "ready"}
-              />
-              <IconButton
-                label={
-                  busy ? t("common.refreshing") : t("services.refreshList")
-                }
-                disabled={!isReady || busy}
-                onClick={() => {
-                  setUsageEpoch((value) => value + 1);
-                  void onRefresh();
-                }}
-                size="icon"
-                type="button"
-              >
-                <RefreshCw
-                  aria-hidden="true"
-                  className={cn(
-                    "motion-reduce:animate-none",
-                    // Cards keep their settled quota while it reloads, so the
-                    // header is where a refresh in flight shows.
-                    (busy || refreshingUsageIDs.size > 0) &&
-                      "animate-spin motion-reduce:animate-none",
-                  )}
+        {view.kind === "subscriptionAccounts" ? (
+          <SubscriptionAccountsView
+            actingID={actionID}
+            actions={cardActions}
+            busy={busy}
+            error={error}
+            estimates={quotaEstimates}
+            initialPackageId={view.packageId}
+            now={now}
+            onAddAccount={(service) =>
+              void quickAddSubscriptionAccount(service)
+            }
+            onAddSubscription={() => setKindPickerOpen(true)}
+            onBack={() => onViewChange({ kind: "list" })}
+            onRefresh={refreshAll}
+            onReloadPackages={servicePackages.reload}
+            packages={servicePackages.packages}
+            packagesError={servicePackages.error}
+            ready={isReady}
+            refreshing={refreshingUsageIDs}
+            services={serviceOrder.ordered}
+            strategy={strategyControl}
+            usage={usageByService}
+          />
+        ) : (
+          <section
+            className="@container gutter-frame flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden"
+            aria-labelledby="service-heading"
+          >
+            <PageHeader
+              variant="compact"
+              className="flex-wrap gap-y-2 @max-[360px]:gap-2"
+              title={t("services.title")}
+              titleId="service-heading"
+              titleSuffix={
+                <SegmentedControl<ServiceFilter>
+                  label={t("services.filterStatus")}
+                  onValueChange={setServiceFilter}
+                  options={[
+                    {
+                      value: "all",
+                      label: t("services.filterAll"),
+                      count: cards.length,
+                    },
+                    {
+                      value: "enabled",
+                      label: t("services.filterEnabled"),
+                      count: enabledCards,
+                    },
+                    {
+                      value: "disabled",
+                      label: t("services.filterDisabled"),
+                      count: cards.length - enabledCards,
+                    },
+                  ]}
+                  value={serviceFilter}
                 />
-              </IconButton>
-              <Button
-                aria-label={t("services.add")}
-                disabled={!isReady || busy}
-                onClick={() => setKindPickerOpen(true)}
-                type="button"
-              >
-                <Plus aria-hidden="true" />
-                {t("overview.add")}
-              </Button>
-            </>
-          }
-        />
-        {!isReady || catalogStatus === "blocked" ? (
-          <FormMessage className="mb-3" tone="notice">
-            {t("services.gatewayNotReady")}
-          </FormMessage>
-        ) : null}
-        {catalogStatus === "error" && catalogError ? (
-          <FormMessage className="mb-3" tone="error">
-            {catalogError}
-          </FormMessage>
-        ) : null}
-        {error ? (
-          <FormMessage className="mb-3" tone="error">
-            {error}
-          </FormMessage>
-        ) : null}
-        {suspendedCount > 0 ? (
-          <FormMessage
-            className="mb-3 truncate"
-            data-testid="service-risk-summary"
-            tone="warning"
-          >
-            {t("services.riskSuspendedSummary", { count: suspendedCount })}
-          </FormMessage>
-        ) : null}
-        {suspendedKeyCount > 0 ? (
-          <FormMessage
-            className="mb-3 truncate"
-            data-testid="service-key-risk-summary"
-            tone="warning"
-          >
-            {t("services.keyPool.suspendedSummary", {
-              count: suspendedKeyCount,
-            })}
-          </FormMessage>
-        ) : null}
-        <p className="sr-only" aria-live="polite">
-          {serviceOrder.saving
-            ? t("services.orderSaving")
-            : filtered
-              ? t("services.orderFiltered")
-              : ""}
-        </p>
-        {serviceOrder.error ? (
-          <FormMessage className="mb-3" tone="error">
-            {serviceOrder.error}
-            <Button type="button" variant="ghost" onClick={serviceOrder.reload}>
-              {t("common.retry")}
-            </Button>
-          </FormMessage>
-        ) : null}
-        {servicePackages.error && services.length > 0 ? (
-          <FormMessage
-            className="mb-3"
-            data-testid="service-packages-error"
-            tone="warning"
-          >
-            {t("packages.loadFailed", { message: servicePackages.error })}
-            <Button
-              type="button"
-              variant="ghost"
-              onClick={servicePackages.reload}
-            >
-              {t("common.retry")}
-            </Button>
-          </FormMessage>
-        ) : null}
-        <div
-          className="flex min-h-0 min-w-0 flex-1 flex-col"
-          aria-label={t("services.listLabel")}
-        >
-          {catalogStatus === "loading" && services.length === 0 ? (
-            <EmptyState title={t("services.loading")} />
-          ) : services.length === 0 ? (
-            <EmptyState
-              action={
-                <div className="flex flex-wrap items-center justify-center gap-2.5">
+              }
+              actionsClassName="ml-auto min-w-0 shrink flex-wrap justify-end gap-1.5"
+              actions={
+                <>
+                  <SearchInput
+                    className="w-56 @max-[720px]:w-44"
+                    clearLabel={t("common.clearSearch")}
+                    label={t("services.searchServices")}
+                    onValueChange={setQuery}
+                    placeholder={t("services.searchServicesPlaceholder")}
+                    value={query}
+                  />
+                  <UsageRangeSelect
+                    label={t("services.performanceRange")}
+                    preset={performancePreset}
+                    onChange={setPerformancePreset}
+                    size="default"
+                  />
+                  <ServiceOrderHelp
+                    providerCount={services.length}
+                    ready={isReady && catalogStatus === "ready"}
+                  />
+                  <IconButton
+                    label={
+                      busy ? t("common.refreshing") : t("services.refreshList")
+                    }
+                    disabled={!isReady || busy}
+                    onClick={() => {
+                      setUsageEpoch((value) => value + 1);
+                      void onRefresh();
+                    }}
+                    size="icon"
+                    type="button"
+                  >
+                    <RefreshCw
+                      aria-hidden="true"
+                      className={cn(
+                        "motion-reduce:animate-none",
+                        // Cards keep their settled quota while it reloads, so the
+                        // header is where a refresh in flight shows.
+                        (busy || refreshingUsageIDs.size > 0) &&
+                          "animate-spin motion-reduce:animate-none",
+                      )}
+                    />
+                  </IconButton>
                   <Button
+                    aria-label={t("services.add")}
                     disabled={!isReady || busy}
                     onClick={() => setKindPickerOpen(true)}
-                    size="lg"
                     type="button"
                   >
                     <Plus aria-hidden="true" />
-                    {t("services.add")}
+                    {t("overview.add")}
                   </Button>
-                  {onLocalImport ? (
-                    <Button
-                      disabled={!isReady || busy}
-                      onClick={onLocalImport}
-                      size="lg"
-                      type="button"
-                      variant="outline"
-                    >
-                      <ScanText aria-hidden="true" />
-                      {t("localImport.pickerOption")}
-                    </Button>
-                  ) : null}
-                </div>
+                </>
               }
-              className="flex-1"
-              description={t("services.emptyHint")}
-              title={t("services.empty")}
-              variant="page"
             />
-          ) : !serviceOrder.hasOrder && !serviceOrder.error ? (
-            <EmptyState title={t("services.loading")} />
-          ) : !serviceOrder.hasOrder ? null : (
-            <ServicePackageGrid
-              actingID={actionID}
-              actions={cardActions}
-              billing={cardBilling}
-              estimates={quotaEstimates}
-              filter={serviceFilter}
-              now={now}
-              onReorder={(next) => void serviceOrder.save(next)}
-              packages={servicePackages.packages}
-              performance={performance}
-              preset={performancePreset}
-              query={query}
-              ready={isReady}
-              refreshing={refreshingUsageIDs}
-              reorderDisabled={
-                !isReady ||
-                busy ||
-                serviceOrder.saving ||
-                !serviceOrder.complete
-              }
-              scrollerRef={serviceListScrollerRef}
-              services={serviceOrder.ordered}
-              strategy={{
-                savingID: servicePackages.savingID,
-                error: servicePackages.strategyError,
-                onChange: (id, strategy) =>
-                  void servicePackages.setStrategy(id, strategy),
-              }}
-              usage={usageByService}
-            />
-          )}
-        </div>
+            {!isReady || catalogStatus === "blocked" ? (
+              <FormMessage className="mb-3" tone="notice">
+                {t("services.gatewayNotReady")}
+              </FormMessage>
+            ) : null}
+            {catalogStatus === "error" && catalogError ? (
+              <FormMessage className="mb-3" tone="error">
+                {catalogError}
+              </FormMessage>
+            ) : null}
+            {error ? (
+              <FormMessage className="mb-3" tone="error">
+                {error}
+              </FormMessage>
+            ) : null}
+            {suspendedCount > 0 ? (
+              <FormMessage
+                className="mb-3 truncate"
+                data-testid="service-risk-summary"
+                tone="warning"
+              >
+                {t("services.riskSuspendedSummary", { count: suspendedCount })}
+              </FormMessage>
+            ) : null}
+            {suspendedKeyCount > 0 ? (
+              <FormMessage
+                className="mb-3 truncate"
+                data-testid="service-key-risk-summary"
+                tone="warning"
+              >
+                {t("services.keyPool.suspendedSummary", {
+                  count: suspendedKeyCount,
+                })}
+              </FormMessage>
+            ) : null}
+            <p className="sr-only" aria-live="polite">
+              {serviceOrder.saving
+                ? t("services.orderSaving")
+                : filtered
+                  ? t("services.orderFiltered")
+                  : ""}
+            </p>
+            {serviceOrder.error ? (
+              <FormMessage className="mb-3" tone="error">
+                {serviceOrder.error}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={serviceOrder.reload}
+                >
+                  {t("common.retry")}
+                </Button>
+              </FormMessage>
+            ) : null}
+            {servicePackages.error && services.length > 0 ? (
+              <FormMessage
+                className="mb-3"
+                data-testid="service-packages-error"
+                tone="warning"
+              >
+                {t("packages.loadFailed", { message: servicePackages.error })}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={servicePackages.reload}
+                >
+                  {t("common.retry")}
+                </Button>
+              </FormMessage>
+            ) : null}
+            <div
+              className="flex min-h-0 min-w-0 flex-1 flex-col"
+              aria-label={t("services.listLabel")}
+            >
+              {catalogStatus === "loading" && services.length === 0 ? (
+                <EmptyState title={t("services.loading")} />
+              ) : services.length === 0 ? (
+                <EmptyState
+                  action={
+                    <div className="flex flex-wrap items-center justify-center gap-2.5">
+                      <Button
+                        disabled={!isReady || busy}
+                        onClick={() => setKindPickerOpen(true)}
+                        size="lg"
+                        type="button"
+                      >
+                        <Plus aria-hidden="true" />
+                        {t("services.add")}
+                      </Button>
+                      {onLocalImport ? (
+                        <Button
+                          disabled={!isReady || busy}
+                          onClick={onLocalImport}
+                          size="lg"
+                          type="button"
+                          variant="outline"
+                        >
+                          <ScanText aria-hidden="true" />
+                          {t("localImport.pickerOption")}
+                        </Button>
+                      ) : null}
+                    </div>
+                  }
+                  className="flex-1"
+                  description={t("services.emptyHint")}
+                  title={t("services.empty")}
+                  variant="page"
+                />
+              ) : !serviceOrder.hasOrder && !serviceOrder.error ? (
+                <EmptyState title={t("services.loading")} />
+              ) : !serviceOrder.hasOrder ? null : (
+                <ServicePackageGrid
+                  actingID={actionID}
+                  actions={cardActions}
+                  billing={cardBilling}
+                  estimates={quotaEstimates}
+                  filter={serviceFilter}
+                  now={now}
+                  onReorder={(next) => void serviceOrder.save(next)}
+                  packages={servicePackages.packages}
+                  performance={performance}
+                  preset={performancePreset}
+                  query={query}
+                  ready={isReady}
+                  refreshing={refreshingUsageIDs}
+                  reorderDisabled={
+                    !isReady ||
+                    busy ||
+                    serviceOrder.saving ||
+                    !serviceOrder.complete
+                  }
+                  scrollerRef={serviceListScrollerRef}
+                  services={serviceOrder.ordered}
+                  strategy={strategyControl}
+                  usage={usageByService}
+                />
+              )}
+            </div>
+          </section>
+        )}
         {testingService ? (
           <ServiceTestDialog
             key={`${testingService.id}:${testingKeyID ?? ""}`}
@@ -3642,221 +4063,8 @@ export function ServiceManager({
             </DialogFooter>
           </DialogContent>
         </Dialog>
-        {authorizationDialog ? (
-          <Dialog
-            open
-            onOpenChange={(open) => !open && setAuthorizationDialog(null)}
-          >
-            <DialogContent className="max-w-[460px] sm:max-w-[460px]">
-              <DialogHeader>
-                <DialogTitle>
-                  {authorizationDialog.session.flow === "claude_cli"
-                    ? t("services.claudeCLI.loginTitle")
-                    : authorizationDialog.session.flow === "authorization_code"
-                      ? t("services.claudeOauth")
-                      : t("services.deviceCodeTitle")}
-                </DialogTitle>
-                <DialogDescription>
-                  {authorizationDialog.session.flow === "claude_cli"
-                    ? isWebEdition
-                      ? t("services.claudeCLI.loginHintServer")
-                      : t("services.claudeCLI.loginHintDesktop")
-                    : authorizationDialog.session.flow === "authorization_code"
-                      ? t("services.claudeOauthHint")
-                      : deviceCodeDescription(
-                          authorizationDialog.session.provider,
-                        )}
-                </DialogDescription>
-              </DialogHeader>
-              {authorizationDialog.requestedFlow === "browser" ? (
-                <FormMessage tone="warning">
-                  {t("services.portsBusyAuto")}
-                </FormMessage>
-              ) : null}
-              {authorizationDialog.session.status === "pending" &&
-              (authorizationDialog.session.flow === "authorization_code" ||
-                authorizationDialog.session.flow === "claude_cli") ? (
-                <form
-                  className="grid gap-4"
-                  onSubmit={async (event) => {
-                    event.preventDefault();
-                    const active = authorizationDialog;
-                    setActionID(active.service.id);
-                    setError(null);
-                    const code = authorizationCode;
-                    setAuthorizationCode("");
-                    try {
-                      const session = await completeServiceAuthorization(
-                        active.service.id,
-                        active.session.id,
-                        code,
-                      );
-                      setAuthorizationDialog((current) =>
-                        current?.session.id === active.session.id
-                          ? { ...current, session }
-                          : current,
-                      );
-                      await onRefresh();
-                    } catch (cause) {
-                      setError(
-                        errorMessage(cause, t("services.codeExchangeFailed")),
-                      );
-                    } finally {
-                      setActionID(null);
-                    }
-                  }}
-                >
-                  <Field
-                    htmlFor="claude-authorization-code"
-                    label={t("services.authorizationCode")}
-                  >
-                    <Input
-                      id="claude-authorization-code"
-                      aria-label={t("services.authorizationCode")}
-                      type="password"
-                      autoComplete="off"
-                      placeholder={
-                        authorizationDialog.session.flow === "claude_cli"
-                          ? undefined
-                          : "code#state"
-                      }
-                      value={authorizationCode}
-                      maxLength={8192}
-                      onChange={(event) =>
-                        setAuthorizationCode(event.target.value)
-                      }
-                    />
-                  </Field>
-                  {error ? (
-                    <FormMessage tone="error">{error}</FormMessage>
-                  ) : null}
-                  <DialogFooter>
-                    <Button
-                      variant="outline"
-                      type="button"
-                      disabled={actionID === authorizationDialog.service.id}
-                      onClick={() =>
-                        void cancelAuthorization(authorizationDialog.service)
-                      }
-                    >
-                      {t("services.cancelLogin")}
-                    </Button>
-                    <Button
-                      variant="outline"
-                      type="button"
-                      onClick={() => void reopenAuthorizationPage()}
-                    >
-                      {t("services.reopenLogin")}
-                    </Button>
-                    <Button
-                      type="submit"
-                      disabled={
-                        !authorizationCode.trim() ||
-                        actionID === authorizationDialog.service.id
-                      }
-                    >
-                      {t("services.completeLogin")}
-                    </Button>
-                  </DialogFooter>
-                </form>
-              ) : authorizationDialog.session.status === "pending" &&
-                authorizationDialog.session.device_code ? (
-                <>
-                  <p className="text-sm leading-6 text-muted-foreground">
-                    {authorizationDialog.session.provider === "xai_grok"
-                      ? t("services.grokEnterDeviceCode")
-                      : authorizationDialog.session.provider ===
-                          "github_copilot"
-                        ? t("services.copilotEnterDeviceCode")
-                        : authorizationDialog.session.provider ===
-                            "factory_droid"
-                          ? t("services.droidEnterDeviceCode")
-                          : t("services.enterDeviceCode")}
-                  </p>
-                  <div className="flex items-center justify-between gap-3 rounded-md border border-primary/20 bg-accent p-3">
-                    <code className="font-mono text-xl font-semibold tracking-[0.08em] text-accent-foreground select-all">
-                      {authorizationDialog.session.device_code.user_code}
-                    </code>
-                    <Button
-                      variant="outline"
-                      onClick={() =>
-                        copyFeedback.copy(
-                          "codex-device-code",
-                          authorizationDialog.session.device_code?.user_code ??
-                            "",
-                        )
-                      }
-                      type="button"
-                    >
-                      {copyButtonLabel(
-                        copyFeedback,
-                        "codex-device-code",
-                        t("services.copyCode"),
-                      )}
-                    </Button>
-                  </div>
-                  <small className="mt-2 block text-xs text-muted-foreground">
-                    {authorizationDialog.session.provider === "xai_grok"
-                      ? t("services.grokDeviceHint")
-                      : authorizationDialog.session.provider ===
-                          "github_copilot"
-                        ? t("services.copilotDeviceHint")
-                        : authorizationDialog.session.provider ===
-                            "factory_droid"
-                          ? t("services.droidDeviceHint")
-                          : t("services.deviceDisabledHint")}
-                  </small>
-                  <DialogFooter>
-                    <Button
-                      variant="outline"
-                      disabled={actionID === authorizationDialog.service.id}
-                      onClick={() =>
-                        void cancelAuthorization(authorizationDialog.service)
-                      }
-                      type="button"
-                    >
-                      {t("services.cancelLogin")}
-                    </Button>
-                    <Button
-                      onClick={() => void reopenAuthorizationPage()}
-                      type="button"
-                    >
-                      {t("services.reopenLogin")}
-                    </Button>
-                  </DialogFooter>
-                </>
-              ) : (
-                <>
-                  <p className="text-sm text-muted-foreground" role="status">
-                    {authorizationDialog.session.status === "failed"
-                      ? authorizationDialog.session.error?.code ===
-                        "copilot_not_entitled"
-                        ? t("services.copilotNotEntitled")
-                        : authorizationDialog.session.error?.code ===
-                            "factory_no_organization"
-                          ? t("services.droidNoOrganization")
-                          : (authorizationDialog.session.error?.message ??
-                            t("services.deviceFailed"))
-                      : authorizationDialog.session.status === "expired"
-                        ? t("services.deviceExpired")
-                        : authorizationDialog.session.status === "cancelled"
-                          ? t("services.deviceCancelled")
-                          : t("services.loginDone")}
-                  </p>
-                  <DialogFooter>
-                    <Button
-                      onClick={() => setAuthorizationDialog(null)}
-                      type="button"
-                    >
-                      {t("common.close")}
-                    </Button>
-                  </DialogFooter>
-                </>
-              )}
-            </DialogContent>
-          </Dialog>
-        ) : null}
-      </section>
+        {authorizationModal}
+      </div>
     );
   }
 
@@ -3997,6 +4205,20 @@ export function ServiceManager({
           }),
     );
   };
+  const draftSubscriptionKind = isSubscriptionKind(draft.kind)
+    ? draft.kind
+    : null;
+  const draftBrand = draftSubscriptionKind
+    ? subscriptionProviderBrands[
+        subscriptionKindProviders[draftSubscriptionKind]
+      ]
+    : "";
+  const draftPackageId = draftSubscriptionKind
+    ? subscriptionPackageIdForKind(draftSubscriptionKind)
+    : undefined;
+  const sameKindServices = draftSubscriptionKind
+    ? services.filter((service) => service.kind === draftSubscriptionKind)
+    : [];
   const selectedPreset = isSubscriptionKind(draft.kind)
     ? null
     : httpServicePreset(
@@ -4356,7 +4578,7 @@ export function ServiceManager({
               aria-label={t("services.serviceType")}
               description={t("services.kindPickerDescription")}
               disabled={view.kind === "edit"}
-              groups={serviceKindPickerGroups()}
+              groups={serviceKindPickerGroups(services)}
               onValueChange={selectKind}
               title={t("services.kindPickerTitle")}
               value={draft.kind}
@@ -4539,19 +4761,286 @@ export function ServiceManager({
                   ) : null}
                 </fieldset>
               ) : null}
-              <div className="flex items-start gap-2 rounded-md border border-success/20 bg-success-wash px-3 py-2.5 text-text-secondary">
-                <StatusDot className="mt-1.5" tone="positive" />
-                <div>
-                  <strong className="text-sm font-medium text-success-foreground">
-                    {view.kind === "create"
-                      ? t("services.saveThenLogin")
-                      : t("services.loginInList")}
-                  </strong>
-                  <p className="mt-0.5 text-xs">
-                    {t("services.independentAccounts")}
-                  </p>
-                </div>
-              </div>
+              {view.kind === "create" ? (
+                <>
+                  <div className="flex items-start gap-2 rounded-md border border-success/20 bg-success-wash px-3 py-2.5 text-text-secondary">
+                    <StatusDot className="mt-1.5" tone="positive" />
+                    <div>
+                      <strong className="text-sm font-medium text-success-foreground">
+                        {t("services.saveThenLogin")}
+                      </strong>
+                      <p className="mt-0.5 text-xs">
+                        {sameKindServices.length > 0
+                          ? t("services.saveThenLoginMergeHint", {
+                              brand: draftBrand,
+                              count: sameKindServices.length + 1,
+                            })
+                          : t("services.saveThenLoginFirstHint", {
+                              brand: draftBrand,
+                            })}
+                      </p>
+                    </div>
+                  </div>
+                  {sameKindServices.length > 0 ? (
+                    <div
+                      className="grid gap-2.5 rounded-lg border bg-muted/30 p-3"
+                      data-testid="subscription-editor-siblings"
+                    >
+                      <div className="flex min-w-0 items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-foreground">
+                          <SquareStack
+                            aria-hidden="true"
+                            className="size-3.5 shrink-0 text-primary"
+                          />
+                          <span className="truncate">
+                            {t(
+                              "services.subscriptionMultiAccount.existingTitle",
+                              {
+                                brand: draftBrand,
+                                count: sameKindServices.length,
+                              },
+                            )}
+                          </span>
+                        </div>
+                        <Button
+                          className="h-auto shrink-0 p-0 text-xs font-medium"
+                          data-testid="editor-manage-subscription-accounts"
+                          onClick={() =>
+                            onViewChange({
+                              kind: "subscriptionAccounts",
+                              packageId: draftPackageId,
+                            })
+                          }
+                          type="button"
+                          variant="link"
+                        >
+                          {t("packages.manageAccounts")}
+                        </Button>
+                      </div>
+                      <div className="grid max-h-36 gap-1 overflow-y-auto overscroll-contain">
+                        {sameKindServices.map((sibling) => {
+                          const hint =
+                            sibling.subscription?.account_hint?.trim();
+                          const showHint =
+                            Boolean(hint) &&
+                            hint!.toLocaleLowerCase() !==
+                              sibling.name.trim().toLocaleLowerCase();
+                          return (
+                            <div
+                              className="flex min-w-0 items-center gap-2 rounded-md border bg-card px-2.5 py-1.5 text-xs"
+                              key={sibling.id}
+                            >
+                              <StatusDot
+                                tone={siblingAccountDotTone(sibling, now)}
+                              />
+                              <span className="min-w-0 truncate font-medium text-foreground">
+                                {sibling.name}
+                              </span>
+                              {showHint ? (
+                                <span className="min-w-0 truncate text-micro text-muted-foreground">
+                                  {hint}
+                                </span>
+                              ) : null}
+                            </div>
+                          );
+                        })}
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                        <p className="min-w-0 flex-1 text-xs text-muted-foreground">
+                          {t(
+                            "services.subscriptionMultiAccount.createReuseHint",
+                            { brand: draftBrand },
+                          )}
+                        </p>
+                        <Button
+                          data-testid="editor-quick-add-same-provider"
+                          disabled={!isReady || saving || actionID !== null}
+                          onClick={() =>
+                            void quickAddSubscriptionAccount(
+                              sameKindServices[0],
+                            )
+                          }
+                          size="xs"
+                          type="button"
+                          variant="outline"
+                        >
+                          <Plus aria-hidden="true" className="size-3" />
+                          {t(
+                            "services.subscriptionMultiAccount.cloneAndLogin",
+                            {
+                              brand: draftBrand,
+                            },
+                          )}
+                        </Button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div
+                      className="grid gap-1.5 rounded-lg border bg-muted/30 px-3 py-2.5"
+                      data-testid="subscription-multi-account-guide"
+                    >
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                        <SquareStack
+                          aria-hidden="true"
+                          className="size-3.5 shrink-0 text-primary"
+                        />
+                        {t("services.subscriptionMultiAccount.guideTitle")}
+                      </div>
+                      <p className="text-xs leading-relaxed text-muted-foreground">
+                        {t("services.subscriptionMultiAccount.guideBody", {
+                          brand: draftBrand,
+                        })}
+                      </p>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <>
+                  <div
+                    className="grid gap-2.5 rounded-lg border bg-muted/30 p-3"
+                    data-testid="subscription-editor-siblings"
+                  >
+                    <div className="flex min-w-0 items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-foreground">
+                        <SquareStack
+                          aria-hidden="true"
+                          className="size-3.5 shrink-0 text-primary"
+                        />
+                        <span className="truncate">
+                          {t("services.subscriptionMultiAccount.groupTitle", {
+                            brand: draftBrand,
+                            count: Math.max(sameKindServices.length, 1),
+                          })}
+                        </span>
+                      </div>
+                      <Button
+                        className="h-auto shrink-0 p-0 text-xs font-medium"
+                        data-testid="editor-manage-subscription-accounts"
+                        onClick={() =>
+                          onViewChange({
+                            kind: "subscriptionAccounts",
+                            packageId: draftPackageId,
+                          })
+                        }
+                        type="button"
+                        variant="link"
+                      >
+                        {t("packages.manageAccounts")}
+                      </Button>
+                    </div>
+                    {sameKindServices.length > 0 ? (
+                      <div className="grid max-h-40 gap-1 overflow-y-auto overscroll-contain">
+                        {sameKindServices.map((sibling) => {
+                          const isCurrent = sibling.id === editing?.service.id;
+                          const hint =
+                            sibling.subscription?.account_hint?.trim();
+                          const showHint =
+                            Boolean(hint) &&
+                            hint!.toLocaleLowerCase() !==
+                              sibling.name.trim().toLocaleLowerCase();
+                          return (
+                            <div
+                              className={cn(
+                                "flex min-w-0 items-center gap-2 rounded-md border bg-card px-2.5 py-1.5 text-xs",
+                                isCurrent && "border-primary/40",
+                              )}
+                              key={sibling.id}
+                            >
+                              <StatusDot
+                                tone={siblingAccountDotTone(sibling, now)}
+                              />
+                              {isCurrent ? (
+                                <span className="min-w-0 truncate font-medium text-foreground">
+                                  {sibling.name}
+                                </span>
+                              ) : (
+                                <Button
+                                  className="block h-auto min-w-0 truncate rounded-sm p-0 text-left text-xs font-medium text-foreground"
+                                  onClick={() =>
+                                    onViewChange({
+                                      kind: "edit",
+                                      serviceId: sibling.id,
+                                    })
+                                  }
+                                  type="button"
+                                  variant="link"
+                                >
+                                  {sibling.name}
+                                </Button>
+                              )}
+                              {isCurrent ? (
+                                <Badge
+                                  className="shrink-0 px-1.5 py-0 text-micro font-medium"
+                                  variant="accent"
+                                >
+                                  {t(
+                                    "services.subscriptionMultiAccount.currentBadge",
+                                  )}
+                                </Badge>
+                              ) : null}
+                              {showHint ? (
+                                <span className="ml-auto min-w-0 truncate text-micro text-muted-foreground">
+                                  {hint}
+                                </span>
+                              ) : null}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : null}
+                    <p className="text-xs leading-relaxed text-muted-foreground">
+                      {sameKindServices.length <= 1
+                        ? t(
+                            "services.subscriptionMultiAccount.singleEditHint",
+                            { brand: draftBrand },
+                          )
+                        : t("services.subscriptionMultiAccount.multiEditHint")}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        data-testid="editor-add-same-provider-account"
+                        disabled={
+                          !isReady ||
+                          saving ||
+                          dirty ||
+                          actionID !== null ||
+                          !editing
+                        }
+                        onClick={() =>
+                          editing &&
+                          void quickAddSubscriptionAccount(editing.service)
+                        }
+                        size="xs"
+                        type="button"
+                        variant="outline"
+                      >
+                        <Plus aria-hidden="true" className="size-3" />
+                        {t("services.subscriptionMultiAccount.addAnother", {
+                          brand: draftBrand,
+                        })}
+                      </Button>
+                      {dirty ? (
+                        <span className="text-xs text-muted-foreground">
+                          {t("services.subscriptionMultiAccount.saveFirstHint")}
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                  <div className="flex items-start gap-2 rounded-md border border-success/20 bg-success-wash px-3 py-2.5 text-text-secondary">
+                    <StatusDot className="mt-1.5" tone="positive" />
+                    <div>
+                      <strong className="text-sm font-medium text-success-foreground">
+                        {t("services.loginInList")}
+                      </strong>
+                      <p className="mt-0.5 text-xs">
+                        {t(
+                          "services.subscriptionMultiAccount.loginManagedHint",
+                        )}
+                      </p>
+                    </div>
+                  </div>
+                </>
+              )}
             </>
           ) : (
             <>
@@ -5086,6 +5575,7 @@ export function ServiceManager({
         className="[@media(max-height:680px)]:mb-1"
       />
       {riskConfirm}
+      {authorizationModal}
       {!isReady ? (
         <FormMessage className="mb-3 shrink-0" tone="notice">
           {t("services.gatewayNotReady")}

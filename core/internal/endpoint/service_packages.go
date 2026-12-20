@@ -67,8 +67,13 @@ func (resolver *StoreResolver) ServicePackages(ctx context.Context) ([]contract.
 		pkg := group.ServicePackage
 		pkg.Strategy = settings.StrategyForPackage(pkg.ID)
 		pkg.ServiceIDs = make([]contract.ServiceID, 0, len(group.members))
+		preferred := settings.PreferredServiceForPackage(pkg.ID)
 		for _, member := range group.members {
 			pkg.ServiceIDs = append(pkg.ServiceIDs, member.id)
+			if preferred != "" && member.id == preferred {
+				id := preferred
+				pkg.PreferredServiceID = &id
+			}
 		}
 		packages = append(packages, pkg)
 	}
@@ -108,6 +113,11 @@ func (resolver *StoreResolver) groupPackages(services map[contract.ServiceID]con
 			at = len(groups)
 			index[pkg.ID] = at
 			groups = append(groups, packageGroup{ServicePackage: pkg})
+		} else if groups[at].Kind == contract.ServicePackageKindSubscription {
+			// PlanType is reported only when every member shares the same known plan.
+			if pkg.PlanType == "" || groups[at].PlanType != pkg.PlanType {
+				groups[at].PlanType = ""
+			}
 		}
 		groups[at].members = append(groups[at].members, packageMember{id: service.ID, quota: quotaOf(usage, cached, now)})
 	}
@@ -135,14 +145,80 @@ func (resolver *StoreResolver) packageOrder(services map[contract.ServiceID]cont
 	for _, group := range resolver.groupPackages(services, stored, resolver.now()) {
 		strategy := settings.StrategyForPackage(group.ID)
 		members := group.members
-		sort.SliceStable(members, func(left, right int) bool {
-			return members[left].quota.before(members[right].quota, strategy)
-		})
+		if strategy == contract.PackageStrategyPreferred {
+			preferredID := resolvePreferredMember(group, settings)
+			sort.SliceStable(members, func(left, right int) bool {
+				return memberBeforePreferred(members[left], members[right], preferredID)
+			})
+		} else {
+			sort.SliceStable(members, func(left, right int) bool {
+				return members[left].quota.before(members[right].quota, strategy)
+			})
+		}
 		for _, member := range members {
 			position[member.id] = len(position)
 		}
 	}
 	return func(a, b contract.ServiceID) bool { return position[a] < position[b] }
+}
+
+func resolvePreferredMember(group packageGroup, settings contract.RoutingSettings) contract.ServiceID {
+	if len(group.members) == 0 {
+		return ""
+	}
+	if preferred := settings.PreferredServiceForPackage(group.ID); preferred != "" {
+		for _, member := range group.members {
+			if member.id == preferred {
+				return preferred
+			}
+		}
+	}
+	return group.members[0].id
+}
+
+// preferredTier orders members under PackageStrategyPreferred:
+// 0: preferred account when not exhausted (including unknown quota),
+// 1: non-preferred accounts with >10% remaining (auto soonest-reset tier),
+// 2: non-preferred accounts with <=10% remaining (auto most-remaining tier),
+// 3: non-preferred accounts with unknown quota (kept in stored order),
+// 4: exhausted accounts (earliest reset first; preferred breaks ties first).
+func preferredTier(quota accountQuota, isPreferred bool) int {
+	switch {
+	case quota.exhausted:
+		return 4
+	case isPreferred:
+		return 0
+	case !quota.known:
+		return 3
+	case quota.remaining <= autoLowRemainingPercent:
+		return 2
+	default:
+		return 1
+	}
+}
+
+func memberBeforePreferred(left, right packageMember, preferredID contract.ServiceID) bool {
+	leftPreferred, rightPreferred := left.id == preferredID, right.id == preferredID
+	leftTier, rightTier := preferredTier(left.quota, leftPreferred), preferredTier(right.quota, rightPreferred)
+	if leftTier != rightTier {
+		return leftTier < rightTier
+	}
+	switch leftTier {
+	case 1:
+		return resetsBefore(left.quota.reset, right.quota.reset)
+	case 2:
+		return left.quota.remaining > right.quota.remaining
+	case 4:
+		if resetsBefore(left.quota.reset, right.quota.reset) {
+			return true
+		}
+		if resetsBefore(right.quota.reset, left.quota.reset) {
+			return false
+		}
+		return leftPreferred && !rightPreferred
+	default:
+		return false
+	}
 }
 
 // accountQuota is what an account's cached usage says about its quota.

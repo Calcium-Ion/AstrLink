@@ -206,23 +206,24 @@ func (s Services) GetServicePackages(ctx context.Context) (json.RawMessage, erro
 	return response.Body, nil
 }
 
-// UpdateServicePackage sets how a package picks among its providers.
-func (s Services) UpdateServicePackage(ctx context.Context, packageID, strategy string) (json.RawMessage, error) {
+// UpdateServicePackage updates how a package picks among its providers.
+func (s Services) UpdateServicePackage(ctx context.Context, packageID string, patch json.RawMessage) (json.RawMessage, error) {
 	if err := validatePackageID(packageID); err != nil {
 		return nil, err
 	}
-	if err := validatePackageStrategy(strategy); err != nil {
-		return nil, err
-	}
-	body := struct {
-		Strategy string `json:"strategy"`
-	}{strategy}
-	response, err := s.send(ctx, http.MethodPatch, "/control/v1/service-packages/"+PercentEncodeQuery(packageID), body, "")
+	value, err := decodeValue(patch)
 	if err != nil {
 		return nil, err
 	}
-	var value any
-	if err := json.Unmarshal(response.Body, &value); err != nil {
+	if err := validateServicePackagePatch(value); err != nil {
+		return nil, err
+	}
+	response, err := s.send(ctx, http.MethodPatch, "/control/v1/service-packages/"+PercentEncodeQuery(packageID), patch, "")
+	if err != nil {
+		return nil, err
+	}
+	var reply any
+	if err := json.Unmarshal(response.Body, &reply); err != nil {
 		return nil, fmt.Errorf("invalid service package: %v", err)
 	}
 	return response.Body, nil

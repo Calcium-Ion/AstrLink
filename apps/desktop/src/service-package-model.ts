@@ -7,13 +7,19 @@ import {
 import type { ServiceQuotaEstimate } from "./pricing-model";
 import { codingPlanPresetIDs } from "./service-presets";
 import {
+  activeServiceRisk,
   hasPlanUsage,
   isSubscriptionKind,
+  serviceKindLabel,
+  subscriptionKindProviders,
   type Service,
+  type SubscriptionServiceKind,
 } from "./service-model";
-import type {
-  RateLimitWindow,
-  SubscriptionUsage,
+import type { SubscriptionProvider } from "./subscription-model";
+import {
+  planTypeLabel,
+  type RateLimitWindow,
+  type SubscriptionUsage,
 } from "./subscription-usage-model";
 
 /** What the list knows about one service's quota read. */
@@ -578,4 +584,149 @@ export function cardMatches(
       value?.toLocaleLowerCase().includes(needle),
     ),
   );
+}
+
+/** Short product names for subscription packages such as "Codex" or "Claude". */
+export const subscriptionProviderBrands: Record<SubscriptionProvider, string> =
+  {
+    openai_codex: "Codex",
+    claude_code: "Claude",
+    xai_grok: "Grok",
+    antigravity: "Antigravity",
+    github_copilot: "Copilot",
+    factory_droid: "Droid",
+  };
+
+const subscriptionPackageSlugs: Record<SubscriptionProvider, string> = {
+  openai_codex: "codex",
+  claude_code: "claude",
+  xai_grok: "grok",
+  antigravity: "antigravity",
+  github_copilot: "copilot",
+  factory_droid: "droid",
+};
+
+/** Canonical provider-level package ID for a subscription service kind. */
+export function subscriptionPackageIdForKind(
+  kind: SubscriptionServiceKind,
+): string {
+  return `subscription:${subscriptionPackageSlugs[subscriptionKindProviders[kind]]}`;
+}
+
+export function serviceBrand(
+  service: Pick<Service, "kind" | "subscription">,
+): string {
+  const provider =
+    service.subscription?.provider ??
+    (isSubscriptionKind(service.kind)
+      ? subscriptionKindProviders[service.kind]
+      : undefined);
+  return provider
+    ? subscriptionProviderBrands[provider]
+    : serviceKindLabel(service.kind);
+}
+
+export function packageBrand(card: Pick<PackageCard, "services">): string {
+  return card.services[0] ? serviceBrand(card.services[0]) : "";
+}
+
+export function normalizePlanKey(planType: string | undefined): string {
+  return (planType ?? "").trim().toLowerCase();
+}
+
+/**
+ * True when a subscription package has no single shared `plan_type` because
+ * every member already reported a known plan and those plans differ (e.g.
+ * Codex Pro + Plus). Such a package is intentionally mixed, not unplanned.
+ */
+export function isMixedPlanPackage(
+  pkg: Pick<ServicePackage, "kind" | "plan_type" | "service_ids">,
+  usage: Record<string, UsageEntry | undefined>,
+): boolean {
+  if (pkg.kind !== "subscription" || pkg.plan_type) return false;
+  const plans = new Set<string>();
+  for (const id of pkg.service_ids) {
+    const key = normalizePlanKey(usage[id]?.usage?.plan_type);
+    if (!key) return false;
+    plans.add(key);
+  }
+  return plans.size > 1;
+}
+
+/** Distinct formatted plan labels reported by members of a package, in order. */
+export function packageMemberPlans(
+  services: readonly Service[],
+  usage: Record<string, UsageEntry | undefined>,
+): string[] {
+  const seen = new Set<string>();
+  const labels: string[] = [];
+  for (const service of services) {
+    const raw = usage[service.id]?.usage?.plan_type;
+    const key = normalizePlanKey(raw);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const label = planTypeLabel(raw, service.subscription?.provider);
+    if (label) labels.push(label);
+  }
+  return labels;
+}
+
+/**
+ * The account that routing treats as preferred for a package whose active
+ * strategy is `preferred`: the configured `preferred_service_id` when it is
+ * still a member, otherwise the first member in routing order (matching Core).
+ */
+export function effectivePreferredServiceId(
+  card: Pick<PackageCard, "pkg" | "services">,
+): string | undefined {
+  if (card.pkg?.strategy !== "preferred") return undefined;
+  const configured = card.pkg.preferred_service_id;
+  if (configured && card.services.some((service) => service.id === configured))
+    return configured;
+  return card.services[0]?.id;
+}
+
+/**
+ * True when routing cannot currently send requests to this subscription
+ * account (switched off, not signed in, paused by risk, or binding window
+ * exhausted). Used to mark preferred-account failover and attention counts.
+ */
+export function isAccountUnavailableForRouting(
+  service: Service,
+  entry: UsageEntry | undefined,
+  now: Date,
+): boolean {
+  if (!service.enabled) return true;
+  if (activeServiceRisk(service, now)) return true;
+  const status = service.subscription?.status;
+  if (status && status !== "connected") return true;
+  if (entry?.status === "ready") {
+    const quota = bindingQuota(entry.usage, now.getTime());
+    if (quota?.exhausted) return true;
+  }
+  return false;
+}
+
+const MAX_SERVICE_NAME_LENGTH = 128;
+
+/** Generates a clean unique display name for a cloned subscription account. */
+export function nextSubscriptionAccountName(
+  kind: SubscriptionServiceKind,
+  existingServices: readonly Pick<Service, "kind" | "name">[],
+): string {
+  const base = subscriptionProviderBrands[subscriptionKindProviders[kind]];
+  const existing = new Set(
+    existingServices.map((service) => service.name.trim().toLocaleLowerCase()),
+  );
+  const sameKindCount = existingServices.filter(
+    (service) => service.kind === kind,
+  ).length;
+  let index = Math.max(2, sameKindCount + 1);
+  while (true) {
+    const suffix = ` #${index}`;
+    const maxBase = MAX_SERVICE_NAME_LENGTH - suffix.length;
+    const candidate = `${[...base].slice(0, maxBase).join("")}${suffix}`;
+    if (!existing.has(candidate.toLocaleLowerCase())) return candidate;
+    index += 1;
+  }
 }

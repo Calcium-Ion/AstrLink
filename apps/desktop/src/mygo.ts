@@ -1499,9 +1499,9 @@ export const Services = {
   updateServiceOrder(serviceIDs: string[], etag: string): Promise<ServiceOrder> {
     return call("Services.UpdateServiceOrder", serviceIDs, etag);
   },
-  /** UpdateServicePackage sets how a package picks among its providers. */
-  updateServicePackage(packageID: string, strategy: string): Promise<unknown> {
-    return call("Services.UpdateServicePackage", packageID, strategy);
+  /** UpdateServicePackage updates how a package picks among its providers. */
+  updateServicePackage(packageID: string, patch: unknown): Promise<unknown> {
+    return call("Services.UpdateServicePackage", packageID, patch);
   },
 } as const;
 

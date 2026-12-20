@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -111,8 +110,8 @@ func rankedIDs(ranking []RankedService) []contract.ServiceID {
 
 func TestServicePackagesSitWhereTheirEarliestMemberIsStored(t *testing.T) {
 	codex := contract.ServiceKindCodexSubscription
-	// The earliest Plus account cannot be scheduled; its package still sits
-	// where that account is stored.
+	// The earliest Codex account cannot be scheduled; its provider package
+	// still sits where that account is stored, and all Codex plans group into it.
 	plusPaused := packageAccount("plus_paused", codex)
 	plusPaused.Enabled = false
 	services := []contract.Service{
@@ -131,7 +130,12 @@ func TestServicePackagesSitWhereTheirEarliestMemberIsStored(t *testing.T) {
 	}
 	settings := contract.DefaultRoutingSettings()
 	settings.PackageStrategies = map[string]contract.PackageStrategy{
-		"subscription:codex:plus": contract.PackageStrategyMostRemaining,
+		"subscription:codex": contract.PackageStrategyMostRemaining,
+	}
+	preferredCodex := contract.ServiceID("pro_a")
+	settings.PackagePreferredServices = map[string]contract.ServiceID{
+		"subscription:codex":  preferredCodex,
+		"subscription:claude": "removed_member",
 	}
 	resolver := newPackageResolver(t, services, order, snapshots, settings)
 
@@ -143,19 +147,13 @@ func TestServicePackagesSitWhereTheirEarliestMemberIsStored(t *testing.T) {
 	want := []contract.ServicePackage{
 		{ID: "service:http_a", Kind: contract.ServicePackageKindService, ServiceIDs: []contract.ServiceID{"http_a"}, Strategy: auto},
 		{
-			ID: "subscription:codex:plus", Kind: subscription, Provider: codexProvider, PlanType: "plus",
-			ServiceIDs: []contract.ServiceID{"plus_paused", "plus_b"}, Strategy: contract.PackageStrategyMostRemaining,
+			ID: "subscription:codex", Kind: subscription, Provider: codexProvider,
+			ServiceIDs:         []contract.ServiceID{"plus_paused", "pro_a", "plus_b", "unknown_a", "unknown_b"},
+			Strategy:           contract.PackageStrategyMostRemaining,
+			PreferredServiceID: &preferredCodex,
 		},
 		{
-			ID: "subscription:codex:pro", Kind: subscription, Provider: codexProvider, PlanType: "pro",
-			ServiceIDs: []contract.ServiceID{"pro_a"}, Strategy: auto,
-		},
-		{
-			ID: "subscription:codex:unknown", Kind: subscription, Provider: codexProvider,
-			ServiceIDs: []contract.ServiceID{"unknown_a", "unknown_b"}, Strategy: auto,
-		},
-		{
-			ID: "subscription:claude:max_20x", Kind: subscription, Provider: contract.SubscriptionProviderClaudeCode,
+			ID: "subscription:claude", Kind: subscription, Provider: contract.SubscriptionProviderClaudeCode,
 			PlanType: "max_20x", ServiceIDs: []contract.ServiceID{"claude_max"}, Strategy: auto,
 		},
 		// A service missing from the stored order comes last.
@@ -169,8 +167,10 @@ func TestServicePackagesSitWhereTheirEarliestMemberIsStored(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// plus_b goes before pro_a, which is stored first, because its package does.
-	wantCandidates := []contract.ServiceID{"http_a", "plus_b", "pro_a", "unknown_a", "unknown_b", "http_new"}
+	// All Codex accounts (pro_a, plus_b, unknown_a, unknown_b) group together in
+	// subscription:codex before http_new; unknown_a and unknown_b come after
+	// accounts with known quota.
+	wantCandidates := []contract.ServiceID{"http_a", "pro_a", "plus_b", "unknown_a", "unknown_b", "http_new"}
 	got := make([]contract.ServiceID, 0, len(candidates))
 	for _, candidate := range candidates {
 		got = append(got, candidate.CanonicalService().ID)
@@ -178,7 +178,7 @@ func TestServicePackagesSitWhereTheirEarliestMemberIsStored(t *testing.T) {
 	if !reflect.DeepEqual(got, wantCandidates) {
 		t.Fatalf("candidates = %v, want %v", got, wantCandidates)
 	}
-	wantRanking := []contract.ServiceID{"http_a", "plus_paused", "plus_b", "pro_a", "unknown_a", "unknown_b", "claude_max", "http_new"}
+	wantRanking := []contract.ServiceID{"http_a", "plus_paused", "pro_a", "plus_b", "unknown_a", "unknown_b", "claude_max", "http_new"}
 	if !reflect.DeepEqual(rankedIDs(ranking), wantRanking) || ranking[1].Skip != contract.RoutingSkipDisabled || ranking[6].Skip == "" {
 		t.Fatalf("ranking = %#v, want order %v", ranking, wantRanking)
 	}
@@ -228,7 +228,7 @@ func TestPackageStrategiesOrderAccountsByCachedUsage(t *testing.T) {
 	} {
 		settings := contract.DefaultRoutingSettings()
 		if test.strategy != contract.PackageStrategyAuto {
-			settings.PackageStrategies = map[string]contract.PackageStrategy{"subscription:codex:plus": test.strategy}
+			settings.PackageStrategies = map[string]contract.PackageStrategy{"subscription:codex": test.strategy}
 		}
 		resolver := newPackageResolver(t, services, order, snapshots, settings)
 		if got := resolvedIDs(t, resolver, packageRequest); !reflect.DeepEqual(got, test.want) {
@@ -367,25 +367,8 @@ func TestPackageOrderKeepsCooldownsPinsAndDiscovery(t *testing.T) {
 	}
 }
 
-func packageMembers(t *testing.T, resolver *StoreResolver) []string {
-	t.Helper()
-	packages, err := resolver.ServicePackages(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	members := make([]string, 0, len(packages))
-	for _, pkg := range packages {
-		ids := make([]string, 0, len(pkg.ServiceIDs))
-		for _, id := range pkg.ServiceIDs {
-			ids = append(ids, string(id))
-		}
-		members = append(members, pkg.ID+"="+strings.Join(ids, ","))
-	}
-	return members
-}
-
-func TestStoredPlansKeepPackagesAcrossARestart(t *testing.T) {
-	order := []contract.ServiceID{"plus_a", "pro_a", "plus_b"}
+func TestStoredPlansSetSharedPlanTypeAcrossARestart(t *testing.T) {
+	order := []contract.ServiceID{"acct_a", "acct_b", "acct_c"}
 	services := func(plans ...string) []contract.Service {
 		services := make([]contract.Service, 0, len(order))
 		for index, id := range order {
@@ -396,38 +379,248 @@ func TestStoredPlansKeepPackagesAcrossARestart(t *testing.T) {
 		return services
 	}
 	settings := contract.DefaultRoutingSettings()
-	stored := services("plus", "pro", "plus")
-	running := newPackageResolver(t, stored, order, map[contract.ServiceID]contract.SubscriptionUsage{
-		"plus_a": planUsage("Plus", 50, time.Hour),
-		"pro_a":  planUsage("pro", 50, time.Hour),
-		"plus_b": planUsage("plus", 50, time.Hour),
+
+	// All accounts share the same plan: PlanType is populated both live and
+	// after a restart (empty usage cache).
+	uniform := services("plus", "plus", "plus")
+	running := newPackageResolver(t, uniform, order, map[contract.ServiceID]contract.SubscriptionUsage{
+		"acct_a": planUsage("Plus", 50, time.Hour),
+		"acct_b": planUsage("plus", 50, time.Hour),
+		"acct_c": planUsage("plus", 50, time.Hour),
 	}, settings)
-	// A restart starts with an empty usage cache.
-	restarted := newPackageResolver(t, stored, order, nil, settings)
-	wantMembers := []string{"subscription:codex:plus=plus_a,plus_b", "subscription:codex:pro=pro_a"}
-	wantCandidates := []contract.ServiceID{"plus_a", "plus_b", "pro_a"}
+	restarted := newPackageResolver(t, uniform, order, nil, settings)
 	for name, resolver := range map[string]*StoreResolver{"running": running, "restarted": restarted} {
-		if got := packageMembers(t, resolver); !reflect.DeepEqual(got, wantMembers) {
-			t.Errorf("%s: packages = %v, want %v", name, got, wantMembers)
+		pkgs, err := resolver.ServicePackages(context.Background())
+		if err != nil {
+			t.Fatal(err)
 		}
-		if got := resolvedIDs(t, resolver, packageRequest); !reflect.DeepEqual(got, wantCandidates) {
-			t.Errorf("%s: candidates = %v, want %v", name, got, wantCandidates)
+		if len(pkgs) != 1 || pkgs[0].ID != "subscription:codex" || pkgs[0].PlanType != "plus" || !reflect.DeepEqual(pkgs[0].ServiceIDs, order) {
+			t.Errorf("%s: packages = %#v", name, pkgs)
 		}
 	}
 
-	// Without stored plans a restart puts every account in the unknown package.
-	forgotten := newPackageResolver(t, services("", "", ""), order, nil, settings)
-	if got, want := packageMembers(t, forgotten), []string{"subscription:codex:unknown=plus_a,pro_a,plus_b"}; !reflect.DeepEqual(got, want) {
-		t.Errorf("without stored plans: packages = %v, want %v", got, want)
+	// Mixed plans stay in ONE provider package with PlanType left empty.
+	mixed := newPackageResolver(t, services("plus", "pro", "plus"), order, nil, settings)
+	pkgs, err := mixed.ServicePackages(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pkgs) != 1 || pkgs[0].ID != "subscription:codex" || pkgs[0].PlanType != "" || !reflect.DeepEqual(pkgs[0].ServiceIDs, order) {
+		t.Errorf("mixed plans: packages = %#v", pkgs)
 	}
 
-	// A cached plan wins over the stored one; a cached snapshot without a plan
-	// keeps the stored one.
-	moved := newPackageResolver(t, stored, order, map[contract.ServiceID]contract.SubscriptionUsage{
-		"plus_b": planUsage("pro", 50, time.Hour),
-		"pro_a":  {FetchedAt: packageNow},
+	// Partially unknown plans also leave PlanType empty so estimates are never
+	// borrowed across potentially different plans.
+	partialUnknown := newPackageResolver(t, services("plus", "", "plus"), order, nil, settings)
+	pkgs, err = partialUnknown.ServicePackages(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pkgs) != 1 || pkgs[0].ID != "subscription:codex" || pkgs[0].PlanType != "" {
+		t.Errorf("partial unknown plans: packages = %#v", pkgs)
+	}
+
+	// A cached plan overrides the stored one; an empty cached plan keeps stored.
+	promoted := newPackageResolver(t, services("plus", "pro", "plus"), order, map[contract.ServiceID]contract.SubscriptionUsage{
+		"acct_a": planUsage("pro", 50, time.Hour),
+		"acct_b": {FetchedAt: packageNow},
+		"acct_c": planUsage("Pro", 50, time.Hour),
 	}, settings)
-	if got, want := packageMembers(t, moved), []string{"subscription:codex:plus=plus_a", "subscription:codex:pro=pro_a,plus_b"}; !reflect.DeepEqual(got, want) {
-		t.Errorf("cached plans: packages = %v, want %v", got, want)
+	pkgs, err = promoted.ServicePackages(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pkgs) != 1 || pkgs[0].ID != "subscription:codex" || pkgs[0].PlanType != "pro" {
+		t.Errorf("cached plan override: packages = %#v", pkgs)
+	}
+}
+
+func TestPreferredStrategyOrdersPreferredFirstAndFailsOverInAutoOrder(t *testing.T) {
+	codex := contract.ServiceKindCodexSubscription
+	blocked := false
+	reached := true
+	order := []contract.ServiceID{
+		"cold_a", "full_tie", "half_late", "low_a", "fresh", "pref_low",
+		"full_early", "half_soon", "low_b", "cold_b",
+	}
+	var services []contract.Service
+	for _, id := range order {
+		services = append(services, packageAccount(id, codex))
+	}
+
+	// 1. Preferred account with low remaining (5%) still goes FIRST ahead of all
+	// other non-exhausted accounts, followed by auto order (>10% soonest reset,
+	// <=10% most remaining, unknown quota in stored order), then exhausted
+	// earliest-reset-first.
+	snapshots := map[contract.ServiceID]contract.SubscriptionUsage{
+		"pref_low":   planUsage("pro", 95, 5*time.Hour),
+		"half_soon":  planUsage("plus", 50, time.Hour),
+		"half_late":  planUsage("plus", 50, 3*time.Hour),
+		"fresh":      planUsage("team", 20, 4*time.Hour),
+		"low_a":      planUsage("plus", 92, 30*time.Minute),
+		"low_b":      planUsage("plus", 96, 15*time.Minute),
+		"full_early": planUsage("plus", 100, 90*time.Minute),
+		"full_tie":   planUsage("plus", 100, 2*time.Hour),
+		"cold_a":     {FetchedAt: packageNow, PlanType: "plus"},
+	}
+	settings := contract.DefaultRoutingSettings()
+	settings.PackageStrategies = map[string]contract.PackageStrategy{
+		"subscription:codex": contract.PackageStrategyPreferred,
+	}
+	settings.PackagePreferredServices = map[string]contract.ServiceID{
+		"subscription:codex": "pref_low",
+	}
+	resolver := newPackageResolver(t, services, order, snapshots, settings)
+	want := []contract.ServiceID{
+		"pref_low",
+		"half_soon", "half_late", "fresh",
+		"low_a", "low_b",
+		"cold_a", "cold_b",
+		"full_early", "full_tie",
+	}
+	if got := resolvedIDs(t, resolver, packageRequest); !reflect.DeepEqual(got, want) {
+		t.Fatalf("preferred (not exhausted) = %v\nwant %v", got, want)
+	}
+
+	// 2. Newly logged-in preferred account with unknown cached usage goes FIRST.
+	settings.PackagePreferredServices = map[string]contract.ServiceID{
+		"subscription:codex": "cold_b",
+	}
+	resolver = newPackageResolver(t, services, order, snapshots, settings)
+	wantUnknownPref := []contract.ServiceID{
+		"cold_b",
+		"half_soon", "half_late", "fresh",
+		"low_a", "pref_low", "low_b",
+		"cold_a",
+		"full_early", "full_tie",
+	}
+	if got := resolvedIDs(t, resolver, packageRequest); !reflect.DeepEqual(got, wantUnknownPref) {
+		t.Fatalf("preferred (unknown quota) = %v\nwant %v", got, wantUnknownPref)
+	}
+
+	// 3. Exhausted preferred account drops behind all non-exhausted accounts
+	// (including unknown quota) and breaks reset-time ties first among exhausted.
+	snapshotsExhausted := map[contract.ServiceID]contract.SubscriptionUsage{
+		"pref_low":   planUsage("pro", 100, 2*time.Hour),
+		"half_soon":  planUsage("plus", 50, time.Hour),
+		"half_late":  planUsage("plus", 50, 3*time.Hour),
+		"fresh":      planUsage("team", 20, 4*time.Hour),
+		"low_a":      planUsage("plus", 92, 30*time.Minute),
+		"low_b":      planUsage("plus", 96, 15*time.Minute),
+		"full_early": planUsage("plus", 100, 90*time.Minute),
+		"full_tie":   planUsage("plus", 100, 2*time.Hour),
+		"cold_a":     {FetchedAt: packageNow, PlanType: "plus"},
+	}
+	settings.PackagePreferredServices = map[string]contract.ServiceID{
+		"subscription:codex": "pref_low",
+	}
+	resolver = newPackageResolver(t, services, order, snapshotsExhausted, settings)
+	// full_tie is earlier in stored order than pref_low, both reset in 2h,
+	// yet pref_low breaks the exhausted tie ahead of full_tie.
+	wantExhaustedPref := []contract.ServiceID{
+		"half_soon", "half_late", "fresh",
+		"low_a", "low_b",
+		"cold_a", "cold_b",
+		"full_early", "pref_low", "full_tie",
+	}
+	if got := resolvedIDs(t, resolver, packageRequest); !reflect.DeepEqual(got, wantExhaustedPref) {
+		t.Fatalf("preferred (exhausted tie-break) = %v\nwant %v", got, wantExhaustedPref)
+	}
+
+	// 4. Preferred account flagged LimitReached without windows or Allowed=false
+	// is exhausted and loses priority to non-exhausted accounts.
+	for name, prefUsage := range map[string]contract.SubscriptionUsage{
+		"limit_reached": {FetchedAt: packageNow, LimitReached: &reached},
+		"disallowed":    {FetchedAt: packageNow, Allowed: &blocked, Primary: planUsage("pro", 10, time.Hour).Primary},
+	} {
+		small := []contract.Service{packageAccount("acct_a", codex), packageAccount("acct_b", codex)}
+		smallSettings := contract.DefaultRoutingSettings()
+		smallSettings.PackageStrategies = map[string]contract.PackageStrategy{"subscription:codex": contract.PackageStrategyPreferred}
+		smallSettings.PackagePreferredServices = map[string]contract.ServiceID{"subscription:codex": "acct_a"}
+		r := newPackageResolver(t, small, []contract.ServiceID{"acct_a", "acct_b"}, map[contract.ServiceID]contract.SubscriptionUsage{
+			"acct_a": prefUsage,
+		}, smallSettings)
+		if got, wantOrder := resolvedIDs(t, r, packageRequest), []contract.ServiceID{"acct_b", "acct_a"}; !reflect.DeepEqual(got, wantOrder) {
+			t.Errorf("%s: candidates = %v, want %v", name, got, wantOrder)
+		}
+	}
+
+	// 5. Missing or stale preferred_service_id falls back to first member in stored order.
+	for name, prefMap := range map[string]map[string]contract.ServiceID{
+		"unset":        nil,
+		"stale member": {"subscription:codex": "gone_service"},
+	} {
+		small := []contract.Service{packageAccount("first", codex), packageAccount("second", codex), packageAccount("third", codex)}
+		smallSettings := contract.DefaultRoutingSettings()
+		smallSettings.PackageStrategies = map[string]contract.PackageStrategy{"subscription:codex": contract.PackageStrategyPreferred}
+		smallSettings.PackagePreferredServices = prefMap
+		r := newPackageResolver(t, small, []contract.ServiceID{"first", "second", "third"}, map[contract.ServiceID]contract.SubscriptionUsage{
+			"first":  planUsage("plus", 80, 4*time.Hour),
+			"second": planUsage("pro", 10, time.Hour),
+			"third":  planUsage("plus", 20, 2*time.Hour),
+		}, smallSettings)
+		if got, wantOrder := resolvedIDs(t, r, packageRequest), []contract.ServiceID{"first", "second", "third"}; !reflect.DeepEqual(got, wantOrder) {
+			t.Errorf("fallback (%s): candidates = %v, want %v", name, got, wantOrder)
+		}
+	}
+}
+
+func TestPreferredStrategyFailsOverWhenPreferredIsUnavailableOrCooling(t *testing.T) {
+	codex := contract.ServiceKindCodexSubscription
+	makeAccounts := func() []contract.Service {
+		return []contract.Service{
+			packageAccount("acct_pref", codex),
+			packageAccount("acct_backup_slow", codex),
+			packageAccount("acct_backup_fast", codex),
+		}
+	}
+	order := []contract.ServiceID{"acct_pref", "acct_backup_slow", "acct_backup_fast"}
+	snapshots := map[contract.ServiceID]contract.SubscriptionUsage{
+		"acct_pref":        planUsage("pro", 40, 4*time.Hour),
+		"acct_backup_slow": planUsage("plus", 20, 3*time.Hour),
+		"acct_backup_fast": planUsage("plus", 20, time.Hour),
+	}
+	settings := contract.DefaultRoutingSettings()
+	settings.PackageStrategies = map[string]contract.PackageStrategy{
+		"subscription:codex": contract.PackageStrategyPreferred,
+	}
+	settings.PackagePreferredServices = map[string]contract.ServiceID{
+		"subscription:codex": "acct_pref",
+	}
+
+	// Healthy preferred account leads.
+	resolver := newPackageResolver(t, makeAccounts(), order, snapshots, settings)
+	candidates, _, err := resolver.ResolveRankedCandidates(context.Background(), packageRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := resolvedIDs(t, resolver, packageRequest), []contract.ServiceID{"acct_pref", "acct_backup_fast", "acct_backup_slow"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("healthy preferred = %v, want %v", got, want)
+	}
+
+	// Rate-limited preferred account fails over to next best in auto order.
+	resolver.RecordRateLimit(candidates[0], time.Minute)
+	if got, want := resolvedIDs(t, resolver, packageRequest), []contract.ServiceID{"acct_backup_fast", "acct_backup_slow"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("rate-limited preferred = %v, want %v", got, want)
+	}
+
+	// Disabled preferred account fails over to next best in auto order.
+	disabled := makeAccounts()
+	disabled[0].Enabled = false
+	resolver = newPackageResolver(t, disabled, order, snapshots, settings)
+	if got, want := resolvedIDs(t, resolver, packageRequest), []contract.ServiceID{"acct_backup_fast", "acct_backup_slow"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("disabled preferred = %v, want %v", got, want)
+	}
+
+	// Risk-suspended preferred account fails over to next best in auto order.
+	riskPaused := makeAccounts()
+	riskPaused[0].Subscription.Risk = &contract.SubscriptionRisk{
+		State:      contract.SubscriptionRiskSuspended,
+		Code:       contract.RiskCodeAccountDeactivated,
+		ObservedAt: packageNow,
+	}
+	resolver = newPackageResolver(t, riskPaused, order, snapshots, settings)
+	if got, want := resolvedIDs(t, resolver, packageRequest), []contract.ServiceID{"acct_backup_fast", "acct_backup_slow"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("risk-suspended preferred = %v, want %v", got, want)
 	}
 }

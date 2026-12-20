@@ -577,18 +577,21 @@ func serviceRiskEventsPath(serviceID string, limit *uint32) (string, error) {
 	return path + "?limit=" + strconv.FormatUint(uint64(*limit), 10), nil
 }
 
-// validatePackageID accepts service:<service id> and
-// subscription:<provider>:<plan>; the plan is whatever the provider
-// reported, lowercased, so it is only checked for control characters and
-// length.
+// validatePackageID accepts service:<service id>, subscription:<provider>,
+// and legacy subscription:<provider>:<plan>; the plan is whatever the
+// provider reported, lowercased, so it is only checked for control
+// characters and length.
 func validatePackageID(value string) error {
 	valid := false
 	if serviceID, ok := strings.CutPrefix(value, "service:"); ok {
 		valid = ValidateResourceID(serviceID) == nil
 	} else if rest, ok := strings.CutPrefix(value, "subscription:"); ok {
-		if provider, plan, ok := strings.Cut(rest, ":"); ok {
-			valid = provider != "" && strings.Trim(provider, "abcdefghijklmnopqrstuvwxyz") == "" &&
-				plan != "" && runeCount(plan) <= 128 && !hasControl(plan)
+		provider, plan, hasPlan := strings.Cut(rest, ":")
+		providerOK := provider != "" && strings.Trim(provider, "abcdefghijklmnopqrstuvwxyz") == ""
+		if !hasPlan {
+			valid = providerOK
+		} else {
+			valid = providerOK && plan != "" && runeCount(plan) <= 128 && !hasControl(plan)
 		}
 	}
 	if !valid {
@@ -599,10 +602,45 @@ func validatePackageID(value string) error {
 
 func validatePackageStrategy(value string) error {
 	switch value {
-	case "auto", "soonest_reset", "most_remaining":
+	case "auto", "preferred", "soonest_reset", "most_remaining":
 		return nil
 	}
 	return errors.New("package strategy is invalid")
+}
+
+func validateServicePackagePatch(value any) error {
+	object, ok := asObject(value)
+	if !ok || len(object) == 0 {
+		return errors.New("service package patch must be a non-empty object")
+	}
+	for key, raw := range object {
+		switch key {
+		case "strategy":
+			strategy, ok := asString(raw)
+			if !ok {
+				return errors.New("package strategy is invalid")
+			}
+			if err := validatePackageStrategy(strategy); err != nil {
+				return err
+			}
+		case "preferred_service_id":
+			if raw == nil {
+				continue
+			}
+			serviceID, ok := asString(raw)
+			if !ok {
+				return errors.New("preferred service id is invalid")
+			}
+			if serviceID != "" {
+				if err := ValidateResourceID(serviceID); err != nil {
+					return errors.New("preferred service id is invalid")
+				}
+			}
+		default:
+			return fmt.Errorf("unknown service package patch field %q", key)
+		}
+	}
+	return nil
 }
 
 var (

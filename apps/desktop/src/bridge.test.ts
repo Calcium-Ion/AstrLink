@@ -44,6 +44,7 @@ import {
   updateAccessToken,
   updateServiceOrder,
   getServicePackages,
+  updateServicePackage,
   updateServicePackageStrategy,
   getServiceAuthorization,
   getServiceUsage,
@@ -560,22 +561,23 @@ describe("desktop bridge contract", () => {
       "Invalid service order",
     );
   });
-  it("reads packages in routing order and saves one package's strategy", async () => {
-    const plus = {
-      id: "subscription:codex:plus",
+  it("reads packages in routing order and saves strategy and preferred account", async () => {
+    const codex = {
+      id: "subscription:codex",
       kind: "subscription",
       provider: "openai_codex",
       plan_type: "plus",
       service_ids: ["service_b", "service_a"],
       strategy: "most_remaining",
     };
-    // Core leaves plan_type out for a plan it has not read and for services.
-    const unread = {
-      id: "subscription:claude:unknown",
+    // Core leaves plan_type out for mixed or unread plans and for services.
+    const claude = {
+      id: "subscription:claude",
       kind: "subscription",
       provider: "claude_code",
-      service_ids: ["service_c"],
-      strategy: "auto",
+      service_ids: ["service_c", "service_d"],
+      strategy: "preferred",
+      preferred_service_id: "service_d",
     };
     const relay = {
       id: "service:service_relay",
@@ -583,25 +585,64 @@ describe("desktop bridge contract", () => {
       service_ids: ["service_relay"],
       strategy: "auto",
     };
-    invokeMock.mockResolvedValueOnce({ packages: [plus, unread, relay] });
-    await expect(getServicePackages()).resolves.toEqual([plus, unread, relay]);
+    invokeMock.mockResolvedValueOnce({ packages: [codex, claude, relay] });
+    await expect(getServicePackages()).resolves.toEqual([codex, claude, relay]);
     expect(invokeMock).toHaveBeenLastCalledWith("get_service_packages");
 
-    invokeMock.mockResolvedValueOnce({ ...plus, strategy: "soonest_reset" });
+    invokeMock.mockResolvedValueOnce({ ...codex, strategy: "soonest_reset" });
     await expect(
-      updateServicePackageStrategy(plus.id, "soonest_reset"),
-    ).resolves.toEqual({ ...plus, strategy: "soonest_reset" });
+      updateServicePackageStrategy(codex.id, "soonest_reset"),
+    ).resolves.toEqual({ ...codex, strategy: "soonest_reset" });
     expect(invokeMock).toHaveBeenLastCalledWith("update_service_package", {
-      packageId: plus.id,
-      strategy: "soonest_reset",
+      packageId: codex.id,
+      patch: { strategy: "soonest_reset" },
+    });
+
+    invokeMock.mockResolvedValueOnce({
+      ...codex,
+      strategy: "preferred",
+      preferred_service_id: "service_a",
+    });
+    await expect(
+      updateServicePackage(codex.id, {
+        strategy: "preferred",
+        preferred_service_id: "service_a",
+      }),
+    ).resolves.toEqual({
+      ...codex,
+      strategy: "preferred",
+      preferred_service_id: "service_a",
+    });
+    expect(invokeMock).toHaveBeenLastCalledWith("update_service_package", {
+      packageId: codex.id,
+      patch: { strategy: "preferred", preferred_service_id: "service_a" },
+    });
+
+    const clearedClaude = {
+      id: claude.id,
+      kind: claude.kind,
+      provider: claude.provider,
+      service_ids: claude.service_ids,
+      strategy: claude.strategy,
+    };
+    invokeMock.mockResolvedValueOnce(clearedClaude);
+    await expect(
+      updateServicePackage(claude.id, { preferred_service_id: null }),
+    ).resolves.toEqual(clearedClaude);
+    expect(invokeMock).toHaveBeenLastCalledWith("update_service_package", {
+      packageId: claude.id,
+      patch: { preferred_service_id: null },
     });
 
     for (const packages of [
-      [plus, { ...relay, service_ids: ["service_a"] }],
-      [plus, { ...plus, service_ids: ["service_z"] }],
-      [{ ...plus, strategy: "fastest" }],
-      [{ ...plus, id: "plan:codex:plus" }],
-      [{ ...plus, service_ids: [] }],
+      [codex, { ...relay, service_ids: ["service_a"] }],
+      [codex, { ...codex, service_ids: ["service_z"] }],
+      [{ ...codex, strategy: "fastest" }],
+      [{ ...codex, id: "plan:codex:plus" }],
+      [{ ...codex, id: "subscription:codex:" }],
+      [{ ...codex, service_ids: [] }],
+      [{ ...codex, preferred_service_id: "service_not_member" }],
+      [{ ...codex, preferred_service_id: "Bad ID" }],
     ]) {
       invokeMock.mockResolvedValueOnce({ packages });
       await expect(getServicePackages()).rejects.toThrow(
@@ -611,12 +652,27 @@ describe("desktop bridge contract", () => {
     invokeMock.mockClear();
     await expect(
       updateServicePackageStrategy(
-        plus.id,
+        codex.id,
         "fastest" as Parameters<typeof updateServicePackageStrategy>[1],
       ),
     ).rejects.toThrow("Invalid service package");
     await expect(
       updateServicePackageStrategy("subscription:\ncodex", "auto"),
+    ).rejects.toThrow("Invalid service package");
+    await expect(
+      updateServicePackage("subscription:codex:", { strategy: "auto" }),
+    ).rejects.toThrow("Invalid service package");
+    await expect(updateServicePackage(codex.id, {})).rejects.toThrow(
+      "Invalid service package",
+    );
+    await expect(
+      updateServicePackage(codex.id, { preferred_service_id: "Bad ID" }),
+    ).rejects.toThrow("Invalid service package");
+    await expect(
+      updateServicePackage(codex.id, {
+        strategy: "auto",
+        extra: true,
+      } as Parameters<typeof updateServicePackage>[1]),
     ).rejects.toThrow("Invalid service package");
     expect(invokeMock).not.toHaveBeenCalled();
   });

@@ -37,8 +37,8 @@ export const coreCommands = {
   update_service_order: (a: { serviceIds: string[]; etag: string }) =>
     Services.updateServiceOrder(a.serviceIds, a.etag),
   get_service_packages: () => Services.getServicePackages(),
-  update_service_package: (a: { packageId: string; strategy: string }) =>
-    Services.updateServicePackage(a.packageId, a.strategy),
+  update_service_package: (a: { packageId: string; patch: unknown }) =>
+    Services.updateServicePackage(a.packageId, a.patch),
   get_service: (a: { serviceId: string }) => Services.getService(a.serviceId),
   create_service: (a: { input: unknown }) => Services.createService(a.input),
   update_service: (a: { serviceId: string; etag: string; patch: unknown }) =>

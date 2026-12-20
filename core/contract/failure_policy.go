@@ -203,6 +203,9 @@ type RoutingSettings struct {
 	// PackageStrategies orders the accounts of service packages, keyed by
 	// package ID. A package without an entry uses PackageStrategyAuto.
 	PackageStrategies map[string]PackageStrategy `json:"package_strategies,omitempty"`
+	// PackagePreferredServices picks the preferred account of service packages,
+	// keyed by package ID. Used when a package's strategy is PackageStrategyPreferred.
+	PackagePreferredServices map[string]ServiceID `json:"package_preferred_services,omitempty"`
 }
 
 func DefaultRoutingSettings() RoutingSettings {
@@ -291,6 +294,9 @@ func (settings RoutingSettings) Validate() error {
 		return err
 	}
 	if err := validatePackageStrategies(settings.PackageStrategies); err != nil {
+		return err
+	}
+	if err := validatePackagePreferredServices(settings.PackagePreferredServices); err != nil {
 		return err
 	}
 	return settings.FailoverPolicy().Validate()

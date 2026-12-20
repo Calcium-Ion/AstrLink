@@ -122,13 +122,16 @@ function segment(value: unknown, pattern: RegExp): string {
 const service = (a: Args) => `/services/${id(a, "serviceId")}`;
 const serviceKeyIdPattern = /^[A-Za-z0-9_-]{3,64}$/;
 const serviceKeyId = (a: Args) => segment(a.keyId, serviceKeyIdPattern);
-// Package IDs carry `:` and provider-reported plan keys, so they are escaped
-// as one path segment instead of matched against the resource ID shape.
+// Package IDs carry `:` (service:<id>, subscription:<provider>, or legacy
+// subscription:<provider>:<plan>), so they are escaped as one path segment
+// instead of matched against the resource ID shape.
 function packageID(args: Args): string {
   const value = args.packageId;
   if (
     typeof value !== "string" ||
-    !/^(service|subscription):\P{Cc}{1,400}$/u.test(value)
+    !/^(?:service:[a-z][a-z0-9_-]{2,95}|subscription:[a-z]+(?::\P{Cc}{1,128})?)$/u.test(
+      value,
+    )
   )
     throw new Error("Invalid package ID");
   return encodeURIComponent(value);
@@ -271,7 +274,7 @@ const commands: Record<string, Command> = {
   update_service_package: route(
     (a) => `/service-packages/${packageID(a)}`,
     "PATCH",
-    (a) => ({ strategy: a.strategy }),
+    patch,
   ),
   get_service: route(service, "GET", undefined, "service"),
   create_service: route("/services", "POST", input, "service"),

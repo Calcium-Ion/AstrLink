@@ -20,8 +20,9 @@ const bridgeMocks = vi.hoisted(() => ({
     .mockResolvedValue({ service_ids: [], etag: '"order"' }),
   updateServiceOrder: vi.fn(),
   getServicePackages: vi.fn(),
+  updateServicePackage: vi.fn(),
   updateServicePackageStrategy: vi.fn(),
-  PACKAGE_STRATEGIES: ["auto", "soonest_reset", "most_remaining"],
+  PACKAGE_STRATEGIES: ["auto", "preferred", "soonest_reset", "most_remaining"],
   getRoutingSettings: vi.fn(),
   getServiceAuthorization: vi.fn(),
   getServiceUsage: vi.fn(),
@@ -1209,7 +1210,9 @@ describe("ServiceManager", () => {
       );
       expect(expandButton("Codex Plus").textContent).toBe("收起");
       const accounts = [
-        ...opened.querySelectorAll('[data-testid="package-account"]'),
+        ...opened.querySelectorAll<HTMLElement>(
+          '[data-testid="package-account"]',
+        ),
       ];
       expect(
         accounts.map((account) => account.getAttribute("aria-label")),
@@ -1221,21 +1224,38 @@ describe("ServiceManager", () => {
               ?.textContent,
         ),
       ).toEqual(["Plus", "Plus"]);
-      // Two windows: the status is the 5 hours, the caption the week.
-      expect(quotaOf(packageCard("Codex A"))).toMatchObject({
-        status: "5 小时 剩 70%",
-        statusEnd: expect.stringMatching(fiveHourReset),
-      });
-      expect(quotaOf(packageCard("Codex B"))).toMatchObject({
-        status: "5 小时 已用完",
-        tone: "critical",
-        bar: "nested",
-        caption: [
-          expect.stringMatching(/^每周 剩 60% · \S+ \d{2}:\d{2} 重置$/),
-        ],
-      });
+      const accountRow = (name: string) => {
+        const row = accounts.find(
+          (account) => account.getAttribute("aria-label") === name,
+        );
+        if (!row) throw new Error(`Missing account row: ${name}`);
+        return row;
+      };
+      const rowWindows = (name: string) =>
+        [
+          ...accountRow(name).querySelectorAll<HTMLElement>(
+            '[data-testid="account-quota-window"]',
+          ),
+        ].map((win) => ({
+          window: win.dataset.window,
+          barLabel: win
+            .querySelector('[data-slot="quota-bar"]')
+            ?.getAttribute("aria-label"),
+          tone: win
+            .querySelector('[data-slot="quota-bar"]')
+            ?.getAttribute("data-tone"),
+        }));
+      // Each compact row renders both 5h and 7d quota bars side-by-side.
+      expect(rowWindows("Codex A")).toEqual([
+        { window: "primary", barLabel: "5 小时 剩 70%", tone: "positive" },
+        { window: "secondary", barLabel: "每周 剩 90%", tone: "positive" },
+      ]);
+      expect(rowWindows("Codex B")).toEqual([
+        { window: "primary", barLabel: "5 小时 已用完", tone: "critical" },
+        { window: "secondary", barLabel: "每周 剩 60%", tone: "positive" },
+      ]);
       expect(
-        packageCard("Codex B")
+        accountRow("Codex B")
           .querySelector('[role="switch"]')
           ?.getAttribute("aria-label"),
       ).toBe("启用 Codex B");
@@ -1244,15 +1264,65 @@ describe("ServiceManager", () => {
       expect(strategyHint()).toBe(
         "先用快要重置的号，剩 10% 或更少的号排到后面。",
       );
-      const add = opened.querySelector<HTMLButtonElement>(
-        '[data-slot="package-add-slot"]',
+      // Clicking "全部账号" navigates to the dedicated accounts workspace focused on this package.
+      const manage = opened.querySelector<HTMLButtonElement>(
+        '[data-testid="package-manage-accounts"]',
       );
-      expect(add?.textContent).toBe("再登录一个 Codex 账户");
-      await act(async () => add?.click());
+      expect(manage?.textContent).toBe("全部账号");
+      await act(async () => manage?.click());
       expect(onViewChange).toHaveBeenCalledWith({
-        kind: "create",
-        serviceKind: "codex_subscription",
+        kind: "subscriptionAccounts",
+        packageId: plusPackage.id,
       });
+
+      // Clicking "添加账号" clones the template service and starts OAuth directly without opening Create.
+      const cloned: Service = {
+        ...plusA,
+        id: "service_codex_cloned",
+        name: "Codex #3",
+        subscription: { provider: "openai_codex", status: "disconnected" },
+      };
+      bridgeMocks.getService.mockResolvedValueOnce({ service: plusA, etag });
+      bridgeMocks.createService.mockResolvedValueOnce({
+        service: cloned,
+        etag: '"new"',
+      });
+      bridgeMocks.beginServiceAuthorization.mockResolvedValueOnce({
+        kind: "session",
+        session: {
+          id: "auth_codex_quick",
+          provider: "openai_codex",
+          status: "pending",
+          flow: "browser",
+          authorization_url: "https://auth.openai.com/oauth/authorize",
+          service_id: cloned.id,
+          expires_at: hoursFromNow(1),
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+      });
+      const add = opened.querySelector<HTMLButtonElement>(
+        '[data-testid="package-tray-add-account"]',
+      );
+      expect(add?.textContent).toBe("添加账号");
+      await act(async () => add?.click());
+      await flush();
+      expect(bridgeMocks.getService).toHaveBeenCalledWith(plusA.id);
+      expect(bridgeMocks.createService).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: "Codex #3",
+          kind: "codex_subscription",
+          models: plusA.models,
+          enabled: true,
+        }),
+      );
+      expect(bridgeMocks.beginServiceAuthorization).toHaveBeenCalledWith(
+        cloned.id,
+        "browser",
+      );
+      expect(onViewChange).not.toHaveBeenCalledWith(
+        expect.objectContaining({ kind: "create" }),
+      );
 
       await act(async () => expandButton("Codex Plus").click());
       expect(tray()).toBeNull();
@@ -1314,26 +1384,39 @@ describe("ServiceManager", () => {
       expect(estimate(single)).toBeNull();
 
       await act(async () => expandButton("Codex Plus").click());
-      const own = packageCard("Codex A");
-      expect(quotaOf(own).status).toBe("5 小时 剩 70%");
-      // The caption is the week beside the estimate; hovering lists every
-      // window.
-      expect(quotaOf(own).caption).toEqual([
-        expect.stringMatching(/^每周 剩 90% · \S+ \d{2}:\d{2} 重置$/),
-        "预估总额 $40",
-      ]);
+      const own = tray()!.querySelector<HTMLElement>(
+        '[data-testid="package-account"][aria-label="Codex A"]',
+      )!;
       expect(
-        own.querySelector<HTMLElement>('[data-slot="quota-caption"] [title]')
-          ?.title,
-      ).toBe("5 小时 剩 70% · 3 小时后\n每周 剩 90% · 4 天后");
+        own
+          .querySelector(
+            '[data-testid="account-quota-window"][data-window="primary"] [data-slot="quota-bar"]',
+          )
+          ?.getAttribute("aria-label"),
+      ).toBe("5 小时 剩 70%");
+      expect(
+        own
+          .querySelector(
+            '[data-testid="account-quota-window"][data-window="secondary"] [data-slot="quota-bar"]',
+          )
+          ?.getAttribute("aria-label"),
+      ).toBe("每周 剩 90%");
+      expect(estimate(own)?.textContent).toBe("预估总额 $40");
       expect(estimate(own)?.title).toBe(
         `5 小时预估总额 $40，剩约 $28\n每周预估总额 $300，剩约 $270\n${basis}`,
       );
       // A used-up account still shows what its window holds.
-      expect(quotaOf(packageCard("Codex B")).status).toBe("5 小时 已用完");
-      expect(estimate(packageCard("Codex B"))?.textContent).toBe(
-        "预估总额 $40",
-      );
+      const usedUpRow = tray()!.querySelector<HTMLElement>(
+        '[data-testid="package-account"][aria-label="Codex B"]',
+      )!;
+      expect(
+        usedUpRow
+          .querySelector(
+            '[data-testid="account-quota-window"][data-window="primary"] [data-slot="quota-bar"]',
+          )
+          ?.getAttribute("aria-label"),
+      ).toBe("5 小时 已用完");
+      expect(estimate(usedUpRow)?.textContent).toBe("预估总额 $40");
     });
 
     it("saves the tray's strategy and rolls back a failed save", async () => {
@@ -1592,7 +1675,7 @@ describe("ServiceManager", () => {
         '[data-testid="service-packages-error"]',
       );
       expect(warning?.textContent).toContain(
-        "套餐分组没读到，账户先按单张卡显示。GET /control/v1/service-packages returned 503",
+        "订阅分组没读到，账户先按单张卡显示。GET /control/v1/service-packages returned 503",
       );
       expect(cardNames()).toEqual(["Codex A", "Codex B"]);
 
@@ -1668,6 +1751,768 @@ describe("ServiceManager", () => {
       );
       // No billed request in the period costs nothing.
       expect(cost("Grok personal")?.textContent).toBe("$0.00");
+    });
+
+    it("groups mixed-plan accounts under one provider card and pins a preferred account atomically", async () => {
+      const mixedPkg = {
+        id: "subscription:codex",
+        kind: "subscription" as const,
+        provider: "openai_codex" as const,
+        service_ids: [plusA.id, plusB.id],
+        strategy: "auto" as const,
+      };
+      bridgeMocks.getServicePackages.mockResolvedValue([mixedPkg]);
+      bridgeMocks.getServiceUsage.mockImplementation(async (id: string) => ({
+        ...usageOf(id),
+        plan_type: id === plusA.id ? "pro" : "plus",
+      }));
+      bridgeMocks.updateServicePackage.mockImplementationOnce(
+        async (id: string, patch: Record<string, unknown>) => ({
+          ...mixedPkg,
+          id,
+          strategy: (patch.strategy as string) ?? mixedPkg.strategy,
+          ...(patch.preferred_service_id
+            ? { preferred_service_id: patch.preferred_service_id as string }
+            : {}),
+        }),
+      );
+
+      await renderPackages([plusA, plusB]);
+      expect(cardNames()).toEqual(["Codex"]);
+      const stack = packageCard("Codex");
+      expect(stack.textContent).toContain("2 个账户 · Pro / Plus");
+
+      await act(async () => expandButton("Codex").click());
+      const opened = tray()!;
+      const rows = [
+        ...opened.querySelectorAll<HTMLElement>(
+          '[data-testid="package-account"]',
+        ),
+      ];
+      expect(
+        rows.map(
+          (row) =>
+            row.querySelector('[data-testid="subscription-plan"]')?.textContent,
+        ),
+      ).toEqual(["Pro", "Plus"]);
+
+      // Strategy control exposes all 4 modes including Preferred.
+      expect(strategyOption("首选账号优先")).toBeTruthy();
+
+      // Clicking "设为首选" on Codex A pins preferred AND activates preferred strategy in one call.
+      const pinButton = rows[0].querySelector<HTMLButtonElement>(
+        '[data-testid="package-set-preferred"]',
+      )!;
+      expect(pinButton.getAttribute("aria-pressed")).toBe("false");
+      await act(async () => pinButton.click());
+      await flush();
+
+      expect(bridgeMocks.updateServicePackage).toHaveBeenCalledWith(
+        "subscription:codex",
+        { strategy: "preferred", preferred_service_id: plusA.id },
+      );
+      expect(pinButton.getAttribute("aria-pressed")).toBe("true");
+      expect(
+        rows[0].querySelector('[data-testid="package-preferred-badge"]'),
+      ).not.toBeNull();
+      expect(strategyOption("首选账号优先").getAttribute("aria-checked")).toBe(
+        "true",
+      );
+      expect(packageCard("Codex").textContent).toContain("首选 Codex A");
+
+      // Clicking the active preferred button unpins and returns to auto.
+      bridgeMocks.updateServicePackage.mockResolvedValueOnce({
+        ...mixedPkg,
+        strategy: "auto",
+      });
+      await act(async () => pinButton.click());
+      await flush();
+      expect(bridgeMocks.updateServicePackage).toHaveBeenLastCalledWith(
+        "subscription:codex",
+        { strategy: "auto", preferred_service_id: null },
+      );
+      expect(pinButton.getAttribute("aria-pressed")).toBe("false");
+    });
+
+    it("falls back to the first account in rows when preferred strategy has no explicit preferred_service_id", async () => {
+      const disabledFirst: Service = { ...plusA, enabled: false };
+      const fallbackPkg = {
+        id: "subscription:codex",
+        kind: "subscription" as const,
+        provider: "openai_codex" as const,
+        service_ids: [disabledFirst.id, plusB.id],
+        strategy: "preferred" as const,
+      };
+      bridgeMocks.getServicePackages.mockResolvedValue([fallbackPkg]);
+      bridgeMocks.getServiceUsage.mockImplementation(async (id: string) =>
+        usageOf(id),
+      );
+
+      await renderPackages([disabledFirst, plusB]);
+      expect(packageCard("Codex").textContent).toContain("首选 Codex A");
+
+      await act(async () => expandButton("Codex").click());
+      const opened = tray()!;
+      const rows = [
+        ...opened.querySelectorAll<HTMLElement>(
+          '[data-testid="package-account"]',
+        ),
+      ];
+      expect(rows[0].getAttribute("data-preferred")).toBe("true");
+      expect(
+        rows[0]
+          .querySelector('[data-testid="package-set-preferred"]')
+          ?.getAttribute("aria-pressed"),
+      ).toBe("true");
+      // Disabled preferred account shows the failover badge.
+      expect(
+        rows[0].querySelector('[data-testid="package-preferred-failover"]'),
+      ).not.toBeNull();
+      expect(rows[1].getAttribute("data-preferred")).toBeNull();
+    });
+
+    it("suppresses the footer + Account text button when reset credits occupy the narrow single-card footer", async () => {
+      bridgeMocks.getServicePackages.mockResolvedValue([
+        {
+          id: "subscription:codex",
+          kind: "subscription",
+          provider: "openai_codex",
+          plan_type: "plus",
+          service_ids: [plusA.id],
+          strategy: "auto",
+        },
+      ]);
+      bridgeMocks.getServiceUsage.mockResolvedValue({
+        ...usageOf(plusA.id),
+        rate_limit_reset_credits: { available_count: 1 },
+      });
+
+      await renderPackages([plusA]);
+      const card = packageCard("Codex A");
+      expect(
+        card.querySelector('[data-testid="subscription-usage-reset"]'),
+      ).not.toBeNull();
+      expect(
+        card.querySelector('[data-testid="service-footer-add-account"]'),
+      ).toBeNull();
+      // Header + icon button remains available.
+      expect(
+        card.querySelector('[data-testid="service-add-account"]'),
+      ).not.toBeNull();
+    });
+
+    it("preserves legacy Claude mode, warns on stripped custom proxy credentials, and omits native-only capabilities on quick-add", async () => {
+      const legacyClaude: Service = {
+        ...claude,
+        id: "service_claude_legacy",
+        name: "Claude Legacy",
+        capabilities: [
+          { protocol: "anthropic.messages", mode: "native", streaming: true },
+        ],
+        proxy: {
+          mode: "custom",
+          url: "http://proxy.internal:8080",
+          credential_ref: "local://service/service_claude_legacy/proxy",
+        },
+        subscription: {
+          provider: "claude_code",
+          status: "connected",
+          // Omitted mode -> Core treats older Claude accounts as legacy.
+        },
+      };
+      const clonedLegacy: Service = {
+        ...legacyClaude,
+        id: "service_claude_legacy_2",
+        name: "Claude #2",
+        subscription: {
+          provider: "claude_code",
+          status: "disconnected",
+          mode: "legacy",
+        },
+      };
+      bridgeMocks.getServicePackages.mockResolvedValue([
+        {
+          id: "subscription:claude",
+          kind: "subscription",
+          provider: "claude_code",
+          service_ids: [legacyClaude.id],
+          strategy: "auto",
+        },
+      ]);
+      bridgeMocks.getServiceUsage.mockResolvedValue({
+        ...usageOf(claude.id),
+        service_id: legacyClaude.id,
+      });
+      bridgeMocks.getService.mockResolvedValueOnce({
+        service: legacyClaude,
+        etag,
+      });
+      bridgeMocks.createService.mockResolvedValueOnce({
+        service: clonedLegacy,
+        etag: '"cl2"',
+      });
+      bridgeMocks.beginServiceAuthorization.mockResolvedValueOnce({
+        kind: "session",
+        session: {
+          id: "auth_claude_legacy_2",
+          provider: "claude_code",
+          status: "pending",
+          flow: "authorization_code",
+          authorization_url: "https://claude.ai/oauth/authorize",
+          service_id: clonedLegacy.id,
+          expires_at: hoursFromNow(1),
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+      });
+      notifyMocks.warning.mockClear();
+
+      await renderPackages([legacyClaude]);
+      const footerAdd = packageCard(
+        "Claude Legacy",
+      ).querySelector<HTMLButtonElement>(
+        '[data-testid="service-footer-add-account"]',
+      )!;
+      await act(async () => footerAdd.click());
+      await flush();
+
+      expect(bridgeMocks.createService).toHaveBeenCalledTimes(1);
+      const createPayload = bridgeMocks.createService.mock.calls[0]?.[0];
+      expect(createPayload).toMatchObject({
+        name: "Claude #2",
+        kind: "claude_subscription",
+        subscription_mode: "legacy",
+        proxy: { mode: "custom", url: "http://proxy.internal:8080" },
+      });
+      expect(createPayload).not.toHaveProperty("capabilities");
+      expect(bridgeMocks.beginServiceAuthorization).toHaveBeenCalledWith(
+        clonedLegacy.id,
+        "authorization_code",
+      );
+      expect(notifyMocks.warning).toHaveBeenCalledWith(
+        expect.stringContaining("Claude #2"),
+      );
+    });
+
+    it("clones a single-account subscription directly with inherited config and starts OAuth without opening Create", async () => {
+      const richClaude: Service = {
+        ...claude,
+        id: "service_claude_rich",
+        name: "Claude",
+        models: ["claude-sonnet-4-5", "claude-opus-4-5"],
+        model_redirects: [
+          { from: "sonnet", to: "claude-sonnet-4-5", enabled: true },
+        ],
+        model_protocols: [
+          { model: "claude-sonnet-4-5", protocol: "anthropic.messages" },
+        ],
+        capabilities: [
+          { protocol: "anthropic.messages", mode: "native", streaming: true },
+          {
+            protocol: "openai.chat",
+            mode: "native",
+            streaming: true,
+            convert_to: "anthropic.messages",
+          },
+        ],
+        proxy: { mode: "custom", url: "http://127.0.0.1:7890" },
+        privacy_trusted: true,
+        responses_websocket_enabled: false,
+        failure_policy: {
+          max_retries: 2,
+          initial_delay_ms: 250,
+          max_delay_ms: 2000,
+          network_error: "retry_and_failover",
+          response_timeout: "failover",
+          http_status: { "429": "failover" },
+        },
+        subscription: {
+          provider: "claude_code",
+          status: "connected",
+          mode: "official",
+          account_hint: "work-claude",
+        },
+      };
+      const clonedClaude: Service = {
+        ...richClaude,
+        id: "service_claude_cloned",
+        name: "Claude #2",
+        subscription: {
+          provider: "claude_code",
+          status: "disconnected",
+          mode: "official",
+        },
+      };
+
+      bridgeMocks.getServicePackages.mockResolvedValue([
+        {
+          id: "subscription:claude",
+          kind: "subscription",
+          provider: "claude_code",
+          plan_type: "pro",
+          service_ids: [richClaude.id],
+          strategy: "auto",
+        },
+      ]);
+      bridgeMocks.getServiceUsage.mockResolvedValue({
+        ...usageOf(claude.id),
+        service_id: richClaude.id,
+      });
+      bridgeMocks.getService.mockResolvedValueOnce({
+        service: richClaude,
+        etag,
+      });
+      bridgeMocks.createService.mockResolvedValueOnce({
+        service: clonedClaude,
+        etag: '"c2"',
+      });
+      bridgeMocks.beginServiceAuthorization.mockResolvedValueOnce({
+        kind: "session",
+        session: {
+          id: "auth_claude_cli_2",
+          provider: "claude_code",
+          status: "pending",
+          flow: "claude_cli",
+          authorization_url: "https://claude.ai/oauth/authorize",
+          service_id: clonedClaude.id,
+          expires_at: hoursFromNow(1),
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+      });
+      const onViewChange = vi.fn();
+      const onServiceSaved = vi.fn();
+      const onRefresh = vi.fn();
+
+      await renderPackages([richClaude], {
+        onViewChange,
+        onServiceSaved,
+        onRefresh,
+      });
+
+      const singleCard = packageCard("Claude");
+      const footerAdd = singleCard.querySelector<HTMLButtonElement>(
+        '[data-testid="service-footer-add-account"]',
+      );
+      expect(footerAdd).not.toBeNull();
+
+      // Rapid double-click must create only one cloned service.
+      await act(async () => {
+        footerAdd!.click();
+        footerAdd!.click();
+      });
+      await flush();
+
+      expect(bridgeMocks.getService).toHaveBeenCalledTimes(1);
+      expect(bridgeMocks.createService).toHaveBeenCalledTimes(1);
+      expect(bridgeMocks.createService).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: "Claude #2",
+          kind: "claude_subscription",
+          subscription_mode: "official",
+          models: richClaude.models,
+          model_redirects: richClaude.model_redirects,
+          model_protocols: richClaude.model_protocols,
+          capabilities: richClaude.capabilities,
+          proxy: { mode: "custom", url: "http://127.0.0.1:7890" },
+          privacy_trusted: true,
+          responses_websocket_enabled: false,
+          failure_policy: richClaude.failure_policy,
+        }),
+      );
+      expect(bridgeMocks.beginServiceAuthorization).toHaveBeenCalledWith(
+        clonedClaude.id,
+        "claude_cli",
+      );
+      expect(onServiceSaved).toHaveBeenCalledWith(clonedClaude);
+      expect(onRefresh).toHaveBeenCalled();
+      expect(onViewChange).not.toHaveBeenCalledWith(
+        expect.objectContaining({ kind: "create" }),
+      );
+      // Claude CLI login dialog opens immediately over the list view.
+      expect(
+        document.body.querySelector('input[aria-label="授权码"]'),
+      ).not.toBeNull();
+    });
+
+    it("requires risk confirmation before quick-adding Copilot or Droid accounts", async () => {
+      const copilot: Service = {
+        ...codexService,
+        id: "service_copilot_1",
+        name: "Copilot",
+        kind: "copilot_subscription",
+        models: ["gpt-4.1"],
+        capabilities: [
+          { protocol: "openai.chat", mode: "native", streaming: true },
+        ],
+        subscription: { provider: "github_copilot", status: "connected" },
+      };
+      const clonedCopilot: Service = {
+        ...copilot,
+        id: "service_copilot_2",
+        name: "Copilot #2",
+        subscription: { provider: "github_copilot", status: "disconnected" },
+      };
+      bridgeMocks.getServicePackages.mockResolvedValue([
+        {
+          id: "subscription:copilot",
+          kind: "subscription",
+          provider: "github_copilot",
+          service_ids: [copilot.id],
+          strategy: "auto",
+        },
+      ]);
+      bridgeMocks.getServiceUsage.mockResolvedValue({
+        service_id: copilot.id,
+        fetched_at: new Date().toISOString(),
+      });
+      bridgeMocks.getService.mockResolvedValueOnce({ service: copilot, etag });
+      bridgeMocks.createService.mockResolvedValueOnce({
+        service: clonedCopilot,
+        etag: '"cp2"',
+      });
+      bridgeMocks.beginServiceAuthorization.mockResolvedValueOnce({
+        kind: "session",
+        session: {
+          id: "auth_copilot_2",
+          provider: "github_copilot",
+          status: "pending",
+          flow: "device_code",
+          device_code: {
+            verification_url: "https://github.com/login/device",
+            user_code: "ABCD-1234",
+          },
+          service_id: clonedCopilot.id,
+          expires_at: hoursFromNow(1),
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+      });
+
+      await renderPackages([copilot]);
+      const addBtn = packageCard("Copilot").querySelector<HTMLButtonElement>(
+        '[data-testid="service-footer-add-account"]',
+      )!;
+      await act(async () => addBtn.click());
+      await flush();
+
+      // Must NOT create the service before confirming the risk dialog!
+      expect(bridgeMocks.createService).not.toHaveBeenCalled();
+      const confirmBtn = [
+        ...document.body.querySelectorAll<HTMLButtonElement>("button"),
+      ].find((btn) => btn.textContent?.includes("我已了解风险，继续"));
+      if (!confirmBtn) throw new Error("Missing Copilot risk confirm button");
+      await act(async () => confirmBtn.click());
+      await settleClosedLayer();
+      await flush();
+
+      expect(bridgeMocks.createService).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: "Copilot #2",
+          kind: "copilot_subscription",
+          models: ["gpt-4.1"],
+        }),
+      );
+      expect(bridgeMocks.beginServiceAuthorization).toHaveBeenCalledWith(
+        clonedCopilot.id,
+        "device_code",
+      );
+      expect(document.body.textContent).toContain("ABCD-1234");
+    });
+
+    it("opens the dedicated SubscriptionAccountsView and supports filtering, strategy, pinning, toggling, and returning", async () => {
+      const codexPkg = {
+        id: "subscription:codex",
+        kind: "subscription" as const,
+        provider: "openai_codex" as const,
+        service_ids: [plusA.id, plusB.id],
+        strategy: "auto" as const,
+      };
+      bridgeMocks.getServicePackages.mockResolvedValue([
+        codexPkg,
+        claudePackage,
+        gatewayPackage,
+      ]);
+      bridgeMocks.getServiceUsage.mockImplementation(async (id: string) =>
+        usageOf(id),
+      );
+      bridgeMocks.updateServicePackage.mockResolvedValueOnce({
+        ...codexPkg,
+        strategy: "preferred",
+        preferred_service_id: plusA.id,
+      });
+      const toggled = { ...plusB, enabled: false };
+      bridgeMocks.getService.mockResolvedValueOnce({ service: plusB, etag });
+      bridgeMocks.updateService.mockResolvedValueOnce({
+        service: toggled,
+        etag: '"t2"',
+      });
+      const onViewChange = vi.fn();
+
+      await renderPackages([plusA, plusB, claude, gatewayService], {
+        view: { kind: "subscriptionAccounts" },
+        onViewChange,
+      });
+
+      const page = container.querySelector<HTMLElement>(
+        '[data-testid="subscription-accounts-view"]',
+      );
+      expect(page).not.toBeNull();
+      // Only subscription accounts appear (HTTP relay gatewayService is excluded).
+      const initialAccounts = [
+        ...page!.querySelectorAll<HTMLElement>(
+          '[data-testid="package-account"]',
+        ),
+      ].map((el) => el.getAttribute("aria-label"));
+      expect(initialAccounts).toEqual([
+        "Codex A",
+        "Codex B",
+        "Claude personal",
+      ]);
+
+      // Filter by provider: click Codex tab.
+      const codexTab = [
+        ...page!.querySelectorAll<HTMLButtonElement>('[role="radio"]'),
+      ].find((btn) => btn.textContent?.startsWith("Codex"));
+      if (!codexTab) throw new Error("Missing Codex provider tab");
+      await act(async () => codexTab.click());
+      expect(
+        [
+          ...page!.querySelectorAll<HTMLElement>(
+            '[data-testid="package-account"]',
+          ),
+        ].map((el) => el.getAttribute("aria-label")),
+      ).toEqual(["Codex A", "Codex B"]);
+
+      // Pin preferred account directly from SubscriptionAccountsView.
+      const pinBtn = page!.querySelector<HTMLButtonElement>(
+        '[data-testid="package-account"][aria-label="Codex A"] [data-testid="package-set-preferred"]',
+      )!;
+      await act(async () => pinBtn.click());
+      await flush();
+      expect(bridgeMocks.updateServicePackage).toHaveBeenCalledWith(
+        "subscription:codex",
+        { strategy: "preferred", preferred_service_id: plusA.id },
+      );
+
+      // Toggle an account switch directly from SubscriptionAccountsView.
+      const switchBtn = page!.querySelector<HTMLButtonElement>(
+        '[data-testid="package-account"][aria-label="Codex B"] [role="switch"]',
+      )!;
+      await act(async () => switchBtn.click());
+      await flush();
+      expect(bridgeMocks.updateService).toHaveBeenCalledWith(
+        plusB.id,
+        etag,
+        expect.objectContaining({ enabled: false }),
+      );
+
+      // Search filters rows by email hint / name.
+      const search = page!.querySelector<HTMLInputElement>(
+        'input[aria-label="搜索订阅账号"]',
+      )!;
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )!.set!;
+      await act(async () => {
+        setter.call(search, "e9d0");
+        search.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(
+        [
+          ...page!.querySelectorAll<HTMLElement>(
+            '[data-testid="package-account"]',
+          ),
+        ].map((el) => el.getAttribute("aria-label")),
+      ).toEqual(["Codex B"]);
+
+      // Back button returns to the Services list.
+      const backBtn = page!.querySelector<HTMLButtonElement>(
+        'button[aria-label="提供商"]',
+      )!;
+      await act(async () => backBtn.click());
+      expect(onViewChange).toHaveBeenCalledWith({ kind: "list" });
+    });
+
+    it("shows multi-account guidance in Create view for a first subscription and sibling reuse when accounts already exist", async () => {
+      const onViewChange = vi.fn();
+      // First Codex account: shows the multi-account guide card.
+      await renderPackages([], {
+        view: { kind: "create", serviceKind: "codex_subscription" },
+        onViewChange,
+      });
+      const guide = container.querySelector<HTMLElement>(
+        '[data-testid="subscription-multi-account-guide"]',
+      );
+      expect(guide).not.toBeNull();
+      expect(guide!.textContent).toContain("支持多账号自动轮换与首选切换");
+      expect(guide!.textContent).toContain("Codex");
+
+      // Existing Codex account present: shows sibling list, All accounts link, and direct clone+login button.
+      const cloned: Service = {
+        ...plusA,
+        id: "service_codex_cloned_create",
+        name: "Codex #2",
+        subscription: { provider: "openai_codex", status: "disconnected" },
+      };
+      bridgeMocks.getService.mockResolvedValueOnce({ service: plusA, etag });
+      bridgeMocks.createService.mockResolvedValueOnce({
+        service: cloned,
+        etag: '"c3"',
+      });
+      bridgeMocks.beginServiceAuthorization.mockResolvedValueOnce({
+        kind: "session",
+        session: {
+          id: "auth_codex_reuse",
+          provider: "openai_codex",
+          status: "pending",
+          flow: "device_code",
+          device_code: {
+            verification_url: "https://auth.openai.com/codex/device",
+            user_code: "REUSE-42",
+          },
+          service_id: cloned.id,
+          expires_at: hoursFromNow(1),
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+      });
+
+      await renderPackages([plusA], {
+        view: { kind: "create", serviceKind: "codex_subscription" },
+        onViewChange,
+      });
+      const siblingsCard = container.querySelector<HTMLElement>(
+        '[data-testid="subscription-editor-siblings"]',
+      );
+      expect(siblingsCard).not.toBeNull();
+      expect(siblingsCard!.textContent).toContain("已接入 1 个 Codex 账号");
+      expect(siblingsCard!.textContent).toContain("Codex A");
+
+      const manageBtn = siblingsCard!.querySelector<HTMLButtonElement>(
+        '[data-testid="editor-manage-subscription-accounts"]',
+      )!;
+      await act(async () => manageBtn.click());
+      expect(onViewChange).toHaveBeenCalledWith({
+        kind: "subscriptionAccounts",
+        packageId: "subscription:codex",
+      });
+
+      const cloneBtn = siblingsCard!.querySelector<HTMLButtonElement>(
+        '[data-testid="editor-quick-add-same-provider"]',
+      )!;
+      await act(async () => cloneBtn.click());
+      await flush();
+
+      expect(bridgeMocks.createService).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: "Codex #2",
+          kind: "codex_subscription",
+        }),
+      );
+      // Authorization dialog mounts even while still in editor view.
+      expect(document.body.textContent).toContain("REUSE-42");
+    });
+
+    it("shows the provider multi-account group panel in Edit view with direct add-another action and dirty guard", async () => {
+      const cloned: Service = {
+        ...plusA,
+        id: "service_codex_cloned_edit",
+        name: "Codex #3",
+        subscription: { provider: "openai_codex", status: "disconnected" },
+      };
+      bridgeMocks.getService.mockResolvedValue({ service: plusA, etag });
+      bridgeMocks.createService.mockResolvedValueOnce({
+        service: cloned,
+        etag: '"e2"',
+      });
+      bridgeMocks.beginServiceAuthorization.mockResolvedValueOnce({
+        kind: "session",
+        session: {
+          id: "auth_codex_edit_add",
+          provider: "openai_codex",
+          status: "pending",
+          flow: "device_code",
+          device_code: {
+            verification_url: "https://auth.openai.com/codex/device",
+            user_code: "EDIT-99",
+          },
+          service_id: cloned.id,
+          expires_at: hoursFromNow(1),
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+      });
+      const onViewChange = vi.fn();
+
+      await renderPackages([plusA, plusB], {
+        view: { kind: "edit", serviceId: plusA.id },
+        onViewChange,
+      });
+
+      const siblingsCard = container.querySelector<HTMLElement>(
+        '[data-testid="subscription-editor-siblings"]',
+      );
+      expect(siblingsCard).not.toBeNull();
+      expect(siblingsCard!.textContent).toContain("Codex 多账号组（共 2 个）");
+      expect(siblingsCard!.textContent).toContain("当前");
+      expect(siblingsCard!.textContent).toContain("Codex B");
+
+      // Clicking sibling Codex B navigates to edit Codex B.
+      const siblingLink = [
+        ...siblingsCard!.querySelectorAll<HTMLButtonElement>("button"),
+      ].find((btn) => btn.textContent === "Codex B")!;
+      await act(async () => siblingLink.click());
+      expect(onViewChange).toHaveBeenCalledWith({
+        kind: "edit",
+        serviceId: plusB.id,
+      });
+
+      // Making an unsaved edit disables quick-add and shows the save-first hint.
+      const nameInput =
+        container.querySelector<HTMLInputElement>("#service-name")!;
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )!.set!;
+      await act(async () => {
+        setter.call(nameInput, "Codex A Edited");
+        nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      const addAnother = siblingsCard!.querySelector<HTMLButtonElement>(
+        '[data-testid="editor-add-same-provider-account"]',
+      )!;
+      expect(addAnother.disabled).toBe(true);
+      expect(siblingsCard!.textContent).toContain("请先保存修改");
+
+      // Restoring clean value re-enables quick-add and launches OAuth directly.
+      await act(async () => {
+        setter.call(nameInput, plusA.name);
+        nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(addAnother.disabled).toBe(false);
+      await act(async () => addAnother.click());
+      await flush();
+
+      expect(bridgeMocks.createService).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: "Codex #3",
+          kind: "codex_subscription",
+        }),
+      );
+      expect(document.body.textContent).toContain("EDIT-99");
+    });
+
+    it("surfaces subscription multi-account status in the provider type picker", async () => {
+      await renderPackages([plusA, plusB]);
+      const addBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="添加 API 提供商"]',
+      )!;
+      await act(async () => addBtn.click());
+
+      expect(document.body.textContent).toContain("已有 2 个账号 · 可继续添加");
+      expect(document.body.textContent).toContain("支持多账号");
     });
   });
 

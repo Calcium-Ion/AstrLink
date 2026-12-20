@@ -925,7 +925,11 @@ export default function App() {
   const handleServiceSaved = (service: Service) => {
     rememberService(service);
     handleEditorDirtyChange(false);
-    setPage({ kind: "list" });
+    setPage((current) =>
+      current.kind === "create" || current.kind === "edit"
+        ? { kind: "list" }
+        : current,
+    );
   };
 
   const handleServiceRemoved = (serviceId: string) => {
@@ -972,7 +976,10 @@ export default function App() {
   const overviewSectionActive =
     page.kind === "overview" || page.kind === "modelStats";
   const serviceSectionActive =
-    page.kind === "list" || page.kind === "create" || page.kind === "edit";
+    page.kind === "list" ||
+    page.kind === "subscriptionAccounts" ||
+    page.kind === "create" ||
+    page.kind === "edit";
   const statusTone = snapshot ? phaseTone(snapshot.phase) : "neutral";
   const statusLabel = snapshot
     ? phaseLabel(snapshot.phase)
@@ -1212,6 +1219,7 @@ export default function App() {
                 "overview",
                 "modelStats",
                 "list",
+                "subscriptionAccounts",
                 "create",
                 "edit",
                 "tokens",
@@ -1470,6 +1478,7 @@ export default function App() {
           })
         }
         open={serviceKindPickerOpen}
+        services={catalog.items}
       />
       <ConfirmDialog
         cancelLabel={t("common.continueEditing")}

@@ -12,9 +12,10 @@ import {
   ChevronUp,
   Ellipsis,
   Flask,
+  Pin,
   Plus,
-  RotateCcw,
   ShieldCheck,
+  SquareStack,
 } from "@/components/icons";
 import { EmptyState } from "@/components/EmptyState";
 import { FormMessage } from "@/components/FormMessage";
@@ -62,14 +63,18 @@ import { useQuotaDisplayMode, type QuotaDisplayMode } from "./quota-display";
 import {
   cardMatches,
   cardMatchesFilter,
+  effectivePreferredServiceId,
   formatEstimateUSD,
   memberWindowTotals,
+  packageBrand,
   packageCards,
+  packageMemberPlans,
   packageMoney,
   packageQuota,
   readFailureReason,
   remainingTone,
   reorderedServices,
+  serviceBrand,
   serviceQuota,
   type CardQuota,
   type PackageCard,
@@ -95,22 +100,24 @@ import {
 import {
   activeServiceRisk,
   hasPlanUsage,
+  isSubscriptionKind,
   serviceKindLabel,
   serviceStatusLabel,
   subscriptionRiskLabel,
   type Service,
   type ServiceKey,
 } from "./service-model";
-import type { SubscriptionProvider } from "./subscription-model";
 import {
   formatQuotaUSD,
   formatResetClock,
   formatResetCountdown,
   planTypeLabel,
-  resetCreditExpiryWarning,
   windowLabel,
 } from "./subscription-usage-model";
-import { useResetCredits } from "./use-reset-credits";
+import {
+  SubscriptionAccountRow,
+  SubscriptionResetButton,
+} from "./SubscriptionAccountRow";
 import type {
   ServicePerformance,
   UsageRangePreset,
@@ -145,6 +152,8 @@ export interface ServiceCardActions {
   retryUsage: (services: Service[]) => void;
   /** Starts signing in another account of the service's kind. */
   addAccount: (service: Service) => void;
+  /** Opens the dedicated Subscription Accounts workspace, optionally focused on one package. */
+  managePackage?: (packageId?: string) => void;
   addSubscription: () => void;
   addRelay: () => void;
   clearFilters: () => void;
@@ -159,6 +168,11 @@ export interface StrategyControl {
   savingID: string | null;
   error: { id: string; message: string } | null;
   onChange: (id: string, strategy: PackageStrategy) => void;
+  onSetPreferred: (
+    packageId: string,
+    serviceId: string | null,
+    strategy?: PackageStrategy,
+  ) => void;
 }
 
 interface CardEnv {
@@ -212,16 +226,6 @@ const dotTones: Record<ServiceDot, QuotaBarTone> = {
   neutral: "neutral",
 };
 
-/** Short product names for package titles such as "Claude Max 20×". */
-const providerBrands: Record<SubscriptionProvider, string> = {
-  openai_codex: "Codex",
-  claude_code: "Claude",
-  xai_grok: "Grok",
-  antigravity: "Antigravity",
-  github_copilot: "Copilot",
-  factory_droid: "Droid",
-};
-
 /** Cards stay at least this wide; the grid drops a column below it. */
 const minCardWidth = 236;
 const gridGap = 12;
@@ -256,20 +260,20 @@ function resetIn(at: number | null, now: Date) {
   );
 }
 
-function packageBrand(card: PackageCard) {
-  const provider = card.services[0]?.subscription?.provider;
-  return provider
-    ? providerBrands[provider]
-    : serviceKindLabel(card.services[0].kind);
-}
-
-function packageTitle(card: PackageCard, t: Translate) {
+export function packageTitle(
+  card: PackageCard,
+  usage: Record<string, UsageEntry | undefined>,
+  t: Translate,
+) {
   const brand = packageBrand(card);
   const plan = planTypeLabel(
     card.pkg?.plan_type,
     card.services[0]?.subscription?.provider,
   );
-  return plan ? `${brand} ${plan}` : t("packages.unknownPlan", { brand });
+  if (plan) return `${brand} ${plan}`;
+  const memberPlans = packageMemberPlans(card.services, usage);
+  if (memberPlans.length > 0) return brand;
+  return t("packages.unknownPlan", { brand });
 }
 
 /**
@@ -816,6 +820,18 @@ function ServiceActions({
   return (
     <>
       {grip}
+      {isSubscriptionKind(service.kind) ? (
+        <IconButton
+          data-testid="service-add-account"
+          disabled={!ready || actingID !== null}
+          label={t("packages.addAccount", { brand: serviceBrand(service) })}
+          onClick={() => actions.addAccount(service)}
+          size="icon-xs"
+          type="button"
+        >
+          <Plus aria-hidden="true" />
+        </IconButton>
+      ) : null}
       <ServicePerformanceMeter
         performance={performance.byService[service.id]}
         preset={preset}
@@ -1217,80 +1233,6 @@ function ServiceKeyPoolTray({
   );
 }
 
-/** Whether two times fall on the same local day. */
-function sameDay(a: Date, b: Date) {
-  return a.toDateString() === b.toDateString();
-}
-
-/**
- * A subscription's quota resets as a footer button that asks to spend one.
- * It stands out while the quota runs low, and names resets that expire within
- * three days, in red within a day.
- */
-function ResetButton({
-  service,
-  quota,
-  env,
-}: {
-  service: Service;
-  quota: CardQuota;
-  env: CardEnv;
-}) {
-  const { t, actions, ready, actingID } = env;
-  const count =
-    env.usage[service.id]?.usage?.rate_limit_reset_credits?.available_count ??
-    0;
-  const { state, now } = useResetCredits(
-    count > 0 ? service.id : undefined,
-    count,
-  );
-  if (count <= 0) return null;
-  const expiring =
-    state.status === "ready"
-      ? resetCreditExpiryWarning(state.details, now)
-      : null;
-  const low =
-    quota.kind === "windows" &&
-    (quota.binding.exhausted || quota.binding.remaining <= 20);
-  const label = t("packages.resetQuota", { count });
-  let text: string = String(count);
-  let tone = low
-    ? "bg-accent font-semibold text-primary"
-    : "text-muted-foreground";
-  let name = label;
-  if (expiring) {
-    const at = new Date(expiring.expiresAt);
-    const tomorrow = new Date(now);
-    tomorrow.setDate(tomorrow.getDate() + 1);
-    text = t(
-      sameDay(at, new Date(now))
-        ? "packages.resetExpiresToday"
-        : sameDay(at, tomorrow)
-          ? "packages.resetExpiresTomorrow"
-          : "packages.resetExpiresSoon",
-      { count: expiring.count },
-    );
-    tone = expiring.urgent
-      ? "bg-danger-wash font-semibold text-danger-foreground"
-      : "bg-warning-wash font-semibold text-warning-foreground";
-    name = t("packages.resetExpiringLabel", { reset: label, expiring: text });
-  }
-  return (
-    <IconButton
-      className={cn("tabular-nums", tone)}
-      data-testid="subscription-usage-reset"
-      disabled={!ready || actingID === service.id}
-      label={name}
-      onClick={() => actions.reset(service)}
-      size="xs"
-      type="button"
-    >
-      <RotateCcw aria-hidden="true" />
-      {text}
-    </IconButton>
-  );
-}
-
 function ServiceFooter({
   service,
   quota,
@@ -1310,6 +1252,9 @@ function ServiceFooter({
 }) {
   const { t, actions, ready, actingID } = env;
   const pooled = hasServiceKeyPool(service);
+  const resetCredits =
+    env.usage[service.id]?.usage?.rate_limit_reset_credits?.available_count ??
+    0;
   return (
     <>
       <CardCost env={env} periodLabel={periodLabel} services={[service]} />
@@ -1342,8 +1287,33 @@ function ServiceFooter({
             )}
           </Button>
         ) : null}
+        {isSubscriptionKind(service.kind) &&
+        !(hasPlanUsage(service) && resetCredits > 0) ? (
+          <Button
+            aria-label={t("packages.addAccount", {
+              brand: serviceBrand(service),
+            })}
+            className="h-5.5 gap-0.5 px-1.5 text-micro text-muted-foreground hover:text-foreground"
+            data-testid="service-footer-add-account"
+            disabled={!ready || actingID !== null}
+            onClick={() => actions.addAccount(service)}
+            size="xs"
+            type="button"
+            variant="ghost"
+          >
+            <Plus aria-hidden="true" className="size-3" />
+            {t("packages.addAccountShort")}
+          </Button>
+        ) : null}
         {hasPlanUsage(service) ? (
-          <ResetButton env={env} quota={quota} service={service} />
+          <SubscriptionResetButton
+            acting={actingID === service.id}
+            availableCount={resetCredits}
+            onReset={actions.reset}
+            quota={quota}
+            ready={ready}
+            service={service}
+          />
         ) : null}
         <Switch
           aria-label={t("services.enableNamed", { name: service.name })}
@@ -1440,7 +1410,7 @@ function memberName(services: Service[]) {
       : (service.subscription?.account_hint ?? service.name);
 }
 
-/** Several accounts of one plan, stacked; the tray below lists them. */
+/** Several accounts of one provider, stacked; the tray below lists them. */
 function PackageStackCard({
   card,
   env,
@@ -1458,13 +1428,42 @@ function PackageStackCard({
   trayID: string;
   onToggle: () => void;
 }) {
-  const { t, usage, now } = env;
+  const { t, usage, now, ready, actingID, actions } = env;
   const { services } = card;
-  const title = packageTitle(card, t);
+  const title = packageTitle(card, usage, t);
+  const brand = packageBrand(card);
   const enabled = services.some((service) => service.enabled);
+  const memberPlans = packageMemberPlans(services, usage);
+  const activeStrategy = card.pkg?.strategy ?? "auto";
+  const preferredId = effectivePreferredServiceId(card);
+  const preferredAccount = preferredId
+    ? services.find((service) => service.id === preferredId)
+    : undefined;
+  const subline = joined(
+    t("packages.accountCount", { count: services.length }),
+    !card.pkg?.plan_type && memberPlans.length > 0 && memberPlans.join(" / "),
+    activeStrategy === "preferred" && preferredAccount
+      ? t("packages.preferredShort", { name: preferredAccount.name })
+      : activeStrategy !== "auto" &&
+          t(`packages.strategiesShort.${activeStrategy}`),
+  );
   return (
     <PackageCardShell
-      actions={handle.grip}
+      actions={
+        <>
+          {handle.grip}
+          <IconButton
+            data-testid="package-add-account"
+            disabled={!ready || actingID !== null}
+            label={t("packages.addAccount", { brand })}
+            onClick={() => actions.addAccount(services[0])}
+            size="icon-xs"
+            type="button"
+          >
+            <Plus aria-hidden="true" />
+          </IconButton>
+        </>
+      }
       aria-label={title}
       data-package-id={card.id}
       data-testid="package-card"
@@ -1511,11 +1510,26 @@ function PackageStackCard({
             <ServiceKindIcon kind={services[0].kind} size={22} />
           </PackageLogo>
           <div className="grid min-w-0 flex-1 gap-0.5">
-            <div className="truncate text-sm font-semibold" title={title}>
-              {title}
+            <div className="flex min-w-0 items-center gap-1.5">
+              <div className="truncate text-sm font-semibold" title={title}>
+                {title}
+              </div>
+              {activeStrategy === "preferred" ? (
+                <Badge
+                  className="shrink-0 gap-0.5 px-1.5 py-0 text-micro font-semibold"
+                  data-testid="package-strategy-badge"
+                  variant="accent"
+                >
+                  <Pin aria-hidden="true" className="size-2.5" />
+                  {t("packages.preferredBadge")}
+                </Badge>
+              ) : null}
             </div>
-            <div className="truncate text-xs text-muted-foreground">
-              {t("packages.accountCount", { count: services.length })}
+            <div
+              className="truncate text-xs text-muted-foreground"
+              title={subline}
+            >
+              {subline}
             </div>
           </div>
         </>
@@ -1537,75 +1551,110 @@ function PackageStackCard({
   );
 }
 
-/** The expanded package: its accounts, one more sign-in, and the strategy. */
+/** The expanded package: strategy bar, quick actions, and compact dual-bar account rows. */
 function PackageTray({
   card,
   env,
-  columns,
-  periodLabel,
   strategy,
   trayID,
 }: {
   card: PackageCard;
   env: CardEnv;
-  columns: number;
-  periodLabel: string;
   strategy: StrategyControl;
   trayID: string;
 }) {
-  const { t, ready, actions } = env;
-  const title = packageTitle(card, t);
+  const { t, ready, actingID, actions, usage, totals, now, refreshing } = env;
+  const title = packageTitle(card, usage, t);
   const current = card.pkg?.strategy ?? "auto";
+  const preferredId = effectivePreferredServiceId(card);
   const error = strategy.error?.id === card.id ? strategy.error.message : null;
   return (
     <section
       aria-label={t("packages.trayLabel", { name: title })}
-      className="grid min-w-0 gap-3 rounded-xl border bg-muted/40 p-3 motion-safe:animate-[panel-reveal_220ms_cubic-bezier(0.22,1,0.36,1)]"
+      className="grid min-w-0 gap-2.5 rounded-xl border bg-muted/40 p-3 motion-safe:animate-[panel-reveal_220ms_cubic-bezier(0.22,1,0.36,1)]"
       data-testid="package-tray"
       id={trayID}
     >
-      <div
-        className="grid gap-3"
-        style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
-      >
-        {card.services.map((service) => (
-          <ServiceCard
-            compact
-            env={env}
-            key={service.id}
-            packageID={card.id}
-            periodLabel={periodLabel}
-            service={service}
-          />
-        ))}
-        <PackageAddSlot
-          className="min-h-24"
-          disabled={!ready}
-          onClick={() => actions.addAccount(card.services[0])}
-          title={t("packages.addAccount", { brand: packageBrand(card) })}
-        />
-      </div>
-      {card.pkg ? (
-        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
-          <span className="text-xs font-medium">{t("packages.strategy")}</span>
-          <SegmentedControl<PackageStrategy>
-            disabled={!ready || strategy.savingID !== null}
-            label={t("packages.strategyNamed", { name: title })}
-            onValueChange={(value) => strategy.onChange(card.id, value)}
-            options={PACKAGE_STRATEGIES.map((value) => ({
-              value,
-              label: t(`packages.strategies.${value}`),
-            }))}
-            value={current}
-          />
+      <div className="grid gap-1">
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          {card.pkg ? (
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <span className="text-xs font-medium">
+                {t("packages.strategy")}
+              </span>
+              <SegmentedControl<PackageStrategy>
+                disabled={!ready || strategy.savingID !== null}
+                label={t("packages.strategyNamed", { name: title })}
+                onValueChange={(value) => strategy.onChange(card.id, value)}
+                options={PACKAGE_STRATEGIES.map((value) => ({
+                  value,
+                  label: t(`packages.strategies.${value}`),
+                }))}
+                value={current}
+              />
+            </div>
+          ) : null}
+          <div className="ml-auto flex shrink-0 items-center gap-1.5">
+            {actions.managePackage ? (
+              <Button
+                aria-label={t("packages.manageAccountsNamed", { name: title })}
+                data-testid="package-manage-accounts"
+                onClick={() => actions.managePackage?.(card.id)}
+                size="xs"
+                type="button"
+                variant="outline"
+              >
+                <SquareStack aria-hidden="true" className="size-3" />
+                {t("packages.manageAccounts")}
+              </Button>
+            ) : null}
+            <Button
+              aria-label={t("packages.addAccount", {
+                brand: packageBrand(card),
+              })}
+              data-testid="package-tray-add-account"
+              disabled={!ready || actingID !== null}
+              onClick={() => actions.addAccount(card.services[0])}
+              size="xs"
+              type="button"
+              variant="outline"
+            >
+              <Plus aria-hidden="true" className="size-3" />
+              {t("packages.addAccountButton")}
+            </Button>
+          </div>
+        </div>
+        {card.pkg ? (
           <p
             className="min-w-0 text-xs text-muted-foreground"
             data-testid="package-strategy-hint"
           >
             {t(`packages.strategyHints.${current}`)}
           </p>
-        </div>
-      ) : null}
+        ) : null}
+      </div>
+
+      <div className="grid max-h-80 gap-1.5 overflow-y-auto overscroll-contain">
+        {card.services.map((service) => (
+          <SubscriptionAccountRow
+            acting={actingID === service.id}
+            actions={actions}
+            isPreferred={preferredId === service.id}
+            key={service.id}
+            now={now}
+            packageID={card.id}
+            packageStrategy={current}
+            ready={ready}
+            refreshing={refreshing.has(service.id)}
+            service={service}
+            showPreferredControl={Boolean(card.pkg)}
+            strategy={strategy}
+            totals={totals[service.id]}
+            usage={usage[service.id]}
+          />
+        ))}
+      </div>
+
       {error ? (
         <FormMessage tone="error">
           {t("packages.strategyFailed", { message: error })}
@@ -1615,9 +1664,13 @@ function PackageTray({
   );
 }
 
-function cardName(card: PackageCard, t: Translate) {
+function cardName(
+  card: PackageCard,
+  usage: Record<string, UsageEntry | undefined>,
+  t: Translate,
+) {
   return card.services.length > 1
-    ? packageTitle(card, t)
+    ? packageTitle(card, usage, t)
     : card.services[0].name;
 }
 
@@ -1694,9 +1747,7 @@ function PackageSection({
                 content: (
                   <PackageTray
                     card={expanded}
-                    columns={columns}
                     env={env}
-                    periodLabel={periodLabel}
                     strategy={strategy}
                     trayID={trayID}
                   />
@@ -1718,7 +1769,10 @@ function PackageSection({
         columns={columns}
         disabled={reorderDisabled}
         itemLabel={(card, position) =>
-          t("packages.moveNamed", { name: cardName(card, t), position })
+          t("packages.moveNamed", {
+            name: cardName(card, env.usage, t),
+            position,
+          })
         }
         items={cards}
         label={t("packages.orderNamed", { section: title })}
@@ -1895,6 +1949,9 @@ export function ServicePackageGrid({
     trayID,
   };
   const relayServices = relays.flatMap((card) => card.services);
+  const hasSubscriptionAccounts = services.some((service) =>
+    isSubscriptionKind(service.kind),
+  );
 
   return (
     <div
@@ -1923,6 +1980,20 @@ export function ServicePackageGrid({
             <PackageSection
               {...section}
               cards={subscriptions}
+              more={
+                actions.managePackage && hasSubscriptionAccounts ? (
+                  <Button
+                    className="ml-auto h-auto shrink-0 gap-1 p-0 text-xs font-medium text-muted-foreground hover:text-foreground"
+                    data-testid="subscription-manage-all"
+                    onClick={() => actions.managePackage?.()}
+                    type="button"
+                    variant="link"
+                  >
+                    <SquareStack aria-hidden="true" className="size-3.5" />
+                    {t("packages.manageAccounts")}
+                  </Button>
+                ) : null
+              }
               summary={t("packages.subscriptionSummary", {
                 cards: subscriptions.length,
                 accounts: subscriptions.reduce(
