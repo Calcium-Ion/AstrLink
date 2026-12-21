@@ -9,9 +9,13 @@ import (
 	"time"
 
 	"github.com/QuantumNous/astrlink/core/contract"
+	"github.com/QuantumNous/astrlink/core/internal/transport"
 )
 
-const thinkingSignatureRecoveryReason = "thinking_signature_repair"
+const (
+	thinkingSignatureRecoveryReason = "thinking_signature_repair"
+	signedHistoryInspectBytes       = 64 * 1024
+)
 
 // Model mapping must be resolved first: Anthropic-compatible providers such
 // as DeepSeek and Kimi require thinking to be passed back unchanged. Unknown
@@ -51,6 +55,94 @@ func isThinkingSignatureError(body []byte) bool {
 		return true
 	}
 	return thinking && ((strings.Contains(message, "expected") && strings.Contains(message, "found")) || strings.Contains(message, "cannot be modified") || strings.Contains(message, "thinking block must contain"))
+}
+
+// isNonRetryableSignedHistoryError reports whether an upstream HTTP 500 error
+// body describes a deterministic signed-history corruption error from a
+// GenAI-backed thinking bridge (such as anthropic-genai-bridge). Retrying or
+// failing over with the same corrupted history cannot succeed, so ingress
+// stops immediately and surfaces the error on the first attempt.
+func isNonRetryableSignedHistoryError(body []byte) bool {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 {
+		return false
+	}
+	switch trimmed[0] {
+	case '{':
+		if !json.Valid(trimmed) {
+			return false
+		}
+		return signedHistoryErrorInJSONObject(trimmed)
+	case '[':
+		if !json.Valid(trimmed) {
+			return false
+		}
+		var items []json.RawMessage
+		if json.Unmarshal(trimmed, &items) != nil {
+			return false
+		}
+		for _, item := range items {
+			if signedHistoryErrorInJSONObject(bytes.TrimSpace(item)) {
+				return true
+			}
+		}
+		return false
+	default:
+		return strings.Contains(strings.ToLower(string(trimmed)), "signed genai history")
+	}
+}
+
+func signedHistoryErrorInJSONObject(raw []byte) bool {
+	if len(raw) == 0 || raw[0] != '{' {
+		return false
+	}
+	var obj map[string]any
+	if json.Unmarshal(raw, &obj) != nil {
+		return false
+	}
+	var candidates []string
+	appendString := func(value any) {
+		if text, ok := value.(string); ok && text != "" {
+			candidates = append(candidates, text)
+		}
+	}
+	appendErrorField := func(value any) {
+		switch typed := value.(type) {
+		case string:
+			appendString(typed)
+		case map[string]any:
+			appendString(typed["message"])
+			appendString(typed["detail"])
+		}
+	}
+	appendErrorField(obj["error"])
+	appendString(obj["message"])
+	appendString(obj["detail"])
+	if response, ok := obj["response"].(map[string]any); ok {
+		appendErrorField(response["error"])
+	}
+	for _, message := range candidates {
+		if strings.Contains(strings.ToLower(message), "signed genai history") {
+			return true
+		}
+	}
+	return false
+}
+
+func inspectNonRetryableSignedHistoryError(
+	response *http.Response,
+	inspect func() ([]byte, bool),
+) bool {
+	data, complete := inspect()
+	if !complete {
+		return false
+	}
+	encoding := strings.Join(response.Header.Values("Content-Encoding"), ",")
+	decoded, err := transport.DecodeBody(data, encoding, signedHistoryInspectBytes)
+	if err != nil {
+		return false
+	}
+	return isNonRetryableSignedHistoryError(decoded)
 }
 
 // Repair only the assistant's history and the thinking-dependent settings.

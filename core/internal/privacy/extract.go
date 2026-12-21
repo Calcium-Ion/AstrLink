@@ -21,6 +21,11 @@ import (
 type position struct {
 	// text marks a string here as content.
 	text bool
+	// sealed marks a string inside a signed assistant/model turn whose bytes
+	// are bound to a turn-level signature. It is never sent to detectors and
+	// is only re-masked in ActionRedact for values redacted in an earlier
+	// non-sealed turn.
+	sealed bool
 	// fields gives the position of each field of an object here.
 	fields func(record map[string]any, key string) position
 	// items gives the position of each element of an array here.
@@ -32,6 +37,11 @@ type position struct {
 	// fieldContext gives the strings nested in an object or array here the
 	// tool-field-path-v1 prefix the local model reads them with.
 	fieldContext bool
+	// turns marks an array whose elements are ordered conversation turns
+	// (such as Anthropic messages or Gemini contents). Each element receives
+	// its array index as its turn number; values outside a turns array have
+	// turn -1.
+	turns bool
 }
 
 // requestRoot is a top-level request field and what it holds.
@@ -42,6 +52,9 @@ type requestRoot struct {
 
 // textPosition is a string of content.
 var textPosition = position{text: true}
+
+// sealedTextPosition is a string inside a signed assistant/model turn.
+var sealedTextPosition = position{text: true, sealed: true}
 
 func (at position) reads() bool {
 	return at.text || at.fields != nil || at.items != nil
@@ -55,6 +68,11 @@ func object(fields func(record map[string]any, key string) position) position {
 // listOf reads every element of an array at the same position.
 func listOf(element position) position {
 	return position{items: func(any) position { return element }}
+}
+
+// turnListOf reads an array of ordered conversation turns at element.
+func turnListOf(element position) position {
+	return position{items: func(any) position { return element }, turns: true}
 }
 
 // textOrList reads a string, or an array whose elements are at element.
@@ -191,8 +209,8 @@ func requestRoots(protocol contract.ProtocolID, options InspectionOptions) ([]re
 		roots = []requestRoot{{"prompt", textOrList(textPosition)}, {"suffix", textPosition}}
 	case contract.ProtocolAnthropicMessages:
 		roots = []requestRoot{
-			{"system", anthropicContent("system")},
-			{"messages", listOf(object(anthropicMessageField))},
+			{"system", anthropicContent("system", false)},
+			{"messages", turnListOf(object(anthropicMessageField))},
 		}
 		declarations = []requestRoot{{"tools", listOf(object(anthropicToolField))}}
 	case contract.ProtocolGoogleGenerateContent:
@@ -203,7 +221,7 @@ func requestRoots(protocol contract.ProtocolID, options InspectionOptions) ([]re
 		roots = []requestRoot{
 			{"systemInstruction", system},
 			{"system_instruction", system},
-			{"contents", listOf(object(geminiContentField))},
+			{"contents", turnListOf(object(geminiTurnContentField))},
 		}
 		declarations = []requestRoot{{"tools", listOf(object(geminiToolField))}}
 	case contract.ProtocolOpenAIEmbeddings:
@@ -251,6 +269,7 @@ func googleEmbeddingRequestField(_ map[string]any, key string) position {
 // elements by index.
 type extraction struct {
 	segments []extractedSegment
+	sealed   []sealedSegment
 }
 
 // scope is what a value inherits from the positions above it.
@@ -260,6 +279,8 @@ type scope struct {
 	// leaf is set by the containing object or array when its strings carry
 	// field context.
 	leaf bool
+	// turn is the index within the conversation turns array, or -1 outside it.
+	turn int
 }
 
 func (extraction *extraction) walk(value any, path string, depth int, at position, within scope) {
@@ -271,6 +292,14 @@ func (extraction *extraction) walk(value any, path string, depth int, at positio
 	switch typed := value.(type) {
 	case string:
 		if !at.text {
+			return
+		}
+		if at.sealed {
+			extraction.sealed = append(extraction.sealed, sealedSegment{
+				Path:  path,
+				Value: typed,
+				turn:  within.turn,
+			})
 			return
 		}
 		segment := Segment{Path: path, Value: typed}
@@ -285,6 +314,7 @@ func (extraction *extraction) walk(value any, path string, depth int, at positio
 			// treating those as structured payloads turns ActionRedact into an
 			// unconfigurable block.
 			validateStructuredJSON: within.toolOutput && validStructuredJSON(typed),
+			turn:                   within.turn,
 		})
 	case []any:
 		if at.items == nil {
@@ -293,7 +323,11 @@ func (extraction *extraction) walk(value any, path string, depth int, at positio
 		child := within
 		child.leaf = within.fieldContext
 		for index, item := range typed {
-			extraction.walk(item, path+"/"+jsonIndex(index), depth+1, at.items(item), child)
+			elemScope := child
+			if at.turns {
+				elemScope.turn = index
+			}
+			extraction.walk(item, path+"/"+jsonIndex(index), depth+1, at.items(item), elemScope)
 		}
 	case map[string]any:
 		if at.fields == nil {

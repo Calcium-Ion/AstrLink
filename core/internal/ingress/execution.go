@@ -873,6 +873,19 @@ func (handler *Handler) executeCandidatesWithTest(
 						}
 					}
 				}
+				if (status == http.StatusInternalServerError || status == http.StatusBadGateway) &&
+					action != contract.FailureStop && !downstream.Committed() &&
+					schedule.total < schedule.policy.MaxAttempts {
+					signedHistoryErr := false
+					if startFailure != nil {
+						signedHistoryErr = isNonRetryableSignedHistoryError(startFailure.event)
+					} else {
+						signedHistoryErr = inspectNonRetryableSignedHistoryError(response, inspect)
+					}
+					if signedHistoryErr {
+						action = contract.FailureStop
+					}
+				}
 				preferPoolSwitch := false
 				var keyRisk *contract.ServiceKeyRisk
 				var keyRetryDelay time.Duration

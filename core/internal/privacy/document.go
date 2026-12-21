@@ -2,6 +2,7 @@ package privacy
 
 import (
 	"bytes"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -19,11 +20,19 @@ type jsonDocument struct {
 	body          []byte
 	duplicateKeys bool
 	declaredTools map[string]struct{}
+	sealed        []sealedSegment
 }
 
 type extractedSegment struct {
 	Segment
 	validateStructuredJSON bool
+	turn                   int
+}
+
+type sealedSegment struct {
+	Path  string
+	Value string
+	turn  int
 }
 
 func extractDocument(
@@ -61,9 +70,10 @@ func extractDocument(
 					continue
 				}
 			}
-			extracted.walk(child, "/"+escapeJSONPointer(top.key), 1, top.at, scope{})
+			extracted.walk(child, "/"+escapeJSONPointer(top.key), 1, top.at, scope{turn: -1})
 		}
 	}
+	document.sealed = extracted.sealed
 	return document, extracted.segments, nil
 }
 
@@ -278,6 +288,20 @@ func rewriteDocument(
 			return rewriteOutcome{}, ErrUnsafeRewrite
 		}
 		replacements[segment.Path] = stringReplacement{original: segment.Value, raw: raw}
+	}
+	if len(document.sealed) > 0 && len(placed) > 0 {
+		rules := buildSealedRemaskRules(extracted, placed)
+		for _, segment := range document.sealed {
+			rewritten, changed := remaskSealedSegment(segment.Value, segment.turn, rules)
+			if !changed {
+				continue
+			}
+			raw, err := encodeJSONValue(rewritten)
+			if _, duplicate := replacements[segment.Path]; err != nil || duplicate {
+				return rewriteOutcome{}, ErrUnsafeRewrite
+			}
+			replacements[segment.Path] = stringReplacement{original: segment.Value, raw: raw}
+		}
 	}
 	originalBody := document.body
 	if err := document.replaceStrings(replacements); err != nil {
@@ -501,6 +525,201 @@ func redactStringWithPlaceholders(value string, findings []placedFinding) (strin
 	}
 	redacted.WriteString(value[written:])
 	return redacted.String(), nil
+}
+
+type sealedRemaskRule struct {
+	value       string
+	placeholder string
+	kind        Kind
+	minTurn     int
+}
+
+var naturalPlaceholderSpanPattern = regexp.MustCompile(
+	`redacted-[0-9a-f]{12}@private\.invalid|https://private\.invalid/r/[0-9a-f]{12}`,
+)
+
+func buildSealedRemaskRules(
+	extracted []extractedSegment,
+	placed []placedFinding,
+) []sealedRemaskRule {
+	type ruleKey struct {
+		kind  Kind
+		value string
+	}
+	byKey := make(map[ruleKey]sealedRemaskRule, len(placed))
+	for _, item := range placed {
+		if item.Value == "" || item.Placeholder == "" || item.Value == item.Placeholder {
+			continue
+		}
+		if item.Segment < 0 || item.Segment >= len(extracted) {
+			continue
+		}
+		turn := extracted[item.Segment].turn
+		key := ruleKey{kind: item.Kind, value: item.Value}
+		if existing, exists := byKey[key]; !exists || turn < existing.minTurn {
+			byKey[key] = sealedRemaskRule{
+				value:       item.Value,
+				placeholder: item.Placeholder,
+				kind:        item.Kind,
+				minTurn:     turn,
+			}
+		}
+	}
+	rules := make([]sealedRemaskRule, 0, len(byKey))
+	for _, rule := range byKey {
+		rules = append(rules, rule)
+	}
+	return rules
+}
+
+func sealedRuleBetter(candidate, current sealedRemaskRule) bool {
+	if candidate.minTurn != current.minTurn {
+		return candidate.minTurn < current.minTurn
+	}
+	if pa, pb := kindPriority(candidate.kind), kindPriority(current.kind); pa != pb {
+		return pa > pb
+	}
+	return candidate.placeholder < current.placeholder
+}
+
+// remaskSealedSegment restores placeholders in a sealed assistant/model text
+// block strictly for values that were already redacted in an earlier turn
+// (minTurn < turn). Values introduced in this turn or later were never masked
+// before the turn was signed, so leaving them untouched keeps the signed Part
+// layout intact.
+func remaskSealedSegment(text string, turn int, allRules []sealedRemaskRule) (string, bool) {
+	if text == "" || len(allRules) == 0 {
+		return text, false
+	}
+	bestByValue := make(map[string]sealedRemaskRule, len(allRules))
+	for _, rule := range allRules {
+		if rule.minTurn >= turn {
+			continue
+		}
+		if existing, exists := bestByValue[rule.value]; !exists || sealedRuleBetter(rule, existing) {
+			bestByValue[rule.value] = rule
+		}
+	}
+	if len(bestByValue) == 0 {
+		return text, false
+	}
+	rules := make([]sealedRemaskRule, 0, len(bestByValue))
+	for _, rule := range bestByValue {
+		rules = append(rules, rule)
+	}
+	sort.Slice(rules, func(left, right int) bool {
+		a, b := rules[left], rules[right]
+		if len(a.value) != len(b.value) {
+			return len(a.value) > len(b.value)
+		}
+		if a.minTurn != b.minTurn {
+			return a.minTurn < b.minTurn
+		}
+		if pa, pb := kindPriority(a.kind), kindPriority(b.kind); pa != pb {
+			return pa > pb
+		}
+		return a.placeholder < b.placeholder
+	})
+
+	protected := existingPlaceholderSpans(text, rules)
+
+	type candidate struct {
+		start       int
+		end         int
+		ruleIndex   int
+		placeholder string
+	}
+	var candidates []candidate
+	for ruleIndex, rule := range rules {
+		for offset := 0; offset <= len(text)-len(rule.value); {
+			found := strings.Index(text[offset:], rule.value)
+			if found < 0 {
+				break
+			}
+			start := offset + found
+			end := start + len(rule.value)
+			if !splitsASCIIWord(text, start, end) &&
+				!isTokenPlaceholderSpan(text, start, end) &&
+				!overlapsAnySpan(start, end, protected) {
+				candidates = append(candidates, candidate{
+					start:       start,
+					end:         end,
+					ruleIndex:   ruleIndex,
+					placeholder: rule.placeholder,
+				})
+			}
+			offset = start + 1
+		}
+	}
+	if len(candidates) == 0 {
+		return text, false
+	}
+	sort.Slice(candidates, func(left, right int) bool {
+		a, b := candidates[left], candidates[right]
+		if a.ruleIndex != b.ruleIndex {
+			return a.ruleIndex < b.ruleIndex
+		}
+		return a.start < b.start
+	})
+	findings := make([]Finding, len(candidates))
+	for index, item := range candidates {
+		findings[index] = Finding{Start: item.start, End: item.end}
+	}
+	selector := newSpanSelector(findings)
+	accepted := make([]candidate, 0, len(candidates))
+	for index, item := range candidates {
+		if selector.accept(findings[index]) {
+			accepted = append(accepted, item)
+		}
+	}
+	if len(accepted) == 0 {
+		return text, false
+	}
+	sort.Slice(accepted, func(left, right int) bool {
+		return accepted[left].start < accepted[right].start
+	})
+	var out strings.Builder
+	out.Grow(len(text))
+	written := 0
+	for _, item := range accepted {
+		out.WriteString(text[written:item.start])
+		out.WriteString(item.placeholder)
+		written = item.end
+	}
+	out.WriteString(text[written:])
+	return out.String(), true
+}
+
+func existingPlaceholderSpans(text string, rules []sealedRemaskRule) [][2]int {
+	var spans [][2]int
+	for _, loc := range naturalPlaceholderSpanPattern.FindAllStringIndex(text, -1) {
+		spans = append(spans, [2]int{loc[0], loc[1]})
+	}
+	for _, rule := range rules {
+		if rule.placeholder == "" || strings.HasPrefix(rule.placeholder, "<") {
+			continue
+		}
+		for offset := 0; offset <= len(text)-len(rule.placeholder); {
+			found := strings.Index(text[offset:], rule.placeholder)
+			if found < 0 {
+				break
+			}
+			start := offset + found
+			end := start + len(rule.placeholder)
+			spans = append(spans, [2]int{start, end})
+			offset = end
+		}
+	}
+	return spans
+}
+
+func overlapsAnySpan(start, end int, spans [][2]int) bool {
+	for _, span := range spans {
+		if start < span[1] && end > span[0] {
+			return true
+		}
+	}
+	return false
 }
 
 func replacementFor(kind Kind) string {

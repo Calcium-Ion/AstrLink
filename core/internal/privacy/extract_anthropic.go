@@ -6,32 +6,71 @@ import "github.com/QuantumNous/astrlink/core/internal/systemprompt"
 
 func anthropicMessageField(message map[string]any, key string) position {
 	if key == "content" {
-		return anthropicContent(message["role"])
+		return anthropicContent(message["role"], isSignedAnthropicAssistantMessage(message))
 	}
 	return position{}
 }
 
+// isSignedAnthropicAssistantMessage reports whether an Anthropic assistant turn
+// carries a signed thinking block or redacted_thinking block. Upstream bridges
+// such as anthropic-genai-bridge bind the entire model turn's text Part layout
+// to that signature, so sibling text blocks must not be detected or altered
+// except to re-mask values redacted in an earlier turn.
+func isSignedAnthropicAssistantMessage(message map[string]any) bool {
+	if message["role"] != "assistant" {
+		return false
+	}
+	content, ok := message["content"].([]any)
+	if !ok {
+		return false
+	}
+	for _, item := range content {
+		block, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		switch block["type"] {
+		case "thinking":
+			if signed(block) {
+				return true
+			}
+		case "redacted_thinking":
+			if data, _ := block["data"].(string); data != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // anthropicContent is a message's or the system prompt's content: a string
 // or content blocks.
-func anthropicContent(role any) position {
-	return textOrList(object(anthropicBlockField(role)))
+func anthropicContent(role any, signedTurn bool) position {
+	return textOrList(object(anthropicBlockField(role, signedTurn)))
 }
 
 // anthropicBlockField reads a content block by its type. Never read: image,
 // redacted_thinking, tool_search_tool_result, container_upload, tool_reference
 // and unknown blocks; tool_use name, id, server_name and caller; tool_use_id;
 // signatures, citation indexes and encrypted content.
-func anthropicBlockField(role any) func(block map[string]any, key string) position {
+func anthropicBlockField(role any, signedTurn bool) func(block map[string]any, key string) position {
 	return func(block map[string]any, key string) position {
 		blockType, _ := block["type"].(string)
 		switch blockType {
-		case "text", "document", "search_result":
+		case "text":
+			if signedTurn && key == "text" {
+				return sealedTextPosition
+			}
+			return anthropicTextBlock(role, block, key)
+		case "document", "search_result":
 			return anthropicTextBlock(role, block, key)
 		case "thinking":
-			// Anthropic requires a signed assistant block complete and
-			// unmodified. Unsigned reasoning, and blocks in other roles, are
-			// ordinary content.
-			if key == "thinking" && (role != "assistant" || !signed(block)) {
+			// Anthropic and bridged thinking backends require signed assistant
+			// reasoning to stay unmodified; response restoration never rewrites
+			// thinking blocks either, so any thinking block inside a signed
+			// assistant turn keeps its exact wire bytes. Unsigned turns and
+			// blocks in other roles remain ordinary content.
+			if key == "thinking" && (role != "assistant" || (!signedTurn && !signed(block))) {
 				return textPosition
 			}
 		case "tool_use", "server_tool_use", "mcp_tool_use":

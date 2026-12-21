@@ -47,9 +47,7 @@ func whitelistFixtures() []whitelistFixture {
    {"type":"container_upload","file_id":"NEVER"}
   ]},
   {"role":"assistant","content":[
-   {"type":"thinking","thinking":"NEVER","signature":"NEVER"},
    {"type":"thinking","thinking":"READ"},
-   {"type":"redacted_thinking","data":"NEVER"},
    {"type":"text","text":"READ","citations":[{"type":"web_search_result_location","url":"READ","title":"READ","encrypted_index":"NEVER","cited_text":"READ"}]},
    {"type":"tool_use","id":"NEVER","name":"NEVER","input":{"query":"READ","tool_name":"READ","id":"READ"},"caller":{"type":"direct","tool_id":"NEVER"}},
    {"type":"server_tool_use","id":"NEVER","name":"NEVER","input":{"query":"READ"}},
@@ -63,6 +61,13 @@ func whitelistFixtures() []whitelistFixture {
    {"type":"text_editor_code_execution_tool_result","tool_use_id":"NEVER","content":{"type":"text_editor_code_execution_str_replace_result","lines":["READ"]}},
    {"type":"tool_search_tool_result","tool_use_id":"NEVER","content":{"type":"tool_search_tool_search_result","tool_references":[{"type":"tool_reference","tool_name":"NEVER"}]}},
    {"type":"mcp_tool_use","id":"NEVER","name":"NEVER","server_name":"NEVER","input":{"q":"READ"}}
+  ]},
+  {"role":"assistant","content":[
+   {"type":"thinking","thinking":"NEVER","signature":"NEVER"},
+   {"type":"thinking","thinking":"NEVER"},
+   {"type":"redacted_thinking","data":"NEVER"},
+   {"type":"text","text":"NEVER","citations":[{"type":"web_search_result_location","url":"READ","title":"READ","encrypted_index":"NEVER","cited_text":"READ"}]},
+   {"type":"tool_use","id":"NEVER","name":"NEVER","input":{"query":"READ"}}
   ]}
  ],
  "tools":[
@@ -176,11 +181,13 @@ func whitelistFixtures() []whitelistFixture {
    {"futurePart":{"text":"NEVER"}},
    {"functionResponse":{"id":"NEVER","name":"NEVER","response":{"name":"READ","output":"READ"}}},
    {"function_response":{"name":"NEVER","response":{"result":"READ"}}}]},
-  {"role":"model","parts":[{"text":"READ","thought":true,"thoughtSignature":"NEVER"},
-   {"functionCall":{"id":"NEVER","name":"NEVER","args":{"id":"READ"}},"thoughtSignature":"NEVER"},
-   {"function_call":{"name":"NEVER","args":{"q":"READ"}},"thought_signature":"NEVER"},
+  {"role":"model","parts":[{"text":"READ"},
    {"executableCode":{"language":"NEVER","code":"READ"}},{"codeExecutionResult":{"outcome":"NEVER","output":"READ"}},
-   {"videoMetadata":{"startOffset":"NEVER"}}]}
+   {"videoMetadata":{"startOffset":"NEVER"}}]},
+  {"role":"model","parts":[{"text":"NEVER","thought":true,"thoughtSignature":"NEVER"},
+   {"text":"NEVER"},
+   {"functionCall":{"id":"NEVER","name":"NEVER","args":{"id":"READ"}},"thoughtSignature":"NEVER"},
+   {"function_call":{"name":"NEVER","args":{"q":"READ"}},"thought_signature":"NEVER"}]}
  ],
  "tools":[{"functionDeclarations":[{"name":"NEVER","description":"DECL",
    "parameters":{"type":"NEVER","properties":{"q":{"type":"NEVER","description":"DECL","enum":["NEVER"]}},"required":["NEVER"]},

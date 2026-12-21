@@ -27,13 +27,13 @@ func continuationFixtures() []continuationFixture {
 		},
 		{
 			"anthropic", contract.ProtocolAnthropicMessages,
-			`{"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"HOLD","signature":"HOLD"},{"type":"redacted_thinking","data":"HOLD"},{"type":"text","text":"SCAN"},{"type":"tool_use","name":"lookup","input":{"signature":"SCAN","data":"SCAN"}}]},{"role":"user","content":[{"type":"tool_result","content":"SCAN"}]}]}`,
-			[]string{"/messages/0/content/0/signature", "/messages/0/content/0/thinking", "/messages/0/content/1/data"},
+			`{"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"HOLD","signature":"HOLD"},{"type":"thinking","thinking":"HOLD"},{"type":"redacted_thinking","data":"HOLD"},{"type":"text","text":"HOLD"},{"type":"tool_use","name":"lookup","input":{"signature":"SCAN","data":"SCAN"}}]},{"role":"user","content":[{"type":"tool_result","content":"SCAN"}]},{"role":"assistant","content":[{"type":"thinking","thinking":"SCAN"},{"type":"text","text":"SCAN"}]}]}`,
+			[]string{"/messages/0/content/0/signature", "/messages/0/content/0/thinking", "/messages/0/content/1/thinking", "/messages/0/content/2/data", "/messages/0/content/3/text"},
 		},
 		{
 			"gemini", contract.ProtocolGoogleGenerateContent,
-			`{"contents":[{"role":"model","parts":[{"text":"SCAN","thoughtSignature":"HOLD"},{"thought_signature":"HOLD","functionCall":{"name":"lookup","args":{"thoughtSignature":"SCAN"}}}]},{"role":"user","parts":[{"functionResponse":{"name":"lookup","response":{"thought_signature":"SCAN"}}},{"text":"SCAN"}]}]}`,
-			[]string{"/contents/0/parts/0/thoughtSignature", "/contents/0/parts/1/thought_signature"},
+			`{"contents":[{"role":"model","parts":[{"thought":true,"text":"HOLD","thoughtSignature":"HOLD"},{"text":"HOLD"},{"thought_signature":"HOLD","functionCall":{"name":"lookup","args":{"thoughtSignature":"SCAN"}}}]},{"role":"user","parts":[{"functionResponse":{"name":"lookup","response":{"thought_signature":"SCAN"}}},{"text":"SCAN"}]},{"role":"model","parts":[{"text":"SCAN"}]}]}`,
+			[]string{"/contents/0/parts/0/text", "/contents/0/parts/0/thoughtSignature", "/contents/0/parts/1/text", "/contents/0/parts/2/thought_signature"},
 		},
 		{
 			"chat-gemini", contract.ProtocolOpenAIChat,

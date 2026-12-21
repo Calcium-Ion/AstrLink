@@ -1,6 +1,8 @@
 package ingress
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -284,5 +286,245 @@ func TestThinkingRepairIsTargetLocalAndReappliesPrivacy(t *testing.T) {
 	handler.ServeHTTP(response, request)
 	if len(sent) != 3 || response.Code != 200 {
 		t.Fatalf("attempts=%d status=%d body=%s", len(sent), response.Code, response.Body.String())
+	}
+}
+
+func TestNonRetryableSignedHistoryErrorMatcher(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want bool
+	}{
+		{
+			name: "anthropic bridge Part boundaries JSON",
+			body: `{"error":{"type":"bad_response_status_code","message":"Error handling request Signed GenAI history no longer matches its text Part boundaries"}}`,
+			want: true,
+		},
+		{
+			name: "anthropic bridge Part layout JSON",
+			body: `{"type":"error","error":{"type":"api_error","message":"status_code=500, Error handling request Signed GenAI history contains content outside its Part layout"}}`,
+			want: true,
+		},
+		{
+			name: "top-level message JSON",
+			body: `{"message":"Signed GenAI history contains content outside its Part layout"}`,
+			want: true,
+		},
+		{
+			name: "top-level detail JSON",
+			body: `{"detail":"Signed GenAI history no longer matches its text Part boundaries"}`,
+			want: true,
+		},
+		{
+			name: "string error JSON",
+			body: `{"error":"Signed GenAI history contains content outside its Part layout"}`,
+			want: true,
+		},
+		{
+			name: "nested response error JSON",
+			body: `{"response":{"error":{"message":"Signed GenAI history no longer matches its text Part boundaries"}}}`,
+			want: true,
+		},
+		{
+			name: "gemini array envelope JSON",
+			body: `[{"error":{"code":500,"message":"Signed GenAI history contains content outside its Part layout"}}]`,
+			want: true,
+		},
+		{
+			name: "plain text proxy body",
+			body: "status_code=500, Error handling request Signed GenAI history contains content outside its Part layout",
+			want: true,
+		},
+		{
+			name: "JSON error alongside non-string detail object",
+			body: `{"error":{"type":"bad_response_status_code","message":"Error handling request Signed GenAI history no longer matches its text Part boundaries"},"detail":{"code":500}}`,
+			want: true,
+		},
+		{
+			name: "JSON unrelated field echo does not match",
+			body: `{"error":{"message":"internal server error"},"echo":"Signed GenAI history contains content outside its Part layout"}`,
+			want: false,
+		},
+		{
+			name: "ordinary JSON 500 does not match",
+			body: `{"error":{"type":"api_error","message":"internal server error"}}`,
+			want: false,
+		},
+		{
+			name: "ordinary plain text 500 does not match",
+			body: "internal server error",
+			want: false,
+		},
+		{
+			name: "truncated JSON does not match",
+			body: `{"error":{"message":"Signed GenAI history contains content outside its Part layout"`,
+			want: false,
+		},
+		{
+			name: "empty body",
+			body: "",
+			want: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isNonRetryableSignedHistoryError([]byte(tc.body)); got != tc.want {
+				t.Fatalf("isNonRetryableSignedHistoryError(%q) = %v, want %v", tc.body, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSignedHistory500StopsImmediatelyWithoutRetryOrFailover(t *testing.T) {
+	const (
+		layoutErr        = `{"type":"error","error":{"type":"api_error","message":"status_code=500, Error handling request Signed GenAI history contains content outside its Part layout"}}`
+		boundariesErr    = `{"error":{"type":"bad_response_status_code","message":"Error handling request Signed GenAI history no longer matches its text Part boundaries"}}`
+		plainTextErr     = "status_code=500, Error handling request Signed GenAI history contains content outside its Part layout"
+		sseErr           = "event: error\ndata: " + layoutErr + "\n\n"
+		sseBoundariesErr = "event: error\ndata: " + boundariesErr + "\n\n"
+		ordinary500      = `{"type":"error","error":{"type":"api_error","message":"temporary upstream failure"}}`
+	)
+
+	var gzippedLayout bytes.Buffer
+	gz := gzip.NewWriter(&gzippedLayout)
+	_, _ = gz.Write([]byte(layoutErr))
+	_ = gz.Close()
+
+	tests := []struct {
+		name         string
+		stream       bool
+		status       int
+		header       http.Header
+		body         []byte
+		wantAttempts int
+		wantStatus   int
+		wantStop     string
+	}{
+		{
+			name:         "JSON Part layout error stops on attempt 1",
+			status:       http.StatusInternalServerError,
+			header:       http.Header{"Content-Type": {"application/json"}},
+			body:         []byte(layoutErr),
+			wantAttempts: 1,
+			wantStatus:   http.StatusInternalServerError,
+			wantStop:     "error_rule",
+		},
+		{
+			name:         "JSON Part boundaries error stops on attempt 1",
+			status:       http.StatusInternalServerError,
+			header:       http.Header{"Content-Type": {"application/json"}},
+			body:         []byte(boundariesErr),
+			wantAttempts: 1,
+			wantStatus:   http.StatusInternalServerError,
+			wantStop:     "error_rule",
+		},
+		{
+			name:         "gzipped JSON signed history error stops on attempt 1",
+			status:       http.StatusInternalServerError,
+			header:       http.Header{"Content-Type": {"application/json"}, "Content-Encoding": {"gzip"}},
+			body:         gzippedLayout.Bytes(),
+			wantAttempts: 1,
+			wantStatus:   http.StatusInternalServerError,
+			wantStop:     "error_rule",
+		},
+		{
+			name:         "plain text signed history error stops on attempt 1",
+			status:       http.StatusInternalServerError,
+			header:       http.Header{"Content-Type": {"text/plain"}},
+			body:         []byte(plainTextErr),
+			wantAttempts: 1,
+			wantStatus:   http.StatusInternalServerError,
+			wantStop:     "error_rule",
+		},
+		{
+			name:         "SSE stream 500 signed history error stops on attempt 1",
+			stream:       true,
+			status:       http.StatusOK,
+			header:       http.Header{"Content-Type": {"text/event-stream"}},
+			body:         []byte(sseErr),
+			wantAttempts: 1,
+			wantStatus:   http.StatusOK,
+			wantStop:     "error_rule",
+		},
+		{
+			name:         "SSE stream bad_response_status_code (mapped 502) signed history error stops on attempt 1",
+			stream:       true,
+			status:       http.StatusOK,
+			header:       http.Header{"Content-Type": {"text/event-stream"}},
+			body:         []byte(sseBoundariesErr),
+			wantAttempts: 1,
+			wantStatus:   http.StatusOK,
+			wantStop:     "error_rule",
+		},
+		{
+			name:         "HTTP 502 relay signed history error stops on attempt 1",
+			status:       http.StatusBadGateway,
+			header:       http.Header{"Content-Type": {"application/json"}},
+			body:         []byte(boundariesErr),
+			wantAttempts: 1,
+			wantStatus:   http.StatusBadGateway,
+			wantStop:     "error_rule",
+		},
+		{
+			name:         "ordinary unrelated 500 still fails over",
+			status:       http.StatusInternalServerError,
+			header:       http.Header{"Content-Type": {"application/json"}},
+			body:         []byte(ordinary500),
+			wantAttempts: 2,
+			wantStatus:   http.StatusOK,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			policy := contract.DefaultFailurePolicy()
+			policy.InitialDelayMS = 0
+			policy.MaxRetries = 2
+			attempts := 0
+			store := &memoryRequestRecordStore{}
+			handler := NewWithDependencies(Dependencies{
+				Resolver:       candidateResolver{candidates: thinkingCandidates(policy, 6, "gemini-2.5-pro", "gemini-2.5-pro")},
+				RequestRecords: store,
+				Forwarder: transport.New(roundTripFunc(func(request *http.Request) (*http.Response, error) {
+					attempts++
+					if attempts == 1 {
+						return &http.Response{
+							StatusCode: tc.status,
+							Header:     tc.header.Clone(),
+							Body:       io.NopCloser(bytes.NewReader(tc.body)),
+						}, nil
+					}
+					return jsonResponse(http.StatusOK, `{"type":"message","content":[{"type":"text","text":"recovered"}]}`), nil
+				})),
+			})
+
+			reqBody := `{"model":"public","max_tokens":1024,"messages":[{"role":"user","content":"hello"}]}`
+			if tc.stream {
+				reqBody = `{"model":"public","stream":true,"max_tokens":1024,"messages":[{"role":"user","content":"hello"}]}`
+			}
+			req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(reqBody))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+
+			if attempts != tc.wantAttempts {
+				t.Fatalf("attempts = %d, want %d (status=%d body=%s)", attempts, tc.wantAttempts, rec.Code, rec.Body.String())
+			}
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d (body=%s)", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+			if tc.wantAttempts == 1 {
+				if !bytes.Equal(rec.Body.Bytes(), tc.body) {
+					t.Fatalf("client body changed: got=%q want=%q", rec.Body.Bytes(), tc.body)
+				}
+				if len(store.records) != 1 || store.records[0].ChildCount != 0 {
+					t.Fatalf("unexpected retry records: %#v", store.records)
+				}
+				if store.records[0].Recovery == nil || store.records[0].Recovery.StopReason != tc.wantStop {
+					t.Fatalf("recovery stop reason = %#v, want %q", store.records[0].Recovery, tc.wantStop)
+				}
+			}
+		})
 	}
 }

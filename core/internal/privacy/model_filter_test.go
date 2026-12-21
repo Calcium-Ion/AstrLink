@@ -1113,3 +1113,179 @@ func TestLocalModelFilterKeepsPunctuatedWrappedAndMentionedEmails(t *testing.T) 
 		}
 	})
 }
+
+func TestLocalModelFilterDropsPlainLowercaseSnakeIdentifiersAndPreservesRealSecrets(t *testing.T) {
+	filtered := []struct {
+		name string
+		text string
+		span string
+	}{
+		{
+			name: "issue 162 backticked danmaku_ddl bare span",
+			text: "查看 `schema.mbt` 里的 `danmaku_ddl`。",
+			span: "danmaku_ddl",
+		},
+		{
+			name: "issue 162 backticked danmaku_ddl wrapped span",
+			text: "查看 `schema.mbt` 里的 `danmaku_ddl`。",
+			span: "`danmaku_ddl`",
+		},
+		{
+			name: "two-segment identifier user_profile",
+			text: "update user_profile schema",
+			span: "user_profile",
+		},
+		{
+			name: "three-segment identifier order_items_ddl",
+			text: "generated order_items_ddl migration",
+			span: "order_items_ddl",
+		},
+		{
+			name: "three-segment identifier create_table_sql",
+			text: "run create_table_sql now",
+			span: "create_table_sql",
+		},
+		{
+			name: "non-secret key assignment table_name",
+			text: "table_name: danmaku_ddl",
+			span: "danmaku_ddl",
+		},
+		{
+			name: "non-secret key containing auth prefix",
+			text: "author: user_profile",
+			span: "user_profile",
+		},
+	}
+
+	for _, tc := range filtered {
+		t.Run("drops "+tc.name, func(t *testing.T) {
+			result := inspectLocalModelText(t, ActionRedact, tc.text, tc.span, KindCommonSecret, 0.96)
+			if result.Decision != DecisionAllow || len(result.Findings) != 0 {
+				t.Fatalf("code identifier %q was redacted: decision=%s findings=%#v", tc.span, result.Decision, result.Findings)
+			}
+		})
+	}
+
+	vendorKey := "sk-" + "proj-" + "aBcDeFgHiJkLmNoPqRsTuVwXyZ012345"
+	preserved := []struct {
+		name string
+		text string
+		span string
+	}{
+		{
+			name: "password equals snake_case value",
+			text: "password=autumn_river",
+			span: "autumn_river",
+		},
+		{
+			name: "secret colon quoted snake_case value",
+			text: `secret: "cobalt_harbor"`,
+			span: "cobalt_harbor",
+		},
+		{
+			name: "secret colon wrapped quotes included in span",
+			text: `secret: "cobalt_harbor"`,
+			span: `"cobalt_harbor"`,
+		},
+		{
+			name: "DB_PASS env assignment",
+			text: "DB_PASS=my_real_pass",
+			span: "my_real_pass",
+		},
+		{
+			name: "Authorization Bearer snake_case value",
+			text: "Authorization: Bearer velvet_token",
+			span: "velvet_token",
+		},
+		{
+			name: "Authorization Token snake_case value",
+			text: "Authorization: Token velvet_token",
+			span: "velvet_token",
+		},
+		{
+			name: "numbered DB_PASSWORD1 env assignment",
+			text: `DB_PASSWORD1="autumn_river"`,
+			span: "autumn_river",
+		},
+		{
+			name: "numbered API_KEY2 env assignment",
+			text: `API_KEY2="velvet_token"`,
+			span: "velvet_token",
+		},
+		{
+			name: "numbered SECRET1 env assignment",
+			text: `SECRET1="cobalt_harbor"`,
+			span: "cobalt_harbor",
+		},
+		{
+			name: "CJK secret label prefix",
+			text: "密码：autumn_river",
+			span: "autumn_river",
+		},
+		{
+			name: "escaped JSON string password assignment",
+			text: `{\"password\":\"autumn_river\"}`,
+			span: "autumn_river",
+		},
+		{
+			name: "vendor api key",
+			text: "key=" + vendorKey,
+			span: vendorKey,
+		},
+		{
+			name: "snake_case with digits",
+			text: "use my_secret_2026 here",
+			span: "my_secret_2026",
+		},
+		{
+			name: "mixed case snake_case",
+			text: "use My_Secret_Key here",
+			span: "My_Secret_Key",
+		},
+		{
+			name: "four-word diceware passphrase",
+			text: "remember correct_horse_battery_staple",
+			span: "correct_horse_battery_staple",
+		},
+		{
+			name: "snake_case with punctuation symbol",
+			text: "value pass_word!",
+			span: "pass_word!",
+		},
+	}
+
+	for _, tc := range preserved {
+		t.Run("keeps "+tc.name, func(t *testing.T) {
+			result := inspectLocalModelText(t, ActionRedact, tc.text, tc.span, KindCommonSecret, 0.94)
+			if result.Decision != DecisionRedact || len(result.Redactions) != 1 || result.Redactions[0].Value != tc.span {
+				t.Fatalf("real secret %q was dropped: decision=%s redactions=%#v", tc.span, result.Decision, result.Redactions)
+			}
+		})
+	}
+
+	t.Run("keeps snake_case value inside secret tool argument field", func(t *testing.T) {
+		const secret = "autumn_river"
+		for _, inputJSON := range []string{
+			`{"password":"` + secret + `"}`,
+			`{"passwords":"` + secret + `"}`,
+			`{"secrets":["` + secret + `"]}`,
+			`{"passwords":["first","` + secret + `"]}`,
+		} {
+			body := `{"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"call_1","name":"db_connect","input":` + inputJSON + `}]}]}`
+			engine := newTestEngine(t, spanModelDetector(t, secret, KindCommonSecret, 0.94))
+			result, err := engine.Inspect(context.Background(), Policy{
+				Enabled:       true,
+				Mode:          ModeLocalModel,
+				LocalModelID:  testLocalModelID,
+				MinConfidence: 0.6,
+				Action:        ActionRedact,
+			}, contract.ProtocolAnthropicMessages, []byte(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Decision != DecisionRedact || len(result.Redactions) != 1 || result.Redactions[0].Value != secret {
+				t.Fatalf("input=%s: secret in tool argument field was dropped: decision=%s redactions=%#v", inputJSON, result.Decision, result.Redactions)
+			}
+		}
+	})
+}

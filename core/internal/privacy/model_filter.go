@@ -33,14 +33,19 @@ var (
 )
 
 const (
-	maxDeclaredToolNameBytes = 256
-	maxShortLowercaseSecret  = 6
-	maxAssignmentKeyBytes    = 64
-	minCredentialTokenLen    = 16
-	minDigitFreeMixedCredLen = 20
-	minCredentialEntropy     = 3.2
-	minDigitFreeMixedEntropy = 3.6
-	minUUIDHexEntropy        = 3.0
+	maxDeclaredToolNameBytes  = 256
+	maxShortLowercaseSecret   = 6
+	maxPlainSnakeSecretBytes  = 32
+	minPlainSnakeSegments     = 2
+	maxPlainSnakeSegments     = 3
+	minPlainSnakeSegmentBytes = 2
+	maxPlainSnakeSegmentBytes = 20
+	maxAssignmentKeyBytes     = 64
+	minCredentialTokenLen     = 16
+	minDigitFreeMixedCredLen  = 20
+	minCredentialEntropy      = 3.2
+	minDigitFreeMixedEntropy  = 3.6
+	minUUIDHexEntropy         = 3.0
 )
 
 type secretStopwordCatalog struct {
@@ -114,7 +119,7 @@ func keepLocalModelFinding(
 	case KindAccount:
 		return validLocalModelAccount(text, finding.Start, finding.End, declaredTools)
 	case KindCommonSecret:
-		return validLocalModelSecret(text, finding.Start, finding.End, declaredTools)
+		return validLocalModelSecret(segments[finding.Segment], finding.Start, finding.End, declaredTools)
 	default:
 		return true
 	}
@@ -372,10 +377,11 @@ func validLocalModelAccount(
 }
 
 func validLocalModelSecret(
-	text string,
+	segment Segment,
 	start, end int,
 	declaredTools map[string]struct{},
 ) bool {
+	text := segment.Value
 	tStart, tEnd := trimSpanWrappers(text, start, end, false)
 	if tStart >= tEnd {
 		return false
@@ -400,7 +406,230 @@ func validLocalModelSecret(
 	if isPlaceholderSecret(inner) {
 		return false
 	}
+	if isPlainLowercaseSnakeIdentifier(inner) &&
+		!hasSecretAssignmentContext(text, tStart) &&
+		!hasSecretFieldPath(segment.Path) {
+		return false
+	}
 	return true
+}
+
+// isPlainLowercaseSnakeIdentifier reports whether value is an ordinary 2- or
+// 3-segment lowercase snake_case code identifier (such as danmaku_ddl,
+// user_profile, or order_items_ddl) with no digits, uppercase letters, or
+// punctuation.
+func isPlainLowercaseSnakeIdentifier(value string) bool {
+	if len(value) == 0 || len(value) > maxPlainSnakeSecretBytes {
+		return false
+	}
+	segments := 0
+	segLen := 0
+	for index := 0; index < len(value); index++ {
+		ch := value[index]
+		if ch == '_' {
+			if segLen < minPlainSnakeSegmentBytes || segLen > maxPlainSnakeSegmentBytes {
+				return false
+			}
+			segments++
+			segLen = 0
+			continue
+		}
+		if ch < 'a' || ch > 'z' {
+			return false
+		}
+		segLen++
+	}
+	if segLen < minPlainSnakeSegmentBytes || segLen > maxPlainSnakeSegmentBytes {
+		return false
+	}
+	segments++
+	return segments >= minPlainSnakeSegments && segments <= maxPlainSnakeSegments
+}
+
+// hasSecretAssignmentContext reports whether text immediately before start
+// assigns to a secret-like key (e.g. password=..., secret: "...", DB_PASS=...,
+// Authorization: Bearer ..., or 密码：...).
+func hasSecretAssignmentContext(text string, start int) bool {
+	pos := start
+	sawSpace := false
+	for pos > 0 {
+		ch := text[pos-1]
+		if ch == ' ' || ch == '\t' {
+			sawSpace = true
+			pos--
+			continue
+		}
+		if ch == '"' || ch == '\'' || ch == '`' {
+			pos--
+			if pos > 0 && text[pos-1] == '\\' {
+				pos--
+			}
+			continue
+		}
+		break
+	}
+	if pos == 0 {
+		return false
+	}
+	if sawSpace {
+		if next, ok := trimPrecedingAuthScheme(text, pos); ok {
+			pos = next
+			for pos > 0 {
+				ch := text[pos-1]
+				if ch == ' ' || ch == '\t' {
+					pos--
+					continue
+				}
+				if ch == '"' || ch == '\'' || ch == '`' {
+					pos--
+					if pos > 0 && text[pos-1] == '\\' {
+						pos--
+					}
+					continue
+				}
+				break
+			}
+			if pos == 0 {
+				return false
+			}
+		}
+	}
+	r, size := utf8.DecodeLastRuneInString(text[:pos])
+	switch r {
+	case '=', ':':
+		pos -= size
+		if pos > 0 && (text[pos-1] == ':' || text[pos-1] == '=') {
+			pos--
+		}
+	case '：':
+		pos -= size
+	default:
+		return false
+	}
+	for pos > 0 {
+		ch := text[pos-1]
+		if ch == ' ' || ch == '\t' {
+			pos--
+			continue
+		}
+		if ch == '"' || ch == '\'' || ch == '`' {
+			pos--
+			if pos > 0 && text[pos-1] == '\\' {
+				pos--
+			}
+			continue
+		}
+		break
+	}
+	if pos == 0 {
+		return false
+	}
+	if hasSecretCJKPrefix(text[:pos]) {
+		return true
+	}
+	keyEnd := pos
+	for pos > 0 && keyEnd-pos < maxAssignmentKeyBytes {
+		ch := text[pos-1]
+		if isASCIIAlphaNum(ch) || ch == '_' || ch == '-' || ch == '.' {
+			pos--
+			continue
+		}
+		break
+	}
+	if pos == keyEnd {
+		return false
+	}
+	return keyLooksSecret(text[pos:keyEnd])
+}
+
+func trimPrecedingAuthScheme(text string, end int) (int, bool) {
+	for _, scheme := range []string{"bearer", "basic", "token"} {
+		if end >= len(scheme) && strings.EqualFold(text[end-len(scheme):end], scheme) {
+			before := end - len(scheme)
+			if before == 0 || !isASCIIAlphaNum(text[before-1]) {
+				return before, true
+			}
+		}
+	}
+	return end, false
+}
+
+func hasSecretCJKPrefix(prefix string) bool {
+	for _, label := range []string{"密码", "口令", "密钥", "秘钥", "令牌", "凭证"} {
+		if strings.HasSuffix(prefix, label) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasSecretFieldPath(path string) bool {
+	// Walk past trailing numeric array indices (e.g. /.../secrets/0 -> secrets).
+	end := len(path)
+	for end > 0 {
+		slash := strings.LastIndexByte(path[:end], '/')
+		if slash < 0 {
+			return false
+		}
+		segment := path[slash+1 : end]
+		if segment == "" {
+			return false
+		}
+		if isAllASCIIDigits(segment) {
+			end = slash
+			continue
+		}
+		key := strings.ReplaceAll(strings.ReplaceAll(segment, "~1", "/"), "~0", "~")
+		return keyLooksSecret(key)
+	}
+	return false
+}
+
+func isAllASCIIDigits(value string) bool {
+	if value == "" {
+		return false
+	}
+	for index := 0; index < len(value); index++ {
+		if !isASCIIDigit(value[index]) {
+			return false
+		}
+	}
+	return true
+}
+
+func keyLooksSecret(key string) bool {
+	for _, token := range splitAlphaNumTokens(key) {
+		if isSecretKeyToken(token) {
+			return true
+		}
+		for _, chunk := range splitReadableCamelToken(token) {
+			if isSecretKeyToken(chunk) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isSecretKeyToken(token string) bool {
+	lower := strings.ToLower(token)
+	if isSecretKeyWord(lower) {
+		return true
+	}
+	trimmed := strings.TrimRight(lower, "0123456789")
+	return trimmed != lower && trimmed != "" && isSecretKeyWord(trimmed)
+}
+
+func isSecretKeyWord(word string) bool {
+	switch word {
+	case "password", "passwords", "passwd", "pwd", "pass",
+		"secret", "secrets", "token", "tokens", "key", "keys", "apikey", "apikeys",
+		"passphrase", "passphrases", "credential", "credentials", "cred", "creds",
+		"auth", "authorization", "pin", "private":
+		return true
+	default:
+		return false
+	}
 }
 
 func trimSpanWrappers(text string, start, end int, allowAngle bool) (int, int) {
