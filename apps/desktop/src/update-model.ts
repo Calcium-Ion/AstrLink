@@ -171,3 +171,165 @@ export function updateNotice(snapshot: UpdateSnapshot): UpdateNotice | null {
       return null;
   }
 }
+
+type ReleaseNotesLang = "zh" | "en" | "ja";
+
+const RELEASE_NOTES_HEADINGS: Readonly<Record<string, ReleaseNotesLang>> = {
+  中文: "zh",
+  简体中文: "zh",
+  中文说明: "zh",
+  chinese: "zh",
+  english: "en",
+  en: "en",
+  日本語: "ja",
+  japanese: "ja",
+  ja: "ja",
+};
+
+const LEVEL2_HEADING = /^##[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/;
+const THEMATIC_BREAK = /^\s{0,3}(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$/;
+
+function nextFence(
+  line: string,
+  fence: { char: "`" | "~"; len: number } | null,
+): { char: "`" | "~"; len: number } | null {
+  if (fence) {
+    const closing = new RegExp(`^\\s{0,3}${fence.char}{${fence.len},}\\s*$`);
+    return closing.test(line) ? null : fence;
+  }
+  const match = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+  if (!match) return null;
+  const char = match[1][0] as "`" | "~";
+  if (char === "`" && match[2].includes("`")) return null;
+  return { char, len: match[1].length };
+}
+
+function preferredReleaseLangs(language: string): ReleaseNotesLang[] {
+  const normalized = language.trim().toLowerCase();
+  if (normalized.startsWith("zh")) return ["zh", "en"];
+  if (normalized.startsWith("ja")) return ["ja", "en"];
+  return ["en"];
+}
+
+function trimTrailingRule(lines: string[]): string[] {
+  let end = lines.length;
+  while (end > 0 && lines[end - 1].trim() === "") end -= 1;
+  if (end > 0 && THEMATIC_BREAK.test(lines[end - 1])) {
+    end -= 1;
+    while (end > 0 && lines[end - 1].trim() === "") end -= 1;
+  }
+  return lines.slice(0, end);
+}
+
+function splitTrailingFooter(lines: string[]): {
+  body: string[];
+  footer: string[];
+} {
+  let fence: { char: "`" | "~"; len: number } | null = null;
+  let splitAt = -1;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const updated = nextFence(line, fence);
+    if (updated !== fence) {
+      fence = updated;
+      continue;
+    }
+    if (!fence && THEMATIC_BREAK.test(line)) {
+      splitAt = i;
+    }
+  }
+  if (splitAt < 0) return { body: lines, footer: [] };
+  const after = lines.slice(splitAt + 1);
+  if (after.every((line) => line.trim() === "")) {
+    return { body: lines.slice(0, splitAt), footer: [] };
+  }
+  return {
+    body: lines.slice(0, splitAt),
+    footer: lines.slice(splitAt),
+  };
+}
+
+/**
+ * Selects the matching language section from bilingual/multilingual release
+ * notes (such as `## 中文` and `## English`) while preserving shared preamble
+ * and trailing footer links. Single-language notes are returned unchanged.
+ */
+export function localizeReleaseNotes(notes: string, language: string): string {
+  const trimmed = notes.trim();
+  if (!trimmed) return "";
+
+  const lines = notes.replace(/\r\n?/g, "\n").split("\n");
+  const preamble: string[] = [];
+  const sections: { lang: ReleaseNotesLang; lines: string[] }[] = [];
+  const tail: string[] = [];
+  let fence: { char: "`" | "~"; len: number } | null = null;
+  let inTail = false;
+
+  for (const line of lines) {
+    const updated = nextFence(line, fence);
+    if (updated !== fence) {
+      fence = updated;
+    } else if (!fence) {
+      const heading = LEVEL2_HEADING.exec(line);
+      if (heading) {
+        const lang = RELEASE_NOTES_HEADINGS[heading[1].trim().toLowerCase()];
+        if (lang && !inTail) {
+          sections.push({ lang, lines: [] });
+          continue;
+        }
+        if (sections.length > 0) {
+          inTail = true;
+        }
+      }
+    }
+
+    if (inTail) {
+      tail.push(line);
+    } else if (sections.length > 0) {
+      sections[sections.length - 1].lines.push(line);
+    } else {
+      preamble.push(line);
+    }
+  }
+
+  const distinct = new Set(sections.map((section) => section.lang));
+  if (distinct.size < 2) return trimmed;
+
+  const last = sections[sections.length - 1];
+  const { body: lastBody, footer } = splitTrailingFooter(last.lines);
+  last.lines = lastBody;
+  for (let i = 0; i < sections.length - 1; i += 1) {
+    sections[i].lines = trimTrailingRule(sections[i].lines);
+  }
+
+  const pick = (lang: ReleaseNotesLang): string | null => {
+    const matched = sections
+      .filter((section) => section.lang === lang)
+      .map((section) => section.lines.join("\n").trim())
+      .filter(Boolean);
+    return matched.length > 0 ? matched.join("\n\n") : null;
+  };
+
+  let chosen: string | null = null;
+  for (const lang of preferredReleaseLangs(language)) {
+    chosen = pick(lang);
+    if (chosen) break;
+  }
+  if (!chosen) {
+    for (const section of sections) {
+      const text = section.lines.join("\n").trim();
+      if (text) {
+        chosen = text;
+        break;
+      }
+    }
+  }
+  if (!chosen) return trimmed;
+
+  const parts = [
+    preamble.join("\n").trim(),
+    chosen,
+    [...footer, ...tail].join("\n").trim(),
+  ].filter(Boolean);
+  return parts.join("\n\n");
+}

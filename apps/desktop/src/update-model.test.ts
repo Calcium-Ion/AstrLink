@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   browserUpdateSnapshot,
+  localizeReleaseNotes,
   parseUpdateHistory,
   parseUpdatePreferences,
   parseUpdateSnapshot,
@@ -125,5 +126,95 @@ describe("update IPC", () => {
     expect(at("2026-10-07T03:59:59Z")).toBe(0);
     expect(at("2026-10-07T04:00:00.200Z")).toBe(1);
     expect(at("2026-10-07T04:12:17Z")).toBe(737);
+  });
+});
+
+describe("localizeReleaseNotes", () => {
+  const bilingual = [
+    "## 中文",
+    "",
+    "### 新功能",
+    "",
+    "* 新增 CLI 更新本地客户端",
+    "",
+    "## English",
+    "",
+    "### Features",
+    "",
+    "* Added CLI local client updater",
+    "",
+    "---",
+    "",
+    "[官网 / Website](https://astrlink.com/) · [v0.3.20...v0.3.21](https://github.com/Calcium-Ion/AstrLink/compare/v0.3.20...v0.3.21)",
+  ].join("\n");
+
+  it("picks only the Chinese section for zh-CN while keeping the shared footer", () => {
+    const zh = localizeReleaseNotes(bilingual, "zh-CN");
+    expect(zh).toContain("### 新功能");
+    expect(zh).toContain("新增 CLI 更新本地客户端");
+    expect(zh).toContain("[v0.3.20...v0.3.21]");
+    expect(zh).not.toContain("## 中文");
+    expect(zh).not.toContain("## English");
+    expect(zh).not.toContain("Added CLI local client updater");
+  });
+
+  it("picks only the English section for en and falls back to English for ja when Japanese is absent", () => {
+    for (const locale of ["en", "ja"]) {
+      const out = localizeReleaseNotes(bilingual, locale);
+      expect(out).toContain("### Features");
+      expect(out).toContain("Added CLI local client updater");
+      expect(out).toContain("[v0.3.20...v0.3.21]");
+      expect(out).not.toContain("## 中文");
+      expect(out).not.toContain("## English");
+      expect(out).not.toContain("新增 CLI 更新本地客户端");
+    }
+  });
+
+  it("picks Japanese when a Japanese section is present", () => {
+    const trilingual = [
+      "## 中文",
+      "中文内容",
+      "## English",
+      "English content",
+      "## 日本語",
+      "日本語の内容",
+    ].join("\n");
+    expect(localizeReleaseNotes(trilingual, "ja")).toBe("日本語の内容");
+  });
+
+  it("ignores headings and rules inside fenced code blocks and preserves preamble", () => {
+    const withCode = [
+      "> [!NOTE] Upgrade notice",
+      "",
+      "## 中文",
+      "```markdown",
+      "## English",
+      "---",
+      "```",
+      "真正中文说明",
+      "",
+      "---",
+      "",
+      "## English",
+      "Real English notes",
+    ].join("\n");
+    const zh = localizeReleaseNotes(withCode, "zh-CN");
+    expect(zh).toContain("> [!NOTE] Upgrade notice");
+    expect(zh).toContain("```markdown\n## English\n---\n```");
+    expect(zh).toContain("真正中文说明");
+    expect(zh).not.toContain("Real English notes");
+    expect(zh.endsWith("---")).toBe(false);
+  });
+
+  it("preserves trailing non-language sections after the footer and leaves single-language notes untouched", () => {
+    const withTrailing = `${bilingual}\n\n## What's Changed\n* fix: something`;
+    const zh = localizeReleaseNotes(withTrailing, "zh-CN");
+    expect(zh).toContain("新增 CLI 更新本地客户端");
+    expect(zh).toContain("## What's Changed");
+    expect(zh).not.toContain("Added CLI local client updater");
+
+    const plain = "## What's Changed\n* chore: bump dep";
+    expect(localizeReleaseNotes(plain, "zh-CN")).toBe(plain);
+    expect(localizeReleaseNotes("   ", "zh-CN")).toBe("");
   });
 });

@@ -17,6 +17,7 @@ vi.mock("./LocalClientUpdates", () => ({
   LocalClientUpdates: () => <div data-slot="local-clients" />,
 }));
 import { About } from "./About";
+import { applyLocale } from "./i18n";
 
 describe("About updates", () => {
   let container: HTMLDivElement, root: Root;
@@ -276,5 +277,55 @@ describe("About updates", () => {
     // A nested overscroll-contained box stops the wheel even when it has
     // nothing to scroll, so the page would not move under the pointer.
     expect(page.querySelector('[class*="overscroll-"]')).toBeNull();
+  });
+
+  it("shows only the active language section of bilingual release notes and updates on locale change", async () => {
+    const bilingual = [
+      "## 中文",
+      "",
+      "中文更新日志",
+      "",
+      "## English",
+      "",
+      "English changelog",
+    ].join("\n");
+    const historyBilingual = [
+      "## 中文",
+      "",
+      "跳过版本中文",
+      "",
+      "## English",
+      "",
+      "Skipped English",
+    ].join("\n");
+    mocks.getAppUpdateHistory.mockResolvedValue([
+      { ...ready.release!, version: "1.0.9", notes: historyBilingual },
+    ]);
+    try {
+      await act(async () => {
+        await applyLocale("zh-CN");
+      });
+      await render({
+        ...ready,
+        release: { ...ready.release!, notes: bilingual },
+      });
+      const notes = container.querySelector('[data-slot="release-notes"]')!;
+      expect(notes.textContent).toContain("中文更新日志");
+      expect(notes.textContent).toContain("跳过版本中文");
+      expect(notes.textContent).not.toContain("English changelog");
+      expect(notes.textContent).not.toContain("Skipped English");
+
+      await act(async () => {
+        await applyLocale("en");
+      });
+      expect(notes.textContent).toContain("English changelog");
+      expect(notes.textContent).toContain("Skipped English");
+      expect(notes.textContent).not.toContain("中文更新日志");
+      expect(notes.textContent).not.toContain("跳过版本中文");
+    } finally {
+      await act(async () => {
+        await applyLocale("zh-CN");
+      });
+    }
   });
 });

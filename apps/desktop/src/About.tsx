@@ -39,13 +39,14 @@ import {
   saveUpdatePreferences,
 } from "./update-bridge";
 import {
+  localizeReleaseNotes,
   updateBusy,
   updateRetryWait,
   type UpdatePreferences,
   type UpdateRelease,
   type UpdateSnapshot,
 } from "./update-model";
-import { i18n, useT } from "./i18n";
+import { i18n, useLocale, useT } from "./i18n";
 import { getAppBranding } from "./app-branding";
 import { DevelopmentBadge } from "./components/DevelopmentBadge";
 
@@ -563,6 +564,7 @@ function ReleaseNotes({
   checking: boolean;
 }) {
   const t = useT();
+  const locale = useLocale();
   const [history, setHistory] = useState<UpdateRelease[] | "loading" | "error">(
     "loading",
   );
@@ -618,7 +620,10 @@ function ReleaseNotes({
                 >
                   <MarkdownContent
                     className="px-3 pb-3"
-                    content={entry.notes.trim() || t("about.noNotes")}
+                    content={
+                      localizeReleaseNotes(entry.notes, locale) ||
+                      t("about.noNotes")
+                    }
                   />
                 </DisclosureRow>
               </li>
@@ -626,7 +631,11 @@ function ReleaseNotes({
           })}
         </ul>
       ) : (
-        <MarkdownContent content={release.notes.trim() || t("about.noNotes")} />
+        <MarkdownContent
+          content={
+            localizeReleaseNotes(release.notes, locale) || t("about.noNotes")
+          }
+        />
       )}
       {history === "error" ? (
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
