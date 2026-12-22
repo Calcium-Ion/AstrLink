@@ -234,12 +234,17 @@ func (m *Manager) Snapshot() ClientSnapshot {
 	return m.snapshot.clone()
 }
 
-func (m *Manager) publish(change func(*ClientSnapshot)) {
+func (m *Manager) commit(change func(*ClientSnapshot)) ClientSnapshot {
 	m.mu.Lock()
 	change(&m.snapshot)
 	m.snapshot.Revision++
 	next := m.snapshot.clone()
 	m.mu.Unlock()
+	return next
+}
+
+func (m *Manager) publish(change func(*ClientSnapshot)) {
+	next := m.commit(change)
 	if m.emit != nil {
 		m.emit(next)
 	}
@@ -329,7 +334,12 @@ func (m *Manager) runSync(ctx context.Context, targets []ClientTarget, act actio
 		return ClientSnapshot{}, errors.New("Invalid client selection")
 	}
 	m.operation.Lock()
-	defer m.operation.Unlock()
+	unlocked := false
+	defer func() {
+		if !unlocked {
+			m.operation.Unlock()
+		}
+	}()
 	if err := ctx.Err(); err != nil {
 		return ClientSnapshot{}, err
 	}
@@ -383,8 +393,13 @@ func (m *Manager) runSync(ctx context.Context, targets []ClientTarget, act actio
 		both.Go(func() { m.checkWSL(ctx, client, targets, act, mode) })
 	}
 	both.Wait()
-	m.publish(func(s *ClientSnapshot) { s.Busy = false })
-	return m.Snapshot(), ctx.Err()
+	next := m.commit(func(s *ClientSnapshot) { s.Busy = false })
+	unlocked = true
+	m.operation.Unlock()
+	if m.emit != nil {
+		m.emit(next)
+	}
+	return next, ctx.Err()
 }
 
 // start checks every client, or updates or repairs targets, in the
@@ -428,7 +443,12 @@ func (m *Manager) start(update []ClientTarget, act action) (ClientSnapshot, erro
 		}
 	}
 	go func() {
-		defer m.operation.Unlock()
+		unlocked := false
+		defer func() {
+			if !unlocked {
+				m.operation.Unlock()
+			}
+		}()
 		ctx := context.Background()
 		var both sync.WaitGroup
 		if len(local) > 0 {
@@ -439,7 +459,14 @@ func (m *Manager) start(update []ClientTarget, act action) (ClientSnapshot, erro
 		}
 		both.Go(func() { m.checkWSL(ctx, client, update, act, mode) })
 		both.Wait()
-		m.publish(func(s *ClientSnapshot) { s.Busy = false })
+		// Release operation before emitting Busy=false so a caller woken by
+		// the final event can start the next operation immediately.
+		next := m.commit(func(s *ClientSnapshot) { s.Busy = false })
+		unlocked = true
+		m.operation.Unlock()
+		if m.emit != nil {
+			m.emit(next)
+		}
 	}()
 	return initial, nil
 }

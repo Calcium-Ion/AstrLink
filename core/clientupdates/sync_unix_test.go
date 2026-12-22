@@ -194,3 +194,15 @@ func TestParseClientIDAndProxyMode(t *testing.T) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
 }
+
+func TestRefreshCanRestartImmediatelyFromIdleNotification(t *testing.T) {
+	f := newFixture(t)
+	m, events := testManager(t, f, &Environment{home: f.root}, &fakeService{})
+	for i := range 25 {
+		started, err := m.Refresh()
+		if err != nil || !started.Busy {
+			t.Fatalf("iteration %d: Refresh returned %+v, %v", i, started, err)
+		}
+		finished(events)
+	}
+}
