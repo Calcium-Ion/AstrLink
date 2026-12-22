@@ -135,6 +135,8 @@ const updateMocks = vi.hoisted(() => ({
   get: vi.fn(),
   listen: vi.fn(),
   info: vi.fn(),
+  warning: vi.fn(),
+  dismiss: vi.fn(),
 }));
 vi.mock("./update-bridge", () => ({
   getAppUpdateStatus: updateMocks.get,
@@ -147,7 +149,15 @@ vi.mock("./update-bridge", () => ({
 }));
 vi.mock("sonner", async (importOriginal) => {
   const original = await importOriginal<typeof import("sonner")>();
-  return { ...original, toast: { ...original.toast, info: updateMocks.info } };
+  return {
+    ...original,
+    toast: {
+      ...original.toast,
+      info: updateMocks.info,
+      warning: updateMocks.warning,
+      dismiss: updateMocks.dismiss,
+    },
+  };
 });
 
 vi.mock("./bridge", () => bridgeMocks);
@@ -180,6 +190,12 @@ import {
 import { defaultFailurePolicy } from "./failure-policy-model";
 import { defaultPrivacyKindRules } from "./privacy-policy-model";
 import { ONBOARDING_STORAGE_KEY } from "./use-onboarding";
+import {
+  ASTRLINK_GUARD_CATALOG_ID,
+  ASTRLINK_GUARD_REPO_ID,
+  GUARD_LOW_CONFIDENCE_DISMISSED_KEY,
+  GUARD_LOW_CONFIDENCE_TOAST_ID,
+} from "./privacy-guard-confidence";
 import { settleClosedLayer } from "./lib/test-layer-settle";
 import {
   parseClientConfigOverview,
@@ -554,9 +570,12 @@ describe("App workspace navigation", () => {
     updateMocks.get.mockReset().mockResolvedValue(browserUpdateSnapshot());
     updateMocks.listen.mockReset().mockResolvedValue(() => {});
     updateMocks.info.mockReset();
+    updateMocks.warning.mockReset();
+    updateMocks.dismiss.mockReset();
     modelUpdate.current = null;
 
     localStorage.removeItem(ONBOARDING_STORAGE_KEY);
+    localStorage.removeItem(GUARD_LOW_CONFIDENCE_DISMISSED_KEY);
     (
       globalThis as typeof globalThis & {
         IS_REACT_ACT_ENVIRONMENT?: boolean;
@@ -817,6 +836,7 @@ describe("App workspace navigation", () => {
 
   afterEach(async () => {
     localStorage.removeItem(ONBOARDING_STORAGE_KEY);
+    localStorage.removeItem(GUARD_LOW_CONFIDENCE_DISMISSED_KEY);
     await act(async () => {
       root.unmount();
     });
@@ -1735,6 +1755,182 @@ describe("App workspace navigation", () => {
     await act(async () => button("概览").click());
     expect(mark()).toBeUndefined();
     expect(updateMocks.info).toHaveBeenCalledTimes(2);
+  });
+
+  it("warns at the shell when AstrLink Guard is enabled below 0.80 and syncs fix or dismiss", async () => {
+    const guardID = "model_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const guardPolicy = (minConfidence: number) => ({
+      policy: {
+        id: "policy_privacy_default",
+        name: "隐私保护",
+        enabled: true,
+        priority: 0,
+        detector: "local_model" as const,
+        local_model_id: guardID,
+        min_confidence: minConfidence,
+        regex_source: "builtin" as const,
+        custom_regex_rules: [],
+        request_action: "redact" as const,
+        response_action: "allow" as const,
+        response_restore: true,
+        kind_rules: defaultPrivacyKindRules(),
+        allowlist_rules: [],
+        restore_tool_arguments: true,
+        placeholder_notice: true,
+        skip_tool_declarations: false,
+        inspect_additional_tools: false,
+        match: {},
+      },
+      etag: `"sha256:${"a".repeat(64)}"`,
+    });
+    const guardInstall = {
+      id: guardID,
+      source: "catalog" as const,
+      catalog_id: ASTRLINK_GUARD_CATALOG_ID,
+      catalog_source: "official" as const,
+      name: "AstrLink Guard",
+      license: "Apache-2.0",
+      languages: ["zh", "en"],
+      repo_id: ASTRLINK_GUARD_REPO_ID,
+      revision: "a".repeat(40),
+      variant_id: "cpu_int8",
+      variant_name: "CPU INT8",
+      quantization: "int8",
+      adapter: "hf_token_classification" as const,
+      status: "ready" as const,
+      bytes_downloaded: 38_971_636,
+      bytes_total: 38_971_636,
+      estimated_ram_bytes: 268_435_456,
+      error: null,
+      label_mapping: {},
+      installed_at: "2026-12-22T00:00:00Z",
+      preparation: null,
+    };
+    bridgeMocks.getPrivacyPolicy.mockResolvedValue(guardPolicy(0.6));
+    bridgeMocks.listPrivacyModelInstallations.mockResolvedValue({
+      items: [guardInstall],
+    });
+    bridgeMocks.updatePrivacyPolicy.mockResolvedValue(guardPolicy(0.8));
+
+    await renderApp();
+
+    const expected =
+      "AstrLink Guard 按 0.80 置信度设计，当前最低置信度为 0.60，偏低容易引起误报。";
+    const safetyMark = () =>
+      button("安全")
+        .querySelector('[role="status"]')
+        ?.getAttribute("aria-label");
+
+    expect(safetyMark()).toBe(expected);
+    expect(updateMocks.warning).toHaveBeenCalledOnce();
+    expect(updateMocks.warning.mock.calls[0][0]).toBe(expected);
+    expect(updateMocks.warning.mock.calls[0][1].action.label).toBe("去调整");
+    expect(updateMocks.warning.mock.calls[0][1].cancel.label).toBe("不再提醒");
+
+    // Clicking Adjust opens Safety directly on Detection & Restore and dismisses the toast.
+    await act(async () =>
+      updateMocks.warning.mock.calls[0][1].action.onClick(),
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(workspaceHeading().textContent).toBe("隐私保护");
+    const detectionTab = [
+      ...container.querySelectorAll<HTMLElement>('[role="tab"]'),
+    ].find((tab) => tab.textContent?.trim() === "检测与还原");
+    expect(detectionTab?.getAttribute("aria-selected")).toBe("true");
+    expect(updateMocks.dismiss).toHaveBeenCalledWith(
+      GUARD_LOW_CONFIDENCE_TOAST_ID,
+    );
+    expect(
+      container.querySelector('[data-testid="guard-low-confidence-warning"]'),
+    ).not.toBeNull();
+
+    // Raising to 0.80 on Safety immediately clears the sidebar mark too.
+    await act(async () => {
+      button("设为 0.80").click();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(safetyMark()).toBeUndefined();
+    expect(
+      container.querySelector('[data-testid="guard-low-confidence-warning"]'),
+    ).toBeNull();
+  });
+
+  it("lets the shell toast dismiss the Guard low-confidence reminder permanently", async () => {
+    const guardID = "model_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    bridgeMocks.getPrivacyPolicy.mockResolvedValue({
+      policy: {
+        id: "policy_privacy_default",
+        name: "隐私保护",
+        enabled: true,
+        priority: 0,
+        detector: "local_model",
+        local_model_id: guardID,
+        min_confidence: 0.6,
+        regex_source: "builtin",
+        custom_regex_rules: [],
+        request_action: "redact",
+        response_action: "allow",
+        response_restore: true,
+        kind_rules: defaultPrivacyKindRules(),
+        allowlist_rules: [],
+        restore_tool_arguments: true,
+        placeholder_notice: true,
+        skip_tool_declarations: false,
+        inspect_additional_tools: false,
+        match: {},
+      },
+      etag: `"sha256:${"a".repeat(64)}"`,
+    });
+    bridgeMocks.listPrivacyModelInstallations.mockResolvedValue({
+      items: [
+        {
+          id: guardID,
+          source: "catalog",
+          catalog_id: ASTRLINK_GUARD_CATALOG_ID,
+          catalog_source: "official",
+          name: "AstrLink Guard",
+          license: "Apache-2.0",
+          languages: ["zh", "en"],
+          repo_id: ASTRLINK_GUARD_REPO_ID,
+          revision: "a".repeat(40),
+          variant_id: "cpu_int8",
+          variant_name: "CPU INT8",
+          quantization: "int8",
+          adapter: "hf_token_classification",
+          status: "ready",
+          bytes_downloaded: 38_971_636,
+          bytes_total: 38_971_636,
+          estimated_ram_bytes: 268_435_456,
+          error: null,
+          label_mapping: {},
+          installed_at: "2026-12-22T00:00:00Z",
+          preparation: null,
+        },
+      ],
+    });
+
+    await renderApp();
+
+    expect(updateMocks.warning).toHaveBeenCalledOnce();
+    await act(async () =>
+      updateMocks.warning.mock.calls[0][1].cancel.onClick(),
+    );
+    expect(localStorage.getItem(GUARD_LOW_CONFIDENCE_DISMISSED_KEY)).toBe("1");
+    expect(button("安全").querySelector('[role="status"]')).toBeNull();
+
+    // Opening Safety does not show the banner either.
+    await act(async () => button("安全").click());
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(
+      container.querySelector('[data-testid="guard-low-confidence-warning"]'),
+    ).toBeNull();
   });
 
   it("switches between overview, token manager, safety, service list, and create pages", async () => {

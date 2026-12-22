@@ -3,6 +3,7 @@ import { useWorkspaceSnapshot } from "./workspace-snapshots";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ArrowUpRight,
+  BadgeAlert,
   Boxes,
   Flask as FlaskConical,
   LoaderCircle,
@@ -154,6 +155,12 @@ import {
   PrivacyDryRunResult,
   type CompletedPrivacyDryRun,
 } from "./PrivacyDryRunResult";
+import {
+  formatGuardConfidence,
+  guardLowConfidenceWarning,
+  useGuardLowConfidenceDismissed,
+  type GuardLowConfidenceWarning,
+} from "./privacy-guard-confidence";
 import type { DryRunTextSpan } from "./privacy-dry-run-model";
 
 type SafetyPolicyStatus = "blocked" | "loading" | "ready" | "error";
@@ -204,11 +211,15 @@ type PendingModelAction =
 export interface SafetyPolicyProps {
   coreSessionKey: string | null;
   /**
-   * Opens on the models tab, as when following a model update reminder, or on
-   * the overview, as when following the tray's privacy statistics link.
+   * Opens on a specific tab, as when following a low-confidence warning, a
+   * model update reminder, or the tray's privacy statistics link.
    */
-  initialView?: "models" | "overview";
+  initialView?: "detection" | "models" | "overview";
   isReady: boolean;
+  /** Keeps the shell reminder in sync with edits made on this page. */
+  onGuardLowConfidenceChange?: (
+    warning: GuardLowConfidenceWarning | null,
+  ) => void;
   /** Opens the agent tools page to install the placeholder skill. */
   onInstallPlaceholderSkill?: () => void;
 }
@@ -1581,9 +1592,12 @@ export function SafetyPolicy({
   coreSessionKey,
   initialView,
   isReady,
+  onGuardLowConfidenceChange,
   onInstallPlaceholderSkill,
 }: SafetyPolicyProps) {
   const t = useT();
+  const [lowConfidenceDismissed, dismissLowConfidence] =
+    useGuardLowConfidenceDismissed();
   const [savedRecord, cacheRecord] =
     useWorkspaceSnapshot<PrivacyPolicyRecord | null>(
       `privacy-policy:${coreSessionKey}`,
@@ -2170,6 +2184,27 @@ export function SafetyPolicy({
           (installation) => installation.id === record.policy.local_model_id,
         ) ?? null);
   const selectedModelReady = selectedInstallation?.status === "ready";
+  const persistedPolicy = record?.policy ?? null;
+  const lowConfidenceWarning = useMemo(
+    () =>
+      lowConfidenceDismissed
+        ? null
+        : guardLowConfidenceWarning(persistedPolicy, selectedInstallation),
+    [lowConfidenceDismissed, persistedPolicy, selectedInstallation],
+  );
+  useEffect(() => {
+    if (status !== "ready" || persistedPolicy === null) return;
+    onGuardLowConfidenceChange?.(
+      guardLowConfidenceWarning(persistedPolicy, selectedInstallation, {
+        requireEnabled: true,
+      }),
+    );
+  }, [
+    onGuardLowConfidenceChange,
+    persistedPolicy,
+    selectedInstallation,
+    status,
+  ]);
   const activePreparation =
     record !== null && localModelActive(record.policy)
       ? (selectedInstallation?.preparation ?? null)
@@ -3634,6 +3669,57 @@ export function SafetyPolicy({
 
       {error ? (
         <OperationErrorMessage className="mb-2.5" error={error} />
+      ) : null}
+
+      {status === "ready" && lowConfidenceWarning !== null ? (
+        <FormMessage
+          asChild
+          className="mb-2.5 flex flex-wrap items-center gap-x-2 gap-y-1.5 py-1.5"
+          data-testid="guard-low-confidence-warning"
+          tone="warning"
+        >
+          <div>
+            <span className="flex min-w-0 flex-1 items-center gap-1.5">
+              <BadgeAlert aria-hidden="true" className="size-3.5 shrink-0" />
+              <span className="min-w-0">
+                {t("safety.lowConfidenceWarning.message", {
+                  current: formatGuardConfidence(
+                    lowConfidenceWarning.currentConfidence,
+                  ),
+                  recommended: formatGuardConfidence(
+                    lowConfidenceWarning.recommendedConfidence,
+                  ),
+                })}
+              </span>
+            </span>
+            <span className="ml-auto flex shrink-0 items-center gap-1">
+              <Button
+                disabled={saving}
+                onClick={() =>
+                  void patchPolicy({
+                    min_confidence: lowConfidenceWarning.recommendedConfidence,
+                  })
+                }
+                size="xs"
+                type="button"
+              >
+                {t("safety.lowConfidenceWarning.applyRecommended", {
+                  recommended: formatGuardConfidence(
+                    lowConfidenceWarning.recommendedConfidence,
+                  ),
+                })}
+              </Button>
+              <Button
+                onClick={dismissLowConfidence}
+                size="xs"
+                type="button"
+                variant="ghost"
+              >
+                {t("safety.lowConfidenceWarning.dismiss")}
+              </Button>
+            </span>
+          </div>
+        </FormMessage>
       ) : null}
 
       {status === "loading" && record === null ? (

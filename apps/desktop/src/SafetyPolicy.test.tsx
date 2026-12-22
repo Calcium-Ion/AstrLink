@@ -35,6 +35,11 @@ const notifyMocks = vi.hoisted(() => ({
 vi.mock("./notify", () => ({ notify: notifyMocks }));
 
 import { SafetyPolicy } from "./SafetyPolicy";
+import {
+  ASTRLINK_GUARD_CATALOG_ID,
+  ASTRLINK_GUARD_REPO_ID,
+  GUARD_LOW_CONFIDENCE_DISMISSED_KEY,
+} from "./privacy-guard-confidence";
 import { defaultPrivacyKindRules } from "./privacy-policy-model";
 import { emptyPrivacySummary } from "./privacy-summary-model";
 import type { UsageWindow } from "./usage-range";
@@ -315,6 +320,7 @@ describe("SafetyPolicy", () => {
     bridgeMocks.getPrivacySummary.mockImplementation(
       async (window: UsageWindow) => emptyPrivacySummary(window),
     );
+    localStorage.removeItem(GUARD_LOW_CONFIDENCE_DISMISSED_KEY);
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
@@ -322,6 +328,8 @@ describe("SafetyPolicy", () => {
 
   afterEach(async () => {
     await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+    localStorage.removeItem(GUARD_LOW_CONFIDENCE_DISMISSED_KEY);
     vi.restoreAllMocks();
     vi.useRealTimers();
     container.remove();
@@ -4085,6 +4093,222 @@ describe("SafetyPolicy", () => {
         ...defaultPrivacyKindRules(),
         { ...companyRule, enabled: true, notify: true },
       ],
+    });
+  });
+
+  describe("AstrLink Guard low-confidence warning", () => {
+    const guardReady = (
+      overrides: Partial<PrivacyModelInstallation> = {},
+    ): PrivacyModelInstallation => ({
+      ...readyInstallation(),
+      id: catalogInstallationID,
+      source: "catalog",
+      catalog_id: ASTRLINK_GUARD_CATALOG_ID,
+      catalog_source: "official",
+      name: "AstrLink Guard",
+      repo_id: ASTRLINK_GUARD_REPO_ID,
+      adapter: "hf_token_classification",
+      ...overrides,
+    });
+
+    const warningBanner = () =>
+      container.querySelector('[data-testid="guard-low-confidence-warning"]');
+
+    it("warns when AstrLink Guard runs below 0.80 and raises to 0.80 in one click", async () => {
+      const guard = guardReady();
+      bridgeMocks.getPrivacyPolicy.mockResolvedValueOnce(
+        policyRecord({
+          enabled: true,
+          detector: "local_model",
+          local_model_id: guard.id,
+          min_confidence: 0.6,
+        }),
+      );
+      bridgeMocks.listPrivacyModelInstallations.mockResolvedValueOnce({
+        items: [guard],
+      });
+      bridgeMocks.updatePrivacyPolicy.mockResolvedValueOnce(
+        policyRecord({
+          enabled: true,
+          detector: "local_model",
+          local_model_id: guard.id,
+          min_confidence: 0.8,
+        }),
+      );
+
+      await renderPolicy();
+
+      const banner = warningBanner();
+      expect(banner?.textContent).toContain(
+        "AstrLink Guard 按 0.80 置信度设计，当前最低置信度为 0.60，偏低容易引起误报。",
+      );
+
+      // Visible across tabs too, including Models.
+      await openModels();
+      expect(warningBanner()).not.toBeNull();
+
+      await click(actionButton("设为 0.80"));
+      await flush();
+
+      expect(bridgeMocks.updatePrivacyPolicy).toHaveBeenCalledWith(etag, {
+        min_confidence: 0.8,
+      });
+      expect(warningBanner()).toBeNull();
+
+      await openPolicySection("检测与还原");
+      expect(
+        container.querySelector<HTMLInputElement>(
+          'input[aria-label="模型最低置信度"]',
+        )?.value,
+      ).toBe("0.80");
+    });
+
+    it("stays quiet for 0.80+, regex, and non-Guard models, and warns on local Guard imports", async () => {
+      const guard = guardReady();
+      // At 0.80: no warning.
+      bridgeMocks.getPrivacyPolicy.mockResolvedValueOnce(
+        policyRecord({
+          enabled: true,
+          detector: "local_model",
+          local_model_id: guard.id,
+          min_confidence: 0.8,
+        }),
+      );
+      bridgeMocks.listPrivacyModelInstallations.mockResolvedValueOnce({
+        items: [guard],
+      });
+      await renderPolicy("session-at-80");
+      expect(warningBanner()).toBeNull();
+
+      // Lowering via the input immediately triggers the warning.
+      bridgeMocks.updatePrivacyPolicy.mockResolvedValueOnce(
+        policyRecord({
+          enabled: true,
+          detector: "local_model",
+          local_model_id: guard.id,
+          min_confidence: 0.65,
+        }),
+      );
+      const input = container.querySelector<HTMLInputElement>(
+        'input[aria-label="模型最低置信度"]',
+      );
+      input?.focus();
+      await setInput('input[aria-label="模型最低置信度"]', "0.65");
+      await act(async () => input?.blur());
+      await flush();
+      expect(warningBanner()?.textContent).toContain("0.65");
+
+      // Non-Guard model below 0.80: no warning.
+      const other = readyInstallation();
+      bridgeMocks.getPrivacyPolicy.mockResolvedValueOnce(
+        policyRecord({
+          enabled: true,
+          detector: "local_model",
+          local_model_id: other.id,
+          min_confidence: 0.6,
+        }),
+      );
+      bridgeMocks.listPrivacyModelInstallations.mockResolvedValueOnce({
+        items: [other],
+      });
+      await renderPolicy("session-other-model");
+      expect(warningBanner()).toBeNull();
+
+      // Regex below 0.80: no warning.
+      bridgeMocks.getPrivacyPolicy.mockResolvedValueOnce(
+        policyRecord({
+          enabled: true,
+          detector: "regex",
+          local_model_id: null,
+          min_confidence: 0.6,
+        }),
+      );
+      bridgeMocks.listPrivacyModelInstallations.mockResolvedValueOnce({
+        items: [guard],
+      });
+      await renderPolicy("session-regex");
+      expect(warningBanner()).toBeNull();
+
+      // Locally imported AstrLink Guard below 0.80: warns even before enabling.
+      const localGuard = guardReady({
+        id: customInstallationID,
+        source: "local",
+        catalog_id: null,
+        catalog_source: null,
+        repo_id: "local/model-aaaaaaaaaaaa",
+        name: "AstrLink Guard · 1a2b3c4d",
+      });
+      bridgeMocks.getPrivacyPolicy.mockResolvedValueOnce(
+        policyRecord({
+          enabled: false,
+          detector: "local_model",
+          local_model_id: localGuard.id,
+          min_confidence: 0.6,
+        }),
+      );
+      bridgeMocks.listPrivacyModelInstallations.mockResolvedValueOnce({
+        items: [localGuard],
+      });
+      await renderPolicy("session-local-guard");
+      expect(warningBanner()).not.toBeNull();
+    });
+
+    it("lets the user dismiss the warning permanently and persists across remounts", async () => {
+      const guard = guardReady();
+      const loadGuard = () => {
+        bridgeMocks.getPrivacyPolicy.mockResolvedValueOnce(
+          policyRecord({
+            enabled: true,
+            detector: "local_model",
+            local_model_id: guard.id,
+            min_confidence: 0.6,
+          }),
+        );
+        bridgeMocks.listPrivacyModelInstallations.mockResolvedValueOnce({
+          items: [guard],
+        });
+      };
+
+      loadGuard();
+      await renderPolicy("session-dismiss-1");
+      expect(warningBanner()).not.toBeNull();
+
+      await click(actionButton("不再提醒"));
+      expect(warningBanner()).toBeNull();
+      expect(localStorage.getItem(GUARD_LOW_CONFIDENCE_DISMISSED_KEY)).toBe(
+        "1",
+      );
+
+      // Remounting keeps the warning dismissed.
+      await act(async () => root.unmount());
+      root = createRoot(container);
+      loadGuard();
+      await renderPolicy("session-dismiss-2");
+      expect(warningBanner()).toBeNull();
+    });
+
+    it("still dismisses cleanly when browser storage is unavailable", async () => {
+      const blocked = () => {
+        throw new Error("storage blocked");
+      };
+      vi.stubGlobal("localStorage", { getItem: blocked, setItem: blocked });
+      const guard = guardReady();
+      bridgeMocks.getPrivacyPolicy.mockResolvedValueOnce(
+        policyRecord({
+          enabled: true,
+          detector: "local_model",
+          local_model_id: guard.id,
+          min_confidence: 0.6,
+        }),
+      );
+      bridgeMocks.listPrivacyModelInstallations.mockResolvedValueOnce({
+        items: [guard],
+      });
+      await renderPolicy("session-blocked-storage");
+      expect(warningBanner()).not.toBeNull();
+
+      await click(actionButton("不再提醒"));
+      expect(warningBanner()).toBeNull();
     });
   });
 });

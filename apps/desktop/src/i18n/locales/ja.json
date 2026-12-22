@@ -2724,6 +2724,12 @@
     "addRule": "ルールを追加",
     "noCustomRules": "カスタムルールはまだありません。ルールを追加するか、組み込みルールを埋め込んでください。",
     "minConfidenceHint": "このスコア未満のモデル候補は抑止されます。Regexには影響しません。",
+    "lowConfidenceWarning": {
+      "message": "AstrLink Guard は信頼度 {{recommended}} を前提に設計されています。現在の {{current}} は低く、誤検出が増えやすくなります。",
+      "applyRecommended": "{{recommended}} に設定",
+      "adjust": "調整する",
+      "dismiss": "今後表示しない"
+    },
     "reviewLater": "レスポンスの審査は、今後のバージョンで提供します。",
     "allowCompat": "許可（互換値）",
     "viewStreamingDemo": "ストリーミングデモを表示",

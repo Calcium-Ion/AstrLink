@@ -2724,6 +2724,12 @@
     "addRule": "添加规则",
     "noCustomRules": "尚无自定义规则。可添加规则，或一键填入内置规则。",
     "minConfidenceHint": "低于此分数的模型候选会被抑制；Regex 不受此门槛影响",
+    "lowConfidenceWarning": {
+      "message": "AstrLink Guard 按 {{recommended}} 置信度设计，当前最低置信度为 {{current}}，偏低容易引起误报。",
+      "applyRecommended": "设为 {{recommended}}",
+      "adjust": "去调整",
+      "dismiss": "不再提醒"
+    },
     "reviewLater": "响应审核将在后续版本提供",
     "allowCompat": "允许（兼容值）",
     "viewStreamingDemo": "查看流式演示",

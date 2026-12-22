@@ -83,6 +83,11 @@ import { DesktopToysPage, hasDesktopToys } from "./toys/DesktopToysPage";
 import { About } from "./About";
 import { useAppUpdates } from "./use-app-updates";
 import { usePrivacyModelUpdate } from "./use-privacy-model-update";
+import {
+  formatGuardConfidence,
+  GUARD_LOW_CONFIDENCE_TOAST_ID,
+  useGuardLowConfidenceWarning,
+} from "./privacy-guard-confidence";
 import { updateNotice } from "./update-model";
 import { toast } from "sonner";
 import {
@@ -120,7 +125,7 @@ type WorkspacePage =
   | { kind: "overview" }
   | { kind: "modelStats"; model?: string }
   | { kind: "tokens" }
-  | { kind: "safety"; view?: "models" | "overview" }
+  | { kind: "safety"; view?: "detection" | "models" | "overview" }
   | { kind: "records"; target?: RecordsTarget }
   | { kind: "routing" }
   | { kind: "agentTools"; preselectSkill?: AgentSkillId }
@@ -298,6 +303,7 @@ function NavButton({
   active = false,
   disabled = false,
   badge,
+  badgeTone = "primary",
   count = 0,
   icon,
   label,
@@ -307,6 +313,7 @@ function NavButton({
   disabled?: boolean;
   /** Announced by a dot, or with `count` by a pill holding the number. */
   badge?: string;
+  badgeTone?: "primary" | "warning";
   count?: number;
   icon: IconName;
   label: string;
@@ -332,7 +339,10 @@ function NavButton({
       <Icon className="size-5" name={icon} />
       {badge && !count ? (
         <span
-          className="absolute top-1/2 right-3 size-2 -translate-y-1/2 rounded-full bg-primary sidebar-collapsed:top-1 sidebar-collapsed:right-1 sidebar-collapsed:translate-y-0"
+          className={cn(
+            "absolute top-1/2 right-3 size-2 -translate-y-1/2 rounded-full sidebar-collapsed:top-1 sidebar-collapsed:right-1 sidebar-collapsed:translate-y-0",
+            badgeTone === "warning" ? "bg-warning" : "bg-primary",
+          )}
           role="status"
           aria-label={badge}
           title={badge}
@@ -401,6 +411,8 @@ export default function App() {
   const notifiedUpdate = useRef<string | null>(null);
   const modelUpdate = usePrivacyModelUpdate();
   const notifiedModelUpdate = useRef<string | null>(null);
+  const notifiedLowConfidence = useRef<string | null>(null);
+  const lowConfidenceToastOpen = useRef(false);
   const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null);
   const [isRestarting, setIsRestarting] = useState(false);
   // Hiding the unreadable-credentials notice lasts until the app restarts.
@@ -550,6 +562,7 @@ export default function App() {
       ? `${snapshot.pid ?? "none"}|${snapshot.ready.control_url}|${snapshot.ready.inference_url}`
       : null;
   const rawSealing = useRawSealingStatus(coreSessionKey, isReady);
+  const lowConfidence = useGuardLowConfidenceWarning(coreSessionKey, isReady);
   usePluginLanguageSync(coreSessionKey);
   const onboarding = useOnboarding({
     isReady,
@@ -898,6 +911,58 @@ export default function App() {
     });
   }, [modelUpdate, modelUpdateNotice, page.kind, t]);
 
+  const lowConfidenceNotice =
+    lowConfidence.warning === null
+      ? undefined
+      : t("safety.lowConfidenceWarning.message", {
+          current: formatGuardConfidence(
+            lowConfidence.warning.currentConfidence,
+          ),
+          recommended: formatGuardConfidence(
+            lowConfidence.warning.recommendedConfidence,
+          ),
+        });
+  useEffect(() => {
+    if (lowConfidence.warning === null || lowConfidenceNotice === undefined) {
+      notifiedLowConfidence.current = null;
+      if (lowConfidenceToastOpen.current) {
+        lowConfidenceToastOpen.current = false;
+        toast.dismiss?.(GUARD_LOW_CONFIDENCE_TOAST_ID);
+      }
+      return;
+    }
+    if (page.kind === "safety" && lowConfidenceToastOpen.current) {
+      lowConfidenceToastOpen.current = false;
+      toast.dismiss?.(GUARD_LOW_CONFIDENCE_TOAST_ID);
+    }
+    const key = `${coreSessionKey ?? ""}:${lowConfidence.warning.currentConfidence}`;
+    if (notifiedLowConfidence.current === key) return;
+    notifiedLowConfidence.current = key;
+    // The safety page already renders this warning banner above its tabs.
+    if (page.kind === "safety") return;
+    lowConfidenceToastOpen.current = true;
+    toast.warning(lowConfidenceNotice, {
+      id: GUARD_LOW_CONFIDENCE_TOAST_ID,
+      duration: 12_000,
+      action: {
+        label: t("safety.lowConfidenceWarning.adjust"),
+        onClick: () =>
+          navigateRef.current({ kind: "safety", view: "detection" }),
+      },
+      cancel: {
+        label: t("safety.lowConfidenceWarning.dismiss"),
+        onClick: lowConfidence.dismiss,
+      },
+    });
+  }, [
+    coreSessionKey,
+    lowConfidence.dismiss,
+    lowConfidence.warning,
+    lowConfidenceNotice,
+    page.kind,
+    t,
+  ]);
+
   const confirmPendingNavigation = () => {
     if (pendingPage === null) return;
     setPage(pendingPage);
@@ -1064,7 +1129,8 @@ export default function App() {
                 active={page.kind === "safety"}
                 icon="shield"
                 label={t("nav.safety")}
-                badge={modelUpdateNotice}
+                badge={lowConfidenceNotice ?? modelUpdateNotice}
+                badgeTone={lowConfidenceNotice ? "warning" : "primary"}
                 onClick={() => navigate({ kind: "safety" })}
               />
               <NavButton
@@ -1362,6 +1428,7 @@ export default function App() {
                 coreSessionKey={coreSessionKey}
                 initialView={page.view}
                 isReady={isReady}
+                onGuardLowConfidenceChange={lowConfidence.setWarning}
                 onInstallPlaceholderSkill={() =>
                   navigate({
                     kind: "agentTools",

@@ -2724,6 +2724,12 @@
     "addRule": "Add rule",
     "noCustomRules": "No custom rules yet. Add a rule, or fill in the built-in rules.",
     "minConfidenceHint": "Model candidates below this score are suppressed; Regex is not affected",
+    "lowConfidenceWarning": {
+      "message": "AstrLink Guard is tuned for a {{recommended}} confidence threshold. At {{current}}, false positives are more likely.",
+      "applyRecommended": "Set to {{recommended}}",
+      "adjust": "Adjust",
+      "dismiss": "Don't remind me"
+    },
     "reviewLater": "Response review will arrive in a later version",
     "allowCompat": "Allow (compatibility value)",
     "viewStreamingDemo": "View streaming demo",
