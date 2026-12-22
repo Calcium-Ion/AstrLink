@@ -3,7 +3,7 @@ module github.com/QuantumNous/astrlink/core
 go 1.26.12
 
 require (
-	github.com/MoeForge/moego v0.1.0-alpha.5
+	github.com/MoeForge/moego v0.1.0-alpha.6
 	github.com/MoeForge/moejs v0.1.0
 	github.com/QuantumNous/astrlink/convo v0.0.0
 	github.com/QuantumNous/new-api/pluginkit v0.1.0
