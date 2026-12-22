@@ -25,7 +25,7 @@ func PushPresent(keys *[]format.KeyValue, file File, document format.Document, k
 // writes a model entry: Pi's and OpenClaw's model entries read best in
 // this order.
 func EntryRank(name string) int {
-	order := []string{"id", "name", "reasoning", "thinkingLevelMap", "contextWindow", "maxTokens", "limit", "context", "output"}
+	order := []string{"id", "name", "reasoning", "thinkingLevelMap", "input", "contextWindow", "maxTokens", "limit", "context", "output"}
 	if i := slices.Index(order, name); i >= 0 {
 		return i
 	}

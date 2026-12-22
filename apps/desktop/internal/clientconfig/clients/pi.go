@@ -21,8 +21,8 @@ const (
 	PiProvider       = "astrlink"
 	piProviderPrefix = "providers.astrlink."
 	// piModelsKey is Pi's model list for the provider, written as
-	// `[{"id": <model>}]` plus each model's reasoning levels and limits when
-	// the official catalog lists them.
+	// `[{"id": <model>}]` plus each model's reasoning levels, image input, and
+	// limits when the official catalog lists them.
 	piModelsKey = "providers.astrlink.models"
 )
 
@@ -126,6 +126,11 @@ func piEntry(id string, details *cc.ModelDetails) map[string]any {
 			}
 			entry["thinkingLevelMap"] = levels
 		}
+	}
+	// Pi defaults omitted `input` to `["text"]` and accepts only `"text"` and
+	// `"image"` in its models.json schema.
+	if slices.Contains(details.Input, "image") {
+		entry["input"] = []any{"text", "image"}
 	}
 	if details.ContextWindow != nil {
 		entry["contextWindow"] = number(*details.ContextWindow)
