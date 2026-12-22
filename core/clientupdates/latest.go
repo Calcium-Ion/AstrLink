@@ -9,13 +9,12 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	"github.com/QuantumNous/astrlink/desktop/internal/clientconfig/format"
-	"github.com/egoist/mygo/netproxy"
 )
 
 const (
-	fetchTimeout = 20 * time.Second
+	// FetchTimeout bounds one version-service HTTP request.
+	FetchTimeout = 20 * time.Second
+	fetchTimeout = FetchTimeout
 	// maxLatestBytes bounds a version service's answer.
 	maxLatestBytes = 1024 * 1024
 )
@@ -60,7 +59,7 @@ func parseLatest(body string, method installMethod, id ClientID) (clientVersion,
 		}
 		return clientVersion{}, invalid
 	}
-	value, err := format.DecodeJSON(body)
+	value, err := decodeJSON(body)
 	if err != nil {
 		return clientVersion{}, newError("version", err.Error())
 	}
@@ -87,9 +86,19 @@ func parseLatest(body string, method installMethod, id ClientID) (clientVersion,
 // httpClient asks version services through the system's proxy, or
 // straight out.
 func httpClient(useSystemProxy bool) *http.Client {
-	transport := netproxy.Transport().Clone()
-	if !useSystemProxy {
+	mode := ProxyDirect
+	if useSystemProxy {
+		mode = ProxySystem
+	}
+	return httpClientForMode(mode)
+}
+
+func httpClientForMode(mode ProxyMode) *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if mode == ProxyDirect {
 		transport.Proxy = nil
+	} else {
+		transport.Proxy = http.ProxyFromEnvironment
 	}
 	return &http.Client{Transport: transport, Timeout: fetchTimeout}
 }

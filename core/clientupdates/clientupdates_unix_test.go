@@ -13,8 +13,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/QuantumNous/astrlink/desktop/internal/wsl"
 )
 
 // The stand-in clients below are shell scripts in the test's temporary
@@ -520,7 +518,7 @@ func testManager(t *testing.T, f *fixture, env *Environment, service *fakeServic
 	m.home = func() (string, error) { return f.root, nil }
 	m.client = func(bool) *http.Client { return &http.Client{Transport: service} }
 	m.loadEnvironment = func(string, bool) (*Environment, *clientError) { return env, nil }
-	m.distributions = func() []wsl.Distribution { return nil }
+	m.distributions = func() []wslDistribution { return nil }
 	m.wslEnvironment = func(name string, _ bool) (*Environment, *clientError) {
 		return nil, newErrorf("command", "unexpected WSL %s", name)
 	}
@@ -633,7 +631,7 @@ func TestAStartDuringAnOperationReturnsItsSnapshot(t *testing.T) {
 		<-release
 		return nil, newError("command", "no environment")
 	}
-	m.distributions = func() []wsl.Distribution {
+	m.distributions = func() []wslDistribution {
 		<-release
 		return nil
 	}
@@ -660,8 +658,8 @@ func TestRefreshListsRunningDistributionsAndSkipsStoppedOnes(t *testing.T) {
 	fakeCodex(t, f, "echo 'codex-cli 1.1.0' > version")
 	service := &fakeService{bodies: map[string]string{codexLatest: `{"version":"1.1.0"}`}}
 	m, events := testManager(t, f, &Environment{home: f.root}, service)
-	m.distributions = func() []wsl.Distribution {
-		return []wsl.Distribution{{Name: "Ubuntu", Running: true}, {Name: "Debian"}, {Name: "Broken", Running: true}}
+	m.distributions = func() []wslDistribution {
+		return []wslDistribution{{Name: "Ubuntu", Running: true}, {Name: "Debian"}, {Name: "Broken", Running: true}}
 	}
 	var started []string
 	m.wslEnvironment = func(name string, _ bool) (*Environment, *clientError) {

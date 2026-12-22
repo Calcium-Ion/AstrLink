@@ -13,11 +13,12 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/netproxy"
 
+	"github.com/QuantumNous/astrlink/core/clientupdates"
 	"github.com/QuantumNous/astrlink/desktop/internal/acplink"
 	"github.com/QuantumNous/astrlink/desktop/internal/agents"
 	cc "github.com/QuantumNous/astrlink/desktop/internal/clientconfig"
-	"github.com/QuantumNous/astrlink/desktop/internal/clientupdates"
 	"github.com/QuantumNous/astrlink/desktop/internal/control"
 	"github.com/QuantumNous/astrlink/desktop/internal/host"
 	"github.com/QuantumNous/astrlink/desktop/internal/imports"
@@ -44,7 +45,15 @@ func registerAgentCommands(h *host.Host) {
 			if err := host.LocalClientStatus.Broadcast(snapshot); err != nil {
 				log.Printf("astrlink: unable to publish the local client status: %v", err)
 			}
-		})
+		},
+		clientupdates.WithHTTPClient(func(mode clientupdates.ProxyMode) *http.Client {
+			transport := netproxy.Transport().Clone()
+			if mode == clientupdates.ProxyDirect {
+				transport.Proxy = nil
+			}
+			return &http.Client{Transport: transport, Timeout: clientupdates.FetchTimeout}
+		}),
+	)
 	gateway := clientGateway{host: h, tokens: control.Tokens{API: api}, pricing: control.Pricing{API: api}}
 	mygo.Bind(
 		AgentTools{host: h},

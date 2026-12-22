@@ -1,13 +1,13 @@
 package clientupdates
 
 import (
+	"context"
 	"log"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/QuantumNous/astrlink/core/clientcatalog"
-	"github.com/QuantumNous/astrlink/desktop/internal/wsl"
 )
 
 // Clients in WSL distributions, checked from Windows. Their paths stay
@@ -48,15 +48,15 @@ type wslTarget struct {
 
 // newWSL reaches a registered distribution through wsl.exe and its share.
 func newWSL(distribution string) (*wslTarget, *clientError) {
-	launcher, err := wsl.Program()
+	launcher, err := wslLauncher()
 	if err != nil {
 		return nil, newError("command", err.Error())
 	}
 	return &wslTarget{
 		distribution: distribution,
 		launcher:     launcher,
-		share:        wsl.ShareRoot(distribution),
-		mountRoot:    wsl.MountRoot(distribution),
+		share:        wslShareRoot(distribution),
+		mountRoot:    wslMountRoot(distribution),
 	}, nil
 }
 
@@ -123,8 +123,12 @@ func wslCommand(env *Environment, w *wslTarget, spec commandSpec) commandSpec {
 // user's home, and the login shell's PATH with the usual install
 // directories added.
 func wslEnvironment(w *wslTarget, useSystemProxy bool) (*Environment, *clientError) {
+	return wslEnvironmentContext(context.Background(), w, useSystemProxy)
+}
+
+func wslEnvironmentContext(ctx context.Context, w *wslTarget, useSystemProxy bool) (*Environment, *clientError) {
 	env := &Environment{useSystemProxy: useSystemProxy, wsl: w}
-	output, failure := run(env, command("/bin/sh", "-c", wslProbe), startTimeout)
+	output, failure := runContext(ctx, env, command("/bin/sh", "-c", wslProbe), startTimeout)
 	if failure != nil {
 		return nil, failure
 	}

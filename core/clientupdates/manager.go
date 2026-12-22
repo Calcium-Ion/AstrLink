@@ -5,14 +5,12 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/QuantumNous/astrlink/desktop/internal/control"
-	"github.com/QuantumNous/astrlink/desktop/internal/wsl"
 )
 
 // ClientTarget is a client to update, on this computer or in a WSL
@@ -115,6 +113,26 @@ func now() *string {
 
 func text(value string) *string { return &value }
 
+// ManagerOption customizes a Manager.
+type ManagerOption func(*Manager)
+
+// WithHTTPClient overrides the HTTP client factory used for version checks.
+func WithHTTPClient(fn func(mode ProxyMode) *http.Client) ManagerOption {
+	return func(m *Manager) {
+		if fn != nil {
+			m.clientForMode = fn
+		}
+	}
+}
+
+// WithProxyMode selects an explicit proxy mode (system, environment, or
+// direct) instead of reading the boolean useSystemProxy callback.
+func WithProxyMode(mode ProxyMode) ManagerOption {
+	return func(m *Manager) {
+		m.proxyMode = mode
+	}
+}
+
 // Manager checks and updates clients, one operation at a time. The host
 // owns each operation: closing the About page only drops a listener and
 // never cancels a package-manager update.
@@ -125,32 +143,88 @@ type Manager struct {
 	emit      func(ClientSnapshot)
 
 	useSystemProxy  func() bool
+	proxyMode       ProxyMode
 	home            func() (string, error)
 	client          func(useSystemProxy bool) *http.Client
+	clientForMode   func(mode ProxyMode) *http.Client
 	loadEnvironment func(home string, useSystemProxy bool) (*Environment, *clientError)
-	distributions   func() []wsl.Distribution
+	distributions   func() []wslDistribution
 	wslEnvironment  func(distribution string, useSystemProxy bool) (*Environment, *clientError)
+}
+
+func defaultUserHome() (string, error) {
+	if value := os.Getenv("ASTRLINK_AGENT_HOME"); value != "" {
+		return value, nil
+	}
+	for _, name := range []string{"HOME", "USERPROFILE"} {
+		if value := os.Getenv(name); value != "" {
+			return value, nil
+		}
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return "", errors.New("unable to resolve the user home directory")
+	}
+	return home, nil
 }
 
 // NewManager publishes each snapshot through emit. useSystemProxy reads
 // the preference when an operation starts.
-func NewManager(useSystemProxy func() bool, emit func(ClientSnapshot)) *Manager {
-	return &Manager{
-		snapshot:        initialSnapshot(),
-		emit:            emit,
-		useSystemProxy:  useSystemProxy,
-		home:            control.UserHome,
-		client:          httpClient,
-		loadEnvironment: loadEnvironment,
-		distributions:   wsl.Distributions,
-		wslEnvironment: func(distribution string, useSystemProxy bool) (*Environment, *clientError) {
-			target, failure := newWSL(distribution)
-			if failure != nil {
-				return nil, failure
-			}
-			return wslEnvironment(target, useSystemProxy)
-		},
+func NewManager(useSystemProxy func() bool, emit func(ClientSnapshot), opts ...ManagerOption) *Manager {
+	if useSystemProxy == nil {
+		useSystemProxy = func() bool { return true }
 	}
+	m := &Manager{
+		snapshot:       initialSnapshot(),
+		emit:           emit,
+		useSystemProxy: useSystemProxy,
+		home:           defaultUserHome,
+		distributions:  wslDistributions,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(m)
+		}
+	}
+	return m
+}
+
+func (m *Manager) resolveProxyMode() ProxyMode {
+	if m.proxyMode != "" {
+		return m.proxyMode
+	}
+	if m.useSystemProxy != nil && m.useSystemProxy() {
+		return ProxySystem
+	}
+	return ProxyDirect
+}
+
+func (m *Manager) openHTTPClient(mode ProxyMode) *http.Client {
+	if m.client != nil {
+		return m.client(mode != ProxyDirect)
+	}
+	if m.clientForMode != nil {
+		return m.clientForMode(mode)
+	}
+	return httpClientForMode(mode)
+}
+
+func (m *Manager) loadLocalEnvironment(ctx context.Context, home string, mode ProxyMode) (*Environment, *clientError) {
+	if m.loadEnvironment != nil {
+		return m.loadEnvironment(home, mode != ProxyDirect)
+	}
+	return loadEnvironmentContext(ctx, home, mode)
+}
+
+func (m *Manager) loadWSLEnvironment(ctx context.Context, distribution string, mode ProxyMode) (*Environment, *clientError) {
+	if m.wslEnvironment != nil {
+		return m.wslEnvironment(distribution, mode != ProxyDirect)
+	}
+	target, failure := newWSL(distribution)
+	if failure != nil {
+		return nil, failure
+	}
+	return wslEnvironmentContext(ctx, target, mode != ProxyDirect)
 }
 
 // Snapshot is the latest status.
@@ -210,11 +284,34 @@ func (m *Manager) Repair(targets []ClientTarget) (ClientSnapshot, error) {
 	return m.start(targets, actionRepair)
 }
 
+// CheckSync synchronously checks targets (or every local client and running
+// WSL distribution when targets is empty) and returns the final snapshot.
+func (m *Manager) CheckSync(ctx context.Context, targets []ClientTarget) (ClientSnapshot, error) {
+	return m.runSync(ctx, targets, actionCheck)
+}
+
+// UpdateSync synchronously inspects and updates targets (or every updatable
+// local and running WSL client when targets is empty) and returns the final
+// snapshot.
+func (m *Manager) UpdateSync(ctx context.Context, targets []ClientTarget) (ClientSnapshot, error) {
+	return m.runSync(ctx, targets, actionUpdate)
+}
+
+// RepairSync synchronously inspects and repairs damaged targets (or every
+// damaged local and running WSL client when targets is empty) and returns the
+// final snapshot.
+func (m *Manager) RepairSync(ctx context.Context, targets []ClientTarget) (ClientSnapshot, error) {
+	return m.runSync(ctx, targets, actionRepair)
+}
+
 func validSelection(targets []ClientTarget) bool {
 	if len(targets) == 0 {
 		return false
 	}
 	for i, target := range targets {
+		if !slices.Contains(allClients, target.ID) {
+			return false
+		}
 		for _, other := range targets[:i] {
 			if other.ID == target.ID && sameDistribution(other.WSL, target.WSL) {
 				return false
@@ -222,6 +319,72 @@ func validSelection(targets []ClientTarget) bool {
 		}
 	}
 	return true
+}
+
+func (m *Manager) runSync(ctx context.Context, targets []ClientTarget, act action) (ClientSnapshot, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if len(targets) > 0 && !validSelection(targets) {
+		return ClientSnapshot{}, errors.New("Invalid client selection")
+	}
+	m.operation.Lock()
+	defer m.operation.Unlock()
+	if err := ctx.Err(); err != nil {
+		return ClientSnapshot{}, err
+	}
+	home, err := m.home()
+	if err != nil {
+		return ClientSnapshot{}, err
+	}
+	mode := m.resolveProxyMode()
+	client := m.openHTTPClient(mode)
+	targeted := len(targets) > 0
+	var local []ClientID
+	hasWSL := !targeted
+	if targeted {
+		for _, target := range targets {
+			if target.WSL == nil {
+				local = append(local, target.ID)
+			} else {
+				hasWSL = true
+			}
+		}
+	} else {
+		local = allClients
+	}
+	m.publish(func(s *ClientSnapshot) {
+		s.Busy = true
+		s.WSLUnchecked = []string{}
+		if targeted {
+			s.Clients = make([]ClientStatus, 0, len(targets))
+			for _, target := range targets {
+				status := newStatus(target.ID, target.WSL)
+				status.Phase = act.phase()
+				s.Clients = append(s.Clients, status)
+			}
+			return
+		}
+		s.Clients = make([]ClientStatus, 0, len(allClients))
+		for _, id := range allClients {
+			status := newStatus(id, nil)
+			status.Phase = act.phase()
+			s.Clients = append(s.Clients, status)
+		}
+	})
+	var both sync.WaitGroup
+	if len(local) > 0 {
+		both.Go(func() {
+			env, failure := m.loadLocalEnvironment(ctx, home, mode)
+			m.check(ctx, client, nil, env, failure, local, act)
+		})
+	}
+	if hasWSL {
+		both.Go(func() { m.checkWSL(ctx, client, targets, act, mode) })
+	}
+	both.Wait()
+	m.publish(func(s *ClientSnapshot) { s.Busy = false })
+	return m.Snapshot(), ctx.Err()
 }
 
 // start checks every client, or updates or repairs targets, in the
@@ -236,8 +399,8 @@ func (m *Manager) start(update []ClientTarget, act action) (ClientSnapshot, erro
 		m.operation.Unlock()
 		return ClientSnapshot{}, err
 	}
-	useSystemProxy := m.useSystemProxy()
-	client := m.client(useSystemProxy)
+	mode := m.resolveProxyMode()
+	client := m.openHTTPClient(mode)
 	updating := len(update) > 0
 	m.publish(func(s *ClientSnapshot) {
 		s.Busy = true
@@ -270,11 +433,11 @@ func (m *Manager) start(update []ClientTarget, act action) (ClientSnapshot, erro
 		var both sync.WaitGroup
 		if len(local) > 0 {
 			both.Go(func() {
-				env, failure := m.loadEnvironment(home, useSystemProxy)
+				env, failure := m.loadLocalEnvironment(ctx, home, mode)
 				m.check(ctx, client, nil, env, failure, local, act)
 			})
 		}
-		both.Go(func() { m.checkWSL(ctx, client, update, act, useSystemProxy) })
+		both.Go(func() { m.checkWSL(ctx, client, update, act, mode) })
 		both.Wait()
 		m.publish(func(s *ClientSnapshot) { s.Busy = false })
 	}()
@@ -299,7 +462,7 @@ func inspect(ctx context.Context, env *Environment, client *http.Client, id Clie
 		}
 		return status, nil, nil
 	}
-	current, failure := currentVersion(env, id, install)
+	current, failure := currentVersionContext(ctx, env, id, install)
 	if failure != nil && install.method.kind == methodNpm && guarded(env) {
 		if found := findDamageIn(env, id, install.method.prefix, failure); found != nil {
 			status.damaged(found)
@@ -333,11 +496,15 @@ func inspect(ctx context.Context, env *Environment, client *http.Client, id Clie
 }
 
 func performUpdate(env *Environment, id ClientID, install *installation, latest clientVersion) (clientVersion, *clientError) {
+	return performUpdateContext(context.Background(), env, id, install, latest)
+}
+
+func performUpdateContext(ctx context.Context, env *Environment, id ClientID, install *installation, latest clientVersion) (clientVersion, *clientError) {
 	fresh := detect(env, id)
 	if fresh == nil || fresh.executable != install.executable || fresh.resolved != install.resolved || fresh.method != install.method {
 		return clientVersion{}, newError("changed", "Client installation changed")
 	}
-	current, failure := currentVersion(env, id, fresh)
+	current, failure := currentVersionContext(ctx, env, id, fresh)
 	if failure != nil {
 		return clientVersion{}, failure
 	}
@@ -347,7 +514,7 @@ func performUpdate(env *Environment, id ClientID, install *installation, latest 
 		return current, nil
 	}
 	if prefix, ok := stagedPrefix(env, fresh); ok {
-		return stagedUpdate(env, id, prefix, latest)
+		return stagedUpdate(ctx, env, id, prefix, latest)
 	}
 	// On Windows only npm needs the staging above. Codex's and Pi's own
 	// updaters install a new release beside the old one and then switch to
@@ -356,7 +523,7 @@ func performUpdate(env *Environment, id ClientID, install *installation, latest 
 	if failure != nil {
 		return clientVersion{}, failure
 	}
-	output, failure := run(env, spec, updateTimeout)
+	output, failure := runContext(ctx, env, spec, updateTimeout)
 	if failure != nil {
 		return clientVersion{}, failure
 	}
@@ -364,7 +531,7 @@ func performUpdate(env *Environment, id ClientID, install *installation, latest 
 	if after == nil {
 		return clientVersion{}, newError("command", "Client disappeared after update")
 	}
-	version, failure := currentVersion(env, id, after)
+	version, failure := currentVersionContext(ctx, env, id, after)
 	if failure != nil {
 		return clientVersion{}, failure
 	}
@@ -407,13 +574,17 @@ func stagedPrefixOf(env *Environment, executable string) string {
 // performRepair repairs a damaged npm installation: puts back the version
 // from before an interrupted update, or installs the latest one again.
 func performRepair(env *Environment, id ClientID, latest *clientVersion) (clientVersion, *clientError) {
+	return performRepairContext(context.Background(), env, id, latest)
+}
+
+func performRepairContext(ctx context.Context, env *Environment, id ClientID, latest *clientVersion) (clientVersion, *clientError) {
 	recoverAll(env, id)
 	var found *damage
 	if install := detect(env, id); install != nil {
 		if install.method.kind != methodNpm {
 			return clientVersion{}, newError("changed", "Client installation changed")
 		}
-		version, failure := currentVersion(env, id, install)
+		version, failure := currentVersionContext(ctx, env, id, install)
 		if failure == nil {
 			return version, nil
 		}
@@ -430,7 +601,7 @@ func performRepair(env *Environment, id ClientID, latest *clientVersion) (client
 	if latest == nil {
 		return clientVersion{}, newError("version", "Could not read the latest version")
 	}
-	return stagedUpdate(env, id, found.prefix, *latest)
+	return stagedUpdate(ctx, env, id, found.prefix, *latest)
 }
 
 // failedUpdate is a failed update and what it left behind: the version
@@ -472,6 +643,66 @@ func npmLatest(ctx context.Context, client *http.Client, env *Environment, id Cl
 	return fetchLatest(ctx, client, latestSourceOf(env, id, install), install, id)
 }
 
+func (m *Manager) applyAction(ctx context.Context, client *http.Client, env *Environment, id ClientID, act action, status ClientStatus, install *installation, latest *clientVersion, upsert bool) ClientStatus {
+	publishStatus := func(next ClientStatus) {
+		if upsert {
+			m.upsert(next)
+		} else {
+			m.replace(next)
+		}
+	}
+	switch {
+	case act == actionUpdate && status.CanUpdate && install != nil:
+		status.Phase = "updating"
+		status.CanUpdate = false
+		publishStatus(status)
+		version, failure := performUpdateContext(ctx, env, id, install, *latest)
+		if failure == nil {
+			status.CurrentVersion = text(version.String())
+			status.Phase = "updated"
+			status.CheckedAt = now()
+			return status
+		}
+		switch result := afterFailure(env, id, failure); {
+		case result.kept != nil:
+			kept := result.kept.String()
+			unchanged := status.CurrentVersion != nil && *status.CurrentVersion == kept
+			status.KeptPrevious = unchanged && failure.code != "running"
+			status.CurrentVersion = text(kept)
+			status.fail(failure)
+		case result.damaged != nil:
+			status.damaged(result.damaged)
+			status.ErrorDetail = text(failure.detail + "\n" + result.damaged.detail)
+		default:
+			status.fail(failure)
+		}
+	case act == actionRepair && status.Phase == "damaged":
+		status.Phase = "repairing"
+		publishStatus(status)
+		var latest *clientVersion
+		var failure *clientError
+		if status.Repair != nil && *status.Repair == "reinstall" && status.Executable != nil {
+			var version clientVersion
+			if version, failure = npmLatest(ctx, client, env, id, stagedPrefixOf(env, *status.Executable)); failure == nil {
+				latest = &version
+			}
+		}
+		var version clientVersion
+		if failure == nil {
+			version, failure = performRepairContext(ctx, env, id, latest)
+		}
+		if failure != nil {
+			status.fail(failure)
+			return status
+		}
+		status.CurrentVersion = text(version.String())
+		status.Phase = "repaired"
+		status.ErrorDetail = nil
+		status.CheckedAt = now()
+	}
+	return status
+}
+
 // check checks ids in one place, this computer or a WSL distribution,
 // then updates or repairs those that can be.
 func (m *Manager) check(ctx context.Context, client *http.Client, distribution *string, env *Environment, failure *clientError, ids []ClientID, act action) {
@@ -487,56 +718,11 @@ func (m *Manager) check(ctx context.Context, client *http.Client, distribution *
 		return
 	}
 	for _, id := range ids {
-		status, install, latest := inspect(ctx, env, client, id)
-		switch {
-		case act == actionUpdate && status.CanUpdate && install != nil:
-			status.Phase = "updating"
-			status.CanUpdate = false
-			m.replace(status)
-			version, failure := performUpdate(env, id, install, *latest)
-			if failure == nil {
-				status.CurrentVersion = text(version.String())
-				status.Phase = "updated"
-				status.CheckedAt = now()
-				break
-			}
-			switch result := afterFailure(env, id, failure); {
-			case result.kept != nil:
-				kept := result.kept.String()
-				unchanged := status.CurrentVersion != nil && *status.CurrentVersion == kept
-				status.KeptPrevious = unchanged && failure.code != "running"
-				status.CurrentVersion = text(kept)
-				status.fail(failure)
-			case result.damaged != nil:
-				status.damaged(result.damaged)
-				status.ErrorDetail = text(failure.detail + "\n" + result.damaged.detail)
-			default:
-				status.fail(failure)
-			}
-		case act == actionRepair && status.Phase == "damaged":
-			status.Phase = "repairing"
-			m.replace(status)
-			var latest *clientVersion
-			var failure *clientError
-			if status.Repair != nil && *status.Repair == "reinstall" && status.Executable != nil {
-				var version clientVersion
-				if version, failure = npmLatest(ctx, client, env, id, stagedPrefixOf(env, *status.Executable)); failure == nil {
-					latest = &version
-				}
-			}
-			var version clientVersion
-			if failure == nil {
-				version, failure = performRepair(env, id, latest)
-			}
-			if failure != nil {
-				status.fail(failure)
-				break
-			}
-			status.CurrentVersion = text(version.String())
-			status.Phase = "repaired"
-			status.ErrorDetail = nil
-			status.CheckedAt = now()
+		if ctx.Err() != nil {
+			return
 		}
+		status, install, latest := inspect(ctx, env, client, id)
+		status = m.applyAction(ctx, client, env, id, act, status, install, latest, false)
 		m.replace(status)
 	}
 }
@@ -544,7 +730,7 @@ func (m *Manager) check(ctx context.Context, client *http.Client, distribution *
 // checkWSL checks clients in WSL distributions. A refresh lists what each
 // running distribution has and never starts a stopped one. An update
 // reaches the distribution the user chose, which starts it if stopped.
-func (m *Manager) checkWSL(ctx context.Context, client *http.Client, update []ClientTarget, act action, useSystemProxy bool) {
+func (m *Manager) checkWSL(ctx context.Context, client *http.Client, update []ClientTarget, act action, mode ProxyMode) {
 	distributions := m.distributions()
 	if len(update) > 0 {
 		var places []string
@@ -560,10 +746,13 @@ func (m *Manager) checkWSL(ctx context.Context, client *http.Client, update []Cl
 			ids[name] = append(ids[name], target.ID)
 		}
 		for _, name := range places {
+			if ctx.Err() != nil {
+				return
+			}
 			var env *Environment
 			var failure *clientError
-			if slices.ContainsFunc(distributions, func(d wsl.Distribution) bool { return d.Name == name }) {
-				env, failure = m.wslEnvironment(name, useSystemProxy)
+			if slices.ContainsFunc(distributions, func(d wslDistribution) bool { return d.Name == name }) {
+				env, failure = m.loadWSLEnvironment(ctx, name, mode)
 			} else {
 				failure = newErrorf("changed", "WSL distribution %s is no longer available", name)
 			}
@@ -586,16 +775,26 @@ func (m *Manager) checkWSL(ctx context.Context, client *http.Client, update []Cl
 		})
 	})
 	for _, name := range running {
+		if ctx.Err() != nil {
+			return
+		}
 		var found []ClientStatus
-		env, failure := m.wslEnvironment(name, useSystemProxy)
+		env, failure := m.loadWSLEnvironment(ctx, name, mode)
 		if failure != nil {
 			log.Printf("astrlink: unable to check clients in WSL %s: %s", name, failure.detail)
 		} else {
 			found = []ClientStatus{}
 			for _, id := range allClients {
-				if status, _, _ := inspect(ctx, env, client, id); status.Phase != "not_installed" {
-					found = append(found, status)
+				if ctx.Err() != nil {
+					return
 				}
+				status, install, latest := inspect(ctx, env, client, id)
+				if status.Phase == "not_installed" {
+					continue
+				}
+				status = m.applyAction(ctx, client, env, id, act, status, install, latest, true)
+				m.upsert(status)
+				found = append(found, status)
 			}
 		}
 		m.publish(func(s *ClientSnapshot) {
@@ -617,5 +816,17 @@ func (m *Manager) replace(status ClientStatus) {
 				return
 			}
 		}
+	})
+}
+
+func (m *Manager) upsert(status ClientStatus) {
+	m.publish(func(s *ClientSnapshot) {
+		for i := range s.Clients {
+			if s.Clients[i].ID == status.ID && sameDistribution(s.Clients[i].WSL, status.WSL) {
+				s.Clients[i] = status
+				return
+			}
+		}
+		s.Clients = append(s.Clients, status)
 	})
 }

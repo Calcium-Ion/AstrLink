@@ -210,6 +210,7 @@ func printUsage(output io.Writer) {
 	}
 	builder.WriteString("\nRun \"astrlink help <command>\" for a command's details and flags.\n")
 	builder.WriteString("Run \"astrlink plugin help\" for the tools that write, build and test plugins.\n")
+	builder.WriteString("Run \"astrlink client help\" for checking and updating local AI clients.\n")
 	_, _ = io.WriteString(output, builder.String())
 }
 

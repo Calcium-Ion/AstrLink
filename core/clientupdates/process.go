@@ -2,6 +2,7 @@ package clientupdates
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -171,6 +172,16 @@ func childEnvironment(removed []string, set []envVar) []string {
 // Windows), which is killed when it ends, so a hung npm child cannot
 // outlive a timed-out update.
 func run(env *Environment, spec commandSpec, deadline time.Duration) (string, *clientError) {
+	return runContext(context.Background(), env, spec, deadline)
+}
+
+func runContext(ctx context.Context, env *Environment, spec commandSpec, deadline time.Duration) (string, *clientError) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", newError("command", err.Error())
+	}
 	if env.wsl != nil {
 		spec = wslCommand(env, env.wsl, spec)
 	}
@@ -233,19 +244,25 @@ func run(env *Environment, spec commandSpec, deadline time.Duration) (string, *c
 	defer timer.Stop()
 	var result exit
 	timedOut := false
+	canceled := false
 	select {
 	case result = <-exited:
 	case <-timer.C:
 		timedOut = true
+	case <-ctx.Done():
+		canceled = true
 	}
 	// The process tree goes either way: a successful installer may leave
 	// a child behind.
 	kill()
 	_ = cmd.Process.Kill()
-	if timedOut {
+	if timedOut || canceled {
 		<-exited
 	}
 	readers.Wait()
+	if canceled {
+		return "", newError("command", ctx.Err().Error())
+	}
 	if timedOut {
 		return "", newError("timeout", "Command timed out")
 	}

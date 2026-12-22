@@ -1,6 +1,7 @@
 package clientupdates
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,8 +14,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/QuantumNous/astrlink/desktop/internal/clientconfig/format"
 )
 
 // npm updates on Windows that never leave a half-installed client.
@@ -422,7 +421,7 @@ func runName() string { return strconv.FormatInt(time.Now().UnixMilli(), 10) }
 // stagedUpdate installs latest into a staging prefix, checks it, then
 // swaps it in. It also repairs a broken installation: whatever is live is
 // replaced.
-func stagedUpdate(env *Environment, id ClientID, prefix string, latest clientVersion) (clientVersion, *clientError) {
+func stagedUpdate(ctx context.Context, env *Environment, id ClientID, prefix string, latest clientVersion) (clientVersion, *clientError) {
 	work := workDir(prefix, id)
 	c, failure := holdClaim(work)
 	if failure != nil {
@@ -443,7 +442,7 @@ func stagedUpdate(env *Environment, id ClientID, prefix string, latest clientVer
 		if failure != nil {
 			return clientVersion{}, failure
 		}
-		output, failure := run(env, spec, updateTimeout)
+		output, failure := runContext(ctx, env, spec, updateTimeout)
 		if failure != nil {
 			return clientVersion{}, failure
 		}
@@ -623,7 +622,7 @@ func completePackage(env *Environment, dir string, id ClientID) (string, error) 
 	if !ok {
 		return "", fmt.Errorf("%s has no package.json", dir)
 	}
-	value, err := format.DecodeJSON(raw)
+	value, err := decodeJSON(raw)
 	if err != nil {
 		return "", err
 	}

@@ -6,6 +6,7 @@
 package clientupdates
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -17,8 +18,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/QuantumNous/astrlink/core/clientcatalog"
-	"github.com/QuantumNous/astrlink/desktop/internal/clientconfig/format"
-	"github.com/QuantumNous/astrlink/desktop/internal/realpath"
 )
 
 const (
@@ -49,6 +48,47 @@ var allClients = func() []ClientID {
 	}
 	return ids
 }()
+
+// AllClients lists every client ID that clientupdates can check and update,
+// in display order.
+func AllClients() []ClientID { return slices.Clone(allClients) }
+
+// ParseClientID parses a client ID case-insensitively.
+func ParseClientID(raw string) (ClientID, bool) {
+	id := ClientID(strings.ToLower(strings.TrimSpace(raw)))
+	if !slices.Contains(allClients, id) {
+		return "", false
+	}
+	return id, true
+}
+
+// ProxyMode selects how version checks and installers reach the network.
+type ProxyMode string
+
+const (
+	// ProxySystem uses OS system proxy settings (macOS scutil, Windows
+	// WinHTTP, Linux environment), matching the desktop's default.
+	ProxySystem ProxyMode = "system"
+	// ProxyEnvironment keeps the calling process's proxy environment
+	// variables without overriding them from OS proxy settings.
+	ProxyEnvironment ProxyMode = "environment"
+	// ProxyDirect disables proxies for both version checks and installers.
+	ProxyDirect ProxyMode = "direct"
+)
+
+// ParseProxyMode parses a proxy mode name.
+func ParseProxyMode(raw string) (ProxyMode, error) {
+	switch ProxyMode(strings.ToLower(strings.TrimSpace(raw))) {
+	case ProxySystem:
+		return ProxySystem, nil
+	case ProxyEnvironment:
+		return ProxyEnvironment, nil
+	case ProxyDirect:
+		return ProxyDirect, nil
+	default:
+		return "", fmt.Errorf("proxy mode must be system, environment, or direct")
+	}
+}
 
 // UnmarshalJSON accepts only the known clients.
 func (id *ClientID) UnmarshalJSON(data []byte) error {
@@ -170,7 +210,7 @@ func executable(path string) bool {
 
 // canonical resolves path's links, as a full path.
 func canonical(path string) (string, bool) {
-	resolved, err := realpath.Resolve(path)
+	resolved, err := resolvePath(path)
 	if err != nil {
 		return "", false
 	}
@@ -461,7 +501,7 @@ func (env *Environment) readJSON(path string) map[string]any {
 	if !ok {
 		return nil
 	}
-	value, err := format.DecodeJSON(raw)
+	value, err := decodeJSON(raw)
 	if err != nil {
 		return nil
 	}
@@ -568,7 +608,7 @@ func installationMethod(env *Environment, id ClientID, resolved string) installM
 		for _, directory := range above[:min(3, len(above))] {
 			value := env.readJSON(filepath.Join(directory, "codex-package.json"))
 			entry, ok := value["entrypoint"].(string)
-			if value["variant"] == "codex" && value["layoutVersion"] == format.Number("1") && ok &&
+			if value["variant"] == "codex" && value["layoutVersion"] == json.Number("1") && ok &&
 				samePath(filepath.Join(directory, entry), resolved) {
 				return native
 			}
@@ -581,7 +621,7 @@ func installationMethod(env *Environment, id ClientID, resolved string) installM
 			var agent string
 			if agent, ok = parent(bin); ok {
 				marker := env.readJSON(filepath.Join(agent, "install", "managed-install.json"))
-				if marker["kind"] == "pi-managed-install" && marker["schemaVersion"] == format.Number("1") &&
+				if marker["kind"] == "pi-managed-install" && marker["schemaVersion"] == json.Number("1") &&
 					marker["layout"] == "releases-v1" {
 					return native
 				}
@@ -630,16 +670,24 @@ func detect(env *Environment, id ClientID) *installation {
 }
 
 func currentVersion(env *Environment, id ClientID, install *installation) (clientVersion, *clientError) {
-	return versionWithin(env, id, install, probeTimeout)
+	return versionWithinContext(context.Background(), env, id, install, probeTimeout)
+}
+
+func currentVersionContext(ctx context.Context, env *Environment, id ClientID, install *installation) (clientVersion, *clientError) {
+	return versionWithinContext(ctx, env, id, install, probeTimeout)
 }
 
 func versionWithin(env *Environment, id ClientID, install *installation, deadline time.Duration) (clientVersion, *clientError) {
+	return versionWithinContext(context.Background(), env, id, install, deadline)
+}
+
+func versionWithinContext(ctx context.Context, env *Environment, id ClientID, install *installation, deadline time.Duration) (clientVersion, *clientError) {
 	spec, failure := clientCommand(env, install)
 	if failure != nil {
 		return clientVersion{}, failure
 	}
 	spec.args = append(spec.args, "--version")
-	output, failure := run(env, spec, deadline)
+	output, failure := runContext(ctx, env, spec, deadline)
 	if failure != nil {
 		return clientVersion{}, failure
 	}
@@ -843,7 +891,16 @@ func npmCommand(env *Environment, id ClientID, prefix, target string, latest cli
 // PATH a terminal gets, and with the system proxy on macOS, its settings
 // for command-line installers.
 func loadEnvironment(home string, useSystemProxy bool) (*Environment, *clientError) {
-	env := &Environment{home: home, path: os.Getenv("PATH"), useSystemProxy: useSystemProxy}
+	mode := ProxyDirect
+	if useSystemProxy {
+		mode = ProxySystem
+	}
+	return loadEnvironmentContext(context.Background(), home, mode)
+}
+
+func loadEnvironmentContext(ctx context.Context, home string, proxyMode ProxyMode) (*Environment, *clientError) {
+	inheritedPath := os.Getenv("PATH")
+	env := &Environment{home: home, path: inheritedPath, useSystemProxy: proxyMode != ProxyDirect}
 	if runtime.GOOS == "windows" {
 		// A Windows app keeps the PATH it started with; installers save
 		// theirs for later processes. Read the saved one, as a new
@@ -859,7 +916,7 @@ func loadEnvironment(home string, useSystemProxy bool) (*Environment, *clientErr
 		if !filepath.IsAbs(shell) || !executable(shell) {
 			shell = "/bin/sh"
 		}
-		if output, failure := run(env, command(shell, "-ilc", `printf '\n__ASTRLINK_PATH__%s\n' "$PATH"`), 4*time.Second); failure == nil {
+		if output, failure := runContext(ctx, env, command(shell, "-ilc", `printf '\n__ASTRLINK_PATH__%s\n' "$PATH"`), 4*time.Second); failure == nil {
 			for _, line := range lines(output) {
 				if value, ok := strings.CutPrefix(line, "__ASTRLINK_PATH__"); ok {
 					env.path = value
@@ -870,7 +927,14 @@ func loadEnvironment(home string, useSystemProxy bool) (*Environment, *clientErr
 	}
 	var paths []string
 	for _, path := range filepath.SplitList(env.path) {
-		if filepath.IsAbs(path) {
+		if filepath.IsAbs(path) && !slices.Contains(paths, path) {
+			paths = append(paths, path)
+		}
+	}
+	// Preserve any extra directories already on the calling process's PATH
+	// (such as an active version manager in a CLI terminal).
+	for _, path := range filepath.SplitList(inheritedPath) {
+		if filepath.IsAbs(path) && !slices.Contains(paths, path) {
 			paths = append(paths, path)
 		}
 	}
@@ -880,13 +944,17 @@ func loadEnvironment(home string, useSystemProxy bool) (*Environment, *clientErr
 		}
 	}
 	if runtime.GOOS == "windows" {
-		paths = append(paths, clientcatalog.WindowsBinDirectories(os.Getenv("APPDATA"), os.Getenv("LOCALAPPDATA"))...)
+		for _, path := range clientcatalog.WindowsBinDirectories(os.Getenv("APPDATA"), os.Getenv("LOCALAPPDATA")) {
+			if filepath.IsAbs(path) && !slices.Contains(paths, path) {
+				paths = append(paths, path)
+			}
+		}
 	}
 	if joinable(paths) {
 		env.path = strings.Join(paths, string(os.PathListSeparator))
 	}
-	if runtime.GOOS == "darwin" && useSystemProxy {
-		output, failure := run(env, command("/usr/sbin/scutil", "--proxy"), 3*time.Second)
+	if runtime.GOOS == "darwin" && proxyMode == ProxySystem {
+		output, failure := runContext(ctx, env, command("/usr/sbin/scutil", "--proxy"), 3*time.Second)
 		if failure != nil {
 			return nil, newError("proxy", failure.detail)
 		}
