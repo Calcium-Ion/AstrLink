@@ -12,6 +12,11 @@ const { send, subscribe } = vi.hoisted(() => ({
 }));
 vi.mock("./runtime", () => ({
   call: send,
+  nativeRuntime: () => ({
+    transport: {
+      request: (method: string, args: unknown[]) => send(method, ...args),
+    },
+  }),
   event: (name: string) => ({ on: () => subscribe(name) }),
 }));
 
@@ -25,7 +30,9 @@ describe("desktop client compatibility", () => {
     const methods: string[] = [];
     for (const [service, group] of Object.entries(groups)) {
       for (const [name, fn] of Object.entries(group)) {
-        const args = Array.from({ length: fn.length }, (_, i) => "arg" + i);
+        // The fourth TestService parameter controls the local transport.
+        const length = fn === bindings.Services.testService ? 3 : fn.length;
+        const args = Array.from({ length }, (_, i) => "arg" + i);
         Reflect.apply(fn, group, args);
         const [method, ...sent] = send.mock.lastCall!;
         expect(method.toLowerCase()).toBe((service + "." + name).toLowerCase());

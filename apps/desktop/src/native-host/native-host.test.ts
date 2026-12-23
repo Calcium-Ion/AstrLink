@@ -86,6 +86,80 @@ describe("native host", () => {
     expect(messages).toHaveLength(3);
   });
 
+  it("cancels the transport immediately even before Go registers a service test", async () => {
+    const { messages, receive } = desktop();
+    const ids = { serviceId: "svc", testId: "test-1" };
+    const test = invoke("test_service", { ...ids, input: { model: "m" } });
+    const stop = invoke("cancel_service_test", ids);
+    // No reply or microtask turn should be needed to interrupt admission.
+    expect(messages.slice(1)).toMatchObject([
+      {
+        kind: "call",
+        id: "1",
+        method: "Services.TestService",
+        args: ["svc", { model: "m" }, "test-1"],
+      },
+      { kind: "cancel", id: "1" },
+      {
+        kind: "call",
+        id: "2",
+        method: "Services.CancelServiceTest",
+        args: ["svc", "test-1"],
+      },
+    ]);
+    await expect(test).rejects.toBe("service_test_cancelled");
+    receive({ kind: "result", id: "2", value: false });
+    await expect(stop).resolves.toBe(true);
+
+    const next = invoke("test_service", { ...ids, input: {} });
+    receive({ kind: "result", id: "3", value: "finished" });
+    await expect(next).resolves.toBe("finished");
+    const late = invoke("cancel_service_test", ids);
+    receive({ kind: "result", id: "4", value: false });
+    await expect(late).resolves.toBe(false);
+    expect(messages.filter((m) => m.kind === "cancel")).toHaveLength(1);
+  });
+
+  it("keeps the original test cancellable after Go rejects a duplicate", async () => {
+    const { messages, receive } = desktop();
+    const ids = { serviceId: "svc", testId: "shared" };
+    const first = invoke("test_service", { ...ids, input: {} });
+    const duplicate = invoke("test_service", { ...ids, input: {} });
+    receive({
+      kind: "error",
+      id: "2",
+      code: "command_failed",
+      message: "service_test_already_running",
+    });
+    await expect(duplicate).rejects.toBe("service_test_already_running");
+    const other = invoke("cancel_service_test", { ...ids, serviceId: "other" });
+    receive({ kind: "result", id: "3", value: false });
+    await expect(other).resolves.toBe(false);
+    expect(messages.some((m) => m.kind === "cancel")).toBe(false);
+
+    const stop = invoke("cancel_service_test", ids);
+    expect(messages.at(-2)).toMatchObject({ kind: "cancel", id: "1" });
+    receive({ kind: "result", id: "4", value: true });
+    await expect(first).rejects.toBe("service_test_cancelled");
+    await expect(stop).resolves.toBe(true);
+  });
+
+  it("isolates service tests across page teardown and immediate ID reuse", async () => {
+    const old = desktop();
+    const ids = { serviceId: "svc", testId: "test-1" };
+    const first = invoke("test_service", { ...ids, input: {} });
+    window.dispatchEvent(new Event("pagehide"));
+    expect(old.messages.at(-1)).toMatchObject({ kind: "cancel", id: "1" });
+    const current = desktop();
+    const next = invoke("test_service", { ...ids, input: {} });
+    await expect(first).rejects.toBe("service_test_cancelled");
+    const stop = invoke("cancel_service_test", ids);
+    expect(current.messages.at(-2)).toMatchObject({ kind: "cancel", id: "1" });
+    current.receive({ kind: "result", id: "2", value: false });
+    await expect(next).rejects.toBe("service_test_cancelled");
+    await expect(stop).resolves.toBe(true);
+  });
+
   it("wraps payloads and unsubscribes idempotently", async () => {
     const { receive } = desktop();
     const handler = vi.fn();

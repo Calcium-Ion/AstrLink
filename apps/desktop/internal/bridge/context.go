@@ -120,13 +120,13 @@ func (p *page) accept(msg Envelope) bool {
 	return accepted
 }
 
-func (p *page) beginLocked(id string, large, window bool) (*request, error) {
+func (p *page) beginLocked(id string, large, control bool) (*request, error) {
 	if p.active[id] != nil || p.outgoing[id] != nil || p.ctx.Err() != nil {
 		return nil, errInvalidEnvelope
 	}
-	// A page full of waiting service calls must still accept window actions.
+	// Keep window actions and service-test cancellation available at capacity.
 	limit := 256
-	if window {
+	if control {
 		limit += maxTransfers
 	}
 	if len(p.active) >= limit || large && p.incoming >= maxTransfers {

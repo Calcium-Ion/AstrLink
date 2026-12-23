@@ -118,11 +118,15 @@ func TestPositionalArguments(t *testing.T) {
 // side. All other arguments and the return value must match the typed client.
 func TestServiceSignatures(t *testing.T) {
 	client := readSource(t, "../../src/native-host/bindings.ts")
-	binding := regexp.MustCompile(`(?ms)^  \w+\(\s*([^()]*)\)\s*:\s*Promise<([^{}]+?)>\s*\{\s*return call\(\s*"(\w+\.\w+)"`)
+	binding := regexp.MustCompile(`(?ms)^  \w+\(\s*([^()]*)\)\s*:\s*Promise<([^{}]+?)>\s*\{\s*return (?:rpc\.)?call\(\s*"(\w+\.\w+)"`)
 	signatures := map[string]string{}
 	for _, m := range binding.FindAllStringSubmatch(string(client), -1) {
 		var args []string
 		for arg := range strings.SplitSeq(m[1], ",") {
+			// The abort signal stays in the renderer, like context.Context in Go.
+			if m[3] == "Services.TestService" && strings.TrimSpace(arg) == "signal?: AbortSignal" {
+				continue
+			}
 			if _, typ, ok := strings.Cut(arg, ":"); ok {
 				args = append(args, strings.TrimSpace(typ))
 			}

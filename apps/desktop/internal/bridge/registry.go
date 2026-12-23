@@ -78,7 +78,13 @@ func (r *registry) Bind(services ...any) error {
 // Plugin assets are strings, so their JSON can be larger than the Core body.
 func serviceReplyBytes(name string) int {
 	const header = 2 << 10
+	if controlMethod(name) {
+		return 0
+	}
 	switch name {
+	case "Services.ListServices":
+		// The service combines multiple separately bounded Core pages.
+		return MaxEnvelopeBytes
 	case "Records.GetRequestAuditContent", "Records.GetRequestConversationContent", "Records.GetRequestContextTexts":
 		return 96<<20 + header
 	case "Records.GetRequestSession", "AgentTools.RelayDetail", MethodPluginAsset:
@@ -88,8 +94,10 @@ func serviceReplyBytes(name string) int {
 	}
 }
 
-func windowMethod(name string) bool {
-	return name == MethodWindowControl || name == MethodWindowDragRegions
+// These operations have fixed, small replies and do no Core I/O. In
+// particular Stop must be able to cancel the calls occupying the queue.
+func controlMethod(name string) bool {
+	return name == MethodWindowControl || name == MethodWindowDragRegions || name == "Services.CancelServiceTest"
 }
 
 func (r *registry) HandleFunc(name string, fn any) error {
@@ -100,9 +108,8 @@ func (r *registry) HandleFunc(name string, fn any) error {
 	if err != nil {
 		return fmt.Errorf("bridge: %s: %w", name, err)
 	}
-	// Custom handlers have no service body limit. Only the fixed, small
-	// window operations are independent of response admission.
-	if !windowMethod(name) {
+	// Custom handlers have no service body limit.
+	if !controlMethod(name) {
 		m.replyBytes = MaxEnvelopeBytes
 	}
 	return r.register(map[string]*method{name: m})
