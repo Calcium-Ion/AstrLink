@@ -1,6 +1,7 @@
 package updates
 
 import (
+	"fmt"
 	"log"
 	"os"
 	"os/exec"
@@ -10,9 +11,13 @@ import (
 )
 
 // A previous release, autostart or a desktop restart may invoke the ELF
-// directly. Enter the installed launcher once before NSGo loads GTK. The
-// dynamic loader retains its startup search path. Restore the caller's
-// environment for Core, workers and any other programs started from Go.
+// directly. Enter the installed launcher once before NSGo loads GTK.
+//
+// Linux packages must use CGO_ENABLED=0 (checked by verify-desktop.mjs).
+// In that build Setenv/Unsetenv update only Go's environment, so Core and
+// workers inherit the original paths via os.Environ while purego GTK and
+// WebKit helpers still see the launcher's paths in libc. A cgo build also
+// updates libc and must not be packaged with the private GTK runtime.
 func init() {
 	if _, launched := os.LookupEnv("ASTRLINK_ORIGINAL_LIBS"); !launched {
 		exe, err := os.Executable()
@@ -69,14 +74,21 @@ func refreshDesktopEntry(target string) error {
 		return nil
 	}
 	exe := filepath.Join(target, "astrlink")
-	if !strings.Contains(string(old), `Exec="`+exe+`"`) && !strings.Contains(string(old), `Exec="`+exe+`-launch"`) {
+	if strings.ContainsAny(exe, "\r\n") {
+		return fmt.Errorf("invalid desktop executable path")
+	}
+	// Accept both older unescaped registrations and our refreshed entries.
+	matches := func(file string) bool {
+		return strings.Contains(string(old), `Exec="`+file+`"`) || strings.Contains(string(old), desktopExec(file))
+	}
+	if !matches(exe) && !matches(exe+"-launch") {
 		return nil
 	}
 	entry, err := os.ReadFile(filepath.Join(target, "astrlink.desktop"))
 	if err != nil {
 		return err
 	}
-	text := strings.NewReplacer("Exec=astrlink", `Exec="`+exe+`-launch"`, "Icon=astrlink", "Icon="+exe+".png").Replace(string(entry))
+	text := strings.NewReplacer("Exec=astrlink", desktopExec(exe+"-launch"), "Icon=astrlink", "Icon="+exe+".png").Replace(string(entry))
 	if err = os.WriteFile(path, []byte(text), 0644); err != nil {
 		return err
 	}

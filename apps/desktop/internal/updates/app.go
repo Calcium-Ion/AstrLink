@@ -975,7 +975,7 @@ func (m *Manager) Install(ctx context.Context) (UpdateSnapshot, error) {
 	}
 	err = p.installer.Install(ctx, nil)
 	if err == nil && m.appImage != "" && m.cfg.RelaunchAppImage == nil {
-		err = restartAfterExit(m.appImage, os.Args[1:])
+		err = restartAfterExit(m.appImage, relaunchArgs(os.Args[1:]))
 	}
 	if err != nil {
 		release()
@@ -1007,7 +1007,7 @@ func (m *Manager) restart(installer Installer) {
 	archive, _ := installer.(*archiveInstaller)
 	switch {
 	case m.appImage != "" && m.cfg.RelaunchAppImage != nil:
-		m.cfg.RelaunchAppImage(m.appImage, os.Args[1:], relaunchEnv(os.Environ()))
+		m.cfg.RelaunchAppImage(m.appImage, relaunchArgs(os.Args[1:]), relaunchEnv(os.Environ()))
 	case m.appImage != "" || archive != nil && archive.detached:
 		if m.cfg.Quit != nil {
 			m.cfg.Quit()

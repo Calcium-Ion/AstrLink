@@ -4,6 +4,40 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { stageWebView2, payloadScript } from "./package-windows.mjs";
 
+it("defers prerequisites and legacy removal until after directory selection and shutdown", () => {
+  const script = readFileSync("installer/windows.nsi", "utf8").replace(
+    '!include "windows.nsh"',
+    () => readFileSync("installer/windows.nsh", "utf8"),
+  );
+  const init = script.match(/Function \.onInit\b([\s\S]*?)FunctionEnd/)![1];
+  const customInit = script.match(/!macro customInit\b([\s\S]*?)!macroend/)![1];
+  expect(init).toContain("!insertmacro customInit");
+  expect(customInit).toMatch(/"\/UPDATE"[\s\S]*SetSilent silent/);
+  expect(init + customInit).not.toMatch(
+    /EnsureWebView2|AstrLinkInstallVcRuntime|AstrLinkRemoveLegacyInstall|AstrLinkStopProcesses/,
+  );
+  const sections = [
+    ...script.matchAll(/^Section([^\n]*)\n([\s\S]*?)^SectionEnd/gm),
+  ];
+  expect(script.indexOf("!insertmacro MUI_PAGE_DIRECTORY")).toBeGreaterThan(-1);
+  expect(sections[0].index).toBeGreaterThan(
+    script.indexOf("!insertmacro MUI_PAGE_DIRECTORY"),
+  );
+  expect(sections.map((m) => m[1].trim())).toEqual([
+    '"-AstrLinkProcesses"',
+    '"-AstrLinkPrerequisites"',
+    "",
+    '"Uninstall"',
+  ]);
+  expect(sections[0][2].trim()).toBe("Call AstrLinkStopProcesses");
+  expect(sections[1][2].trim().split(/\s*\r?\n\s*/)).toEqual([
+    "Call EnsureWebView2",
+    "!insertmacro AstrLinkInstallVcRuntime",
+    "!insertmacro AstrLinkRemoveLegacyInstall",
+  ]);
+  expect(sections[2][2]).toContain('File /r /x "astrlink-setup-*.exe"');
+});
+
 it("requires an authenticated Evergreen bootstrapper", async () => {
   const root = mkdtempSync(path.join(tmpdir(), "webview2-"));
   try {

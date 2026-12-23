@@ -33,6 +33,17 @@ Function CreateDesktopShortcut
   CreateShortcut "$DESKTOP\AstrLink.lnk" "$INSTDIR\AstrLink.exe"
 FunctionEnd
 
+; Only change the machine once the user has confirmed the final $INSTDIR.
+Section "-AstrLinkProcesses"
+  Call AstrLinkStopProcesses
+SectionEnd
+
+Section "-AstrLinkPrerequisites"
+  Call EnsureWebView2
+  !insertmacro AstrLinkInstallVcRuntime
+  !insertmacro AstrLinkRemoveLegacyInstall
+SectionEnd
+
 Section
   SetOutPath "$INSTDIR"
   File /r /x "astrlink-setup-*.exe" "${PAYLOAD}\*"
