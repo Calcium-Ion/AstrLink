@@ -307,6 +307,91 @@ index 076b9ee..ce26148 100644
  		case wmQueryEndSession:
  			return 1
  		case wmEndSession:
+diff --git a/core/webview.go b/core/webview.go
+index 48e6723..3387295 100644
+--- a/core/webview.go
++++ b/core/webview.go
+@@ -146,6 +146,7 @@ func (e *WebError) Unwrap() error { return e.Err }
+ type webNode struct {
+ 	config                      driver.WebConfig
+ 	sent                        driver.WebConfig
++	created                     *Signal[bool]
+ 	loadStart, load, navigation func(WebNavigation)
+ 	loadError                   func(error)
+ 	openWindow                  func(WebWindowRequest)
+@@ -355,6 +356,10 @@ func (t *Tree) dispatchWeb(n *node, ev driver.Event) {
+ 		}
+ 	}
+ 	switch ev.Kind {
++	case driver.EventWebCreated:
++		if wn.created != nil {
++			wn.created.Set(true)
++		}
+ 	case driver.EventLoadStart:
+ 		// The page that would answer is going.
+ 		t.endEvals(n, ErrWebPageLeft)
+@@ -426,6 +431,7 @@ func (wn *webNode) events() driver.EventMask {
+ 			m |= 1 << k
+ 		}
+ 	}
++	bit(driver.EventWebCreated, wn.created != nil)
+ 	bit(driver.EventLoadStart, wn.loadStart != nil || len(wn.evals) > 0)
+ 	bit(driver.EventLoad, wn.load != nil)
+ 	bit(driver.EventNavigationStateChange, wn.navigation != nil)
+@@ -436,6 +442,28 @@ func (wn *webNode) events() driver.EventMask {
+ 	return m
+ }
+ 
++// OnWebCreated runs fn once when WebKitGTK creates the native widget.
++// Register while mounting the WebView, before its first commit.
++func (r *Ref) OnWebCreated(cx *Scope, fn func()) {
++	if r == nil || cx == nil || fn == nil {
++		return
++	}
++	// The effect runs after the returned WebView has bound its Ref.
++	cx.Effect(func() {
++		if r.n == nil || r.n.deleted || r.n.web == nil {
++			return
++		}
++		wn := r.n.web
++		if wn.created == nil {
++			wn.created = NewSignal(cx, false)
++			r.t.touch(r.n)
++		}
++		if wn.created.Get() {
++			cx.Untrack(fn)
++		}
++	})
++}
++
+ // webCommand sends c to the web view r names.
+ func (r *Ref) webCommand(c driver.WebCommand, value string) {
+ 	if r.n == nil || r.n.deleted || r.n.web == nil {
+diff --git a/internal/driver/events.go b/internal/driver/events.go
+index c65887e..efb65c8 100644
+--- a/internal/driver/events.go
++++ b/internal/driver/events.go
+@@ -153,6 +153,8 @@ const (
+ 	EventFirstFrame
+ 	// EventViewDrag marks an in-window drag source. A native drag interaction reports its source ID, gesture Phase and surface Point. The value never leaves the engine.
+ 	EventViewDrag
++	// EventWebCreated reports that WebKitGTK created the native widget for ID.
++	EventWebCreated
+ 
+ 	// eventMaskEnd is one past the last view-subscribable EventKind; it
+ 	// must stay <= 64 so every maskable kind has its own bit in EventMask.
+diff --git a/internal/driver/kindnames_gen.go b/internal/driver/kindnames_gen.go
+index 9ef20ff..e0785d5 100644
+--- a/internal/driver/kindnames_gen.go
++++ b/internal/driver/kindnames_gen.go
+@@ -216,6 +216,7 @@ var eventKindNames = map[EventKind]string{
+ 	EventWheel:                 "EventWheel",
+ 	EventFirstFrame:            "EventFirstFrame",
+ 	EventViewDrag:              "EventViewDrag",
++	EventWebCreated:            "EventWebCreated",
+ 	EventBack:                  "EventBack",
+ 	EventBackStarted:           "EventBackStarted",
+ 	EventBackCancelled:         "EventBackCancelled",
 diff --git a/internal/driver/webview.go b/internal/driver/webview.go
 index 1e5856c..b5883f8 100644
 --- a/internal/driver/webview.go
@@ -390,7 +475,7 @@ index bf62398..d32dd85 100644
  	if _, err := os.Stat("/.flatpak-info"); err == nil {
  		t.Skip("runs in a Flatpak")
 diff --git a/internal/platform/linux/web.go b/internal/platform/linux/web.go
-index 8513de9..1b062eb 100644
+index 8513de9..ff22152 100644
 --- a/internal/platform/linux/web.go
 +++ b/internal/platform/linux/web.go
 @@ -406,8 +406,7 @@ func (w *window) configureWeb(v *view, c *driver.WebConfig) {
@@ -428,6 +513,14 @@ index 8513de9..1b062eb 100644
  	wv.content = webkitWebViewGetUserContentManager(wv.widget)
  	wv.bridge = newWebBridgeState(randomWebToken)
  	wv.page = ""
+@@ -611,6 +621,7 @@ func (w *window) makeWeb(v *view) {
+ 	w.connect(v, scroll, "decelerate", cbWebScrollDecelerate)
+ 	gtkWidgetAddController(wv.widget, scroll)
+ 	wv.scroll = scroll
++	w.report(v, driver.Event{Kind: driver.EventWebCreated, ID: v.id})
+ }
+ 
+ // registerWebSchemes registers the schemes wv's app serves on its page's WebKitWebContext, which every page of the process shares, so a scheme is registered once for every view that serves it.
 diff --git a/internal/platform/windows/web.go b/internal/platform/windows/web.go
 index 1517c27..f18a645 100644
 --- a/internal/platform/windows/web.go
@@ -597,13 +690,24 @@ index 3faccee..d033d36 100644
  		w:        w,
  		v:        &view{id: 4, events: driver.EventMask(1 << driver.EventError)},
 diff --git a/nsgotest/reports.go b/nsgotest/reports.go
-index 874222d..c40ac98 100644
+index 874222d..7f25935 100644
 --- a/nsgotest/reports.go
 +++ b/nsgotest/reports.go
-@@ -1068,6 +1068,18 @@ func (a *App) Navigate(selector string, nav driver.WebNavigation) {
+@@ -1068,6 +1068,29 @@ func (a *App) Navigate(selector string, nav driver.WebNavigation) {
  	}
  }
  
++// CreateWeb reports successful native widget creation before navigation.
++func (s *Surface) CreateWeb(selector string) {
++	a := s.open()
++	a.t.Helper()
++	v := a.FindMounted(selector)
++	if v.Kind != KindWeb || !v.Events.Has(driver.EventWebCreated) {
++		a.t.Fatalf("nsgotest: %q has no web creation listener", selector)
++	}
++	a.dispatch(driver.Event{Kind: driver.EventWebCreated, ID: v.ID})
++}
++
 +// FailWebInit reports the same permanent runtime failure as the Windows
 +// and Linux backends to a headless surface's mounted WebView.
 +func (s *Surface) FailWebInit(selector string, cause error) {
@@ -619,3 +723,15 @@ index 874222d..c40ac98 100644
  // EndWebProcess ends the engine's process showing the page of the web view selector matches, as a platform's does when it crashes or the system reclaims its memory: OnError receives a *core.WebError wrapping core.ErrWebProcessGone, pending Evaluates end with it, and the platform loads the page again. Headless, it reports only the error, for the page at the view's Src, its HTML's BaseURL or about:blank, and the page loading again is Navigate's to report. Under -target it needs a test host that can end the process, and skips the test's remaining steps without one.
  func (a *App) EndWebProcess(selector string) {
  	a.t.Helper()
+diff --git a/nsgotest/views.go b/nsgotest/views.go
+index 1d14792..5273a4f 100644
+--- a/nsgotest/views.go
++++ b/nsgotest/views.go
+@@ -97,6 +97,7 @@ const (
+ 	EventLoad                  = driver.EventLoad
+ 	EventFirstFrame            = driver.EventFirstFrame
+ 	EventViewDrag              = driver.EventViewDrag
++	EventWebCreated            = driver.EventWebCreated
+ 	EventError                 = driver.EventError
+ 	EventLoadEnd               = driver.EventLoadEnd
+ 	EventPressOutside          = driver.EventPressOutside

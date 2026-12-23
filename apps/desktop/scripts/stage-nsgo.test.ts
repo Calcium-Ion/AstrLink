@@ -58,6 +58,7 @@ type Bounds struct{}
 type Scope struct{}
 func (*Ref) SetWebTransparent(bool) {}
 func (*Ref) SetWebDragRegions([]Bounds) {}
+func (*Ref) OnWebCreated(*Scope, func()) {}
 `,
   );
   writeFileSync(path.join(Dir, "desktop/window.go"), windowMethods);
@@ -131,6 +132,7 @@ it("compiles the patch interfaces on a fresh copy and every cache hit", () => {
   for (const signature of [
     "SetWebTransparent(bool)",
     "SetWebDragRegions([]core.Bounds)",
+    "OnWebCreated(*core.Scope, func())",
     "OnSecondaryClick(func())",
     "ShowInactive()",
     "Focused() bool",
@@ -143,6 +145,11 @@ it("compiles the patch interfaces on a fresh copy and every cache hit", () => {
   expect(() => patchedModule(root, { info })).toThrow(/RequestClose/);
   writeFileSync(file(info.Dir), windowMethods);
   const cached = patchedModule(root, { info });
+  const core = path.join(cached, "core/core.go");
+  const methods = readFileSync(core, "utf8");
+  writeFileSync(core, methods.replace("OnWebCreated", "OnWebLoad"));
+  expect(() => patchedModule(root, { info })).toThrow(/OnWebCreated/);
+  writeFileSync(core, methods);
   writeFileSync(
     file(cached),
     windowMethods

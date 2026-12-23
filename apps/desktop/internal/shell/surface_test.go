@@ -599,8 +599,97 @@ func TestHiddenMainDefersControllerFailureUntilReopened(t *testing.T) {
 	}
 }
 
-func TestFatalToyWebViewFailureClosesWithoutPresentation(t *testing.T) {
+// Wait for earlier lifecycle callbacks and any graph work they posted.
+func drainWindowCallbacks(m *nsgotest.App, a *App) {
+	done := make(chan struct{}, 1)
+	a.callbacks.add(func() { done <- struct{}{} })
+	m.WaitUntil(time.Second, func() bool { return len(done) != 0 || m.Quits != 0 })
+	m.Settle()
+}
+
+func TestCloseToTrayCancelsQueuedControllerFailure(t *testing.T) {
 	m, a, _ := testAppOn(t, core.OSWindows)
+	s, page := testWindow(t, m, "main")
+	allowHide := make(chan struct{})
+	worker(m, func() bool {
+		s.OnClosing(func() {
+			select {
+			case <-allowHide:
+				s.Hide()
+			case <-a.ctx.Done():
+			}
+		})
+		s.OnReadyToShow(s.Show)
+		return true
+	})
+	page.PostMessage("id:desktop-page", readyMessage)
+	m.WaitUntil(time.Second, s.window.Visible)
+	if page.Close() {
+		t.Fatal("close bypassed the tray policy")
+	}
+	// The close callback owns the lifecycle worker, but the graph can still
+	// report a failed controller recreation before that callback calls Hide.
+	page.EndWebProcess("id:desktop-page")
+	reportUnavailable(m, s, page, errors.New("controller recreation failed"))
+	if !s.failureQueued || !s.window.Visible() || !s.foreground {
+		t.Fatal("expected a queued failure while the close was pending")
+	}
+	close(allowHide)
+	drainWindowCallbacks(m, a)
+	if s.window.Visible() || s.foreground || s.failureQueued || !s.fatalInit || s.IsDestroyed() ||
+		len(m.Notifications) != 0 || m.Quits != 0 {
+		t.Fatalf("after hide: visible=%v foreground=%v queued=%v fatal=%v destroyed=%v notifications=%d quits=%d",
+			s.window.Visible(), s.foreground, s.failureQueued, s.fatalInit, s.IsDestroyed(), len(m.Notifications), m.Quits)
+	}
+
+	worker(m, func() bool { s.Show(); return true })
+	m.WaitUntil(time.Second, func() bool { return m.Quits != 0 })
+	if len(m.Notifications) != 1 || m.Quits != 1 || s.window.Visible() {
+		t.Fatal("reopening the failed window should notify and quit exactly once without showing it")
+	}
+}
+
+func TestQueuedFailureCannotConsumeNewForegroundRequest(t *testing.T) {
+	m, a, _ := testAppOn(t, core.OSWindows)
+	s, page := testWindow(t, m, "main")
+	reportUnavailable(m, s, page, errors.New("controller unavailable"))
+
+	// Hold the worker until both presentations have queued their failures.
+	resume := make(chan struct{})
+	a.callbacks.add(func() {
+		select {
+		case <-resume:
+		case <-a.ctx.Done():
+		}
+	})
+	var reopenPending bool
+	worker(m, func() bool {
+		s.Show()
+		s.Hide()
+		// Inspect the graph between the stale callback and the new one.
+		a.callbacks.add(func() {
+			s.do(func() {
+				reopenPending = s.foreground && s.failureQueued && len(m.Notifications) == 0
+			})
+		})
+		s.Focus()
+		return true
+	})
+	close(resume)
+	m.WaitUntil(time.Second, func() bool { return m.Quits != 0 })
+	if !reopenPending || len(m.Notifications) != 1 || m.Quits != 1 || s.window.Visible() {
+		t.Fatal("the stale callback consumed or cleared the new foreground request")
+	}
+}
+
+func TestFatalToyWebViewFailureClosesWithoutPresentation(t *testing.T) {
+	t.Run("WebView2", func(t *testing.T) { testFailedToy(t, core.OSWindows) })
+	t.Run("WebKitGTK", func(t *testing.T) { testFailedToy(t, core.OSLinux) })
+}
+
+func testFailedToy(t *testing.T, platform core.OS) {
+	t.Helper()
+	m, a, _ := testAppOn(t, platform)
 	s := testOverlay(t, m)
 	page := m.Surface("index:0")
 	outcome := make(chan string, 2)
@@ -609,7 +698,13 @@ func TestFatalToyWebViewFailureClosesWithoutPresentation(t *testing.T) {
 		s.OnReadyToShow(func() { s.ShowInactive(); outcome <- "presented" })
 		return true
 	})
-	reportUnavailable(m, s, page, errors.New("WebView2 missing"))
+	// Give a premature ShowInactive a chance to reach the backend before
+	// it reports the permanent failure from its first WebView configuration.
+	drainWindowCallbacks(m, a)
+	if s.window.Visible() || s.shown || len(outcome) != 0 || page.Config().PointerEvents != core.WindowPointerNone {
+		t.Fatal("toy presented or captured input before native WebView creation")
+	}
+	reportUnavailable(m, s, page, errors.New("web runtime missing"))
 	m.WaitUntil(time.Second, func() bool { return len(outcome) != 0 })
 	if got := <-outcome; got != "closed" {
 		t.Fatalf("failed toy was %s", got)
@@ -630,6 +725,44 @@ func TestFatalToyWebViewFailureClosesWithoutPresentation(t *testing.T) {
 	}
 	if len(m.Notifications) != 0 || m.Quits != 0 || a.ctx.Err() != nil {
 		t.Fatal("failed overlay interrupted the gateway")
+	}
+}
+
+func TestWebKitGTKToyMapsAfterCreationBeforeNavigation(t *testing.T) {
+	m, a, _ := testAppOn(t, core.OSLinux)
+	s := testOverlay(t, m)
+	page := m.Surface("index:0")
+	host, ok := any(page).(interface{ CreateWeb(string) })
+	if !ok {
+		t.Skip("stock NSGo has no WebView creation event")
+	}
+	worker(m, func() bool { s.OnReadyToShow(s.ShowInactive); return true })
+	drainWindowCallbacks(m, a)
+	if s.webCreated || s.shown || s.window.Visible() || s.stopDeadline != nil {
+		t.Fatal("toy mapped before WebKitGTK created its widget")
+	}
+	host.CreateWeb("id:desktop-page")
+	drainWindowCallbacks(m, a)
+	if !s.webCreated || !s.shown || !s.window.Visible() || s.foreground || s.focused() || s.page != nil {
+		t.Fatal("toy must map without activation before the first navigation")
+	}
+	page.Navigate("id:desktop-page", core.WebNavigation{URL: buildinfo.AppOrigin + "/"})
+	page.PostMessage("id:desktop-page", readyMessage)
+	drainWindowCallbacks(m, a)
+	if s.page == nil || !s.page.ready || s.fatalInit || s.IsDestroyed() {
+		t.Fatal("mapped toy did not complete the handshake")
+	}
+	shows := 0
+	for _, cmd := range page.Window() {
+		switch cmd.Action {
+		case nsgotest.WindowShow:
+			shows++
+		case nsgotest.WindowOrderFront:
+			t.Fatal("toy requested activation")
+		}
+	}
+	if shows != 1 {
+		t.Fatalf("got %d native show requests, want one", shows)
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 // The packaging coordinator applies the patches in patches/ for releases.
 type dragView interface{ SetWebDragRegions([]core.Bounds) }
 type transparentView interface{ SetWebTransparent(bool) }
+type webCreatedView interface{ OnWebCreated(*core.Scope, func()) }
 type secondaryTray interface{ OnSecondaryClick(func()) }
 type inactiveWindow interface{ ShowInactive() }
 type closeRequester interface{ RequestClose() }
@@ -45,6 +46,12 @@ func setDragRegions(ref *core.Ref, regions []core.Bounds) {
 func transparent(ref *core.Ref) {
 	if v, ok := any(ref).(transparentView); ok {
 		v.SetWebTransparent(true)
+	}
+}
+
+func onWebCreated(ref *core.Ref, cx *core.Scope, fn func()) {
+	if v, ok := any(ref).(webCreatedView); ok {
+		v.OnWebCreated(cx, fn)
 	}
 }
 

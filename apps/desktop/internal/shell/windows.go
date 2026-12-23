@@ -163,10 +163,10 @@ func (s *Surface) OnClosed(fn func()) { s.do(func() { s.onClosed = fn }) }
 
 func (s *Surface) present(fn func()) {
 	s.do(func() {
+		s.foreground = !s.options.NoActivate
 		if s.closeFailedOverlay() || s.failIfUnavailable() {
 			return
 		}
-		s.foreground = !s.options.NoActivate
 		fn()
 	})
 }
@@ -190,7 +190,9 @@ func (s *Surface) Hide() {
 	s.do(func() {
 		s.cancelDeadline()
 		s.ready = nil
+		s.presentGen++
 		s.foreground = false
+		s.failureQueued = false
 		s.state.visible = false
 		s.window.Hide()
 	})
