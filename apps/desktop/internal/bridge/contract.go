@@ -22,6 +22,7 @@ const (
 	InlineLimitBytes = 256 * 1024
 	ChunkRawBytes    = 192 * 1024
 	MaxEnvelopeBytes = 128 * 1024 * 1024
+	maxActiveCalls   = 256
 
 	MethodWindowControl     = "window.control"
 	MethodWindowDragRegions = "window.dragRegions"
@@ -46,10 +47,11 @@ const (
 // subsequent messages with the same page. IDs are scoped to that document.
 // Raw values preserve explicit nulls, empty collections and positional args.
 type Envelope struct {
-	Version  int    `json:"v"`
-	Kind     string `json:"kind"`
-	Document string `json:"document"`
-	ID       string `json:"id,omitempty"`
+	Version  int      `json:"v"`
+	Kind     string   `json:"kind"`
+	Document string   `json:"document"`
+	ID       string   `json:"id,omitempty"`
+	IDs      []string `json:"ids,omitzero"` // KindCancel can target multiple calls atomically.
 
 	Method  string            `json:"method,omitempty"`
 	Args    []json.RawMessage `json:"args,omitzero"`

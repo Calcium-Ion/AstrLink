@@ -1494,7 +1494,8 @@ export const Services = {
   },
   /**
    * CancelServiceTest cancels a test this window started, reporting whether
-   * one was running.
+   * one was running. Flush transport aborts first so queued tests cannot
+   * take the slot this RPC may release.
    */
   cancelServiceTest(serviceID: string, testID: string): Promise<boolean> {
     return call("Services.CancelServiceTest", serviceID, testID);

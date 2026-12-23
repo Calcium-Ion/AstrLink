@@ -4,6 +4,7 @@ export const INLINE_LIMIT = 256 * 1024;
 export const CHUNK_BYTES = 192 * 1024;
 export const MAX_ENVELOPE = 128 * 1024 * 1024;
 export const MAX_TRANSFERS = 4;
+export const MAX_ACTIVE_CALLS = 256;
 export const TRANSFER_TIMEOUT = 30_000;
 
 export type Chunk = {
@@ -28,16 +29,32 @@ type Frame =
 export type Outbound =
   | { kind: "ready" }
   | { kind: "call"; id: string; method: string; args: unknown[] }
-  | { kind: "cancel"; id: string }
+  | { kind: "cancel"; id: string; ids?: string[] }
+  | { kind: "cancel"; id?: string; ids: string[] }
   | { kind: "chunk_ack"; id: string; index: number }
   | Chunk;
 
 export function encode(document: string, msg: Outbound): string {
+  if (msg.kind === "cancel") {
+    const { id, ids = [] } = msg;
+    if (
+      !Array.isArray(ids) ||
+      ids.length > MAX_ACTIVE_CALLS ||
+      (id === undefined ? !ids.length : !validID(id)) ||
+      !Array.from(ids).every(validID)
+    )
+      throw new Error("Invalid desktop cancellation");
+  }
   return JSON.stringify({ v: VERSION, document, ...msg });
 }
 
 function validID(id: unknown): id is string {
-  return typeof id === "string" && id.length > 0 && id.length <= 128;
+  return (
+    typeof id === "string" &&
+    id.length > 0 &&
+    id.length <= 128 &&
+    new TextEncoder().encode(id).length <= 128
+  );
 }
 
 // Decode only host -> page messages. Unrelated MessageEvents and replies for

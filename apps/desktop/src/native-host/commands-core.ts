@@ -14,6 +14,7 @@ import {
   Tokens,
   Usage,
 } from "./bindings";
+import { nativeRuntime } from "./runtime";
 import type { CommandTable } from "./types";
 
 const serviceTestAborts = new Map<string, AbortController>();
@@ -103,6 +104,12 @@ export const coreCommands = {
       serviceTestAborts.delete(key);
       controller.abort();
     }
+    // Stop aborts all active tests synchronously. Post their call IDs together
+    // before any owner-scoped cancellation RPC can free a running slot.
+    const { transport } = nativeRuntime();
+    await transport.flushCancels();
+    // A pagehide during the flush must not redirect Stop to a new page.
+    transport.assertOpen();
     const serverCanceled = await Services.cancelServiceTest(
       a.serviceId,
       a.testId,

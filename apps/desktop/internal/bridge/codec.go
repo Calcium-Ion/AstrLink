@@ -37,6 +37,18 @@ func validInbound(msg Envelope) bool {
 	if msg.Kind != KindChunk && msg.Kind != KindChunkAck && msg.Index != nil {
 		return false
 	}
+	if msg.Kind == KindCancel {
+		if msg.ID == "" && len(msg.IDs) == 0 || len(msg.IDs) > maxActiveCalls {
+			return false
+		}
+		for _, id := range msg.IDs {
+			if id == "" || len(id) > 128 {
+				return false
+			}
+		}
+	} else if msg.IDs != nil {
+		return false
+	}
 	if msg.Kind == KindCall {
 		return msg.Method != "" && msg.Args != nil
 	}

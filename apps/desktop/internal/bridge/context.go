@@ -125,7 +125,7 @@ func (p *page) beginLocked(id string, large, control bool) (*request, error) {
 		return nil, errInvalidEnvelope
 	}
 	// Keep window actions and service-test cancellation available at capacity.
-	limit := 256
+	limit := maxActiveCalls
 	if control {
 		limit += maxTransfers
 	}
@@ -155,16 +155,30 @@ func (p *page) finishLocked(id string, req *request) {
 	delete(p.active, id)
 }
 
-func (p *page) cancelRequest(id string) {
+func (p *page) cancelRequests(msg Envelope) {
+	ids := make(map[string]struct{}, len(msg.IDs)+1)
+	if msg.ID != "" {
+		ids[msg.ID] = struct{}{}
+	}
+	for _, id := range msg.IDs {
+		ids[id] = struct{}{}
+	}
+
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if req := p.active[id]; req != nil {
-		req.cancel()
-		if req.partial != nil {
-			p.finishLocked(id, req)
+	// Take the page lock before the queue lock, as in prepare and enqueue.
+	// Canceling even one running call can immediately release its slot.
+	p.transfers.cancelWaiters(ids)
+	for id := range ids {
+		if req := p.active[id]; req != nil {
+			if req.partial != nil {
+				p.finishLocked(id, req)
+			} else {
+				req.cancel()
+			}
 		}
-	}
-	if tx := p.outgoing[id]; tx != nil {
-		tx.cancel()
+		if tx := p.outgoing[id]; tx != nil {
+			tx.cancel()
+		}
 	}
 }

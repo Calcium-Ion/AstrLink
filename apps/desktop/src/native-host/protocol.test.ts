@@ -6,6 +6,7 @@ import {
   decode,
   encode,
   INLINE_LIMIT,
+  MAX_ACTIVE_CALLS,
   MAX_ENVELOPE,
 } from "./protocol";
 
@@ -36,6 +37,37 @@ it("preserves wire spelling, nulls, empty collections, Unicode and index zero", 
         "d",
       ),
     ).toMatchObject({ value });
+  }
+});
+
+it("encodes bounded cancel batches and preserves single-ID frames", () => {
+  for (const targets of [
+    { id: "1" },
+    { ids: ["1", "2", "3"] },
+    { id: "1", ids: ["1", "2"] },
+    { ids: Array(MAX_ACTIVE_CALLS).fill("1") },
+  ]) {
+    const raw = encode("d", { kind: "cancel", ...targets });
+    expect(JSON.parse(raw)).toEqual({
+      v: 1,
+      document: "d",
+      kind: "cancel",
+      ...targets,
+    });
+    expect(decode(raw, "d")).toBeNull();
+  }
+  const sparse = ["1"];
+  sparse.length = 2;
+  for (const targets of [
+    { id: "" },
+    { ids: [] },
+    { ids: sparse },
+    { ids: ["1", ""] },
+    { id: "1", ids: ["", "2"] },
+    { ids: ["字".repeat(43)] },
+    { ids: Array(MAX_ACTIVE_CALLS + 1).fill("1") },
+  ]) {
+    expect(() => encode("d", { kind: "cancel", ...targets })).toThrow();
   }
 });
 

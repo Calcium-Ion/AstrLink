@@ -4,6 +4,7 @@ import {
   chunk,
   chunkBytes,
   INLINE_LIMIT,
+  MAX_ACTIVE_CALLS,
   MAX_TRANSFERS,
   TRANSFER_TIMEOUT,
   type Chunk,
@@ -71,7 +72,8 @@ it("honors abort signals, including before send, and rejects on teardown", async
   const ctrl = new AbortController();
   const pending = transport.request("wait", [], ctrl.signal);
   ctrl.abort();
-  expect(sent.at(-1)).toMatchObject({ kind: "cancel", id: "1" });
+  await transport.flushCancels();
+  expect(sent.at(-1)).toEqual({ v: 1, document: "d", kind: "cancel", id: "1" });
   await expect(pending).rejects.toMatchObject({ code: "canceled" });
   await expect(
     transport.request("stale", [], ctrl.signal),
@@ -85,6 +87,53 @@ it("honors abort signals, including before send, and rejects on teardown", async
   receive({ kind: "event", name: "hello", payload: 1 });
   expect(fn).not.toHaveBeenCalled();
   expect(sent.filter((m) => m.kind === "cancel")).toHaveLength(2);
+});
+
+it("rejects aborted calls locally and posts one cancel batch per turn", async () => {
+  const { transport, sent, receive } = setup();
+  const controllers = [
+    new AbortController(),
+    new AbortController(),
+    new AbortController(),
+  ];
+  const pending = Promise.allSettled(
+    controllers.map(({ signal }) => transport.request("wait", [], signal)),
+  );
+  const flushes = controllers.map((controller) => {
+    controller.abort();
+    return transport.flushCancels();
+  });
+  expect(new Set(flushes).size).toBe(1);
+  expect(sent).toHaveLength(4);
+  // A reply arriving even before the microtask cannot settle an aborted call.
+  receive({ kind: "result", id: "2", value: "late" });
+  await Promise.all(flushes);
+  expect(sent.slice(4)).toEqual([
+    { v: 1, document: "d", kind: "cancel", ids: ["1", "2", "3"] },
+  ]);
+  for (const outcome of await pending)
+    expect(outcome).toMatchObject({
+      status: "rejected",
+      reason: { code: "canceled" },
+    });
+});
+
+it("drains pending cancels synchronously on disposal within the wire limit", async () => {
+  const { transport, sent } = setup();
+  const ctrl = new AbortController();
+  const pending = Promise.allSettled(
+    Array.from({ length: MAX_ACTIVE_CALLS + 1 }, () =>
+      transport.request("wait", [], ctrl.signal),
+    ),
+  );
+  ctrl.abort();
+  transport.dispose();
+  const cancels = sent.filter((frame) => frame.kind === "cancel");
+  expect(cancels).toHaveLength(2);
+  expect(cancels[0].ids).toHaveLength(MAX_ACTIVE_CALLS);
+  expect(cancels[1].id).toBe(String(MAX_ACTIVE_CALLS + 1));
+  await pending;
+  expect(sent.filter((frame) => frame.kind === "cancel")).toEqual(cancels);
 });
 
 it("waits for matching acknowledgements and reassembles UTF-8 across boundaries", async () => {
