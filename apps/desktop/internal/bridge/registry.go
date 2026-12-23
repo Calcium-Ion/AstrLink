@@ -27,6 +27,7 @@ type method struct {
 	params      []reflect.Type
 	result      reflect.Type
 	hasError    bool
+	largeRead   bool
 }
 
 var (
@@ -62,6 +63,13 @@ func (r *registry) Bind(services ...any) error {
 			if err != nil {
 				return fmt.Errorf("bridge: %s: %w", key, err)
 			}
+			// Asset requests and the reads with raised Core body limits
+			// (control.BodyLimit) need admission before fetching the body.
+			switch key {
+			case MethodPluginAsset, "Records.GetRequestAuditContent", "Records.GetRequestConversationContent",
+				"Records.GetRequestContextTexts", "Records.GetRequestSession", "AgentTools.RelayDetail":
+				m.largeRead = true
+			}
 			if batch[key] != nil {
 				return fmt.Errorf("bridge: duplicate method %s", key)
 			}
@@ -79,6 +87,9 @@ func (r *registry) HandleFunc(name string, fn any) error {
 	if err != nil {
 		return fmt.Errorf("bridge: %s: %w", name, err)
 	}
+	// Custom handlers have no service body limit. Keep window controls and
+	// void commands responsive even when all transfers are awaiting acks.
+	m.largeRead = m.result != nil && name != MethodWindowControl
 	return r.register(map[string]*method{name: m})
 }
 

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { act, type ComponentType } from "react";
+import { act, StrictMode, type ComponentType } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -65,6 +65,18 @@ let container: HTMLDivElement;
 /** What each plugin's code does once loaded, by key. */
 let plugins: Record<string, (client: PluginClientHost) => void>;
 let appended: string[];
+const loadingKey = "astrlink:plugin-ui-loading";
+
+function delayAsset() {
+  let release!: () => void;
+  mocks.asset.mockReturnValueOnce(
+    new Promise((resolve) => {
+      release = () =>
+        resolve({ content: "script", mimeType: "text/javascript" });
+    }),
+  );
+  return release;
+}
 
 function list(...entries: { key: string; version?: string }[]) {
   return {
@@ -140,6 +152,7 @@ describe("plugin interfaces", () => {
 
   afterEach(async () => {
     await act(async () => root.unmount());
+    vi.useRealTimers();
     container.remove();
     for (const key of Object.keys(pluginUi.get().loaded)) pluginUi.drop(key);
     vi.restoreAllMocks();
@@ -269,24 +282,160 @@ describe("plugin interfaces", () => {
   });
 
   it("ignores a superseded asset and revokes the old URL without dropping the new version", async () => {
-    let release!: (value: unknown) => void;
-    mocks.asset.mockReturnValueOnce(
-      new Promise((resolve) => {
-        release = resolve;
-      }),
-    );
+    vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    const release = delayAsset();
     mocks.listPlugins.mockResolvedValue(list({ key: "notes", version: "v1" }));
     plugins.notes = () => {};
     await render();
+    const old = localStorage.getItem(loadingKey);
+    expect(old).toBeTruthy();
     mocks.listPlugins.mockResolvedValue(list({ key: "notes", version: "v2" }));
     await act(async () => pluginUi.refresh());
     await settle();
-    release({ content: "old", mimeType: "text/javascript" });
+    const current = localStorage.getItem(loadingKey);
+    expect(current).toBeTruthy();
+    expect(current).not.toBe(old);
+    release();
     await settle();
+    expect(localStorage.getItem(loadingKey)).toBe(current);
     expect(appended).toEqual(["blob:test-1"]);
     expect(pluginUi.get().loaded.notes).toBe("v2");
     expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:test-2");
     expect(pluginOfScript("blob:test-1")).toBe("notes");
+  });
+
+  it("loads all bundles with at most three asset requests in flight", async () => {
+    const keys = ["one", "two", "three", "four", "five", "six", "seven"];
+    mocks.listPlugins.mockResolvedValue(
+      list(...keys.map((key) => ({ key, version: "v1" }))),
+    );
+    const replies = keys.map(() => delayAsset());
+    for (const key of keys) plugins[key] = () => {};
+    await render();
+    expect(mocks.asset).toHaveBeenCalledTimes(3);
+    for (const [i, reply] of replies.entries()) {
+      await act(async () => reply());
+      await settle();
+      expect(mocks.asset).toHaveBeenCalledTimes(Math.min(i + 4, keys.length));
+    }
+    expect(Object.keys(pluginUi.get().loaded)).toEqual(keys);
+  });
+
+  it("shares the asset limit across refreshes and skips canceled waiters", async () => {
+    const keys = ["one", "two", "three", "four", "five"];
+    mocks.listPlugins.mockResolvedValue(
+      list(...keys.map((key) => ({ key, version: "v1" }))),
+    );
+    const [first, second, third] = [delayAsset(), delayAsset(), delayAsset()];
+    await render();
+    plugins.next = () => {};
+    mocks.listPlugins.mockResolvedValue(list({ key: "next", version: "v2" }));
+    await act(async () => pluginUi.refresh());
+    await settle();
+    expect(mocks.asset).toHaveBeenCalledTimes(3);
+    await act(async () => second());
+    await settle();
+    expect(mocks.asset.mock.calls.map(([, asset]) => asset.key)).toEqual([
+      "one",
+      "two",
+      "three",
+      "next",
+    ]);
+    first();
+    third();
+    await settle();
+    expect(pluginUi.get().loaded).toEqual({ next: "v2" });
+    expect(appended).toHaveLength(1);
+  });
+
+  it.each(["disabled", "empty", "list error", "unmount", "manual safe mode"])(
+    "clears an interrupted load on %s before a clean restart",
+    async (reason) => {
+      const release = delayAsset();
+      mocks.listPlugins.mockResolvedValue(
+        list({ key: "notes", version: "v1" }),
+      );
+      await render();
+      expect(localStorage.getItem(loadingKey)).toBeTruthy();
+      mocks.listPlugins.mockResolvedValue(list());
+      if (reason === "unmount") {
+        await act(async () => root.render(null));
+      } else if (reason === "manual safe mode") {
+        await act(async () => setPluginUiSafeMode(true));
+      } else {
+        if (reason === "disabled")
+          mocks.listPlugins.mockResolvedValueOnce(list({ key: "notes" }));
+        if (reason === "list error")
+          mocks.listPlugins.mockRejectedValueOnce(new Error("offline"));
+        await act(async () => pluginUi.refresh());
+      }
+      expect(localStorage.getItem(loadingKey)).toBeNull();
+      release();
+      await settle();
+      expect(appended).toEqual([]);
+      await act(async () => root.render(null));
+      localStorage.removeItem("astrlink:plugin-ui-safe-mode");
+      await render();
+      expect(pluginUi.get().safeMode).toBe("off");
+      expect(mocks.warning).not.toHaveBeenCalled();
+    },
+  );
+
+  it("clears a settling load on a no-op refresh without fetching it again", async () => {
+    mocks.listPlugins.mockResolvedValue(list({ key: "notes", version: "v1" }));
+    plugins.notes = () => {};
+    await render();
+    expect(localStorage.getItem(loadingKey)).toBeTruthy();
+    await act(async () => pluginUi.refresh());
+    await settle();
+    expect(localStorage.getItem(loadingKey)).toBeNull();
+    expect(mocks.asset).toHaveBeenCalledOnce();
+    expect(pluginUi.get().loaded.notes).toBe("v1");
+  });
+
+  it("allows only the latest load's settle timer to clear its marker", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    mocks.listPlugins.mockResolvedValue(list({ key: "notes", version: "v1" }));
+    plugins.notes = () => {};
+    await render();
+    const release = delayAsset();
+    mocks.listPlugins.mockResolvedValue(list({ key: "notes", version: "v2" }));
+    await act(async () => pluginUi.refresh());
+    const current = localStorage.getItem(loadingKey);
+    expect(current).toBeTruthy();
+    vi.advanceTimersByTime(10_000);
+    expect(localStorage.getItem(loadingKey)).toBe(current);
+    await act(async () => release());
+    await settle();
+    vi.advanceTimersByTime(9_999);
+    expect(localStorage.getItem(loadingKey)).toBe(current);
+    vi.advanceTimersByTime(1);
+    expect(localStorage.getItem(loadingKey)).toBeNull();
+  });
+
+  it("detects the marker left by a crashed renderer even with StrictMode effect replay", async () => {
+    const release = delayAsset();
+    mocks.listPlugins.mockResolvedValue(list({ key: "notes", version: "v1" }));
+    await render();
+    const interrupted = localStorage.getItem(loadingKey);
+    expect(interrupted).toBeTruthy();
+    await act(async () => root.render(null));
+    release();
+    await settle();
+    // Restore exactly the persistent state at the moment of the crash.
+    localStorage.setItem(loadingKey, interrupted!);
+    await act(async () =>
+      root.render(
+        <StrictMode>
+          <PluginUiLoader isReady onNavigate={() => {}} sessionKey="core-2" />
+        </StrictMode>,
+      ),
+    );
+    expect(pluginUi.get().safeMode).toBe("crashed");
+    expect(localStorage.getItem(loadingKey)).toBeNull();
+    expect(mocks.warning).toHaveBeenCalledOnce();
+    expect(mocks.asset).toHaveBeenCalledOnce();
+    expect(appended).toEqual([]);
   });
 
   it("keeps same-origin web loading without desktop globals", async () => {

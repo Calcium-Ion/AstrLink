@@ -121,12 +121,32 @@ function writeStorage(key: string, value: string | null) {
 /** Whether the last load of plugins' interfaces left the window running. */
 function initialSafeMode(): SafeMode {
   if (readStorage(SAFE_MODE_KEY) === "1") return "manual";
-  const loading = Number(readStorage(LOADING_KEY));
+  // Older windows wrote just the timestamp.
+  const loading = Number(readStorage(LOADING_KEY)?.split(":", 1)[0]);
   if (loading > 0 && Date.now() - loading < STALE_LOAD_MS) {
     writeStorage(LOADING_KEY, null);
     return "crashed";
   }
   return "off";
+}
+
+let loadingGeneration = 0;
+
+// Intentional cancellation ends this load immediately, even if the next
+// plugin listing fails or has nothing to load. A crash leaves the marker.
+function markLoading(signal: AbortSignal) {
+  const marker = `${Date.now()}:${++loadingGeneration}`;
+  writeStorage(LOADING_KEY, marker);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const clear = () => {
+    signal.removeEventListener("abort", clear);
+    clearTimeout(timer);
+    if (readStorage(LOADING_KEY) === marker) writeStorage(LOADING_KEY, null);
+  };
+  signal.addEventListener("abort", clear, { once: true });
+  return () => {
+    if (!signal.aborted) timer = setTimeout(clear, SETTLE_MS);
+  };
 }
 
 type Listener = () => void;
@@ -246,9 +266,8 @@ export function setPluginUiSafeMode(on: boolean) {
   pluginUi.setSafeMode(on ? "manual" : "off");
   if (on) {
     for (const key of Object.keys(pluginUi.get().loaded)) pluginUi.drop(key);
-  } else {
-    pluginUi.refresh();
   }
+  pluginUi.refresh();
 }
 
 export function usePluginUi(): PluginUiSnapshot {
@@ -354,14 +373,49 @@ export function PluginSlot({
   );
 }
 
+// An issued asset request (including its optional source map) may outlive
+// the sync that started it. Share three slots across refreshes and remounts.
+const MAX_ASSET_LOADS = 3;
+let loadingAssets = 0;
+const assetWaiters = new Set<() => void>();
+
 /** Web Edition keeps the same-origin Core URL and cookie authorization. */
 export async function pluginClientURL(
   key: string,
   version: string,
+  signal?: AbortSignal,
 ): Promise<string> {
+  signal?.throwIfAborted();
   if (isWebEdition)
     return `/control/v1/plugins/${key}/client.js?v=${encodeURIComponent(version)}`;
-  return pluginAssetURL(key, version);
+  if (loadingAssets < MAX_ASSET_LOADS) {
+    loadingAssets++;
+  } else {
+    await new Promise<void>((resolve, reject) => {
+      const start = () => {
+        signal?.removeEventListener("abort", cancel);
+        resolve();
+      };
+      const cancel = () => {
+        assetWaiters.delete(start);
+        reject(signal?.reason);
+      };
+      assetWaiters.add(start);
+      signal?.addEventListener("abort", cancel, { once: true });
+    });
+  }
+  try {
+    signal?.throwIfAborted();
+    return await pluginAssetURL(key, version);
+  } finally {
+    const next = assetWaiters.values().next().value;
+    if (next) {
+      assetWaiters.delete(next);
+      next();
+    } else {
+      loadingAssets--;
+    }
+  }
 }
 
 /** The plugin whose interface code a script URL is, if any. */
@@ -588,12 +642,17 @@ export function PluginUiLoader({
   onNavigate: (plugin: string, to: PluginNavigation) => void;
 }) {
   const navigate = useRef(onNavigate);
+  const initialized = useRef(false);
   navigate.current = onNavigate;
   useEffect(() => {
     pluginUi.navigator = (plugin, to) => navigate.current(plugin, to);
-    pluginUi.setSafeMode(initialSafeMode());
-    if (pluginUi.get().safeMode === "crashed")
-      notify.warning(i18n.t("plugins.ui.crashed"));
+    // StrictMode replays this effect after the marker has been consumed.
+    if (!initialized.current) {
+      initialized.current = true;
+      pluginUi.setSafeMode(initialSafeMode());
+      if (pluginUi.get().safeMode === "crashed")
+        notify.warning(i18n.t("plugins.ui.crashed"));
+    }
     const onError = (event: ErrorEvent) => {
       const key = pluginOfScript(event.filename);
       if (key)
@@ -614,7 +673,6 @@ export function PluginUiLoader({
   useEffect(() => {
     if (!isReady) return;
     let loading: AbortController | undefined;
-    let settle: ReturnType<typeof setTimeout> | undefined;
     const sync = async () => {
       loading?.abort();
       loading = new AbortController();
@@ -645,13 +703,12 @@ export function PluginUiLoader({
         (item) => pluginUi.get().loaded[item.key] !== item.version,
       );
       if (toLoad.length === 0) return;
-      // A load that never finishes puts the next start in safe mode.
-      writeStorage(LOADING_KEY, String(Date.now()));
+      const settle = markLoading(signal);
       await Promise.all(
         toLoad.map(async (item) => {
           let url: string | undefined;
           try {
-            url = await pluginClientURL(item.key, item.version);
+            url = await pluginClientURL(item.key, item.version, signal);
             if (stale()) return;
             const factory = await loadScript(item.key, url, signal);
             if (stale()) return;
@@ -670,15 +727,12 @@ export function PluginUiLoader({
           }
         }),
       );
-      if (signal.aborted) return;
-      clearTimeout(settle);
-      settle = setTimeout(() => writeStorage(LOADING_KEY, null), SETTLE_MS);
+      settle();
     };
     void sync();
     const stop = pluginUi.onRefresh(() => void sync());
     return () => {
       loading?.abort();
-      clearTimeout(settle);
       stop();
     };
   }, [isReady, sessionKey]);

@@ -15,11 +15,12 @@ type page struct {
 	cancel context.CancelFunc
 	outbox chan packet
 
-	mu       sync.Mutex
-	document string
-	active   map[string]*request
-	incoming int
-	outgoing map[string]*transmission
+	mu        sync.Mutex
+	document  string
+	active    map[string]*request
+	incoming  int
+	outgoing  map[string]*transmission
+	transfers transferQueue
 
 	events   []Envelope
 	draining bool
@@ -31,6 +32,8 @@ type request struct {
 	cancel  context.CancelFunc
 	partial *assembly
 	large   bool
+	method  *method
+	slot    *reservation
 }
 
 func (r *router) Attach(ep Endpoint) {
@@ -49,7 +52,8 @@ func (r *router) Attach(ep Endpoint) {
 	}
 	ctx, cancel := context.WithCancel(ContextWithCaller(parent, caller))
 	p := &page{router: r, ep: ep, caller: caller, ctx: ctx, cancel: cancel,
-		active: make(map[string]*request), outgoing: make(map[string]*transmission), outbox: make(chan packet, 256)}
+		transfers: transferQueue{budget: outgoingBudget},
+		active:    make(map[string]*request), outgoing: make(map[string]*transmission), outbox: make(chan packet, 256)}
 	r.pages[caller.WindowID] = p
 	context.AfterFunc(ctx, func() {
 		r.mu.Lock()
@@ -89,18 +93,30 @@ func (r *router) current(caller Caller) *page {
 	return nil
 }
 
+// readyObserver is optional. Only the native endpoint pinned by Attach may
+// observe the first strictly decoded handshake for its document.
+type readyObserver interface {
+	OnReady(document string)
+}
+
 func (p *page) accept(msg Envelope) bool {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if msg.Kind == KindReady && validInbound(msg) && p.document == "" && msg.ID == "" && p.ctx.Err() == nil {
 		p.document = msg.Document
 		p.startEventsLocked()
+		p.mu.Unlock()
+		if obs, ok := p.ep.(readyObserver); ok {
+			obs.OnReady(msg.Document)
+		}
+		return false
 	}
-	return msg.Kind != KindReady && msg.Document == p.document && p.ctx.Err() == nil
+	accepted := msg.Kind != KindReady && msg.Document == p.document && p.ctx.Err() == nil
+	p.mu.Unlock()
+	return accepted
 }
 
 func (p *page) beginLocked(id string, large bool) (*request, error) {
-	if p.active[id] != nil || p.ctx.Err() != nil {
+	if p.active[id] != nil || p.outgoing[id] != nil || p.ctx.Err() != nil {
 		return nil, errInvalidEnvelope
 	}
 	if len(p.active) >= 256 || large && p.incoming >= maxTransfers {

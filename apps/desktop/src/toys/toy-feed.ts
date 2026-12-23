@@ -1,5 +1,6 @@
 // The activity every toy window reads: the host polls once for all of them
 // and pushes it here; a page that just loaded asks for the last read.
+import type { HitRect } from "../native-host/bindings";
 import { invoke } from "../native-host/core";
 import { listen, type UnlistenFn } from "../native-host/event";
 import { hasNativeHost } from "../native-host/presence";
@@ -235,18 +236,48 @@ export async function startFeed(handlers: FeedHandlers = {}) {
   return () => stops.forEach((stop) => stop());
 }
 
+type Hits = { rects: HitRect[]; hold: boolean; carry: boolean };
+type HitQueue = { pending?: Hits };
+
+// Each toy has its own window. Keep the writer across effect cleanup and
+// remount so a delayed drag cannot overtake the final release.
+const hitQueues = new WeakMap<Window, HitQueue>();
+
+async function sendHits(view: Window, queue: HitQueue) {
+  const stop = () => {
+    queue.pending = undefined;
+    if (hitQueues.get(view) === queue) hitQueues.delete(view);
+  };
+  view.addEventListener("pagehide", stop, { once: true });
+  while (queue.pending) {
+    const hits = queue.pending;
+    queue.pending = undefined;
+    try {
+      await invoke("toys_hit", hits);
+    } catch {
+      // Still send a queued release when a previous update failed.
+    }
+  }
+  view.removeEventListener("pagehide", stop);
+  stop();
+}
+
 /**
  * Tells the host which parts of this window hover or take clicks; `hold`
  * keeps the whole window taking the mouse, and `carry` says a pet is in your
  * hand, so the window follows the mouse onto another screen.
  */
-export function reportHits(
-  rects: Array<{ x: number; y: number; w: number; h: number; click?: boolean }>,
-  hold = false,
-  carry = hold,
-) {
+export function reportHits(rects: HitRect[], hold = false, carry = hold) {
   if (!hasNativeHost()) return;
-  void invoke("toys_hit", { rects, hold, carry }).catch(() => undefined);
+  const pending = { rects, hold, carry };
+  const active = hitQueues.get(window);
+  if (active) {
+    active.pending = pending;
+    return;
+  }
+  const queue = { pending };
+  hitQueues.set(window, queue);
+  void sendHits(window, queue);
 }
 
 export async function saveToys(patch: Partial<typeof cfg.prefs>) {

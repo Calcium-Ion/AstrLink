@@ -2,7 +2,9 @@ package bridge
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -108,21 +110,139 @@ func TestBoundedTransfers(t *testing.T) {
 			}
 		}
 		ep.receive(t, r, call("extra", "large"))
-		if ep.next(t).Kind != KindError {
-			t.Fatal("outgoing limit ignored")
-		}
 		ep.receive(t, r, Envelope{Kind: KindChunkAck, ID: "1", Index: new(1)})
-		ep.receive(t, r, Envelope{Kind: KindCancel, ID: "0"})
 		synctest.Wait()
 		if len(ep.out) != 0 {
-			t.Fatal("advanced without a valid ack")
+			t.Fatal("exceeded the transfer limit or advanced without a valid ack")
 		}
-		ep.receive(t, r, call("after", "large"))
-		if ep.next(t).Kind != KindChunk {
-			t.Fatal("cancellation did not release sender")
+		ep.receive(t, r, Envelope{Kind: KindCancel, ID: "0"})
+		if next := ep.next(t); next.Kind != KindChunk || next.ID != "extra" || *next.Index != 0 {
+			t.Fatal("cancellation did not admit the waiting sender")
 		}
 		waitForExpiry()
+		assertIdle(t, r.(*router).current(ep.caller))
 	})
+}
+
+// All writers in these tests run in a synctest bubble. Wait for the worker
+// awakened by the last ack (or cancellation) to finish its deferred cleanup.
+func assertIdle(t *testing.T, p *page) {
+	t.Helper()
+	synctest.Wait()
+	q := &p.transfers
+	if len(p.active) != 0 || len(p.outgoing) != 0 || q.active != 0 || q.bytes != 0 ||
+		len(q.waiting) != 0 || p.draining || len(p.events) != 0 {
+		t.Fatalf("page not idle: requests %d, transfers %d/%d, bytes %d, queued %d, draining %v, events %d",
+			len(p.active), len(p.outgoing), q.active, q.bytes, len(q.waiting), p.draining, len(p.events))
+	}
+}
+
+// Other transfers are stalled at their first ack. Complete just this one.
+func finishTransfer(t *testing.T, r Router, ep *testEndpoint, first Envelope) Envelope {
+	t.Helper()
+	var data []byte
+	for i, part := 0, first; ; i, part = i+1, ep.next(t) {
+		if part.Kind != KindChunk || part.ID != first.ID || part.Index == nil || *part.Index != i ||
+			part.Count != first.Count || part.Size != first.Size {
+			t.Fatalf("expected chunk %d of %s, got %s for %s", i, first.ID, part.Kind, part.ID)
+		}
+		chunk, err := base64.StdEncoding.DecodeString(part.Data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data = append(data, chunk...)
+		ep.receive(t, r, Envelope{Kind: KindChunkAck, ID: first.ID, Index: part.Index})
+		if i+1 == first.Count {
+			break
+		}
+	}
+	msg, err := decode(data)
+	if err != nil || len(data) != first.Size {
+		t.Fatalf("invalid assembled response of %d bytes: %v", len(data), err)
+	}
+	return msg
+}
+
+type largePlugins struct{ started chan string }
+
+func (s largePlugins) PluginAsset(_ context.Context, req PluginAssetRequest) (PluginAssetResponse, error) {
+	s.started <- req.Key
+	return PluginAssetResponse{Content: strings.Repeat(req.Key, 2<<20)}, nil
+}
+
+func TestConcurrentPluginReplies(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := NewRouter().(*router)
+		keys := []string{"a", "b", "c", "d", "e", "f"}
+		started := make(chan string, len(keys))
+		if err := r.Bind(largePlugins{started}); err != nil {
+			t.Fatal(err)
+		}
+		ep := attach(t, r, Caller{WindowID: 1, Label: "main"})
+		ep.receive(t, r, Envelope{Kind: KindReady})
+		for _, key := range keys {
+			ep.receive(t, r, call(key, MethodPluginAsset, fmt.Sprintf(`{"key":%q,"file":"client.js"}`, key)))
+		}
+		synctest.Wait()
+		if len(started) != maxTransfers || len(ep.out) != maxTransfers {
+			t.Fatalf("before acks: %d handlers ran, %d frames sent", len(started), len(ep.out))
+		}
+		first := make(map[string]Envelope)
+		for range maxTransfers {
+			part := ep.next(t)
+			first[part.ID] = part
+		}
+		for i, key := range keys {
+			reply := finishTransfer(t, r, ep, first[key])
+			var asset PluginAssetResponse
+			if reply.Kind != KindResult || reply.ID != key || json.Unmarshal(reply.Value, &asset) != nil ||
+				asset.Content != strings.Repeat(key, 2<<20) {
+				t.Fatalf("missing or corrupted bundle %s: %s %s", key, reply.Kind, reply.Code)
+			}
+			if next := i + maxTransfers; next < len(keys) {
+				part := ep.next(t)
+				if part.ID != keys[next] {
+					t.Fatalf("admitted %q ahead of %q", part.ID, keys[next])
+				}
+				first[part.ID] = part
+			}
+		}
+		assertIdle(t, r.current(ep.caller))
+	})
+}
+
+func TestTransferQueueFairness(t *testing.T) {
+	q := transferQueue{budget: 10}
+	first := q.reserve(6)
+	blocked := q.reserve(7)
+	small := q.reserve(3)
+	if q.active != 1 || q.bytes != 6 {
+		t.Fatal("smaller sender skipped the queue")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if blocked.wait(ctx) != context.Canceled {
+		t.Fatal("queued wait ignored cancellation")
+	}
+	blocked.release()
+	if q.active != 2 || q.bytes != 9 {
+		t.Fatal("canceling head did not admit the next waiter")
+	}
+	oversized := q.reserve(12)
+	last := q.reserve(1)
+	first.release()
+	if q.active != 1 || q.bytes != 3 {
+		t.Fatal("oversized transfer must wait for idle")
+	}
+	small.release()
+	if q.active != 1 || q.bytes != 12 {
+		t.Fatal("oversized transfer should run alone")
+	}
+	oversized.release()
+	if q.active != 1 || q.bytes != 1 {
+		t.Fatal("last sender not admitted")
+	}
+	last.release()
 }
 
 func TestChunkCannotChangeDocumentOrID(t *testing.T) {
