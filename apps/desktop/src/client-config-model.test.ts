@@ -564,6 +564,57 @@ describe("client-config apply parsing", () => {
     ).toBe("needs_confirmation");
   });
 
+  it("validates the model counts and accepts only distinct, safe IDs in a replacement", () => {
+    const place = { client: "pi", wsl: null, target: null };
+    const parse = (models: unknown) =>
+      parseClientConfigApplyOutcome(
+        {
+          status: "needs_confirmation",
+          items: [
+            {
+              ...place,
+              dir: "/home/me/.pi",
+              remove: false,
+              gateway: null,
+              token_id: null,
+              keys: [
+                {
+                  path: "/home/me/.pi/agent/models.json",
+                  key: "providers.astrlink.models",
+                  current: null,
+                  next: null,
+                  removed: false,
+                  models,
+                },
+              ],
+            },
+          ],
+        },
+        [{ ...place, action: "write" }],
+      );
+    const change = {
+      current: 1,
+      next: 2,
+      added: ["new"],
+      removed: [],
+      updated: ["same"],
+    };
+    expect(parse(change)).toMatchObject({
+      items: [{ keys: [{ models: change }] }],
+    });
+    for (const patch of [
+      { next: 1 },
+      { updated: ["new"] },
+      { added: [`astr_${"A".repeat(43)}`] },
+      { updated: [{ id: "same", headers: {} }] },
+      { extra: "secret" },
+    ]) {
+      expect(() => parse({ ...change, ...patch })).toThrow(
+        "Invalid client-config IPC response",
+      );
+    }
+  });
+
   it.each([
     ["no item", []],
     [

@@ -222,6 +222,66 @@ func TestPiModelChoicesAndEditedModelListsBelongToTheUser(t *testing.T) {
 	sameJSON(t, removals[1].Contents, `{"defaultProvider": "anthropic"}`)
 }
 
+func TestPiConfirmationDescribesModelChangesWithoutExposingEntries(t *testing.T) {
+	home := scratchHome(t)
+	dir := mkdir(t, home.Dir(), ".pi", "agent")
+	conn := listed(piRoute(), "pi-route", "new", "unchanged")
+	if asked := writeAt(t, home, Pi, conn, false); asked != nil {
+		t.Fatal("unexpected confirmation on first write")
+	}
+	path := filepath.Join(dir, "models.json")
+	original, _ := readFile(t, path)
+	edited := strings.NewReplacer(
+		`"id": "new"`, `"id": "old"`,
+		`"id": "pi-route"`, `"id": "pi-route", "maxTokens": 123, "headers": {"Authorization": "private-value"}`,
+	).Replace(original)
+	writeFile(t, path, edited)
+	asked := writeAt(t, home, Pi, conn, false)
+	if asked == nil {
+		t.Fatal("expected a confirmation for the edited list")
+	}
+	sameStrings(t, askedKeys(asked), piModelsKey)
+	raw, err := json.Marshal(asked.Keys[0])
+	if err != nil || strings.Contains(string(raw), "private-value") || strings.Contains(string(raw), token) {
+		t.Fatalf("unsafe confirmation or encoding error: %v", err)
+	}
+	sameJSON(t, string(raw), `{"key":"providers.astrlink.models","path":`+format.Encode(path)+`,
+		"current":null,"next":null,"removed":false,
+		"models":{"current":3,"next":3,"added":["new"],"removed":["old"],"updated":["pi-route"]}}`)
+	if text, _ := readFile(t, path); text != edited {
+		t.Fatal("confirmation changed the config")
+	}
+	writeAt(t, home, Pi, conn, true)
+	if asked := writeAt(t, home, Pi, conn, false); asked != nil {
+		t.Fatal("unchanged config requested another confirmation")
+	}
+	removeAt(t, home, Pi)
+	restored, _ := readFile(t, path)
+	if !reflect.DeepEqual(piList(t, restored), piList(t, edited)) {
+		t.Fatal("removal did not restore the original entries")
+	}
+}
+
+func TestPiModelChangesDescribeSingleEntriesAndReordering(t *testing.T) {
+	updated := piModelChanges(`{"id":"main","input":["text","image"]}`, "main")
+	if updated == nil || updated.Current != 1 || updated.Next != 1 {
+		t.Fatalf("single model: %+v", updated)
+	}
+	sameStrings(t, updated.Updated, "main")
+	reordered := piModelChanges(`[{"id":"a"},{"id":"b"}]`, `[{"id":"b"},{"id":"a"}]`)
+	if reordered == nil || len(reordered.Added)+len(reordered.Removed)+len(reordered.Updated) != 0 {
+		t.Fatalf("order alone: %+v", reordered)
+	}
+	for _, current := range []string{
+		`[{"id":"a"},{"id":"a"}]`, `[{"name":"a"}]`,
+		`{"id":"https://me:secret@example.org/"}`, `{"id":"` + token + `"}`,
+	} {
+		if piModelChanges(current, "main") != nil {
+			t.Fatal("ambiguous or private list should use the generic confirmation")
+		}
+	}
+}
+
 func TestPiSyncChangesOnlyManagedModelURLsInAnEditedList(t *testing.T) {
 	conn := listed(models("model", "main"), "main", "managed.v2", "custom")
 	conn.Protocols = map[string]string{"managed.v2": "anthropic.messages", "custom": "google.generate_content"}

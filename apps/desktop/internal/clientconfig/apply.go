@@ -28,6 +28,18 @@ type ReplacedKey struct {
 	Next *string `json:"next"`
 	// Removed reports whether the write removes the key.
 	Removed bool `json:"removed"`
+	// Models summarizes a whole model list without sending its entries.
+	Models *ModelListChange `json:"models,omitempty"`
+}
+
+// ModelListChange names only the affected models. With no additions,
+// removals or edits, only the order changed.
+type ModelListChange struct {
+	Current int      `json:"current"`
+	Next    int      `json:"next"`
+	Added   []string `json:"added"`
+	Removed []string `json:"removed"`
+	Updated []string `json:"updated"`
 }
 
 // Confirmation is what a client's write or removal asks the user to
@@ -399,13 +411,26 @@ func confirm(home agents.Home, place Place, records *Records, paths []string, ex
 	}
 	desired := client.DesiredKeys(connection, details)
 	for _, key := range plan.Conflicts {
-		replaced := ReplacedKey{Path: paths[config.Index(key)], Key: key, Removed: true}
-		if value, ok, _ := config.Get(key); ok {
+		index := config.Index(key)
+		replaced := ReplacedKey{Path: paths[index], Key: key, Removed: true}
+		value, ok, _ := config.Get(key)
+		if ok {
 			replaced.Current = DisplayedValue(key, value)
 		}
 		if at := slices.IndexFunc(desired, func(setting Setting) bool { return setting.Key == key }); at >= 0 {
-			replaced.Next = DisplayedValue(key, desired[at].Value)
+			next := desired[at].Value
 			replaced.Removed = false
+			replaced.Next = DisplayedValue(key, next)
+			if file, lists := config.Files[index].(interface {
+				ModelChanges(key, current, next string) (*ModelListChange, bool)
+			}); ok && lists {
+				// A one-entry list can be stored as plain text. Even when a
+				// summary is unavailable, keep the raw list out of the dialog.
+				if models, handled := file.ModelChanges(key, value, next); handled {
+					replaced.Models = models
+					replaced.Current, replaced.Next = nil, nil
+				}
+			}
 		}
 		out.Keys = append(out.Keys, replaced)
 	}

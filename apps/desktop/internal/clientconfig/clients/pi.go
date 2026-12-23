@@ -2,6 +2,7 @@ package clients
 
 import (
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -361,6 +362,56 @@ func (piModels) Get(document format.Document, key string) (string, bool, bool) {
 		return piListValue(value), true, true
 	}
 	return document.Get(key)
+}
+
+// ModelChanges compares the same list values used for backup, including
+// Pi's single-model forms. Never show an entry's headers or other options.
+func (piModels) ModelChanges(key, current, next string) (*cc.ModelListChange, bool) {
+	if key != piModelsKey {
+		return nil, false
+	}
+	return piModelChanges(current, next), true
+}
+
+var piPrivateModelID = regexp.MustCompile(`://|astr_[A-Za-z0-9_-]{43}`)
+
+func piModelChanges(current, next string) *cc.ModelListChange {
+	before, after := piListJSON(current), piListJSON(next)
+	if len(before) > cc.MaxListedModels+1 || len(after) > cc.MaxListedModels {
+		return nil
+	}
+	old, planned := cc.ModelEntries(before), cc.ModelEntries(after)
+	// Don't summarize ambiguous lists or expose credentials embedded in IDs.
+	unsafe := func(model cc.ModelEntry) bool {
+		return piPrivateModelID.MatchString(model.ID)
+	}
+	if len(old) != len(before) || len(planned) != len(after) ||
+		slices.ContainsFunc(old, unsafe) || slices.ContainsFunc(planned, unsafe) {
+		return nil
+	}
+	changes := &cc.ModelListChange{
+		Current: len(old), Next: len(planned),
+		Added: []string{}, Removed: []string{}, Updated: []string{},
+	}
+	previous := make(map[string]any, len(old))
+	for _, model := range old {
+		previous[model.ID] = model.Entry
+	}
+	for _, model := range planned {
+		entry, found := previous[model.ID]
+		if !found {
+			changes.Added = append(changes.Added, model.ID)
+		} else if format.Encode(entry) != format.Encode(model.Entry) {
+			changes.Updated = append(changes.Updated, model.ID)
+		}
+		delete(previous, model.ID)
+	}
+	for _, model := range old {
+		if _, removed := previous[model.ID]; removed {
+			changes.Removed = append(changes.Removed, model.ID)
+		}
+	}
+	return changes
 }
 
 func (piModels) Set(document format.Document, key, value string) error {

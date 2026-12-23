@@ -97,6 +97,7 @@ import {
   type ClientConfigResult,
   type ClientConfigStatus,
   type ClientProxyCheck,
+  type ModelListChange,
 } from "./client-config-model";
 import {
   builtinClientProtocols,
@@ -248,16 +249,12 @@ const linkProviderNames: Record<string, string> = {
   "google.generate_content": "AstrLink Gemini",
 };
 
-/**
- * Translated text whose `code` placeholders render as code, such as a file
- * and the key inside it; `plain` ones stay text.
- */
 /** Rows a place's confirmation shows before the rest folds away. */
 const confirmRowsShown = 4;
 
 /** A setting, its value now and after the write, one row each. */
 const confirmColumns =
-  "grid grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)] gap-3 px-2.5 text-muted-foreground";
+  "grid grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)] gap-x-3 gap-y-1 px-2.5 text-muted-foreground";
 
 /** One value in the confirmation: a line that truncates, whole on hover. */
 function ConfirmValue({
@@ -268,11 +265,89 @@ function ConfirmValue({
   value: string | null;
 }) {
   return value === null ? (
-    <span aria-label={i18n.t("clientSetup.confirm.notShown")}>—</span>
+    <span>{i18n.t("clientSetup.confirm.notShown")}</span>
   ) : (
     <code className={cn("block truncate font-mono", className)} title={value}>
       {value}
     </code>
+  );
+}
+
+/** Equal counts can still mean a swap, a change to a model's settings or a reorder. */
+function ConfirmModels({ models }: { models: ModelListChange }) {
+  const groups = [
+    {
+      label: i18n.t("clientSetup.confirm.removedModels"),
+      ids: models.removed,
+      tone: "text-danger-foreground",
+    },
+    {
+      label: i18n.t("clientSetup.confirm.addedModels"),
+      ids: models.added,
+      tone: "text-success-foreground",
+    },
+    {
+      label: i18n.t("clientSetup.confirm.updatedModels"),
+      ids: models.updated,
+      tone: "text-text-secondary",
+    },
+  ].filter(({ ids }) => ids.length > 0);
+  return (
+    <>
+      <dd>{i18n.t("clientSetup.modelCount", { count: models.current })}</dd>
+      <dd className="text-foreground">
+        {i18n.t("clientSetup.modelCount", { count: models.next })}
+      </dd>
+      <dd className="col-span-3 grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3 gap-y-1">
+        {groups.length === 0
+          ? i18n.t("clientSetup.confirm.reorderedModels")
+          : null}
+        {groups.map(({ label, ids, tone }) => (
+          <div className="contents" key={label}>
+            <span className={tone}>
+              {label} ({ids.length})
+            </span>
+            <code
+              className="truncate font-mono text-foreground"
+              title={joinNames(ids)}
+            >
+              {joinNames(ids)}
+            </code>
+          </div>
+        ))}
+      </dd>
+    </>
+  );
+}
+
+function ConfirmSetting({
+  setting,
+}: {
+  setting: ClientConfigConfirmation["keys"][number];
+}) {
+  if (setting.models) return <ConfirmModels models={setting.models} />;
+  if (!setting.removed && setting.current === setting.next) {
+    return (
+      <dd className="col-span-2">
+        {i18n.t("clientSetup.confirm.valuesDiffer")}
+      </dd>
+    );
+  }
+  return (
+    <>
+      <dd className="min-w-0">
+        <ConfirmValue value={setting.current} />
+      </dd>
+      <dd className="min-w-0">
+        {setting.removed ? (
+          <span className="text-warning-foreground">
+            {i18n.t("clientSetup.confirm.removed")}
+          </span>
+        ) : (
+          <ConfirmValue className="text-foreground" value={setting.next} />
+        )}
+      </dd>
+    </>
   );
 }
 
@@ -287,6 +362,7 @@ function ConfirmationPlace({
   fileOf,
   item,
   label,
+  onReview,
   pathOf,
 }: {
   changes: ReactNode[];
@@ -294,6 +370,7 @@ function ConfirmationPlace({
   fileOf: (path: string) => string;
   item: ClientConfigConfirmation;
   label: string;
+  onReview: () => void;
   pathOf: (path: string) => string;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -323,6 +400,18 @@ function ConfirmationPlace({
         >
           {where}
         </code>
+        {item.keys.length > 0 ? (
+          <Button
+            className="text-primary"
+            onClick={onReview}
+            size="xs"
+            type="button"
+            variant="ghost"
+          >
+            {i18n.t("clientSetup.confirm.review")}
+            <ChevronRight aria-hidden="true" />
+          </Button>
+        ) : null}
       </header>
       {changes.length > 0 ? (
         <ul className="grid gap-0.5 border-t px-2.5 py-2 text-text-secondary">
@@ -354,21 +443,7 @@ function ConfirmationPlace({
                         value={key.key}
                       />
                     </dt>
-                    <dd className="min-w-0">
-                      <ConfirmValue value={key.current} />
-                    </dd>
-                    <dd className="min-w-0">
-                      {key.removed ? (
-                        <span className="text-warning-foreground">
-                          {i18n.t("clientSetup.confirm.removed")}
-                        </span>
-                      ) : (
-                        <ConfirmValue
-                          className="text-foreground"
-                          value={key.next}
-                        />
-                      )}
-                    </dd>
+                    <ConfirmSetting setting={key} />
                   </div>
                 ))}
               </dl>
@@ -396,6 +471,7 @@ function ConfirmationPlace({
   );
 }
 
+/** Renders translated text with selected placeholders formatted as code. */
 function withCode(
   key: string,
   code: Record<string, string>,
@@ -501,8 +577,8 @@ function DesktopClientSetupDialog({
   );
   const [overview, setOverview] = useState<ClientConfigOverview | null>(null);
   const [statusFailed, setStatusFailed] = useState(false);
-  // Counts status reads, so the change preview follows each one.
-  const [statusRead, setStatusRead] = useState(0);
+  // Refresh the preview on status reads and when reviewing a new confirmation.
+  const [previewRevision, setPreviewRevision] = useState(0);
   // Switching providers in CC Switch overwrites what AstrLink writes.
   const [ccSwitch, setCCSwitch] = useState(false);
   const [fullCatalog, setCatalog] = useState<ModelCatalog>({
@@ -547,6 +623,7 @@ function DesktopClientSetupDialog({
     unsupported: false,
   });
   const [tab, setTab] = useState<Tab>("settings");
+  const [previewClientsOpen, setPreviewClientsOpen] = useState(false);
   const [busy, setBusy] = useState<"write" | "remove" | null>(null);
   const [writing, setWriting] = useState<readonly string[]>([]);
   const [error, setError] = useState<Failure | null>(null);
@@ -614,7 +691,7 @@ function DesktopClientSetupDialog({
       if (!active.current) return;
       setOverview(next);
       setStatusFailed(false);
-      setStatusRead((count) => count + 1);
+      setPreviewRevision((count) => count + 1);
     } catch {
       if (!active.current) return;
       setOverview((current) => current ?? emptyOverview);
@@ -1042,6 +1119,9 @@ function DesktopClientSetupDialog({
     (selection === null ? null : resolve(selection)) ?? defaultSelection();
   const selectedKey = selected?.key ?? "";
   const selectedHome = selected?.kind === "home" ? selected : null;
+  // When the rail stacks above a diff, let the preview use its height.
+  const reviewing = tab === "changes" && selectedHome !== null;
+  const foldClients = reviewing && !previewClientsOpen;
   const reasoning = useCodexModelReasoning(
     tokenId,
     inferenceURL,
@@ -1168,7 +1248,7 @@ function DesktopClientSetupDialog({
   }));
   const previewKey =
     previewRequests.length > 0
-      ? JSON.stringify({ requests: previewRequests, read: statusRead })
+      ? JSON.stringify({ requests: previewRequests, read: previewRevision })
       : "";
   useEffect(() => {
     if (!previewKey) return;
@@ -2305,6 +2385,20 @@ function DesktopClientSetupDialog({
     end: ReactNode,
   ) => (
     <div className="flex min-w-0 flex-wrap items-center gap-2.5 px-5 pt-3 pb-2.5">
+      {reviewing ? (
+        <Button
+          aria-controls="client-setup-clients"
+          aria-expanded={previewClientsOpen}
+          aria-label={t("clientSetup.client")}
+          className="@[720px]:hidden aria-expanded:[&_svg]:rotate-90"
+          onClick={() => setPreviewClientsOpen((open) => !open)}
+          size="icon-xs"
+          type="button"
+          variant="ghost"
+        >
+          <ChevronRight aria-hidden="true" />
+        </Button>
+      ) : null}
       <ClientMark client={client} size={22} />
       <h3 className="truncate text-base font-semibold">{title}</h3>
       {end}
@@ -2734,7 +2828,7 @@ function DesktopClientSetupDialog({
       onOpenChange={(open) => !open && !pending.current && onClose()}
     >
       <DialogContent
-        className="max-sm:h-[calc(100dvh-1rem-var(--window-chrome-height))] max-sm:max-h-none"
+        className="h-[calc(100dvh-2rem-var(--window-chrome-height))] max-sm:h-[calc(100dvh-1rem-var(--window-chrome-height))] max-sm:max-h-none"
         onInteractOutside={(event) => event.preventDefault()}
         showCloseButton={!working}
         variant="workspace"
@@ -2778,10 +2872,21 @@ function DesktopClientSetupDialog({
           </div>
         </DialogHeader>
         <div className="@container min-h-0 flex-1">
-          <SplitWorkspace className="gap-0 @max-[720px]:grid-rows-[minmax(0,min(8.5rem,30%))_minmax(0,1fr)] @max-[720px]:overflow-hidden @[720px]:grid-cols-[300px_minmax(0,1fr)]">
+          <SplitWorkspace
+            className={cn(
+              "gap-0 @max-[720px]:overflow-hidden @[720px]:grid-cols-[300px_minmax(0,1fr)]",
+              foldClients
+                ? "@max-[720px]:grid-rows-[minmax(0,1fr)]"
+                : "@max-[720px]:grid-rows-[minmax(0,min(8.5rem,30%))_minmax(0,1fr)]",
+            )}
+          >
             <aside
+              id="client-setup-clients"
               aria-label={t("clientSetup.client")}
-              className="flex min-h-0 flex-col border-b @[720px]:border-r @[720px]:border-b-0"
+              className={cn(
+                "flex min-h-0 flex-col border-b @[720px]:border-r @[720px]:border-b-0",
+                foldClients && "@max-[720px]:hidden",
+              )}
             >
               <div className="flex items-center gap-2 px-4 py-1.5 @[720px]:pt-3 @[720px]:pr-3.5 @[720px]:pb-2">
                 <span className="shrink-0 text-xs font-medium text-text-secondary">
@@ -2929,11 +3034,9 @@ function DesktopClientSetupDialog({
             {replaceKind === "switch" ? null : (
               <p>
                 {t(
-                  replaceKind === "switchAndReplace"
-                    ? "clientSetup.switchAndReplaceBody"
-                    : replacing
-                      ? "clientSetup.replaceBody"
-                      : "clientSetup.removeBody",
+                  replacing
+                    ? "clientSetup.replaceBody"
+                    : "clientSetup.removeBody",
                 )}
               </p>
             )}
@@ -2975,6 +3078,13 @@ function DesktopClientSetupDialog({
                     pathOf={(path) => homePath(path, home)}
                     item={item}
                     label={labelOf(item)}
+                    onReview={() => {
+                      setConfirmation(null);
+                      select(homeKey(item));
+                      setTab("changes");
+                      setPreviewClientsOpen(false);
+                      setPreviewRevision((count) => count + 1);
+                    }}
                   />
                 );
               })}

@@ -284,6 +284,15 @@ export interface ClientConfigItem {
   models?: ClientConfigModels;
 }
 
+/** Only model IDs cross the bridge, never the settings inside each entry. */
+export interface ModelListChange {
+  current: number;
+  next: number;
+  added: string[];
+  removed: string[];
+  updated: string[];
+}
+
 /** Why a client needs confirmation before anything is written. */
 export interface ClientConfigConfirmation {
   client: ClientConfigClient;
@@ -304,6 +313,7 @@ export interface ClientConfigConfirmation {
     current: string | null;
     next: string | null;
     removed: boolean;
+    models?: ModelListChange;
   }[];
   /** The config connects to another AstrLink at this base URL now. */
   gateway: string | null;
@@ -806,6 +816,33 @@ export function parseClientConfigPreview(value: unknown): ClientConfigPreview {
   };
 }
 
+function parseModelListChange(value: unknown, path: string): ModelListChange {
+  const change = objectAt(value, path);
+  exactKeys(change, ["current", "next", "added", "removed", "updated"], path);
+  const current = countAt(
+    change.current,
+    `${path}.current`,
+    0,
+    maxListModels + 1,
+  );
+  const next = countAt(change.next, `${path}.next`, 0, maxListModels);
+  const ids = (key: "added" | "removed" | "updated", max: number) =>
+    distinctAt(change[key], `${path}.${key}`, max, (id, at) =>
+      lineAt(id, at, 256),
+    );
+  const added = ids("added", next);
+  const removed = ids("removed", current);
+  const updated = ids("updated", next - added.length);
+  const all = [...added, ...removed, ...updated];
+  if (
+    current - removed.length !== next - added.length ||
+    new Set(all).size !== all.length
+  ) {
+    invalid(path, "inconsistent model changes");
+  }
+  return { current, next, added, removed, updated };
+}
+
 function parseConfirmation(
   value: unknown,
   path: string,
@@ -819,9 +856,12 @@ function parseConfirmation(
   const keys = arrayAt(item.keys, `${path}.keys`).map((entry, index) => {
     const at = `${path}.keys[${index}]`;
     const key = objectAt(entry, at);
-    exactKeys(key, ["path", "key", "current", "next", "removed"], at);
+    const fields = ["path", "key", "current", "next", "removed"];
+    if (Object.hasOwn(key, "models")) fields.push("models");
+    exactKeys(key, fields, at);
     const removed = booleanAt(key.removed, `${at}.removed`);
     if (removed && key.next !== null) invalid(`${at}.next`, "removed");
+    if (removed && key.models !== undefined) invalid(`${at}.models`, "removed");
     return {
       path: lineAt(key.path, `${at}.path`, 4096),
       key: lineAt(key.key, `${at}.key`, 512),
@@ -829,6 +869,9 @@ function parseConfirmation(
         key.current === null ? null : lineAt(key.current, `${at}.current`, 512),
       next: key.next === null ? null : lineAt(key.next, `${at}.next`, 512),
       removed,
+      ...(key.models === undefined
+        ? {}
+        : { models: parseModelListChange(key.models, `${at}.models`) }),
     };
   });
   const remove = booleanAt(item.remove, `${path}.remove`);

@@ -709,9 +709,9 @@ describe("ClientSetupDialog", () => {
     const prompt = confirmation();
     expect(prompt?.textContent).toContain("改用「工作机」并替换现有设置？");
     expect(prompt?.textContent).toContain(
-      "表中的设置不是 AstrLink 写入的。继续会替换它们；移除 AstrLink 的配置时，会恢复成现在的值。",
+      "写入会替换表中的设置。移除 AstrLink 配置时，会从备份恢复此后未改动的设置。",
     );
-    expect(prompt?.textContent).not.toContain("以下设置不是 AstrLink 写入的");
+    expect(prompt?.textContent).not.toContain("不是 AstrLink 写入的");
     const groups = prompt?.querySelectorAll(
       '[data-slot="client-confirmation"]',
     );
@@ -744,6 +744,86 @@ describe("ClientSetupDialog", () => {
       items: bridgeMocks.applyClientConfigs.mock.calls[0][0].items,
     });
     expect(dialog().textContent).toContain("已写入 3 个客户端");
+  });
+
+  it("explains an equal-size Pi model replacement and lets the user review it without writing", async () => {
+    bridgeMocks.getClientConfigStatus.mockResolvedValue(
+      overview({ pi: ours("configured", { model: "gpt-5.6" }) }),
+    );
+    const path = "/Users/me/.pi/agent/models.json";
+    bridgeMocks.applyClientConfigs.mockResolvedValueOnce({
+      status: "needs_confirmation",
+      items: [
+        {
+          client: "pi",
+          wsl: null,
+          target: null,
+          dir: "/Users/me/.pi/agent",
+          remove: false,
+          keys: [
+            {
+              path,
+              key: "providers.astrlink.models",
+              current: null,
+              next: null,
+              removed: false,
+              models: {
+                current: 4,
+                next: 4,
+                removed: ["old"],
+                added: ["vendor/glm-5"],
+                updated: ["gpt-5.6"],
+              },
+            },
+          ],
+          gateway: null,
+          token_id: null,
+        },
+      ],
+    });
+    bridgeMocks.previewClientConfigChanges.mockResolvedValueOnce({
+      files: [
+        {
+          path,
+          created: false,
+          deleted: false,
+          changes: 1,
+          unit: "key",
+          lines: [
+            { kind: "remove", text: '"maxTokens": 1024' },
+            { kind: "add", text: '"maxTokens": 2048' },
+          ],
+        },
+      ],
+      replaced: 1,
+      restored: 0,
+    });
+    await renderDialog();
+    await open("claude");
+    await click(button("写入 1 个客户端"));
+    const prompt = confirmation()!;
+    expect(keyRows(prompt)[0].slice(0, 3)).toEqual([
+      "providers.astrlink.models",
+      "4 个模型",
+      "4 个模型",
+    ]);
+    expect(prompt.textContent).toContain("移除模型 (1)old");
+    expect(prompt.textContent).toContain("新增模型 (1)vendor/glm-5");
+    expect(prompt.textContent).toContain("更新模型设置 (1)gpt-5.6");
+    expect(prompt.textContent).not.toContain("—");
+    await click(button("查看改动", prompt));
+    await settleClosedLayer();
+    expect(confirmation()).toBeNull();
+    expect(bridgeMocks.applyClientConfigs).toHaveBeenCalledTimes(1);
+    expect(bridgeMocks.previewClientConfigChanges).toHaveBeenCalledWith(
+      expect.objectContaining({
+        client: "pi",
+        action: "write",
+        models: lastItems()[0].models,
+      }),
+    );
+    expect(pane().textContent).toContain('- "maxTokens": 1024');
+    expect(pane().textContent).toContain('+ "maxTokens": 2048');
   });
 
   it("lists many replaced settings one per line under the file, folding the rest", async () => {
@@ -906,6 +986,13 @@ describe("ClientSetupDialog", () => {
           keys: [
             {
               path: "/Users/me/.claude/settings.json",
+              key: "env.ANTHROPIC_AUTH_TOKEN",
+              current: "astr…123",
+              next: "astr…123",
+              removed: false,
+            },
+            {
+              path: "/Users/me/.claude/settings.json",
               key: "env.ANTHROPIC_API_KEY",
               current: "…12",
               next: null,
@@ -920,6 +1007,7 @@ describe("ClientSetupDialog", () => {
     await renderDialog();
     await click(button("全选"));
     await click(button("写入 6 个客户端"));
+    expect(confirmation()?.textContent).toContain("新旧值不同，无法在此对比");
     await click(button("取消", confirmation()!));
     await settleClosedLayer();
     expect(confirmation()).toBeNull();
@@ -1544,7 +1632,7 @@ describe("ClientSetupDialog", () => {
     expect(text).toContain("修改 3 行");
     expect(text).toContain("- GEMINI_API_KEY=AIza…k2Q");
     expect(text).toContain("+ GEMINI_API_KEY=astr_…K8Q2");
-    expect(text).toContain("标红的 2 项不是 AstrLink 写入的");
+    expect(text).toContain("写入会替换 2 项现有设置");
 
     // Unchecked, it lists nothing.
     await click(box("Gemini CLI"));
@@ -1779,7 +1867,7 @@ describe("ClientSetupDialog", () => {
     await click(box("Claude Code"));
     await click(button("写入 1 个客户端"));
     expect(confirmation()?.textContent).toContain(
-      "在 CC Switch 中切换供应商会覆盖这里写入的配置。",
+      "如果你也用 CC Switch 管理这些客户端，切换供应商可能会覆盖这里的配置。",
     );
   });
 
