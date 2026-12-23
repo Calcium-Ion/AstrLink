@@ -3,42 +3,23 @@ package updates
 import (
 	"crypto/ed25519"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
+
+	"github.com/QuantumNous/astrlink/desktop/internal/updatearchive"
 )
 
 const (
-	// maxManifestBytes and maxPackageBytes are MyGo's limits of what an app
-	// downloads (internal/update).
-	maxManifestBytes = 1 << 20
-	maxPackageBytes  = 1 << 30
+	maxManifestBytes = updatearchive.MaxManifestSize
+	maxPackageBytes  = updatearchive.MaxArchiveSize
 )
 
-// manifest is what `mygo build` publishes as update-<target>.json.
-type manifest struct {
-	Version   string  `json:"version"`
-	Notes     string  `json:"notes,omitempty"`
-	Date      string  `json:"date,omitempty"`
-	URL       string  `json:"url"`
-	Size      int64   `json:"size"`
-	Signature string  `json:"signature"`
-	Deltas    []delta `json:"deltas,omitempty"`
-}
-
-// delta updates the app of version From with a smaller download.
-type delta struct {
-	From      string `json:"from"`
-	URL       string `json:"url"`
-	Size      int64  `json:"size"`
-	Signature string `json:"signature"`
-}
+type manifest updatearchive.Manifest
+type delta = updatearchive.Delta
 
 // packageFile is a file of an update, signed like the archive.
 type packageFile struct {
@@ -70,7 +51,7 @@ func parseManifest(body []byte, tag string, version semVersion) (manifest, error
 }
 
 // firstFile is what installing the update downloads first: the delta of
-// the running version when there is one, which MyGo's updater tries before
+// the running version when there is one, which the updater tries before
 // the whole archive, else the archive.
 func (m manifest) firstFile(current string) packageFile {
 	for _, d := range m.Deltas {
@@ -81,23 +62,11 @@ func (m manifest) firstFile(current string) packageFile {
 	return packageFile{URL: m.URL, Size: m.Size, Signature: m.Signature}
 }
 
-// parsePublicKey decodes the base64 Ed25519 key of updates.publicKey.
 func parsePublicKey(text string) (ed25519.PublicKey, error) {
-	key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(text))
-	if err != nil || len(key) != ed25519.PublicKeySize {
-		return nil, errors.New("invalid update public key")
-	}
-	return ed25519.PublicKey(key), nil
+	return updatearchive.ParsePublicKey(text)
 }
-
-// verifyDigest checks the signature of a file's SHA-256 digest, as MyGo
-// signs update archives and deltas.
 func verifyDigest(key ed25519.PublicKey, digest []byte, signature string) error {
-	sig, err := base64.StdEncoding.DecodeString(signature)
-	if err != nil || len(key) != ed25519.PublicKeySize || !ed25519.Verify(key, digest, sig) {
-		return errors.New("the update is not signed with the app's key")
-	}
-	return nil
+	return updatearchive.Verify(key, digest, signature)
 }
 
 // cache keeps the verified download of one update. The directory belongs

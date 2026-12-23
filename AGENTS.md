@@ -21,8 +21,8 @@ user changes, applying fixes manually if crate-wide tools would change them.
 | Markdown                              | `bunx prettier@3.6.2 --write --prose-wrap always <files>`; `bunx --package markdownlint-cli@0.45.0 markdownlint --fix <files>` |
 
 Go modules: `core`, `convo`, `contracts`, `apps/desktop`. Rust crates:
-`apps/privacy-worker`, `apps/classifier-worker`. If `mygo build` needs staged
-sidecars, run `make desktop-sidecar`. For desktop TS, also run
+`apps/privacy-worker`, `apps/classifier-worker`. If `go tool nsgo build` needs
+staged sidecars, run `make desktop-sidecar`. For desktop TS, also run
 `(cd apps/desktop && bun run typecheck)`; it does not replace linting.
 
 Recheck after fixing: `gofmt -l <files>` must print nothing; rerun `go vet`; use
@@ -191,13 +191,13 @@ separate toolbar.
 On macOS, WKWebView shows JavaScript dialogs only when its host implements them.
 Where it does not, `window.confirm`, `window.alert`, and `window.prompt` are
 silent no-ops and **`confirm()` returns `false`**, so Save or Delete appears to
-do nothing or follows a false cancellation path. MyGo implements them today; do
-not depend on that.
+do nothing or follows a false cancellation path. Do not depend on host-specific
+dialog support.
 
 - Use the shared `ConfirmDialog` for confirmations. Existing in-app patterns
   include `token-dialog` / `token-dialog-backdrop` in request records, access
   tokens, and safety policy.
-- Do not route confirmations through native message boxes (MyGo's or a plugin's)
+- Do not route confirmations through native message boxes (NSGo's or a plugin's)
   unless the project explicitly adopts them.
 - Browser and unit tests may mock `window.confirm`; production desktop UI must
   not rely on it for real user confirmation.

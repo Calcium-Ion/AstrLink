@@ -17,8 +17,8 @@ core/coverage.out
 apps/desktop/node_modules/
 apps/desktop/dist/
 
-# MyGo desktop: development builds, release builds and the staged sidecars
-apps/desktop/.mygo/
+# NSGo desktop: development builds, release builds and the staged sidecars
+apps/desktop/.nsgo/
 apps/desktop/build/
 apps/desktop/resources/*-*/
 apps/desktop/icons/.branding-hash

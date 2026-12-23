@@ -191,7 +191,7 @@ func TestADebUpdateInstallsThePackageThroughApt(t *testing.T) {
 		t.Fatalf("the package stayed behind: %v", err)
 	}
 	if h.relaunched != 1 || h.updater.installed != nil {
-		t.Fatalf("relaunched %d, MyGo installed %v", h.relaunched, h.updater.installed)
+		t.Fatalf("relaunched %d, archive updater installed %v", h.relaunched, h.updater.installed)
 	}
 	if want := []string{"stop", "wait 10s"}; h.core.starts != 0 || !slices.Equal(h.core.events, want) {
 		t.Fatalf("core events %q starts %d", h.core.events, h.core.starts)

@@ -47,7 +47,7 @@ func appImageFile() (string, bool) {
 
 // appImageManifestName is the manifest of the AppImage update for target,
 // such as update-linux-amd64-appimage.json, which a release publishes
-// beside MyGo's update-<target>.json.
+// beside the archive manifest update-<target>.json.
 func appImageManifestName(target string) string { return "update-" + target + "-appimage.json" }
 
 // appImageInstaller replaces the AppImage file target with the release's

@@ -6,7 +6,7 @@ $installDir = Join-Path $env:RUNNER_TEMP "astrlink-installed"
 Remove-Item $bundleDir, $smokeDir, $installDir -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $bundleDir, $smokeDir, $installDir | Out-Null
 
-# What `mygo build` writes for Windows x64: the installer and, with updates,
+# What the NSGo packaging scripts write for Windows x64: the installer and, with updates,
 # the archive the app updates from.
 $installers = @(Get-ChildItem "build/windows-amd64/astrlink-setup-*-amd64.exe")
 if ($installers.Count -ne 1) { throw "Expected one Windows NSIS installer, found $($installers.Count)" }
@@ -36,6 +36,10 @@ $vc = Get-Content "scripts/windows-vc-runtime.json" -Raw | ConvertFrom-Json
 $redists = @(Get-ChildItem $bundleDir -Recurse -Filter "vc_redist.x64.exe")
 if ($redists.Count -ne 1) { throw "Expected one bundled VC runtime" }
 if ((Get-FileHash $redists[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant() -ne $vc.sha256) { throw "Bundled VC runtime hash mismatch" }
+$webview = @(Get-ChildItem $bundleDir -Recurse -Filter "MicrosoftEdgeWebview2Setup.exe")
+if ($webview.Count -ne 1) { throw "Missing Evergreen bootstrapper" }
+$sig = Get-AuthenticodeSignature -LiteralPath $webview[0].FullName
+if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw "Invalid Evergreen signature" }
 $directml = @(Get-ChildItem $bundleDir -Recurse -Filter "DirectML.dll" | Where-Object { $_.FullName -notlike "*\update-archive\*" })
 if ($directml.Count -ne 1) { throw "Expected one bundled DirectML.dll" }
 
@@ -44,7 +48,12 @@ if (-not $install.WaitForExit(120000)) {
   $install.Kill()
   throw "Silent installer timed out"
 }
-if ($install.ExitCode -ne 0) { throw "Silent installer failed: $($install.ExitCode)" }
+if ($install.ExitCode -notin @(0,3010)) { throw "Silent installer failed: $($install.ExitCode)" }
+$marker = Join-Path $installDir "user-file.txt"
+Set-Content -LiteralPath $marker -Value "preserve"
+$upgrade = Start-Process -FilePath $installer.FullName -ArgumentList @("/S","/UPDATE") -PassThru
+if (-not $upgrade.WaitForExit(120000) -or $upgrade.ExitCode -notin @(0,3010)) { throw "Silent upgrade failed" }
+if (-not (Test-Path $marker) -or -not (Test-Path "$installDir/.mygo-files")) { throw "Upgrade lost portable data or ownership" }
 $repository = (Resolve-Path (Join-Path $PSScriptRoot "../../..")).Path
 foreach ($name in @("LICENSE", "LICENSING.md", "LICENSES/AGPL-3.0.txt")) {
   $installed = Join-Path $installDir "licenses/$name"
@@ -104,4 +113,9 @@ try {
 } finally {
   if (-not $desktop.HasExited) { Stop-Process -Id $desktop.Id -Force -ErrorAction SilentlyContinue }
 }
-Write-Host "Windows installer verification passed"
+$protocol = (Get-Item "HKCU:\Software\Classes\astrlink\shell\open\command").GetValue("")
+if ($protocol -ne ('"{0}\AstrLink.exe" "%1"' -f $installDir)) { throw "Unexpected URL scheme handler" }
+$uninstall = Start-Process -FilePath "$installDir\Uninstall.exe" -ArgumentList "/S _?=$installDir" -PassThru
+if (-not $uninstall.WaitForExit(120000) -or $uninstall.ExitCode -ne 0) { throw "Uninstall failed" }
+if ((Test-Path "$installDir\AstrLink.exe") -or -not (Test-Path $marker)) { throw "Unsafe uninstall" }
+Write-Host "Windows install, upgrade and uninstall verification passed"

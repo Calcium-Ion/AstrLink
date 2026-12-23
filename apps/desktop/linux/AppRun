@@ -1,26 +1,37 @@
-#!/usr/bin/env bash
-# Starts AstrLink from its AppImage (scripts/build-appimage.mjs). The AppImage
-# runtime mounts the image and sets APPDIR, and APPIMAGE, the file that the
-# app's updater replaces.
-set -e
+#!/bin/sh
+# Shared launcher for an AppImage and the installed astrlink-launch.
+set -eu
+self=$(readlink -f -- "$0")
+app=$(dirname -- "$self")
+image=
+if [ "${self##*/}" = AppRun ]; then
+    APPDIR=${APPDIR:-$app}
+    export APPDIR
+    image="$APPDIR/usr"
+    app="$image/lib/astrlink"
+fi
 
-APPDIR="${APPDIR:-$(dirname "$(readlink -f "$0")")}"
-export APPDIR
+# NSGo 0.7's Steam launcher uses the GTK SONAME target, e.g. 1.1400.5.
+libs=$(PATH="$PATH:/sbin:/usr/sbin" ldconfig -p 2>/dev/null || :)
+gtk=$(printf '%s\n' "$libs" | sed -n 's/^[[:space:]]*libgtk-4\.so\.1 (libc6,x86-64[^)]*) => //p' | sed -n 1p)
+version=$(readlink -f -- "$gtk" 2>/dev/null || :)
+version=${version##*/libgtk-4.so.1.}
+version=${version%%.*}
+case "$version" in ''|*[!0-9]*) version=0 ;; esac
 
-# GTK's modules, schemas and theme in the image (linuxdeploy-plugin-gtk).
-for hook in "$APPDIR"/apprun-hooks/*.sh; do
-	if [ -f "$hook" ]; then
-		# shellcheck source=/dev/null
-		. "$hook"
-	fi
-done
-
-# The app opens GTK and WebKitGTK by name when it starts; these are the
-# copies in the image.
-export LD_LIBRARY_PATH="$APPDIR/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-
-# The image's WebKitGTK starts its helper processes from ././lib/..., which
-# linuxdeploy-plugin-gtk wrote over its /usr paths: they are relative to usr.
-cd "$APPDIR/usr"
-
-exec "$APPDIR/usr/lib/astrlink/astrlink" "$@"
+# The Go host restores these values for the programs it starts.
+export ASTRLINK_ORIGINAL_LIBS="${LD_LIBRARY_PATH-}" ASTRLINK_ORIGINAL_DATA="${XDG_DATA_DIRS-}"
+if [ -n "$image" ]; then
+    # WebKit's compiled helper prefix is relative to this directory.
+    cd "$image"
+    if [ "$version" -lt 1400 ] || ! printf '%s\n' "$libs" | grep -q 'libwebkitgtk-6\.0\.so\.4 '; then
+        export LD_LIBRARY_PATH="$image/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+        export XDG_DATA_DIRS="$image/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+        version=0
+    fi
+fi
+if [ "$version" -lt 1400 ]; then
+    export LD_LIBRARY_PATH="$app/nsgo-gtk/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export XDG_DATA_DIRS="$app/nsgo-gtk/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+fi
+exec "$app/astrlink" "$@"

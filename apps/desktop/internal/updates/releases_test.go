@@ -110,7 +110,7 @@ func TestAutomaticRetriesRespectRateLimitsAndExpiredWallClockDeadlines(t *testin
 	}
 }
 
-// testKey signs packages like `mygo build` with a key made for the test.
+// testKey signs packages like astrlink-updatepack with a key made for the test.
 type testKey struct {
 	private ed25519.PrivateKey
 	public  string

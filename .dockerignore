@@ -23,7 +23,7 @@ apps/desktop/dist/
 apps/desktop/dist-web/
 apps/desktop/build/
 apps/desktop/resources/*-*/
-apps/desktop/.mygo/
+apps/desktop/.nsgo/
 
 # Dependencies, build output and tooling caches.
 **/node_modules/

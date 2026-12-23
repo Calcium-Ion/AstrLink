@@ -34,7 +34,7 @@ function fixture(status = "Accepted") {
     path.join(tmpdir(), "astrlink-notarize-"),
   );
   directories.push(bundleDirectory);
-  // The layout `mygo build` writes: the app beside its disk image, the
+  // The layout `bun run desktop:build` writes: the app beside its disk image, the
   // programs and their runtime among the resources, the widget in PlugIns.
   const app = path.join(bundleDirectory, "AstrLink.app/Contents");
   mkdirSync(path.join(app, "Resources/bin"), { recursive: true });
