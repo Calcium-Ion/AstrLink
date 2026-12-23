@@ -4712,6 +4712,7 @@
         "standard": "常规版",
         "rust": "Rust 版",
         "alpha": "Rust Alpha",
+        "nightly": "Rust Nightly",
         "global_standard": "国际常规版",
         "global_rust": "国际 Rust 版"
       }
@@ -4804,7 +4805,8 @@
         "account": "Qoder CLI 只在登录、且账号允许使用自定义模型时才用这里写入的模型。"
       },
       "dimagent": {
-        "restart": "先退出 DimAgent 再写入，完成后重新打开。工作区里单独选过的模型仍优先使用，可在 /models 中切换。"
+        "restart": "常规版请先退出再写入，新版 Rust 支持运行中接入。工作区单独选择的模型优先。",
+        "live": "新版 Rust 支持运行中接入。默认模型用于新会话，工作区单独选择的模型优先。可用 /models 切换当前会话的模型。"
       },
       "unreadable": "无法读取 {{client}} 的配置。请先退出客户端；若仍失败，请检查配置格式和文件权限。"
     },

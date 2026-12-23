@@ -12,9 +12,8 @@ import (
 
 // DimAgent keeps its provider rows in a SQLite database its CLI and
 // desktop UI share. The standard client uses separate columns; Rust builds
-// keep a JSON record per provider. AstrLink reads the rows it manages as
-// one JSON document (see dimAgentStore) and writes one provider per
-// protocol.
+// keep a JSON record per provider and, since v52, separate model rows.
+// Present both to the setup planner as one JSON document.
 
 var DimAgent = cc.Register(dimAgent{})
 
@@ -23,13 +22,15 @@ type dimAgent struct{}
 // dimAgentDatabase is the settings database, read as JSON.
 type dimAgentDatabase struct{}
 
-type dimAgentRoute struct{ protocol, id, driver string }
+// The daemon requires a UUID for provider.create. Keep stable per-protocol
+// IDs across launches and retain the existing logical keys in setup records.
+type dimAgentRoute struct{ protocol, id, driver, uuid string }
 
 var dimAgentRoutes = []dimAgentRoute{
-	{"openai.chat", "local-chat", "openai-compatible"},
-	{"openai.responses", "local-responses", "openai-responses"},
-	{"anthropic.messages", "local-anthropic", "anthropic"},
-	{"google.generate_content", "local-gemini", "gemini"},
+	{"openai.chat", "local-chat", "openai-compatible", "feb4d249-7ef3-4771-b12c-ddea9504ccf7"},
+	{"openai.responses", "local-responses", "openai-responses", "c8483804-b012-40d2-a9e9-030446732dc2"},
+	{"anthropic.messages", "local-anthropic", "anthropic", "dcff999f-9ba4-4d07-b52a-0428ad007d2e"},
+	{"google.generate_content", "local-gemini", "gemini", "e03a29d6-c96e-4b89-93af-cc5b7396815c"},
 }
 
 // dimAgentOwned reports whether a provider id is one AstrLink writes.
@@ -50,7 +51,7 @@ func (dimAgent) Protocols() []string {
 }
 
 func (dimAgent) Targets() []string {
-	return []string{"standard", "rust", "alpha", "global_standard", "global_rust"}
+	return []string{"standard", "rust", "alpha", "nightly", "global_standard", "global_rust"}
 }
 
 func (dimAgent) ListsModels() bool { return true }
@@ -60,8 +61,8 @@ func (dimAgent) Dir(home agents.Home, target string) string {
 	switch target {
 	case "rust":
 		sub = "rust"
-	case "alpha":
-		base, sub = ".dimcode-alpha", "rust"
+	case "alpha", "nightly":
+		base, sub = ".dimcode-"+target, "rust"
 	case "global_standard":
 		base = ".dim"
 	case "global_rust":
@@ -122,7 +123,7 @@ func (dimAgent) CurrentModels(config *cc.Config) cc.CurrentModels {
 }
 
 func (dimAgent) DesiredKeys(connection *cc.Connection, details cc.Catalog) []cc.Setting {
-	native := slices.Contains([]string{"rust", "alpha", "global_rust"}, connection.Target)
+	native := slices.Contains([]string{"rust", "alpha", "nightly", "global_rust"}, connection.Target)
 	list := connection.ModelList()
 	chosen, hasChosen := connection.Model("model")
 	var keys []cc.Setting
@@ -213,7 +214,12 @@ func (dimAgent) SyncedKeys(config *cc.Config, record *cc.Record, origin string) 
 	return keys
 }
 
-func (dimAgent) Notes(agents.Home, string, *cc.Config) []string { return []string{"restart"} }
+func (dimAgent) Notes(_ agents.Home, target string, _ *cc.Config) []string {
+	if strings.HasSuffix(target, "standard") {
+		return []string{"restart"}
+	}
+	return []string{"live"}
+}
 
 func (dimAgentDatabase) Format() format.Format {
 	return format.JSONFormat{Objects: []string{"providers"}}

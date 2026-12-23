@@ -27,7 +27,8 @@ import (
 
 var (
 	errDimAgentSettings = errors.New("invalid provider settings")
-	errDimAgentAccess   = errors.New("unable to access DimAgent settings; close DimAgent and try again")
+	errDimAgentAccess   = errors.New("unable to access DimAgent settings; try again")
+	errDimAgentChanged  = errors.New("DimAgent settings changed while being edited; try again")
 	errDimAgentFormat   = errors.New("unsupported DimAgent settings format; no settings were changed")
 	errDimAgentSnapshot = errors.New("invalid DimAgent settings snapshot")
 	errDimAgentProvider = errors.New("invalid DimAgent provider settings")
@@ -44,11 +45,40 @@ var dimAgentJSONColumns = []string{
 
 var dimAgentMetaColumns = []string{"providerId", "version", "createdAt", "updatedAt"}
 
-// dimAgentSchema is the stable client's provider columns; nil for the Rust
-// builds' records.
+// Only the standard client stores provider properties in separate columns.
 type dimAgentSchema struct {
-	native  bool
-	columns []string
+	native      bool
+	splitModels bool
+	columns     []string
+	ids         map[string]string
+}
+
+func (s dimAgentSchema) providerID(key string) string {
+	if id := s.ids[key]; id != "" {
+		return id
+	}
+	return key
+}
+
+// Use the same UUID online and offline for new Rust providers. Keep reading
+// and updating old local-* records in place until a live replacement needs
+// a UUID. Never silently shadow a pre-existing provider.
+func dimAgentProviderIDs(ctx context.Context, tx *sql.Tx) (map[string]string, error) {
+	ids := make(map[string]string)
+	for _, route := range dimAgentRoutes {
+		var legacy, live bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM providers WHERE provider_id=?),
+			EXISTS(SELECT 1 FROM providers WHERE provider_id=?)`, route.id, route.uuid).Scan(&legacy, &live); err != nil {
+			return nil, errDimAgentAccess
+		}
+		if live && legacy {
+			return nil, errDimAgentProvider
+		}
+		if !legacy {
+			ids[route.id] = route.uuid
+		}
+	}
+	return ids, nil
 }
 
 func (s dimAgentSchema) idColumn() string {
@@ -102,8 +132,8 @@ func dimAgentSchemaOf(ctx context.Context, tx *sql.Tx) (dimAgentSchema, error) {
 	}
 	if slices.Equal(providers, []string{"provider_id", "version", "record"}) &&
 		has(selection, "scope", "version", "provider_id", "model_id") {
-		// The published Rust formats have the same provider representation.
-		// A future format needs review before it can receive writes here.
+		// Don't assume that a new store version with the same header table
+		// has the same model representation.
 		rows, err := tx.QueryContext(ctx, "SELECT version FROM agent_store_format")
 		if err != nil {
 			return dimAgentSchema{}, errDimAgentAccess
@@ -120,8 +150,17 @@ func dimAgentSchemaOf(ctx context.Context, tx *sql.Tx) (dimAgentSchema, error) {
 		if rows.Err() != nil {
 			return dimAgentSchema{}, errDimAgentAccess
 		}
-		if len(versions) == 1 && (versions[0] == 13 || versions[0] >= 15 && versions[0] <= 34) {
-			return dimAgentSchema{native: true}, nil
+		if len(versions) == 1 {
+			switch version := versions[0]; {
+			case version == 13 || version >= 15 && version <= 34:
+				return dimAgentSchema{native: true}, nil
+			case version >= 52 && version <= 68:
+				if err := dimAgentCheckModelSchema(ctx, tx); err != nil {
+					return dimAgentSchema{}, err
+				}
+				ids, err := dimAgentProviderIDs(ctx, tx)
+				return dimAgentSchema{native: true, splitModels: true, ids: ids}, err
+			}
 		}
 	}
 	return dimAgentSchema{}, errDimAgentFormat
@@ -173,11 +212,15 @@ func dimAgentText(value any) (string, bool) {
 func dimAgentSnapshot(ctx context.Context, tx *sql.Tx, schema dimAgentSchema) (map[string]any, error) {
 	providers := map[string]any{}
 	for _, route := range dimAgentRoutes {
-		record, err := dimAgentProviderOf(ctx, tx, schema, route.id)
+		id := schema.providerID(route.id)
+		record, err := dimAgentProviderOf(ctx, tx, schema, id)
 		if err != nil {
 			return nil, err
 		}
 		if record != nil {
+			if id == route.uuid {
+				dimAgentNormalize(record)
+			}
 			providers[route.id] = record
 		}
 	}
@@ -193,6 +236,12 @@ func dimAgentSnapshot(ctx context.Context, tx *sql.Tx, schema dimAgentSchema) (m
 	case err != nil:
 		return nil, errDimAgentAccess
 	default:
+		for key, id := range schema.ids {
+			if id == provider {
+				provider = key
+				break
+			}
+		}
 		selection := map[string]any{"providerId": provider, "modelId": nil}
 		if model.Valid {
 			selection["modelId"] = model.String
@@ -228,6 +277,11 @@ func dimAgentProviderOf(ctx context.Context, tx *sql.Tx, schema dimAgentSchema, 
 			return nil, errors.New("DimAgent provider version mismatch")
 		}
 		delete(record, "version")
+		if schema.splitModels {
+			if err := dimAgentReadModels(ctx, tx, id, record); err != nil {
+				return nil, err
+			}
+		}
 		return record, nil
 	}
 	names := make([]string, len(schema.columns))
@@ -371,6 +425,9 @@ func dimAgentWriteProvider(ctx context.Context, tx *sql.Tx, schema dimAgentSchem
 			record[key] = value
 		}
 		record["version"] = format.Number(strconv.FormatInt(version, 10))
+		if schema.splitModels {
+			dimAgentStripModels(record)
+		}
 		_, err := tx.ExecContext(ctx, "INSERT INTO providers(provider_id,version,record) VALUES (?,?,?) "+
 			"ON CONFLICT(provider_id) DO UPDATE SET version=excluded.version,record=excluded.record", id, version, format.Encode(record))
 		if err != nil {
@@ -467,7 +524,7 @@ func dimAgentSelect(ctx context.Context, tx *sql.Tx, schema dimAgentSchema, valu
 	var err error
 	if schema.native {
 		_, err = tx.ExecContext(ctx, "INSERT INTO provider_selections(scope,version,provider_id,model_id) VALUES ('global',1,?,?) "+
-			"ON CONFLICT(scope) DO UPDATE SET version=version+1,provider_id=excluded.provider_id,model_id=excluded.model_id", provider, model)
+			"ON CONFLICT(scope) DO UPDATE SET version=version+1,provider_id=excluded.provider_id,model_id=excluded.model_id", schema.providerID(provider), model)
 	} else {
 		now := dimAgentNow()
 		_, err = tx.ExecContext(ctx, "INSERT INTO provider_selections(selectionId,scope,providerId,modelId,createdAt,updatedAt,version) "+
@@ -480,9 +537,8 @@ func dimAgentSelect(ctx context.Context, tx *sql.Tx, schema dimAgentSchema, valu
 	return nil
 }
 
-// dimAgentWrite commits after once the rows still read as before, in one
-// transaction; nil after removes AstrLink's rows. A failure changes
-// nothing.
+// Let a running Rust daemon own all mutations. Only an absent daemon can
+// fall through to the offline SQLite transaction.
 func dimAgentWrite(path string, before, after *string) error {
 	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
 		return errors.New("open DimAgent once before writing its settings")
@@ -506,6 +562,23 @@ func dimAgentWrite(path string, before, after *string) error {
 			}
 		}
 	}
+	if filepath.Base(filepath.Dir(path)) == "rust" {
+		conn, err := dimAgentDial(filepath.Dir(resolved))
+		if err != nil {
+			return err
+		}
+		if conn != nil {
+			defer conn.Close()
+			return dimAgentWriteLive(conn, resolved, expected, next)
+		}
+		lease, err := dimAgentOffline(resolved)
+		if err != nil {
+			return err
+		}
+		if lease != nil {
+			defer lease.Close()
+		}
+	}
 	db, err := dimAgentOpen(resolved, true)
 	if err != nil {
 		return err
@@ -527,7 +600,6 @@ func dimAgentWrite(path string, before, after *string) error {
 }
 
 func dimAgentApply(ctx context.Context, tx *sql.Tx, path string, expected, next map[string]any) error {
-
 	schema, err := dimAgentSchemaOf(ctx, tx)
 	if err != nil {
 		return err
@@ -537,7 +609,7 @@ func dimAgentApply(ctx context.Context, tx *sql.Tx, path string, expected, next 
 		return err
 	}
 	if !reflect.DeepEqual(current, expected) {
-		return errors.New("DimAgent settings changed while being edited; try again")
+		return errDimAgentChanged
 	}
 	if err := dimAgentSecure(path); err != nil {
 		return err
@@ -549,21 +621,34 @@ func dimAgentApply(ctx context.Context, tx *sql.Tx, path string, expected, next 
 		if had == has && reflect.DeepEqual(was, now) {
 			continue
 		}
+		id := schema.providerID(route.id)
 		if has {
-			if err := dimAgentWriteProvider(ctx, tx, schema, route.id, now.(map[string]any)); err != nil {
+			provider := now.(map[string]any)
+			if err := dimAgentWriteProvider(ctx, tx, schema, id, provider); err != nil {
 				return err
+			}
+			if schema.splitModels {
+				previous, _ := was.(map[string]any)
+				if err := dimAgentWriteModels(ctx, tx, id, previous, provider); err != nil {
+					return err
+				}
 			}
 			continue
 		}
 		column := schema.idColumn()
 		var referenced bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM provider_selections WHERE "+column+"=? AND scope<>'global')", route.id).Scan(&referenced); err != nil {
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM provider_selections WHERE "+column+"=? AND scope<>'global')", id).Scan(&referenced); err != nil {
 			return errDimAgentAccess
 		}
 		if referenced {
 			return errors.New("a DimAgent workspace still selects this provider; switch that workspace before removing it")
 		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM providers WHERE "+column+"=?", route.id); err != nil {
+		if schema.splitModels {
+			if err := dimAgentClearModels(ctx, tx, id); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM providers WHERE "+column+"=?", id); err != nil {
 			return errDimAgentAccess
 		}
 	}

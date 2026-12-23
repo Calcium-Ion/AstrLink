@@ -2177,14 +2177,16 @@ describe("ClientSetupDialog", () => {
       );
     });
 
-    it("previews and writes both DimAgent editions with selected models", async () => {
-      const targets = [
-        "standard",
-        "rust",
-        "alpha",
-        "global_standard",
-        "global_rust",
-      ];
+    function mockDimAgent(installed: string[]) {
+      const directories: Record<string, string> = {
+        standard: ".dimcode/v2",
+        rust: ".dimcode/rust",
+        alpha: ".dimcode-alpha/rust",
+        nightly: ".dimcode-nightly/rust",
+        global_standard: ".dim/v2",
+        global_rust: ".dim/rust",
+      };
+      const targets = Object.keys(directories);
       bridgeMocks.getClientCatalog.mockResolvedValue({
         clients: [
           ...builtinEntries,
@@ -2205,47 +2207,74 @@ describe("ClientSetupDialog", () => {
       });
       bridgeMocks.getClientConfigStatus.mockResolvedValue({
         ...overview(missingSix),
-        clients: targets.map((target, index) => ({
-          ...targetPlace(target),
-          client: "dimagent",
-          detected: index < 2,
-          dir: `/Users/me/.dimcode/${target === "standard" ? "v2" : target}`,
-          paths: [
-            `/Users/me/.dimcode/${target === "standard" ? "v2" : target}/dimcode.sqlite`,
-          ],
-          exists: [index < 2],
-          notes: ["restart"],
-        })),
+        clients: targets.map((target) => {
+          const detected = installed.includes(target);
+          const dir = `/Users/me/${directories[target]}`;
+          const db =
+            target === "global_standard"
+              ? "dimglobal.sqlite"
+              : "dimcode.sqlite";
+          return {
+            ...targetPlace(target),
+            client: "dimagent",
+            detected,
+            dir,
+            paths: [`${dir}/${db}`],
+            exists: [detected],
+            notes: [target.endsWith("standard") ? "restart" : "live"],
+          };
+        }),
       });
+    }
+
+    it("allows Rust DimAgent setup without telling the user to quit", async () => {
+      mockDimAgent(["rust", "alpha", "nightly"]);
+      await renderDialog();
+      expect(pane().textContent).toContain("新版 Rust 支持运行中接入");
+      expect(pane().textContent).toContain("默认模型用于新会话");
+      expect(pane().textContent).not.toContain("退出");
+    });
+
+    it("previews and writes each detected DimAgent edition with selected models", async () => {
+      mockDimAgent(["standard", "rust", "nightly"]);
       await renderDialog();
       expect(railRows()).toEqual(["dimagent"]);
-      expect(pane().textContent).toContain("先退出 DimAgent 再写入");
+      expect(pane().textContent).toContain(
+        "常规版请先退出再写入，新版 Rust 支持运行中接入",
+      );
       await click(box("DimAgent"));
       const targetsToggle = pane().querySelector<HTMLButtonElement>(
         '[data-testid="client-setup-targets-toggle"]',
       )!;
-      expect(targetsToggle.textContent).toContain("常规版、Rust 版");
+      expect(targetsToggle.textContent).toContain(
+        "常规版、Rust 版、Rust Nightly",
+      );
       expect(targetsToggle.getAttribute("aria-expanded")).toBe("false");
       await click(targetsToggle);
       expect(checked("DimAgent（常规版）")).toBe("true");
       expect(checked("DimAgent（Rust 版）")).toBe("true");
+      expect(checked("DimAgent（Rust Nightly）")).toBe("true");
       expect(box("DimAgent（Rust Alpha）").disabled).toBe(true);
-      expect(pane().textContent).toContain("dimcode.sqlite");
+      expect(pane().textContent).toContain(
+        ".dimcode-nightly/rust/dimcode.sqlite",
+      );
       await click(targetsToggle);
       await click(button("改动"));
       expect(
         bridgeMocks.previewClientConfigChanges.mock.calls.map(
           ([request]) => request.target,
         ),
-      ).toEqual(["standard", "rust"]);
+      ).toEqual(["standard", "rust", "nightly"]);
       expect(pane().textContent).toContain("DimAgent（常规版）");
       expect(pane().textContent).toContain("DimAgent（Rust 版）");
+      expect(pane().textContent).toContain("DimAgent（Rust Nightly）");
       await click(button("写入 1 个客户端"));
       expect(
         lastItems().map((item) => [item.client, item.target, item.action]),
       ).toEqual([
         ["dimagent", "standard", "write"],
         ["dimagent", "rust", "write"],
+        ["dimagent", "nightly", "write"],
       ]);
       for (const item of lastItems()) {
         expect(item.models?.model).toBeTruthy();

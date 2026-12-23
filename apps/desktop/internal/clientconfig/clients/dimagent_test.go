@@ -15,7 +15,7 @@ import (
 	"github.com/QuantumNous/astrlink/desktop/internal/clientconfig/format"
 )
 
-// DimAgent 0.5.24's tables and the Rust store's v34 provider tables.
+// The standard, inline Rust and split Rust provider layouts.
 const dimAgentStable = `
 CREATE TABLE providers (
  providerId TEXT PRIMARY KEY, source TEXT NOT NULL, displayName TEXT NOT NULL,
@@ -40,6 +40,15 @@ CREATE TABLE providers(provider_id TEXT PRIMARY KEY, version INTEGER NOT NULL, r
 CREATE TABLE provider_selections(scope TEXT PRIMARY KEY, version INTEGER NOT NULL, provider_id TEXT NOT NULL, model_id TEXT NOT NULL);
 `
 
+const dimAgentSplitModels = `
+CREATE TABLE provider_bases(provider_id TEXT PRIMARY KEY,revision TEXT NOT NULL);
+CREATE TABLE provider_bundle(provider_id TEXT PRIMARY KEY,fingerprint TEXT,definition_fingerprint TEXT,pending INTEGER NOT NULL,attempted INTEGER NOT NULL,naming_revision TEXT NOT NULL);
+CREATE TABLE provider_models(provider_id TEXT NOT NULL,model_id TEXT NOT NULL,source TEXT NOT NULL,position INTEGER NOT NULL,entry TEXT NOT NULL,PRIMARY KEY(provider_id,model_id,source));
+CREATE TABLE provider_model_state(provider_id TEXT NOT NULL,model_id TEXT NOT NULL,field TEXT NOT NULL,position INTEGER NOT NULL,value TEXT NOT NULL,PRIMARY KEY(provider_id,model_id,field));
+CREATE TABLE provider_names(provider_id TEXT NOT NULL,model_id TEXT NOT NULL,display_name TEXT NOT NULL,label TEXT,zdr INTEGER NOT NULL,PRIMARY KEY(provider_id,model_id));
+CREATE TABLE provider_name_keys(provider_id TEXT NOT NULL,key TEXT NOT NULL,model_id TEXT NOT NULL,PRIMARY KEY(provider_id,key,model_id));
+`
+
 // dimAgentFixture is a home with DimAgent's database for target, holding a
 // session AstrLink must never touch, and a connection of its own to it.
 func dimAgentFixture(t *testing.T, target string) (agents.Home, string, *sql.DB) {
@@ -54,8 +63,13 @@ func dimAgentFixture(t *testing.T, target string) (agents.Home, string, *sql.DB)
 	db.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = db.Close() })
 	schema := dimAgentNative
-	if strings.HasSuffix(target, "standard") {
+	switch target {
+	case "standard", "global_standard":
 		schema = dimAgentStable
+	case "rust", "alpha":
+		schema += dimAgentSplitModels + "UPDATE agent_store_format SET version=68"
+	case "nightly":
+		schema += dimAgentSplitModels + "UPDATE agent_store_format SET version=56"
 	}
 	for _, statement := range []string{"PRAGMA journal_mode=WAL", schema,
 		"CREATE TABLE sessions(id TEXT, body TEXT); INSERT INTO sessions VALUES('session','keep conversation')"} {
@@ -158,7 +172,11 @@ func TestDimAgentWritesAllProtocolsInBothStoresAndRestoresEmptySettings(t *testi
 			}
 			var version int64
 			var raw string
-			if err := db.QueryRow("SELECT version,record FROM providers WHERE provider_id=?", route.id).Scan(&version, &raw); err != nil {
+			id := route.uuid
+			if target == "global_rust" {
+				id = route.id
+			}
+			if err := db.QueryRow("SELECT version,record FROM providers WHERE provider_id=?", id).Scan(&version, &raw); err != nil {
 				t.Fatal(err)
 			}
 			if decode(t, raw).(map[string]any)["version"] != format.Number(fmt.Sprint(version)) {
@@ -335,7 +353,7 @@ func TestDimAgentRemovalKeepsWorkspaceSelectionsAndRollsBack(t *testing.T) {
 	if err := dimAgentWrite(path, &empty, &next); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO provider_selections VALUES('workspace:test',1,'local-chat','gpt-route')`); err != nil {
+	if _, err := db.Exec(`INSERT INTO provider_selections VALUES('workspace:test',1,?,'gpt-route')`, dimAgentRoutes[0].uuid); err != nil {
 		t.Fatal(err)
 	}
 	if err := dimAgentWrite(path, &next, nil); err == nil || !strings.Contains(err.Error(), "workspace") {
@@ -468,5 +486,118 @@ func TestDimAgentDerivesModalitiesVisionAndAudioFromModelInput(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("dimagent capabilities = %+v\nwant %+v", got, want)
+	}
+}
+
+func TestDimAgentSplitStoreTracksModelsAndInvalidatesOnlyChangedIndexes(t *testing.T) {
+	home, path, db := dimAgentFixture(t, "rust")
+	place := dimAgentPlace(t, "rust")
+	connect := func(list ...string) *cc.Connection {
+		c := listed(models("model", list[0]), list...)
+		c.Target = "rust"
+		return c
+	}
+	if writePlace(t, home, place, connect("z-last", "a-first"), nil, false) != nil {
+		t.Fatal("unexpected confirmation")
+	}
+	if raw := dimAgentQuery[string](t, db, "SELECT record FROM providers"); strings.Contains(raw, `"models"`) {
+		t.Fatal("models duplicated in Rust header")
+	}
+	if ids := dimAgentQuery[string](t, db, `SELECT group_concat(model_id,',' ORDER BY position) FROM provider_models WHERE source='default'`); ids != "z-last,a-first" {
+		t.Fatal(ids)
+	}
+	// Simulate Dim adopting the model list and populating its derived indexes.
+	if _, err := db.Exec(`
+		INSERT INTO provider_names VALUES(?1,'a-first','A',NULL,0);
+		INSERT INTO provider_name_keys VALUES(?1,'A','a-first');
+		INSERT INTO provider_bundle VALUES(?1,'rev',NULL,0,0,'rev');
+		INSERT INTO provider_selections VALUES('workspace:other',1,?1,'a-first');
+		INSERT INTO provider_models VALUES('other','private','default',0,'private');`, dimAgentRoutes[0].uuid); err != nil {
+		t.Fatal(err)
+	}
+	syncAt(t, home, "http://127.0.0.1:19999")
+	if n := dimAgentQuery[int](t, db, "SELECT count(*) FROM provider_bundle"); n != 1 {
+		t.Fatal("port sync changed the model cache")
+	}
+	current := dimAgentSaved(t, path)
+	before := format.Encode(current)
+	next := format.Encode(dimAgentDesired(t, "rust"))
+	if err := dimAgentWrite(path, &before, &next); err == nil || !strings.Contains(err.Error(), "workspace") {
+		t.Fatal("removed an in-use workspace model", err)
+	}
+	if !reflect.DeepEqual(current, dimAgentSaved(t, path)) {
+		t.Fatal("partial write")
+	}
+	if _, err := db.Exec(`DELETE FROM provider_selections WHERE scope='workspace:other'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := dimAgentWrite(path, &before, &next); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"provider_names", "provider_name_keys", "provider_bundle"} {
+		if dimAgentQuery[int](t, db, "SELECT count(*) FROM "+table) != 0 {
+			t.Fatalf("stale %s", table)
+		}
+	}
+	if got := dimAgentQuery[string](t, db, `SELECT model_id FROM provider_models WHERE provider_id=?`, dimAgentRoutes[0].uuid); got != "gpt-route" {
+		t.Fatal(got)
+	}
+	if got := dimAgentQuery[string](t, db, `SELECT entry FROM provider_models WHERE provider_id='other'`); got != "private" {
+		t.Fatal(got)
+	}
+}
+
+func TestDimAgentSplitStoreRestoresOverridesAndSeesConcurrentEdits(t *testing.T) {
+	home, path, db := dimAgentFixture(t, "alpha")
+	initial := dimAgentDesired(t, "alpha")
+	provider := initial["providers"].(map[string]any)["local-chat"].(map[string]any)
+	provider["headers"] = map[string]any{"X-Test": "previous"}
+	provider["userModels"] = []any{map[string]any{"modelId": "mine", "displayName": "Mine"}}
+	provider["modelConfigOverrides"] = []any{map[string]any{"modelId": "gpt-route", "displayName": "Other"}}
+	provider["modelPreferences"] = map[string]any{"mine": map[string]any{"reasoningEffort": "high"}}
+	provider["disabledModelIds"] = []any{"mine"}
+	provider["modelAliases"] = map[string]any{"mine": "Custom"}
+	original := format.Encode(initial)
+	if err := dimAgentWrite(path, nil, &original); err != nil {
+		t.Fatal(err)
+	}
+	place := dimAgentPlace(t, "alpha")
+	c := connection(codexModels())
+	c.Target = "alpha"
+	if writePlace(t, home, place, c, nil, false) == nil {
+		t.Fatal("replaced settings without confirmation")
+	}
+	writePlace(t, home, place, c, nil, true)
+	if n := dimAgentQuery[int](t, db, "SELECT count(*) FROM provider_model_state"); n != 0 {
+		t.Fatal("old overrides still active")
+	}
+	removePlace(t, home, place)
+	if !reflect.DeepEqual(dimAgentSaved(t, path), initial) {
+		t.Fatal("lost user overrides on restore")
+	}
+	if _, err := db.Exec(`UPDATE provider_model_state SET value='"Updated"' WHERE field='modelAliases'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := dimAgentWrite(path, &original, nil); err == nil || !strings.Contains(err.Error(), "changed") {
+		t.Fatalf("stale write: %v", err)
+	}
+	if got := dimAgentQuery[string](t, db, "SELECT value FROM provider_model_state WHERE field='modelAliases'"); got != `"Updated"` {
+		t.Fatal(got)
+	}
+}
+
+func TestDimAgentSplitStoreRefusesPartialOrNewerSchemas(t *testing.T) {
+	for _, change := range []string{"UPDATE agent_store_format SET version=69", "DROP TABLE provider_model_state", "ALTER TABLE provider_models ADD COLUMN extra TEXT"} {
+		_, path, db := dimAgentFixture(t, "rust")
+		if _, err := db.Exec(change); err != nil {
+			t.Fatal(err)
+		}
+		next := format.Encode(dimAgentDesired(t, "rust"))
+		if err := dimAgentWrite(path, nil, &next); err != errDimAgentFormat {
+			t.Fatal(change, err)
+		}
+		if dimAgentQuery[int](t, db, "SELECT count(*) FROM providers") != 0 {
+			t.Fatal("partial provider write")
+		}
 	}
 }

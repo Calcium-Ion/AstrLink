@@ -4712,6 +4712,7 @@
         "standard": "Standard",
         "rust": "Rust",
         "alpha": "Rust Alpha",
+        "nightly": "Rust Nightly",
         "global_standard": "Global Standard",
         "global_rust": "Global Rust"
       }
@@ -4804,7 +4805,8 @@
         "account": "Qoder CLI uses the models written here only when signed in with an account that allows custom models."
       },
       "dimagent": {
-        "restart": "Quit DimAgent before writing, then reopen it. A workspace model selection takes priority; change it in /models if needed."
+        "restart": "Quit the standard edition before setup. Recent Rust versions can stay open. Workspace model choices take priority.",
+        "live": "Recent Rust versions can stay open during setup. New sessions use the default model unless the workspace has its own selection. Use /models to switch the current session."
       },
       "unreadable": "Could not read {{client}} settings. Quit the client first. If this continues, check the settings format and file permissions."
     },
