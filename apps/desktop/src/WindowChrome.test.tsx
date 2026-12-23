@@ -101,7 +101,7 @@ describe("WindowChrome", () => {
     expect(
       container.querySelector('header[aria-label="窗口控制栏"]'),
     ).not.toBeNull();
-    // MyGo moves the window from the region its CSS marks.
+    // Keep the CSS drag marker alongside the native hit-test geometry.
     const dragRegion = container.querySelector<HTMLElement>(
       '[data-slot="window-drag-region"]',
     );
@@ -142,7 +142,7 @@ describe("WindowChrome", () => {
     expect(windowMocks.toggleMaximize).toHaveBeenCalledOnce();
     expect(windowMocks.close).toHaveBeenCalledOnce();
 
-    // A frameless MyGo window resizes from its own edges; handles of the
+    // A frameless window resizes from its own edges; handles of the
     // page's would take the clicks the window needs there.
     expect(
       container.querySelector('[data-slot="window-resize-handle"]'),

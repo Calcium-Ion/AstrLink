@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { CodexModelMenu } from "./CodexModelMenu";
-import type { CodexModelReasoning } from "./mygo";
+import type { CodexModelReasoning } from "./native-host/bindings";
 
 import { Field } from "@/components/Field";
 import { FormMessage } from "@/components/FormMessage";

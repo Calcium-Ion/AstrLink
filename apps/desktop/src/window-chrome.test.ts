@@ -8,7 +8,8 @@ import {
 } from "./window-chrome";
 
 afterEach(() => {
-  Reflect.deleteProperty(window, "mygo");
+  delete window.nsgo;
+  delete window.__ASTRLINK_NATIVE__;
   Reflect.deleteProperty(window, "__ASTRLINK_DESKTOP_PLATFORM__");
 });
 
@@ -21,10 +22,8 @@ describe("desktop platform detection", () => {
   it.each(["linux", "macos", "windows"] as const)(
     "accepts the injected %s desktop platform",
     (platform) => {
-      Object.defineProperty(window, "mygo", {
-        configurable: true,
-        value: {},
-      });
+      window.__ASTRLINK_NATIVE__ = true;
+      window.nsgo = { postMessage: () => {} };
       window.__ASTRLINK_DESKTOP_PLATFORM__ = platform;
 
       expect(getDesktopPlatform()).toBe(platform);
@@ -32,10 +31,8 @@ describe("desktop platform detection", () => {
   );
 
   it("fails closed when an unknown platform is injected", () => {
-    Object.defineProperty(window, "mygo", {
-      configurable: true,
-      value: {},
-    });
+    window.__ASTRLINK_NATIVE__ = true;
+    window.nsgo = { postMessage: () => {} };
     window.__ASTRLINK_DESKTOP_PLATFORM__ = "unknown";
 
     expect(getDesktopPlatform()).toBe("browser");

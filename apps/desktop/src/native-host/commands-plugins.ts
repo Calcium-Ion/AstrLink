@@ -1,4 +1,4 @@
-import { Metadata, PluginFolders, Plugins } from "../mygo";
+import { Metadata, PluginFolders, Plugins } from "./bindings";
 import type { CommandTable } from "./types";
 
 // Commands bound in commands_plugins.go: the plugin page, its confirmation

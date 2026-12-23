@@ -1,5 +1,5 @@
 import { updateClient, updateClientIds } from "./client-catalog";
-import type { ClientID } from "./mygo";
+import type { ClientID } from "./native-host/bindings";
 
 export const LOCAL_CLIENT_IDS = updateClientIds;
 export type LocalClientId = ClientID;

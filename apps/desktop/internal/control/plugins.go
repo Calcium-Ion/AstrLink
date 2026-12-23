@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	desktopbridge "github.com/QuantumNous/astrlink/desktop/internal/bridge"
 )
 
 // The plugin confirmation window (plugin platform v2, §2.4). A change that
@@ -172,6 +174,31 @@ type Plugins struct {
 	Owner func(ctx context.Context) string
 	// Window is the confirmation window.
 	Window PluginApprovalWindow
+}
+
+// PluginAsset loads approved interface code asynchronously. Version is the
+// renderer's cache key. Core always checks the current plugin and ui.code
+// grant, just as it does for the scheme handler.
+func (p Plugins) PluginAsset(ctx context.Context, req desktopbridge.PluginAssetRequest) (desktopbridge.PluginAssetResponse, error) {
+	var asset desktopbridge.PluginAssetResponse
+	if p.Owner == nil || p.Owner(ctx) != "main" {
+		return asset, desktopbridge.ErrUnauthorized
+	}
+	key, file, ok := pluginClientFile("/" + req.Key + "/" + req.File)
+	if !ok {
+		return asset, errors.New("invalid plugin asset")
+	}
+	resp, err := p.Caller.Call(ctx, Request{Method: http.MethodGet, Path: pluginsPath + "/" + key + "/" + file})
+	// Never forward Core transport errors, headers or error bodies to JS.
+	if err != nil || !resp.OK() {
+		return asset, errors.New("plugin asset unavailable")
+	}
+	asset.Content = string(resp.Body)
+	asset.MIMEType = "application/json"
+	if file == "client.js" {
+		asset.MIMEType = "text/javascript; charset=utf-8"
+	}
+	return asset, nil
 }
 
 // pluginOutcome is what a change of a plugin came to: Core's answer, or,

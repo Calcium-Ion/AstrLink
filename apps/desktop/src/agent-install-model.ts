@@ -1,4 +1,4 @@
-import type { AgentToolID } from "./mygo";
+import type { AgentToolID } from "./native-host/bindings";
 import { skillToolIds } from "./client-catalog";
 export type AgentToolId = AgentToolID;
 

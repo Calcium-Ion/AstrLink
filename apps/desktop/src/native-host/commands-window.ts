@@ -10,7 +10,7 @@ import {
   type HitRect,
   type TrayAction,
   type TrayPreferences,
-} from "../mygo";
+} from "./bindings";
 import type { CommandTable } from "./types";
 
 // Commands bound in commands_window.go: window chrome, the main window's

@@ -1,3 +1,4 @@
+import { observeDragRegions } from "./native-host/drag-regions";
 import { getCurrentWindow } from "./native-host/window";
 import {
   createContext,
@@ -7,6 +8,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { createPortal } from "react-dom";
@@ -114,6 +116,10 @@ export function WindowChrome({
   platform: platformOverride,
 }: WindowChromeProps) {
   const platform = platformOverride ?? getDesktopPlatform();
+  const header = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    if (header.current) return observeDragRegions(header.current);
+  }, [platform]);
   const setAccessorySlot = useContext(AccessorySlotContext)?.[1];
   const appWindow = useMemo(
     () => (platform === "browser" ? null : getCurrentWindow()),
@@ -306,6 +312,7 @@ export function WindowChrome({
 
   return (
     <header
+      ref={header}
       aria-label={i18n.t("chrome.bar")}
       className={cn(
         "fixed inset-x-0 top-0 z-80 grid h-[var(--window-chrome-height)] grid-cols-[max-content_minmax(0,1fr)_max-content] select-none text-text-secondary",

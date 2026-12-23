@@ -1,0 +1,144 @@
+package bridge
+
+import (
+	"context"
+	"sync"
+)
+
+// A page belongs to exactly one native generation. A ready message pins its
+// document once. Only a new native endpoint can start a different generation.
+type page struct {
+	router *router
+	ep     Endpoint
+	caller Caller
+	ctx    context.Context
+	cancel context.CancelFunc
+	outbox chan packet
+
+	mu       sync.Mutex
+	document string
+	active   map[string]*request
+	incoming int
+	outgoing map[string]*transmission
+
+	events   []Envelope
+	draining bool
+	eventID  uint64
+}
+
+type request struct {
+	ctx     context.Context
+	cancel  context.CancelFunc
+	partial *assembly
+	large   bool
+}
+
+func (r *router) Attach(ep Endpoint) {
+	caller := ep.Caller()
+	parent := ep.Context()
+	if parent.Err() != nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if old := r.pages[caller.WindowID]; old != nil {
+		if old.caller.Epoch >= caller.Epoch {
+			return
+		}
+		old.cancel()
+	}
+	ctx, cancel := context.WithCancel(ContextWithCaller(parent, caller))
+	p := &page{router: r, ep: ep, caller: caller, ctx: ctx, cancel: cancel,
+		active: make(map[string]*request), outgoing: make(map[string]*transmission), outbox: make(chan packet, 256)}
+	r.pages[caller.WindowID] = p
+	context.AfterFunc(ctx, func() {
+		r.mu.Lock()
+		if r.pages[caller.WindowID] == p {
+			delete(r.pages, caller.WindowID)
+		}
+		r.mu.Unlock()
+
+		p.mu.Lock()
+		for _, req := range p.active {
+			if req.partial != nil {
+				req.partial.timer.Stop()
+			}
+		}
+		clear(p.active)
+		p.events = nil
+		p.mu.Unlock()
+	})
+	go p.writeLoop()
+}
+
+func (r *router) Detach(caller Caller) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if p := r.pages[caller.WindowID]; p != nil && p.caller == caller {
+		delete(r.pages, caller.WindowID)
+		p.cancel()
+	}
+}
+
+func (r *router) current(caller Caller) *page {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if p := r.pages[caller.WindowID]; p != nil && p.caller == caller && p.ctx.Err() == nil {
+		return p
+	}
+	return nil
+}
+
+func (p *page) accept(msg Envelope) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if msg.Kind == KindReady && validInbound(msg) && p.document == "" && msg.ID == "" && p.ctx.Err() == nil {
+		p.document = msg.Document
+		p.startEventsLocked()
+	}
+	return msg.Kind != KindReady && msg.Document == p.document && p.ctx.Err() == nil
+}
+
+func (p *page) beginLocked(id string, large bool) (*request, error) {
+	if p.active[id] != nil || p.ctx.Err() != nil {
+		return nil, errInvalidEnvelope
+	}
+	if len(p.active) >= 256 || large && p.incoming >= maxTransfers {
+		return nil, errBusy
+	}
+	ctx, cancel := context.WithCancel(p.ctx)
+	req := &request{ctx: ctx, cancel: cancel, large: large}
+	p.active[id] = req
+	if large {
+		p.incoming++
+	}
+	return req, nil
+}
+
+func (p *page) finishLocked(id string, req *request) {
+	if p.active[id] != req {
+		return
+	}
+	req.cancel()
+	if req.partial != nil {
+		req.partial.timer.Stop()
+	}
+	if req.large {
+		p.incoming--
+	}
+	delete(p.active, id)
+}
+
+func (p *page) cancelRequest(id string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if req := p.active[id]; req != nil {
+		req.cancel()
+		if req.partial != nil {
+			p.finishLocked(id, req)
+		}
+	}
+	if tx := p.outgoing[id]; tx != nil {
+		tx.cancel()
+	}
+}
