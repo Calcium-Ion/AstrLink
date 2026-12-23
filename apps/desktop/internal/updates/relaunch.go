@@ -3,10 +3,10 @@ package updates
 import (
 	"os"
 	"os/exec"
-	"path"
-	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/QuantumNous/astrlink/desktop/internal/core/launcher"
 )
 
 // A manual update starts a new session. Don't replay the login, Finder
@@ -31,35 +31,7 @@ func relaunchArgs(args []string) []string {
 
 // AppImage mount paths and private GTK settings expire with this process.
 func relaunchEnv(env []string) []string {
-	var mount string
-	for _, item := range env {
-		if dir, ok := strings.CutPrefix(item, "APPDIR="); ok && path.IsAbs(dir) {
-			mount = path.Clean(dir)
-		}
-	}
-	var clean []string
-	for _, item := range env {
-		name, value, _ := strings.Cut(item, "=")
-		switch name {
-		case "APPIMAGE", "APPDIR", "ARGV0", "OWD", "GTK_PATH", "GIO_EXTRA_MODULES", "GSETTINGS_SCHEMA_DIR", "WEBKIT_EXEC_PATH",
-			"ASTRLINK_RUNTIME", "ASTRLINK_APPDIR", "ASTRLINK_ORIGINAL_LIBS", "ASTRLINK_ORIGINAL_DATA":
-			continue
-		case "LD_LIBRARY_PATH", "XDG_DATA_DIRS":
-			// The launcher normally restored the user's search paths already.
-			if mount != "" {
-				paths := slices.DeleteFunc(strings.Split(value, ":"), func(dir string) bool {
-					dir = path.Clean(dir)
-					return dir == mount || strings.HasPrefix(dir, mount+"/")
-				})
-				if len(paths) == 0 {
-					continue
-				}
-				item = name + "=" + strings.Join(paths, ":")
-			}
-		}
-		clean = append(clean, item)
-	}
-	return clean
+	return launcher.SanitizeChildEnv(env)
 }
 
 func detach(cmd *exec.Cmd) error {

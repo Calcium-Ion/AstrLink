@@ -36,12 +36,44 @@ func TestRelaunchEnvKeepsSessionSearchPaths(t *testing.T) {
 		"XDG_DATA_DIRS=/usr/share:/mount:/mount/usr/share:/usr/local/share",
 		"APPDIR=/mount/", "APPIMAGE=/image", "ARGV0=./image", "OWD=/tmp",
 		"GTK_PATH=gtk", "GIO_EXTRA_MODULES=gio", "GSETTINGS_SCHEMA_DIR=schemas", "WEBKIT_EXEC_PATH=webkit",
-		"ASTRLINK_RUNTIME=runtime", "ASTRLINK_APPDIR=/mount", "ASTRLINK_ORIGINAL_LIBS=libs", "ASTRLINK_ORIGINAL_DATA=data",
+		"ASTRLINK_RUNTIME=runtime", "ASTRLINK_APPDIR=/mount",
 		"OTHER=value=with=equals",
 	}
 	want := []string{"LD_LIBRARY_PATH=/opt/lib:/mount/../other:/mount-other/lib", "XDG_DATA_DIRS=/usr/share:/usr/local/share", "OTHER=value=with=equals"}
 	if got := relaunchEnv(env); !slices.Equal(got, want) {
 		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestLinuxRestartUsesNewLauncherWithOriginalSession(t *testing.T) {
+	t.Setenv("LD_LIBRARY_PATH", "/private/lib:/session/lib")
+	t.Setenv("XDG_DATA_DIRS", "/private/share:/session/share")
+	t.Setenv("ASTRLINK_ORIGINAL_LIBS", "/session/lib")
+	t.Setenv("ASTRLINK_ORIGINAL_DATA", "/session/share")
+	for _, tc := range []struct {
+		image string
+		deb   bool
+		want  string
+	}{
+		{"/app.AppImage", false, "/app.AppImage"},
+		{"", true, debExecutable + "-launch"},
+		{"", false, filepath.Join("/portable", "astrlink-launch")},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			var called bool
+			m := Manager{appImage: tc.image, deb: tc.deb, cfg: Config{Platform: "linux", RelaunchAppImage: func(file string, args, env []string) {
+				called = true
+				if file != tc.want || !slices.Contains(env, "LD_LIBRARY_PATH=/session/lib") ||
+					!slices.Contains(env, "XDG_DATA_DIRS=/session/share") ||
+					slices.Contains(env, "ASTRLINK_ORIGINAL_LIBS=/session/lib") || slices.Contains(env, "ASTRLINK_ORIGINAL_DATA=/session/share") {
+					t.Errorf("wrong restart file or environment for %s", file)
+				}
+			}}}
+			m.restart(&archiveInstaller{target: "/portable"})
+			if !called {
+				t.Fatal("no clean relaunch")
+			}
+		})
 	}
 }
 

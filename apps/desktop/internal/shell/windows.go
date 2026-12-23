@@ -163,6 +163,9 @@ func (s *Surface) OnClosed(fn func()) { s.do(func() { s.onClosed = fn }) }
 
 func (s *Surface) Show() {
 	s.do(func() {
+		if s.failIfUnavailable() {
+			return
+		}
 		if t := s.options.Tray; t != nil {
 			t.present(s)
 			return
@@ -185,7 +188,13 @@ func (s *Surface) Hide() {
 	})
 }
 
-func (s *Surface) Focus() { s.do(func() { s.window.Focus() }) }
+func (s *Surface) Focus() {
+	s.do(func() {
+		if !s.failIfUnavailable() {
+			s.window.Focus()
+		}
+	})
+}
 
 // Close and Destroy permanently dispose a window. Only user actions run the policy.
 func (s *Surface) Close() { s.Destroy() }

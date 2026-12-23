@@ -33,6 +33,7 @@ type Surface struct {
 	stopDeadline        func() bool
 	loadFailed          bool
 	fatalInit           bool
+	failureQueued       bool
 	onClosing, onClosed func()
 }
 

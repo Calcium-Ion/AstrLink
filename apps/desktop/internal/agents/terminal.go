@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/QuantumNous/astrlink/desktop/internal/clientconfig/format"
+	"github.com/QuantumNous/astrlink/desktop/internal/core/launcher"
 )
 
 const (
@@ -464,6 +465,7 @@ func OpenTerminal(app TerminalApp, session *TerminalSession) error {
 // startTerminal starts a prepared launch.
 func startTerminal(app TerminalApp, launch terminalLaunch) error {
 	cmd := exec.Command(launch.program, launch.args...)
+	cmd.Env = launcher.ChildEnv()
 	if launch.hidden {
 		hideWindow(cmd)
 	}

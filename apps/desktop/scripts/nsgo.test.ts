@@ -1,5 +1,6 @@
 import { afterEach, it, expect, vi } from "vitest";
-import { EventEmitter } from "node:events";
+import { spawn, type SpawnOptions } from "node:child_process";
+import { EventEmitter, once } from "node:events";
 import {
   mkdirSync,
   mkdtempSync,
@@ -17,6 +18,7 @@ import {
   buildFrontend,
   startDevServer,
   devBuilder,
+  launch,
   stop,
 } from "./nsgo.mjs";
 import { desktopProfile } from "./desktop-profile.mjs";
@@ -149,16 +151,18 @@ it("retries a failed Go sidecar build before the next desktop build", async () =
 });
 
 it.each([false, true])(
-  "waits for desktop exit and only forces a timeout (stuck=%s)",
+  "sends Unix SIGTERM as well as the pipe request and waits for exit (stuck=%s)",
   async (stuck) => {
     vi.useFakeTimers();
     const child = Object.assign(new EventEmitter(), {
       exitCode: null,
       signalCode: null,
+      stdin: { writable: true, once: vi.fn(), end: vi.fn() },
       kill: vi.fn(),
     });
     const exited = vi.fn();
-    const done = stop(child).then(exited);
+    const done = stop(child, { platform: "linux" }).then(exited);
+    expect(child.stdin.end).toHaveBeenCalledWith("quit\n");
     expect(child.kill.mock.calls).toEqual([["SIGTERM"]]);
     await vi.advanceTimersByTimeAsync(7999);
     expect(child.kill).toHaveBeenCalledOnce();
@@ -175,6 +179,78 @@ it.each([false, true])(
     expect(exited).toHaveBeenCalledOnce();
   },
 );
+
+it.each([false, true])(
+  "stops a real child via the Windows pipe and forces only a missed deadline (stuck=%s)",
+  async (stuck) => {
+    const child = launch(
+      {
+        dir: fixture(),
+        platform: "windows-amd64",
+        profile: desktopProfile(true, {}),
+      },
+      [],
+      (_binary: string, _args: string[], options: SpawnOptions) => {
+        expect(options.stdio).toEqual(["pipe", "inherit", "inherit"]);
+        // Capture stdout just for the child to acknowledge startup and EOF.
+        return spawn(
+          process.execPath,
+          [
+            "-e",
+            `
+          let request = "";
+          process.stdin.setEncoding("utf8");
+          process.stdin.on("data", chunk => { request += chunk });
+          process.stdin.on("end", () => {
+            if (request !== "quit\\n" || process.env.ASTRLINK_DEV_SHUTDOWN_STDIN !== "1")
+              process.exit(10);
+            process.stdout.write("closed");
+            if (${stuck}) setInterval(() => {}, 1000);
+          });
+          process.stdout.write("ready");
+        `,
+          ],
+          { ...options, stdio: ["pipe", "pipe", "inherit"] },
+        );
+      },
+    );
+    const kill = vi.spyOn(child, "kill");
+    try {
+      expect(String((await once(child.stdout, "data"))[0])).toBe("ready");
+      const closed = once(child.stdout, "data");
+      const done = stop(child, { platform: "win32", graceMs: 500 });
+      expect(kill).not.toHaveBeenCalled();
+      expect(String((await closed)[0])).toBe("closed");
+      expect(kill).not.toHaveBeenCalled();
+      await done;
+      if (stuck) {
+        expect(kill.mock.calls).toEqual([["SIGKILL"]]);
+      } else {
+        expect(kill).not.toHaveBeenCalled();
+        expect(child.exitCode).toBe(0);
+      }
+    } finally {
+      if (child.exitCode === null && !child.signalCode) child.kill("SIGKILL");
+    }
+  },
+);
+
+it("keeps the supervisor pipe exclusive to dev desktop launches", () => {
+  const start = vi.fn();
+  launch(
+    {
+      dir: fixture(),
+      platform: "windows-amd64",
+      profile: desktopProfile(false, {}),
+    },
+    ["--flag"],
+    start,
+  );
+  expect(start).toHaveBeenCalledWith(expect.any(String), ["--flag"], {
+    cwd: expect.any(String),
+    stdio: "inherit",
+  });
+});
 
 it("uses the package version, disables framework updates, installers and opening", () => {
   const profile = desktopProfile(false, {});

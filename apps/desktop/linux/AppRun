@@ -19,7 +19,8 @@ version=${version##*/libgtk-4.so.1.}
 version=${version%%.*}
 case "$version" in ''|*[!0-9]*) version=0 ;; esac
 
-# The Go host restores these values for the programs it starts.
+# The desktop and WebKit keep the runtime below. The host restores these
+# session paths only in the environments it passes to external programs.
 export ASTRLINK_ORIGINAL_LIBS="${LD_LIBRARY_PATH-}" ASTRLINK_ORIGINAL_DATA="${XDG_DATA_DIRS-}"
 if [ -n "$image" ]; then
     # WebKit's compiled helper prefix is relative to this directory.

@@ -513,3 +513,81 @@ func TestFatalWebViewFailureBeforePresentationStopsForegroundLaunch(t *testing.T
 		t.Fatal("fatal failure did not notify and shut down")
 	}
 }
+
+// The packaged module dispatches the backends' actual initialization event
+// through the mounted WebView. Stock NSGo lacks that headless test step.
+func reportUnavailable(m *nsgotest.App, s *Surface, page *nsgotest.Surface, cause error) {
+	if host, ok := any(page).(interface{ FailWebInit(string, error) }); ok {
+		host.FailWebInit("id:desktop-page", cause)
+	} else {
+		m.Post(func() {
+			s.webError(&core.WebError{Message: cause.Error(), Err: errors.Join(errors.ErrUnsupported, cause)})
+		})
+	}
+	m.Settle()
+}
+
+func TestMissingRuntimeWaitsForForegroundRequest(t *testing.T) {
+	for name, platform := range map[string]core.OS{"WebView2": core.OSWindows, "libwebkitgtk-6.0.so.4": core.OSLinux} {
+		t.Run(name, func(t *testing.T) {
+			m, a, _ := testAppOn(t, platform)
+			s, page := testWindow(t, m, "main")
+			reportUnavailable(m, s, page, errors.New(name+" missing"))
+			m.Advance(11 * time.Second)
+			if !s.fatalInit || s.failureQueued || s.shown || s.window.Visible() || len(m.Notifications) != 0 || m.Quits != 0 {
+				t.Fatal("hidden login must retain the error without showing or quitting")
+			}
+			// Reopening an already mounted hidden login window uses Focus.
+			worker(m, func() bool { s.Focus(); return true })
+			m.WaitUntil(time.Second, func() bool { return m.Quits == 1 })
+			if len(m.Notifications) != 1 || a.ctx.Err() == nil {
+				t.Fatal("foreground request did not notify and quit")
+			}
+		})
+	}
+}
+
+func TestFatalWebViewErrorAfterDeadlineOrLinuxMapping(t *testing.T) {
+	for name, platform := range map[string]core.OS{"deadline": core.OSWindows, "mapped": core.OSLinux} {
+		t.Run(name, func(t *testing.T) {
+			m, a, _ := testAppOn(t, platform)
+			s, page := testWindow(t, m, "main")
+			worker(m, func() bool { s.OnReadyToShow(s.Show); return true })
+			if platform == core.OSWindows {
+				m.Advance(10 * time.Second)
+			}
+			m.WaitUntil(time.Second, s.window.Visible)
+			if !s.shown || s.ready != nil || s.stopDeadline != nil || s.fatalInit {
+				t.Fatal("expected the foreground window to have finished presentation")
+			}
+			reportUnavailable(m, s, page, errors.New("controller unavailable"))
+			m.WaitUntil(time.Second, func() bool { return m.Quits == 1 })
+			if len(m.Notifications) != 1 || a.ctx.Err() == nil {
+				t.Fatal("late failure did not notify and shut down")
+			}
+		})
+	}
+}
+
+func TestWebViewFailureDoesNotQuitForSecondaryOrRecoverableErrors(t *testing.T) {
+	m, a, _ := testAppOn(t, core.OSWindows)
+	s, page := testWindow(t, m, "main")
+	secondary, other := testWindow(t, m, "inspector")
+	worker(m, func() bool {
+		s.OnReadyToShow(s.Show)
+		secondary.OnReadyToShow(secondary.Show)
+		return true
+	})
+	reportUnavailable(m, secondary, other, errors.New("secondary controller unavailable"))
+	m.Post(func() {
+		s.webError(&core.WebError{Domain: "COREWEBVIEW2_WEB_ERROR_STATUS", Err: errors.New("development server unavailable")})
+	})
+	m.WaitUntil(time.Second, s.window.Visible)
+	if !worker(m, ReloadAll) {
+		t.Fatal("developer reload unavailable")
+	}
+	page.PostMessage("id:desktop-page", readyMessage)
+	if s.fatalInit || !s.page.ready || m.Quits != 0 || len(m.Notifications) != 0 || a.ctx.Err() != nil {
+		t.Fatal("recoverable development navigation or secondary view shut down the app")
+	}
+}

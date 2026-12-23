@@ -146,12 +146,54 @@ jobs:
           cp "$image" "$appimage_dir/"
           (cd "$appimage_dir" && "$image" --appimage-extract > /dev/null)
           bun ../../scripts/check-no-production-models.mjs --packaged "$appimage_dir/squashfs-root"
+      - name: Check WebKit helper mappings and Core isolation during Debian smoke tests
+        run: |
+          cat > "$RUNNER_TEMP/check-runtime.py" <<'PY'
+          import runpy
+          import subprocess
+          import sys
+          import time
+          from pathlib import Path
+
+          smoke = "/workspace/apps/desktop/scripts/verify-appimage.py"
+          helpers = runpy.run_path(smoke)
+          logs = Path(sys.argv[sys.argv.index("--logs") + 1])
+          pending = {"WebKitWebProcess", "WebKitNetworkProcess", "astrlink-core"}
+          # check_start launches with neither search path set. A clean Core
+          # must therefore have neither, even when both runtimes are bundled.
+          private = {"LD_LIBRARY_PATH", "XDG_DATA_DIRS", "APPDIR", "APPIMAGE", "GTK_PATH",
+                     "GIO_EXTRA_MODULES", "GSETTINGS_SCHEMA_DIR", "WEBKIT_EXEC_PATH"}
+          with subprocess.Popen([sys.executable, smoke, *sys.argv[1:]]) as test:
+              while pending and test.poll() is None:
+                  for pid, exe, proc in helpers["processes"]():
+                      name = Path(exe).name
+                      if name not in pending:
+                          continue
+                      try:
+                          if name == "astrlink-core":
+                              env = helpers["environment"](proc)
+                              leaked = [k for k in env if k in private or k.startswith("ASTRLINK_ORIGINAL_")]
+                              if leaked:
+                                  raise RuntimeError(f"Core inherited {leaked}")
+                          else:
+                              maps = (proc / "maps").read_text()
+                              (logs / f"{name}-libraries.txt").write_text(maps)
+                              if "/nsgo-gtk/lib/libgtk-4.so.1" not in maps or "/libwebkitgtk-6.0.so.4" not in maps:
+                                  continue
+                      except (FileNotFoundError, ProcessLookupError):
+                          continue
+                      pending.remove(name)
+                  time.sleep(0.1)
+              if test.wait() or pending:
+                  raise RuntimeError(f"Debian runtime smoke failed, unverified processes: {sorted(pending)}")
+          PY
       - name: Install and verify on Debian 12
         run: |
           mkdir -p "$RUNNER_TEMP/astrlink-smoke" "$RUNNER_TEMP/astrlink-archive-smoke"
           docker run --rm \
             --volume "$GITHUB_WORKSPACE:/workspace:ro" \
             --volume "$RUNNER_TEMP/astrlink-archive-scan:/archive:ro" \
+            --volume "$RUNNER_TEMP/check-runtime.py:/check-runtime.py:ro" \
             --volume "$RUNNER_TEMP/astrlink-smoke:/smoke" \
             --volume "$RUNNER_TEMP/astrlink-archive-smoke:/archive-smoke" \
             --env DEBIAN_FRONTEND=noninteractive \
@@ -167,8 +209,8 @@ jobs:
               # The archive install.sh installs holds the same app.
               python3 /workspace/apps/desktop/scripts/verify-unix-package.py \
                 --platform linux --arch x86_64 --root /archive --logs /archive-smoke
-              python3 /workspace/apps/desktop/scripts/verify-appimage.py --installed /opt/astrlink --logs /smoke
-              python3 /workspace/apps/desktop/scripts/verify-appimage.py --installed /archive --logs /archive-smoke
+              python3 /check-runtime.py --installed /opt/astrlink --logs /smoke
+              python3 /check-runtime.py --installed /archive --logs /archive-smoke
             '
       # Without the Debian package, so WebKitGTK comes from the image; the
       # libraries every desktop has, which linuxdeploy leaves out, come from
@@ -179,6 +221,7 @@ jobs:
           docker run --rm \
             --volume "$GITHUB_WORKSPACE:/workspace:ro" \
             --volume "$RUNNER_TEMP/astrlink-appimage:/appimage:ro" \
+            --volume "$RUNNER_TEMP/check-runtime.py:/check-runtime.py:ro" \
             --volume "$RUNNER_TEMP/astrlink-appimage-smoke:/smoke" \
             --env DEBIAN_FRONTEND=noninteractive \
             --env ASTRLINK_CI_NO_REMOTE_MODELS=1 \
@@ -192,7 +235,7 @@ jobs:
               python3 /workspace/apps/desktop/scripts/verify-unix-package.py \
                 --platform linux --arch x86_64 \
                 --root /appimage/squashfs-root/usr/lib/astrlink --logs /smoke/app
-              python3 /workspace/apps/desktop/scripts/verify-appimage.py \
+              python3 /check-runtime.py \
                 --appimage "${images[0]}" --appdir /appimage/squashfs-root --logs /smoke
             '
       - name: Stage and verify release files

@@ -185,8 +185,8 @@ type Config struct {
 	Quit func()
 	// Relaunch starts the installed version.
 	Relaunch func()
-	// RelaunchAppImage restarts the image outside the old mount with a
-	// clean environment. A nil callback uses a post-exit helper.
+	// RelaunchAppImage starts the Linux image or installed launcher after
+	// exit with a clean environment, outside any old mount.
 	RelaunchAppImage func(file string, args, env []string)
 	// Transport goes through the system proxy, or straight out.
 	Transport func(useSystemProxy bool) http.RoundTripper
@@ -1005,9 +1005,20 @@ func (m *Manager) Install(ctx context.Context) (UpdateSnapshot, error) {
 // Core stays stopped. A detached installer already owns the next launch.
 func (m *Manager) restart(installer Installer) {
 	archive, _ := installer.(*archiveInstaller)
+	// NSGo's default restart inherits the desktop's loader paths. Re-enter
+	// the updated launcher with the session paths so it can select GTK anew.
+	file := m.appImage
+	if file == "" && m.cfg.Platform == "linux" {
+		switch {
+		case m.deb:
+			file = debExecutable + "-launch"
+		case archive != nil && !archive.detached && archive.target != "":
+			file = filepath.Join(archive.target, "astrlink-launch")
+		}
+	}
 	switch {
-	case m.appImage != "" && m.cfg.RelaunchAppImage != nil:
-		m.cfg.RelaunchAppImage(m.appImage, relaunchArgs(os.Args[1:]), relaunchEnv(os.Environ()))
+	case file != "" && m.cfg.RelaunchAppImage != nil:
+		m.cfg.RelaunchAppImage(file, relaunchArgs(os.Args[1:]), relaunchEnv(os.Environ()))
 	case m.appImage != "" || archive != nil && archive.detached:
 		if m.cfg.Quit != nil {
 			m.cfg.Quit()

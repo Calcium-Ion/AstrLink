@@ -8,39 +8,30 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"github.com/QuantumNous/astrlink/desktop/internal/core/launcher"
 )
 
 // A previous release, autostart or a desktop restart may invoke the ELF
 // directly. Enter the installed launcher once before NSGo loads GTK.
-//
-// Linux packages must use CGO_ENABLED=0 (checked by verify-desktop.mjs).
-// In that build Setenv/Unsetenv update only Go's environment, so Core and
-// workers inherit the original paths via os.Environ while purego GTK and
-// WebKit helpers still see the launcher's paths in libc. A cgo build also
-// updates libc and must not be packaged with the private GTK runtime.
+// Leave its environment intact for GTK and the WebKit helper processes.
 func init() {
-	if _, launched := os.LookupEnv("ASTRLINK_ORIGINAL_LIBS"); !launched {
-		exe, err := os.Executable()
-		if err != nil || filepath.Base(exe) != "astrlink" || os.Getenv("APPIMAGE") != "" {
-			return
-		}
-		dir := filepath.Dir(exe)
-		if _, err = os.Stat(filepath.Join(dir, "nsgo-gtk/lib/libgtk-4.so.1")); err != nil {
-			return
-		}
-		launcher := filepath.Join(dir, "astrlink-launch")
-		if err = syscall.Exec(launcher, append([]string{launcher}, os.Args[1:]...), os.Environ()); err != nil {
-			log.Printf("GTK runtime launcher: %v", err)
-		}
+	if _, launched := os.LookupEnv("ASTRLINK_ORIGINAL_LIBS"); launched || os.Getenv("APPIMAGE") != "" {
 		return
 	}
-	for name, backup := range map[string]string{"LD_LIBRARY_PATH": "ASTRLINK_ORIGINAL_LIBS", "XDG_DATA_DIRS": "ASTRLINK_ORIGINAL_DATA"} {
-		if value := os.Getenv(backup); value != "" {
-			os.Setenv(name, value)
-		} else {
-			os.Unsetenv(name)
-		}
-		os.Unsetenv(backup)
+	exe, err := os.Executable()
+	if err != nil || filepath.Base(exe) != "astrlink" {
+		return
+	}
+	if _, err = os.Stat(filepath.Join(filepath.Dir(exe), "nsgo-gtk/lib/libgtk-4.so.1")); err != nil {
+		return
+	}
+	cmdline, err := os.ReadFile("/proc/self/cmdline")
+	if err != nil {
+		log.Printf("GTK runtime launcher: %v", err)
+	}
+	if err = syscall.Exec(exe+"-launch", launcherArgs(exe+"-launch", cmdline, os.Args), os.Environ()); err != nil {
+		log.Printf("GTK runtime launcher: %v", err)
 	}
 }
 
@@ -93,7 +84,9 @@ func refreshDesktopEntry(target string) error {
 		return err
 	}
 	if tool, err := exec.LookPath("update-desktop-database"); err == nil {
-		return exec.Command(tool, filepath.Dir(path)).Run()
+		cmd := exec.Command(tool, filepath.Dir(path))
+		cmd.Env = launcher.ChildEnv()
+		return cmd.Run()
 	}
 	return nil
 }

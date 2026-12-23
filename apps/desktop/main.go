@@ -30,6 +30,11 @@ func main() {
 			router := bridge.NewRouter(bridge.WithErrorLogger(log.Printf))
 			app = shell.New(scope, profile, frontendAssets(), router)
 			app.WatchTermination(termination)
+			if profile.Development && os.Getenv("ASTRLINK_DEV_SHUTDOWN_STDIN") == "1" {
+				// A user quit can finish before the supervisor closes the pipe.
+				// Never make host shutdown wait for a blocked stdin reader.
+				go watchDevShutdown(os.Stdin, shell.Quit)
+			}
 			sigstack.Keep(shell.Context())
 			h := host.New()
 			if startupErr = registerCommands(router, h, app); startupErr != nil {
