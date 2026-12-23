@@ -15,14 +15,15 @@ type page struct {
 	cancel context.CancelFunc
 	outbox chan packet
 
-	mu        sync.Mutex
-	document  string
-	active    map[string]*request
-	incoming  int
-	outgoing  map[string]*transmission
-	transfers transferQueue
+	mu            sync.Mutex
+	document      string
+	documentBytes int
+	active        map[string]*request
+	incoming      int
+	outgoing      map[string]*transmission
+	transfers     transferQueue
 
-	events   []Envelope
+	events   []queuedEvent
 	draining bool
 	eventID  uint64
 }
@@ -52,8 +53,9 @@ func (r *router) Attach(ep Endpoint) {
 	}
 	ctx, cancel := context.WithCancel(ContextWithCaller(parent, caller))
 	p := &page{router: r, ep: ep, caller: caller, ctx: ctx, cancel: cancel,
-		transfers: transferQueue{budget: outgoingBudget},
-		active:    make(map[string]*request), outgoing: make(map[string]*transmission), outbox: make(chan packet, 256)}
+		documentBytes: maxDocumentBytes,
+		transfers:     transferQueue{budget: outgoingBudget, headroom: snapshotHeadroom},
+		active:        make(map[string]*request), outgoing: make(map[string]*transmission), outbox: make(chan packet, 256)}
 	r.pages[caller.WindowID] = p
 	context.AfterFunc(ctx, func() {
 		r.mu.Lock()
@@ -69,6 +71,9 @@ func (r *router) Attach(ep Endpoint) {
 			}
 		}
 		clear(p.active)
+		for _, e := range p.events {
+			p.transfers.replaceEvent(e.charge, eventCharge{})
+		}
 		p.events = nil
 		p.mu.Unlock()
 	})
@@ -102,7 +107,7 @@ type readyObserver interface {
 func (p *page) accept(msg Envelope) bool {
 	p.mu.Lock()
 	if msg.Kind == KindReady && validInbound(msg) && p.document == "" && msg.ID == "" && p.ctx.Err() == nil {
-		p.document = msg.Document
+		p.pinDocumentLocked(msg.Document)
 		p.startEventsLocked()
 		p.mu.Unlock()
 		if obs, ok := p.ep.(readyObserver); ok {
@@ -115,11 +120,16 @@ func (p *page) accept(msg Envelope) bool {
 	return accepted
 }
 
-func (p *page) beginLocked(id string, large bool) (*request, error) {
+func (p *page) beginLocked(id string, large, window bool) (*request, error) {
 	if p.active[id] != nil || p.outgoing[id] != nil || p.ctx.Err() != nil {
 		return nil, errInvalidEnvelope
 	}
-	if len(p.active) >= 256 || large && p.incoming >= maxTransfers {
+	// A page full of waiting service calls must still accept window actions.
+	limit := 256
+	if window {
+		limit += maxTransfers
+	}
+	if len(p.active) >= limit || large && p.incoming >= maxTransfers {
 		return nil, errBusy
 	}
 	ctx, cancel := context.WithCancel(p.ctx)

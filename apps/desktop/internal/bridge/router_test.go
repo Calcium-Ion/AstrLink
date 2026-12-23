@@ -295,7 +295,7 @@ func (s Records) GetRequestRecord(n int) json.RawMessage {
 	return json.RawMessage(strings.Repeat("!", n))
 }
 
-func TestUnexpectedLargeBodyWaitsBeforeEncoding(t *testing.T) {
+func TestOrdinaryReadWaitsBeforeInvocation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := NewRouter(WithMaxEnvelopeBytes(1024), WithInlineLimitBytes(128)).(*router)
 		started := make(chan int, 1)
@@ -305,17 +305,82 @@ func TestUnexpectedLargeBodyWaitsBeforeEncoding(t *testing.T) {
 		ep := attach(t, r, Caller{WindowID: 1})
 		p := r.current(ep.caller)
 		ep.receive(t, r, Envelope{Kind: KindReady})
-		blocker := p.transfers.reserve(outgoingBudget)
-		// The ordinary read may run. Its deliberately invalid raw JSON would
-		// trigger an immediate encoding error if it bypassed admission.
+		blocker := p.transfers.reserve(outgoingBudget - snapshotHeadroom)
+		// Even the handler producing the invalid JSON must wait. Its
+		// eventual encoding failure must return the entire reservation.
 		ep.receive(t, r, call("record", "Records.GetRequestRecord", "512"))
 		synctest.Wait()
-		if len(started) != 1 || len(p.transfers.waiting) != 1 || len(ep.out) != 0 {
-			t.Fatal("unexpected large body bypassed admission")
+		if len(started) != 0 || len(p.transfers.waiting) != 1 || len(ep.out) != 0 {
+			t.Fatal("ordinary handler bypassed admission")
 		}
 		blocker.release()
 		if msg := ep.next(t); msg.Code != ErrCodeInternal || msg.ID != "record" {
 			t.Fatal("missing encoding failure after grant")
+		}
+		assertIdle(t, p)
+	})
+}
+
+type ordinaryReads struct{ started chan int }
+
+type recordData struct {
+	Text string
+}
+
+func (s ordinaryReads) Raw(n int) json.RawMessage {
+	s.started <- n
+	return json.RawMessage(`[{"Text":"` + strings.Repeat("r", n) + `"}]`)
+}
+
+func (s ordinaryReads) Typed(n int) []recordData {
+	s.started <- n
+	return []recordData{{Text: strings.Repeat("t", n)}}
+}
+
+func TestOrdinaryReadsUnderPressure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// Scale down the envelope and page together. Two replies fit, but
+		// a third reservation cannot fit even though two slots are free.
+		const count = 50
+		r := NewRouter(WithMaxEnvelopeBytes(1024), WithInlineLimitBytes(128), WithChunkRawBytes(96)).(*router)
+		started := make(chan int, count+1)
+		if err := r.Bind(Records{started}, ordinaryReads{started}); err != nil {
+			t.Fatal(err)
+		}
+		ep := attach(t, r, Caller{WindowID: 1})
+		p := r.current(ep.caller)
+		q := &p.transfers
+		q.budget = 1536
+		ep.receive(t, r, Envelope{Kind: KindReady})
+		ep.receive(t, r, call("audit", "Records.GetRequestAuditContent", "400"))
+		audit := ep.next(t)
+		for i := range count {
+			method := []string{"ordinaryReads.Raw", "ordinaryReads.Typed"}[i%2]
+			ep.receive(t, r, call(fmt.Sprint(i), method, "512"))
+		}
+		first := ep.next(t)
+		synctest.Wait()
+		if len(started) != 2 || q.active != 2 || len(q.waiting) != count-1 ||
+			q.bytes != audit.Size+first.Size || q.bytes > q.budget || len(ep.out) != 0 {
+			t.Fatalf("withheld ack: %d handlers, %d active, %d waiting, %d bytes", len(started), q.active, len(q.waiting), q.bytes)
+		}
+		finishTransfer(t, r, ep, audit)
+		for i := range count {
+			if i > 0 {
+				first = ep.next(t)
+			}
+			synctest.Wait()
+			if first.ID != fmt.Sprint(i) || q.bytes != first.Size || q.bytes > q.budget ||
+				len(started) != i+2 || len(q.waiting) != count-i-1 {
+				t.Fatalf("reply %d: got %s, %d handlers, %d waiting, %d bytes", i, first.ID, len(started), len(q.waiting), q.bytes)
+			}
+			got := finishTransfer(t, r, ep, first)
+			var records []recordData
+			want := []string{"r", "t"}[i%2]
+			if got.Kind != KindResult || json.Unmarshal(got.Value, &records) != nil ||
+				len(records) != 1 || records[0].Text != strings.Repeat(want, 512) {
+				t.Fatalf("corrupt reply %d", i)
+			}
 		}
 		assertIdle(t, p)
 	})
@@ -376,21 +441,22 @@ func TestOutgoingQueueTeardown(t *testing.T) {
 				ep := &testEndpoint{caller: Caller{WindowID: 1, Epoch: 1}, ctx: ctx, out: make(chan []byte, 8)}
 				r.Attach(ep)
 				p := r.current(ep.caller)
-				p.transfers.budget = 256
-				started := make(chan struct{}, 3)
+				started := make(chan struct{}, maxTransfers+2)
 				handle(t, r, "large", func() string { started <- struct{}{}; return strings.Repeat("a", 400) })
 				ep.receive(t, r, Envelope{Kind: KindReady})
-				for i := range 3 {
+				for i := range maxTransfers + 2 {
 					ep.receive(t, r, call(fmt.Sprint(i), "large"))
-				}
-				if first := ep.next(t); first.Kind != KindChunk || first.ID != "0" {
-					t.Fatal("one reply larger than the budget should be admitted")
+					if i < maxTransfers {
+						if first := ep.next(t); first.Kind != KindChunk || first.ID != fmt.Sprint(i) {
+							t.Fatal("missing initial transfer")
+						}
+					}
 				}
 				if err := r.Emit(ep.caller, "app-update-status", strings.Repeat("x", 250)); err != nil {
 					t.Fatal(err)
 				}
 				synctest.Wait()
-				if len(p.transfers.waiting) != 3 || len(started) != 1 {
+				if len(p.transfers.waiting) != 3 || len(started) != maxTransfers {
 					t.Fatal("expected two queued calls and one pending event")
 				}
 				switch action {
@@ -407,7 +473,7 @@ func TestOutgoingQueueTeardown(t *testing.T) {
 					cancel()
 				}
 				assertIdle(t, p)
-				if len(ep.out) != 0 || len(started) != 1 {
+				if len(ep.out) != 0 || len(started) != maxTransfers {
 					t.Fatal("teardown dispatched stale calls or frames")
 				}
 			})

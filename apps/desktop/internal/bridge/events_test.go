@@ -2,11 +2,25 @@ package bridge
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"testing/synctest"
 )
+
+func eventSize(t *testing.T, name string, value any) int {
+	t.Helper()
+	payload, err := encode(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := encode(Envelope{Version: ProtocolVersion, Kind: KindEvent, Document: "d", Name: name, Payload: payload})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(raw)
+}
 
 func TestEventRoutingAndOrder(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -49,6 +63,37 @@ func TestEventRoutingAndOrder(t *testing.T) {
 				t.Fatalf("broadcast: %+v", got)
 			}
 		}
+	})
+}
+
+func TestEarlyEventCharges(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := NewRouter(WithInlineLimitBytes(128), WithChunkRawBytes(96)).(*router)
+		ep := attach(t, r, Caller{WindowID: 1})
+		p := r.current(ep.caller)
+		for _, n := range []int{500, 250} {
+			if err := r.Emit(ep.caller, "toys:frames", strings.Repeat("x", n)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if p.transfers.bytes < 250 || len(p.events) != 1 {
+			t.Fatal("early snapshot uncharged or duplicated")
+		}
+		ep.receive(t, r, Envelope{Kind: KindReady, Document: "escaped\"\u2028"})
+		first := ep.next(t)
+		synctest.Wait()
+		if first.Kind != KindChunk || p.transfers.bytes != first.Size {
+			t.Fatalf("pinned document: charged %d, sent %d", p.transfers.bytes, first.Size)
+		}
+		r.Detach(ep.caller)
+		assertIdle(t, p)
+		other := attach(t, r, Caller{WindowID: 2})
+		p = r.current(other.caller)
+		if err := r.Emit(other.caller, EventWindowFocus, false); err != nil {
+			t.Fatal(err)
+		}
+		r.Detach(other.caller)
+		assertIdle(t, p)
 	})
 }
 
@@ -124,6 +169,115 @@ func TestEventFitsBesideLargeReply(t *testing.T) {
 			t.Fatal("incorrect event envelope")
 		}
 		finishTransfer(t, r, ep, reply)
+		assertIdle(t, p)
+	})
+}
+
+func TestQueuedEventBudget(t *testing.T) {
+	for _, action := range []string{"complete", "detach"} {
+		t.Run(action, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := NewRouter(WithInlineLimitBytes(128), WithChunkRawBytes(96), WithMaxEnvelopeBytes(1024)).(*router)
+				handle(t, r, "read", func() bool { return true })
+				ep := attach(t, r, Caller{WindowID: 1, Label: "main"})
+				p := r.current(ep.caller)
+				q := &p.transfers
+				ep.receive(t, r, Envelope{Kind: KindReady})
+				names := []string{"plugin-approval-changed", "tray:navigate", "app-update-status"}
+				values := []string{strings.Repeat("a", 300), strings.Repeat("b", 350), strings.Repeat("c", 400)}
+				total := 0
+				for i, name := range names {
+					total += eventSize(t, name, values[i])
+				}
+				q.budget = total
+				if err := r.Emit(ep.caller, names[0], values[0]); err != nil {
+					t.Fatal(err)
+				}
+				first := ep.next(t)
+				// The graph must be able to enqueue and to observe overflow
+				// synchronously while the first event waits for its ack.
+				if err := r.Broadcast(names[1], values[1]); err != nil {
+					t.Fatal(err)
+				}
+				if err := r.EmitLabel("main", names[2], values[2]); err != nil {
+					t.Fatal(err)
+				}
+				if err := r.Broadcast("overflow", true); !errors.Is(err, errBusy) {
+					t.Fatalf("accepted event beyond byte limit: %v", err)
+				}
+				ep.receive(t, r, call("reply", "read"))
+				synctest.Wait()
+				if q.bytes != total || q.active != 1 || len(q.waiting) != 1 || len(p.events) != 2 || len(ep.out) != 0 {
+					t.Fatalf("expected %d retained bytes, got %d, %d queued events", total, q.bytes, len(p.events))
+				}
+				if action == "detach" {
+					r.Detach(ep.caller)
+					assertIdle(t, p)
+					return
+				}
+				// The blocked reply needs bytes held by the queued events.
+				// Their prepaid transfers must still make progress in order.
+				for i, name := range names {
+					if i != 0 {
+						first = ep.next(t)
+					}
+					synctest.Wait()
+					if first.Size != eventSize(t, name, values[i]) || q.bytes != total || len(ep.out) != 0 {
+						t.Fatalf("event %d: retained %d, want %d", i, q.bytes, total)
+					}
+					msg := finishTransfer(t, r, ep, first)
+					if msg.Name != name || string(msg.Payload) != fmt.Sprintf("%q", values[i]) {
+						t.Fatalf("event %d out of order: %s", i, msg.Name)
+					}
+					total -= first.Size
+				}
+				if got := ep.next(t); got.ID != "reply" || got.Kind != KindResult {
+					t.Fatal("reply blocked after final event")
+				}
+				assertIdle(t, p)
+			})
+		})
+	}
+}
+
+func TestSnapshotsUnderPressure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := NewRouter(WithInlineLimitBytes(128), WithChunkRawBytes(96)).(*router)
+		ep := attach(t, r, Caller{WindowID: 1})
+		p := r.current(ep.caller)
+		q := &p.transfers
+		ep.receive(t, r, Envelope{Kind: KindReady})
+		base := outgoingBudget - snapshotHeadroom
+		var slots []*reservation
+		for range maxTransfers {
+			slots = append(slots, q.reserve(base/maxTransfers))
+		}
+		if err := r.Emit(ep.caller, "ordered", true); !errors.Is(err, errBusy) {
+			t.Fatalf("used protected snapshot space: %v", err)
+		}
+		for _, n := range []int{300, 500, 200} {
+			total := base
+			for _, name := range snapshotEvents {
+				value := strings.Repeat("a", n)
+				if err := r.Broadcast(name, value); err != nil {
+					t.Fatal(err)
+				}
+				total += eventSize(t, name, value)
+			}
+			synctest.Wait()
+			if q.bytes != total || q.bytes > q.budget || len(p.events) != len(snapshotEvents) || len(ep.out) != 0 {
+				t.Fatalf("replacement retained %d bytes in %d events, want %d", q.bytes, len(p.events), total)
+			}
+		}
+		for _, s := range slots {
+			s.release()
+		}
+		for _, name := range snapshotEvents {
+			got := finishTransfer(t, r, ep, ep.next(t))
+			if got.Name != name || string(got.Payload) != `"`+strings.Repeat("a", 200)+`"` {
+				t.Fatalf("missed latest %s", name)
+			}
+		}
 		assertIdle(t, p)
 	})
 }

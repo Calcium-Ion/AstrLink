@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"sync"
 )
 
@@ -62,7 +61,7 @@ func (r *router) Receive(ep Endpoint, raw string) {
 	switch msg.Kind {
 	case KindCall:
 		p.mu.Lock()
-		req, err := p.beginLocked(msg.ID, false)
+		req, err := p.beginLocked(msg.ID, false, windowMethod(msg.Method))
 		p.mu.Unlock()
 		if err != nil {
 			p.reject(msg.ID, err)
@@ -81,13 +80,12 @@ func (r *router) Receive(ep Endpoint, raw string) {
 	}
 }
 
-// A potentially large read reserves space for the largest legal reply before
-// invoking the service. Reserve in call order without blocking Receive on a
-// worker, which would prevent acknowledgements and cancels from getting in.
+// Queue before dispatch so a waiter holds no service result, regardless of
+// its Go type. Only the worker waits, leaving Receive free to process acks.
 func (p *page) prepare(req *request, msg Envelope) {
 	req.method = p.router.lookup(msg.Method)
-	if req.method != nil && req.method.largeRead && validInbound(msg) {
-		req.slot = p.transfers.reserve(p.router.options.maxEnvelopeBytes)
+	if req.method != nil && req.method.replyBytes > 0 && validInbound(msg) {
+		req.slot = p.transfers.reserve(min(req.method.replyBytes, p.router.options.maxEnvelopeBytes))
 	}
 }
 
@@ -124,7 +122,9 @@ func (p *page) run(req *request, msg Envelope, chunks [][]byte) {
 	if req.slot != nil && req.slot.wait(req.ctx) != nil {
 		return
 	}
-	if p.ctx.Err() != nil {
+	// Cancellation visits child contexts one at a time. An earlier child
+	// can free a slot before cancellation reaches this request.
+	if p.ctx.Err() != nil || req.ctx.Err() != nil {
 		return
 	}
 	value, err := req.invoke(msg)
@@ -227,18 +227,10 @@ func (p *page) reject(id string, err error) {
 }
 
 func (p *page) deliver(ctx context.Context, msg Envelope, value any, slot *reservation) error {
+	id := msg.ID
 	msg.Version = ProtocolVersion
 	msg.Document = p.document
 	o := p.router.options
-	// Ordinary Core reads can also turn out to be large. Once the raw body
-	// is known, wait before allocating its encoded response envelope.
-	if slot == nil && responseBodySize(value) > o.inlineLimitBytes {
-		slot = p.transfers.reserve(o.maxEnvelopeBytes)
-		defer slot.release()
-		if err := slot.wait(ctx); err != nil {
-			return err
-		}
-	}
 	var wire any = msg
 	if msg.Kind == KindResult {
 		// Marshal the result directly into its envelope, including explicit
@@ -255,20 +247,11 @@ func (p *page) deliver(ctx context.Context, msg Envelope, value any, slot *reser
 	if len(data) > o.maxEnvelopeBytes {
 		return errTooLarge
 	}
+	if slot != nil && !slot.resize(len(data)) {
+		return errBusy
+	}
 	if len(data) <= o.inlineLimitBytes {
 		return p.write(ctx, data)
 	}
-	return p.sendChunks(ctx, msg.ID, data, slot)
-}
-
-func responseBodySize(value any) int {
-	switch v := value.(type) {
-	case json.RawMessage:
-		return len(v)
-	case []byte:
-		return len(v)
-	case string:
-		return len(v)
-	}
-	return 0
+	return p.sendChunks(ctx, id, data)
 }

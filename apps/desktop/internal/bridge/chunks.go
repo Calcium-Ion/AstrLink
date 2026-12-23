@@ -15,11 +15,12 @@ const (
 	transferTimeout = 30 * time.Second
 )
 
-// Replies and events share one FIFO per document. Reserve both resources
-// together so a sender never holds one while waiting for the other.
+// bytes includes handler reservations, encoded replies and all accepted
+// events, even those still waiting for the handshake or a transfer slot.
 type transferQueue struct {
 	mu                    sync.Mutex
 	budget, bytes, active int
+	headroom              int
 	waiting               []*reservation
 }
 
@@ -39,16 +40,25 @@ func (q *transferQueue) reserve(size int) *reservation {
 	return r
 }
 
+func (q *transferQueue) availableLocked() int {
+	// Keep space for the next window/toy snapshots. A reduced test budget
+	// must still be able to carry a single maximum-size envelope.
+	return q.budget - q.bytes - min(q.headroom, max(0, q.budget-MaxEnvelopeBytes))
+}
+
 func (q *transferQueue) advanceLocked() {
 	for len(q.waiting) > 0 && q.active < maxTransfers {
-		r := q.waiting[0]
-		// An otherwise valid envelope can exceed a smaller configured budget.
-		// Allow it alone, without letting smaller requests skip the line.
-		if q.active > 0 && q.bytes+r.size > q.budget {
-			return
+		i := 0
+		if q.waiting[0].size > q.availableLocked() && (q.active > 0 || q.bytes > 0) {
+			// Only an already charged event (size zero) may pass the
+			// FIFO head. The head may need those very bytes to run.
+			i = slices.IndexFunc(q.waiting, func(r *reservation) bool { return r.size == 0 })
+			if i < 0 {
+				return
+			}
 		}
-		q.waiting[0] = nil
-		q.waiting = q.waiting[1:]
+		r := q.waiting[i]
+		q.waiting = slices.Delete(q.waiting, i, i+1)
 		q.active++
 		q.bytes += r.size
 		close(r.ready)
@@ -63,14 +73,19 @@ func (r *reservation) wait(ctx context.Context) error {
 	return ctx.Err()
 }
 
-// Once encoded, keep only the actual wire size charged until the last ack.
-func (r *reservation) shrink(size int) {
+// An unusually large encoding can grow into unused space, up to the full
+// envelope limit. Never wait with uncharged data or let two growers deadlock.
+func (r *reservation) resize(size int) bool {
 	q := r.queue
 	q.mu.Lock()
-	q.bytes -= r.size - size
+	defer q.mu.Unlock()
+	if size > r.size && size-r.size > q.availableLocked() {
+		return false
+	}
+	q.bytes += size - r.size
 	r.size = size
 	q.advanceLocked()
-	q.mu.Unlock()
+	return true
 }
 
 // Also called when cancellation races a grant or interrupts a queued wait.
@@ -124,7 +139,7 @@ func (p *page) receiveChunk(msg Envelope) {
 	defer p.mu.Unlock()
 	req := p.active[msg.ID]
 	if req == nil && i == 0 {
-		req, err = p.beginLocked(msg.ID, true)
+		req, err = p.beginLocked(msg.ID, true, false)
 		if err != nil {
 			p.reject(msg.ID, err)
 			return
@@ -174,16 +189,7 @@ func (p *page) acknowledge(msg Envelope) {
 	}
 }
 
-func (p *page) sendChunks(parent context.Context, id string, raw []byte, slot *reservation) error {
-	if slot == nil {
-		slot = p.transfers.reserve(len(raw))
-		defer slot.release()
-		if err := slot.wait(parent); err != nil {
-			return err
-		}
-	} else {
-		slot.shrink(len(raw))
-	}
+func (p *page) sendChunks(parent context.Context, id string, raw []byte) error {
 	p.mu.Lock()
 	if id == "" {
 		for {
