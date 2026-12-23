@@ -149,6 +149,7 @@ func TestProxyLoopbackIsDirect(t *testing.T) {
 	asked, _ := fakeSystem(t, "http://proxy:3128")
 	for _, u := range []string{
 		"http://localhost:5173/", "http://LocalHost/", "http://app.localhost/",
+		"http://localhost.:18317", "http://app.LocalHost.:18317",
 		"http://127.0.0.1:8080/", "http://127.4.5.6/", "http://[::1]:3000/",
 	} {
 		if got := proxyFor(t, u); got != "" {

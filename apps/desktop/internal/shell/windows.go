@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log"
 	"runtime"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
@@ -20,6 +21,9 @@ type WindowOptions struct {
 	Panel, NoActivate, Transparent           bool
 	Tray                                     *Tray
 	Gap                                      int
+	ReadyTimeout                             time.Duration
+	// OnDetach runs on the graph. It must not dispatch back to the graph.
+	OnDetach func(bridge.Caller)
 }
 
 type windowState struct {
@@ -39,6 +43,9 @@ func NewWindow(label string, o WindowOptions) *Surface {
 			return nil
 		}
 		a.nextID++
+		if o.Tray != nil && o.Transparent {
+			o.Transparent = supportsTransparency() && desktop.Capabilities(a.scope).Transparent
+		}
 		s = &Surface{ID: a.nextID, Label: label, app: a, options: o, view: &core.Ref{}, frame: Rectangle{o.X, o.Y, o.Width, o.Height}}
 		frame := s.frame.frame(o.Positioned)
 		if o.Panel {
@@ -66,11 +73,19 @@ func NewWindow(label string, o WindowOptions) *Surface {
 		if o.Main {
 			desktop.SetMainWindow(a.scope, s.window)
 		}
-		s.window.OnClose(a.scope, s.dispose)
-		s.window.OnClosing(a.scope, func(c *desktop.WindowClosing) {
-			if s.onClosing != nil && a.ctx.Err() == nil {
-				c.Cancel()
-				a.callbacks.add(s.onClosing)
+		// The window's own scope is already disposing when NSGo delivers
+		// OnClose. A sibling scope lives through that callback and no longer.
+		s.listeners = a.scope.Child()
+		s.listeners.Run(func() {
+			s.window.OnClose(s.listeners, s.dispose)
+			s.window.OnClosing(s.listeners, func(c *desktop.WindowClosing) {
+				if s.interceptClose() {
+					c.Cancel()
+				}
+			})
+			if w, ok := any(s.window).(focusWindow); ok {
+				s.state.focused = w.Focused()
+				w.OnFocus(s.listeners, s.setFocused)
 			}
 		})
 		s.window.Mount(func(cx *core.Scope) core.Node {
@@ -100,9 +115,12 @@ func NewWindow(label string, o WindowOptions) *Surface {
 }
 
 func (s *Surface) observe(cx *core.Scope) {
+	if _, native := any(s.window).(focusWindow); !native {
+		s.setFocused(s.focused())
+	}
 	old := s.state
 	s.state = windowState{
-		focused:   cx.Env().Lifecycle() == core.LifecycleActive,
+		focused:   old.focused,
 		maximized: desktop.Maximized(cx), fullscreen: desktop.FullScreen(cx),
 		minimized: desktop.Minimized(cx), visible: s.window.Visible(), size: cx.Env().Window(),
 	}
@@ -113,17 +131,30 @@ func (s *Surface) observe(cx *core.Scope) {
 		resized = resized || s.frame.Width != r.Width || s.frame.Height != r.Height
 		s.frame = r
 	}
-	if s.page != nil && s.page.ready {
-		if old.focused != s.state.focused {
-			_ = s.app.router.Emit(s.page.caller, bridge.EventWindowFocus, s.state.focused)
-		}
-		if resized {
-			s.page.coalesce(bridge.EventWindowResized, struct{}{})
-		}
+	if resized && s.page != nil && s.page.ready {
+		s.page.coalesce(bridge.EventWindowResized, struct{}{})
 	}
 	if s.options.Tray != nil && old.visible && !s.state.visible && s.onClosing != nil {
 		s.app.callbacks.add(s.onClosing)
 	}
+}
+
+func (s *Surface) setFocused(focused bool) {
+	if s.state.focused == focused {
+		return
+	}
+	s.state.focused = focused
+	if s.page != nil && s.page.ready {
+		_ = s.app.router.Emit(s.page.caller, bridge.EventWindowFocus, focused)
+	}
+}
+
+func (s *Surface) interceptClose() bool {
+	if s.onClosing == nil || s.IsDestroyed() {
+		return false
+	}
+	s.app.callbacks.add(s.onClosing)
+	return true
 }
 
 func (s *Surface) OnClosing(fn func()) { s.do(func() { s.onClosing = fn }) }
@@ -145,11 +176,19 @@ func (s *Surface) Show() {
 
 func (s *Surface) ShowInactive() { s.do(func() { showInactive(s.window, s.options.Panel) }) }
 
-func (s *Surface) Hide() { s.do(func() { s.state.visible = false; s.window.Hide() }) }
+func (s *Surface) Hide() {
+	s.do(func() {
+		s.cancelDeadline()
+		s.ready = nil
+		s.state.visible = false
+		s.window.Hide()
+	})
+}
 
 func (s *Surface) Focus() { s.do(func() { s.window.Focus() }) }
 
-func (s *Surface) Close() { s.do(func() { desktop.CloseWindow(s.window.Scope()) }) }
+// Close and Destroy permanently dispose a window. Only user actions run the policy.
+func (s *Surface) Close() { s.Destroy() }
 
 func (s *Surface) Destroy()  { s.do(func() { s.window.Close() }) }
 func (s *Surface) Minimize() { s.do(func() { desktop.MinimizeWindow(s.window.Scope()) }) }
@@ -168,8 +207,13 @@ func (s *Surface) SetAlwaysOnTop(on bool) {
 
 func (s *Surface) SetTitle(title string) { s.do(func() { desktop.SetTitle(s.window.Scope(), title) }) }
 
-func (s *Surface) SetIgnoreMouseEvents(ignore bool) {
+// SetIgnoreMouseEvents applies a poll result only to the page that supplied
+// its hit regions. Detach may have run while this operation was queued.
+func (s *Surface) SetIgnoreMouseEvents(caller bridge.Caller, ignore bool) {
 	s.do(func() {
+		if s.page == nil || s.page.caller != caller {
+			return
+		}
 		events := desktop.WindowPointerAuto
 		if ignore {
 			events = desktop.WindowPointerNone
@@ -179,7 +223,7 @@ func (s *Surface) SetIgnoreMouseEvents(ignore bool) {
 }
 
 func (s *Surface) snapshot() (v windowState) {
-	s.do(func() { v = s.state; v.visible = s.window.Visible() })
+	s.do(func() { v = s.state; v.visible = s.window.Visible(); v.focused = s.focused() })
 	return
 }
 

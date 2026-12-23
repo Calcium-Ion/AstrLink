@@ -38,7 +38,13 @@ func (r *testRouter) Attach(ep bridge.Endpoint) { r.attached = append(r.attached
 
 func (r *testRouter) Detach(c bridge.Caller) { r.detached = append(r.detached, c) }
 
-func (r *testRouter) Receive(_ bridge.Endpoint, raw string) { r.received = append(r.received, raw) }
+func (r *testRouter) Receive(ep bridge.Endpoint, raw string) {
+	r.received = append(r.received, raw)
+	// Model the router's notification after validating one known handshake.
+	if raw == readyMessage {
+		ep.(*endpoint).OnReady("one")
+	}
+}
 
 func (r *testRouter) Emit(c bridge.Caller, name string, payload any) error {
 	r.events = append(r.events, event{c, name, payload})
@@ -137,6 +143,19 @@ func TestLaunchDataIdentifiesFirstLaunch(t *testing.T) {
 	}
 }
 
+func TestTerminationSignalRequestsDeferredQuit(t *testing.T) {
+	m, a, _ := testApp(t)
+	signals := make(chan os.Signal, 1)
+	a.WatchTermination(signals)
+	signals <- os.Interrupt
+	m.WaitUntil(time.Second, func() bool { return m.Quits == 1 })
+	select {
+	case <-a.stopped:
+	default:
+		t.Fatal("signal quit bypassed shutdown")
+	}
+}
+
 func TestLaunchHandoffAndWakePreserveOrder(t *testing.T) {
 	m, a, _ := testApp(t)
 	seen := make(chan string, 8)
@@ -148,6 +167,8 @@ func TestLaunchHandoffAndWakePreserveOrder(t *testing.T) {
 	next, _ := json.Marshal(launch{PID: os.Getpid() + 1, Args: []string{"next"}})
 	m.Launch(nsgotest.Launch{Data: own})
 	m.Launch(nsgotest.Launch{Data: next, Links: []string{"astrlink://example"}})
+	login, _ := json.Marshal(launch{PID: os.Getpid() + 1, Args: []string{"--nsgo-launched-at-login"}})
+	m.Launch(nsgotest.Launch{Data: login})
 	m.Launch(nsgotest.Launch{})
 	off := worker(m, func() func() { return OnResume(func() { seen <- "wake" }) })
 	m.SimulateSystemWake()
@@ -155,7 +176,7 @@ func TestLaunchHandoffAndWakePreserveOrder(t *testing.T) {
 	m.Settle()
 	m.SimulateSystemWake()
 	a.callbacks.add(func() { seen <- "end" })
-	for _, want := range []string{"next", "astrlink://example", "reopen", "wake", "end"} {
+	for _, want := range []string{"next", "astrlink://example", "--nsgo-launched-at-login", "reopen", "wake", "end"} {
 		select {
 		case got := <-seen:
 			if got != want {

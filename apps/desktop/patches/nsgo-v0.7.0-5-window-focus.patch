@@ -1,0 +1,263 @@
+diff --git a/core/env.go b/core/env.go
+index bd1b2bd..7e0179d 100644
+--- a/core/env.go
++++ b/core/env.go
+@@ -28,6 +28,7 @@ type Env struct {
+ 	minimized                                      *Signal[bool]
+ 	windowFrame                                    *Signal[WindowFrame]
+ 	nativeWindow                                   *Signal[NativeHandle]
++	windowFocused                                  *Signal[bool]
+ 	portalParent                                   *Signal[string]
+ 	keyboard                                       *Signal[Points]
+ 	keyboardDuration                               *Signal[time.Duration]
+@@ -172,6 +173,7 @@ func newEnv(cx *Scope, app *Env) *Env {
+ 		minimized:                 f(),
+ 		windowFrame:               NewSignal(cx, WindowFrame{}),
+ 		nativeWindow:              NewSignal(cx, NativeHandle{}),
++		windowFocused:             NewSignal(cx, false),
+ 		portalParent:              NewSignal(cx, ""),
+ 		keyboard:                  NewSignal(cx, Points(0)),
+ 		keyboardDuration:          NewSignal(cx, 250*time.Millisecond),
+@@ -358,6 +360,7 @@ func (e *Env) set(v Environment) {
+ 	e.minimized.Set(v.Minimized)
+ 	e.windowFrame.Set(v.WindowFrame)
+ 	e.nativeWindow.Set(v.NativeWindow)
++	e.windowFocused.Set(v.WindowFocused)
+ 	e.portalParent.Set(v.PortalParent)
+ 	e.keyboard.Set(v.KeyboardHeight)
+ 	e.keyCodeNames.Set(maps.Clone(v.KeyCodeNames))
+diff --git a/core/window.go b/core/window.go
+index 9b1c0f6..dc62440 100644
+--- a/core/window.go
++++ b/core/window.go
+@@ -316,6 +316,7 @@ func (rt *runtime) openSurface(owner *Scope, parent *Window, cfg driver.SurfaceC
+ 	}
+ 	// It has no native window until its platform reports the one it created.
+ 	env.NativeWindow = NativeHandle{}
++	env.WindowFocused = false
+ 	env.PortalParent = ""
+ 	// A window or a panel opened transparent starts so (WindowOptions.Transparent, PanelOptions.Transparent).
+ 	env.WindowTransparent = cfg.Transparent
+@@ -600,6 +601,27 @@ func (w *Window) OnPlacementError(cx *Scope, fn func(error)) {
+ 	})
+ }
+ 
++// Focused reports whether this window has the keyboard focus, tracked.
++// Lifecycle alone remains active when a different app window takes focus.
++func (w *Window) Focused() bool {
++	return w.Visible() && w.t.root.Env().windowFocused.Get()
++}
++
++// OnFocus runs fn when this window gains or loses focus, while cx lives.
++func (w *Window) OnFocus(cx *Scope, fn func(bool)) {
++	if w == nil || w.closed || cx == nil || fn == nil {
++		return
++	}
++	var last bool
++	cx.Untrack(func() { last = w.Focused() })
++	cx.Effect(func() {
++		if focused := w.Focused(); focused != last {
++			last = focused
++			cx.Untrack(func() { fn(focused) })
++		}
++	})
++}
++
+ // Hide hides the window, keeping it and what it shows.
+ func (w *Window) Hide() {
+ 	if w == nil || w.closed {
+diff --git a/internal/driver/env.go b/internal/driver/env.go
+index 25b6090..7ffe658 100644
+--- a/internal/driver/env.go
++++ b/internal/driver/env.go
+@@ -53,6 +53,8 @@ type Environment struct {
+ 	WindowFrame WindowFrame
+ 	// NativeWindow is the surface's own window's handle on its platform (core.Window.NativeHandle); none for a surface in no window of its own, as an embedded view's, a tray icon's and the app's own surface where that is hidden or no window, but the handle of the main window the platform opens for a root view on Windows and Linux (their Options.PlatformMain), which is the app's own surface there.
+ 	NativeWindow NativeHandle
++	// WindowFocused reports keyboard focus for this window alone.
++	WindowFocused bool
+ 	// PortalParent is the surface's own window's XDG desktop portal parent_window identifier (core.Window.PortalParent): "x11:<xid>" on X11, or "wayland:<handle>" on Wayland once the compositor has exported the mapped toplevel through xdg-foreign; "" elsewhere or for a surface in no window of its own.
+ 	PortalParent string
+ 	// KeyboardHeight is how much of the bottom the software keyboard
+@@ -524,6 +526,7 @@ func (e Environment) Equal(other Environment) bool {
+ 		e.Minimized == other.Minimized &&
+ 		e.WindowFrame == other.WindowFrame &&
+ 		e.NativeWindow == other.NativeWindow &&
++		e.WindowFocused == other.WindowFocused &&
+ 		e.PortalParent == other.PortalParent &&
+ 		e.KeyboardHeight == other.KeyboardHeight &&
+ 		e.KeyboardDuration == other.KeyboardDuration &&
+diff --git a/internal/platform/linux/env.go b/internal/platform/linux/env.go
+index cbeca46..c4a2121 100644
+--- a/internal/platform/linux/env.go
++++ b/internal/platform/linux/env.go
+@@ -263,6 +263,7 @@ func (w *window) buildEnvironment(lazy bool) driver.Environment {
+ 		Minimized:          minimized,
+ 		WindowFrame:        frame,
+ 		NativeWindow:       native,
++		WindowFocused:      windowActive(w.rootWindow()), // Refreshed by notify::is-active.
+ 		PortalParent:       w.portalParent(native),
+ 		CanDockPanels:      caps.DockPanels,
+ 		WindowCapabilities: caps,
+diff --git a/internal/platform/macos/macos.go b/internal/platform/macos/macos.go
+index 9d210a5..a5f43bb 100644
+--- a/internal/platform/macos/macos.go
++++ b/internal/platform/macos/macos.go
+@@ -1742,6 +1742,7 @@ func (s *surface) buildEnvironment(lazy bool) driver.Environment {
+ 		Minimized:          s.window != 0 && objc.Send[bool](s.window, sel("isMiniaturized")),
+ 		WindowFrame:        s.windowFrame(),
+ 		NativeWindow:       s.nativeWindow(),
++		WindowFocused:      s.window != 0 && objc.Send[bool](s.window, sel("isKeyWindow")), // Refreshed on NSWindowDidBecomeKeyNotification and NSWindowDidResignKeyNotification.
+ 		Lifecycle:          s.lifecycle(),
+ 		ThermalState:       thermal,
+ 		LowPowerMode:       lowPower,
+diff --git a/internal/platform/windows/env.go b/internal/platform/windows/env.go
+index 292fe0f..0cc5775 100644
+--- a/internal/platform/windows/env.go
++++ b/internal/platform/windows/env.go
+@@ -164,6 +164,7 @@ func (w *window) environmentLazy() driver.Environment {
+ }
+ 
+ func (w *window) buildEnvironment(lazy bool) driver.Environment {
++	foreground, _, _ := getForegroundWindow.Call()
+ 	readWheelSettings()
+ 	locale := userLocale()
+ 	displays, displayID := w.displays()
+@@ -274,6 +275,7 @@ func (w *window) buildEnvironment(lazy bool) driver.Environment {
+ 		Minimized:             w.minimized(),
+ 		WindowFrame:           w.windowFrame(),
+ 		NativeWindow:          w.nativeWindow(),
++		WindowFocused:         w.hwnd != 0 && foreground == w.hwnd,
+ 		CanDockPanels:         !w.embedded,
+ 		WindowCapabilities:    w.windowCapabilities(),
+ 		Lifecycle:             w.lifecycle(),
+diff --git a/internal/platform/windows/windows.go b/internal/platform/windows/windows.go
+index dde8138..076b9ee 100644
+--- a/internal/platform/windows/windows.go
++++ b/internal/platform/windows/windows.go
+@@ -3505,7 +3505,13 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
+ 		return 0
+ 	case wmActivate:
+ 		if w.engine != nil {
+-			w.post(w.reportFrameWindow)
++			// WM_ACTIVATEAPP does not fire between windows on this thread.
++			// Read the foreground HWND after activation has completed.
++			w.post(func() {
++				if w.engine != nil && w.hwnd != 0 && !w.destroying {
++					w.updateEnvironment()
++				}
++			})
+ 		}
+ 	case wmRawInput:
+ 		if fn, ok := winPointerMotion.Get(); ok {
+diff --git a/nsgotest/nsgotest.go b/nsgotest/nsgotest.go
+index 7c7ffe2..7486109 100644
+--- a/nsgotest/nsgotest.go
++++ b/nsgotest/nsgotest.go
+@@ -650,6 +650,7 @@ type App struct {
+ 	clear         map[uint32]bool
+ 	maximized     map[uint32]bool
+ 	panels        map[uint32]*panelModel
++	keyWindow     uint32
+ 	// own are the changes SetWindowEnvironment made to one window's environment, by surface, which surfaceEnv applies over the app's until SetEnvironment sets every window's again.
+ 	own     map[uint32][]func(*driver.Environment)
+ 	root    *core.Scope
+@@ -1214,6 +1215,7 @@ func (a *App) Settle() {
+ 					a.postTo(t, driver.Event{Kind: driver.EventWindowShownInactive, Count: item.Window().Inactive})
+ 				}
+ 			}
++			a.updateWindowFocus(t, b)
+ 			a.setTransparent(t, b)
+ 			a.placePanel(t, b)
+ 			if s := a.surfaceModels[t.ID()]; s != nil {
+@@ -1878,6 +1880,7 @@ func (a *App) surfaceEnv(surface *core.Tree, env driver.Environment) driver.Envi
+ 	env.ClipboardItems = true
+ 	env.ClipboardFiles = true
+ 	env.WindowTransparent = a.clear[surface.ID()]
++	env.WindowFocused = surface.ID() == a.keyWindow
+ 	if a.maximized[surface.ID()] {
+ 		env.Maximized = true
+ 	}
+@@ -1889,9 +1892,50 @@ func (a *App) surfaceEnv(surface *core.Tree, env driver.Environment) driver.Envi
+ 	for _, change := range a.own[surface.ID()] {
+ 		change(&env)
+ 	}
++	if env.Lifecycle != driver.LifecycleActive || env.Minimized {
++		env.WindowFocused = false
++	}
+ 	return env
+ }
+ 
++// updateWindowFocus models a single key window without changing app activation.
++func (a *App) updateWindowFocus(t *core.Tree, b *driver.MountBatch) {
++	if a.appTree == nil || t == a.appTree || a.env == nil {
++		return
++	}
++	next := a.keyWindow
++	for _, item := range b.Items {
++		if item.Kind != driver.ItemWindow {
++			continue
++		}
++		c := item.Window()
++		switch c.Action {
++		case driver.WindowShow, driver.WindowOrderFront:
++			if c.Inactive == 0 && !a.surfaceConfig(t.ID()).NoActivate {
++				next = t.ID()
++			}
++		case driver.WindowHide, driver.WindowMinimize:
++			if next == t.ID() {
++				next = 0
++			}
++		}
++	}
++	a.setKeyWindow(next)
++}
++
++func (a *App) setKeyWindow(id uint32) {
++	if a.keyWindow == id {
++		return
++	}
++	old := a.keyWindow
++	a.keyWindow = id
++	for _, surface := range a.appTree.Surfaces() {
++		if !surface.Closed() && (surface.ID() == old || surface.ID() == id) {
++			surface.SetEnvironment(a.surfaceEnv(surface, *a.env))
++		}
++	}
++}
++
+ // panelModel tracks a panel's headless placement state so ShowAt, MoveTo and
+ // FitContent report its placed WindowFrame in tests, matching desktop backends.
+ type panelModel struct {
+diff --git a/nsgotest/pointer.go b/nsgotest/pointer.go
+index 0b09771..21de75e 100644
+--- a/nsgotest/pointer.go
++++ b/nsgotest/pointer.go
+@@ -879,6 +879,13 @@ func (a *App) BlurWindow() {
+ 			}
+ 		}
+ 	}
++	app := a
++	if a.owner != nil {
++		app = a.owner
++	}
++	if a.tree != nil && app.keyWindow == a.tree.ID() {
++		app.setKeyWindow(0)
++	}
+ 	if a.owner != nil && a.tree != nil {
+ 		if s := a.owner.surfaceModels[a.tree.ID()]; s != nil && s.config.Kind == SurfacePanel && s.config.HideOnBlur && !s.config.NoActivate {
+ 			if w := a.tree.Window(); w != nil && core.Untracked(a.root, w.Visible) {
+diff --git a/nsgotest/surface.go b/nsgotest/surface.go
+index 02410d7..2b2ecf4 100644
+--- a/nsgotest/surface.go
++++ b/nsgotest/surface.go
+@@ -188,6 +188,9 @@ func (a *App) surfaceConfig(id uint32) SurfaceConfig {
+ }
+ 
+ func (a *App) closeSurface(id uint32) {
++	if a.keyWindow == id {
++		a.keyWindow = 0
++	}
+ 	if s := a.surfaceModels[id]; s != nil {
+ 		s.closed = true
+ 		if s.model != a {

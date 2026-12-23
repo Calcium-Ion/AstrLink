@@ -134,7 +134,7 @@ func cached(scheme, host string) *url.URL {
 }
 
 func isLoopback(host string) bool {
-	host = strings.ToLower(host)
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
 	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
 		return true
 	}

@@ -1,0 +1,309 @@
+diff --git a/core/window.go b/core/window.go
+index dc62440..7fff14f 100644
+--- a/core/window.go
++++ b/core/window.go
+@@ -794,6 +794,13 @@ func (w *Window) OnClose(cx *Scope, fn func()) {
+ 	owner.addCleanup(func() { w.closes = slices.DeleteFunc(w.closes, func(o *closeHandler) bool { return o == h }) })
+ }
+ 
++// RequestClose requests the same cancelable close as a native close button.
++func (w *Window) RequestClose() {
++	if w != nil && !w.closed {
++		w.requestClose()
++	}
++}
++
+ // requestClose asks the OnClosing handlers, then asks OnQuitRequest if
+ // this user close would end a desktop app. A refusal keeps the window open.
+ func (w *Window) requestClose() {
+diff --git a/internal/engine/engine.go b/internal/engine/engine.go
+index 8ff7e24..1582e02 100644
+--- a/internal/engine/engine.go
++++ b/internal/engine/engine.go
+@@ -1752,8 +1752,8 @@ type Launch struct {
+ // bytes from all remaining arguments (including "--" and what follows it).
+ // Returning a non-nil error from parseData fails the launch without handing
+ // off to a running instance.
+-func Launched(parseFiles func([]string) []string, parseData func([]string) ([]byte, error)) (Launch, error) {
+-	return parseLaunch(os.Args[1:], parseFiles, parseData, runtime.GOOS == "windows")
++func Launched(parseFiles func([]string) []string, parseData func([]string) ([]byte, error), atLogin bool) (Launch, error) {
++	return parseLaunch(atLogin, os.Args[1:], parseFiles, parseData, runtime.GOOS == "windows")
+ }
+ 
+ // FailLaunch reports a launch-argument parse error to stderr and exits the
+@@ -1764,7 +1764,7 @@ func FailLaunch(err error) {
+ 	os.Exit(1)
+ }
+ 
+-func parseLaunch(args []string, parseFiles func([]string) []string, parseData func([]string) ([]byte, error), preferLinks bool) (Launch, error) {
++func parseLaunch(atLogin bool, args []string, parseFiles func([]string) []string, parseData func([]string) ([]byte, error), preferLinks bool) (Launch, error) {
+ 	launch := Launch{Links: launchLinks(args)}
+ 	// The Windows shell inserts a link into a quoted argument. If the
+ 	// link breaks out of the quotes, it still cannot name files or app
+@@ -1772,8 +1772,14 @@ func parseLaunch(args []string, parseFiles func([]string) []string, parseData fu
+ 	if preferLinks && len(launch.Links) > 0 {
+ 		return launch, nil
+ 	}
+-	if len(args) > 0 && parseData != nil {
+-		data, err := parseData(slices.Clone(args))
++	// The backend consumed the login marker before main. Restore it only
++	// for launch data so a marker-only handoff is not a plain reopen.
++	if (atLogin || len(args) > 0) && parseData != nil {
++		payload := slices.Clone(args)
++		if atLogin {
++			payload = append([]string{"--nsgo-launched-at-login"}, payload...)
++		}
++		data, err := parseData(payload)
+ 		if err != nil {
+ 			return Launch{}, err
+ 		}
+diff --git a/internal/engine/launch_test.go b/internal/engine/launch_test.go
+index 541f445..13448af 100644
+--- a/internal/engine/launch_test.go
++++ b/internal/engine/launch_test.go
+@@ -36,7 +36,7 @@ func TestLaunchSortsFilesFromLinks(t *testing.T) {
+ 	// can pass a path or a file URL, without a separator. Both regular files
+ 	// and folders (such as folders: true entries) reach OnOpenFiles.
+ 	for _, preferLinks := range []bool{false, true} {
+-		got, err := parseLaunch(append([]string{doc, fileURL, dir, folderURL}, otherArgs...), nil, nil, preferLinks)
++		got, err := parseLaunch(false, append([]string{doc, fileURL, dir, folderURL}, otherArgs...), nil, nil, preferLinks)
+ 		if err != nil {
+ 			t.Fatalf("document launch error: %v", err)
+ 		}
+@@ -47,10 +47,10 @@ func TestLaunchSortsFilesFromLinks(t *testing.T) {
+ 
+ 	links := []string{"umapp://connect?endpoint=https%3A%2F%2Fexample.com&key=k", "Umapp:settings", "https://example.com/a"}
+ 	args := append([]string{links[0], doc, folder, "--", spaced, fileURL, folderURL, links[1], "--", links[2]}, otherArgs...)
+-	if got, err := parseLaunch(args, nil, nil, false); err != nil || !slices.Equal(got.Files, []string{doc, folder}) || !slices.Equal(got.Links, links) {
++	if got, err := parseLaunch(false, args, nil, nil, false); err != nil || !slices.Equal(got.Files, []string{doc, folder}) || !slices.Equal(got.Links, links) {
+ 		t.Errorf("launch with separator = (%+v, %v), want only %q and links %q", got, err, []string{doc, folder}, links)
+ 	}
+-	if got, err := parseLaunch([]string{"--", doc, fileURL, folder}, nil, nil, true); err != nil || len(got.Files) != 0 || len(got.Links) != 0 {
++	if got, err := parseLaunch(false, []string{"--", doc, fileURL, folder}, nil, nil, true); err != nil || len(got.Files) != 0 || len(got.Links) != 0 {
+ 		t.Errorf("launch with only arguments after -- = (%+v, %v), want no files or links", got, err)
+ 	}
+ 
+@@ -80,11 +80,11 @@ func TestLaunchFilesCustomParser(t *testing.T) {
+ 		return path
+ 	}
+ 	doc := absolute("scene.flow")
+-	if got, err := parseLaunch(args, nil, nil, false); err != nil || !slices.Equal(got.Files, []string{absolute("editor"), absolute("settings.yaml"), doc}) {
++	if got, err := parseLaunch(false, args, nil, nil, false); err != nil || !slices.Equal(got.Files, []string{absolute("editor"), absolute("settings.yaml"), doc}) {
+ 		t.Errorf("default files = (%q, %v), want %q", got.Files, err, []string{absolute("editor"), absolute("settings.yaml"), doc})
+ 	}
+ 	calls := 0
+-	got, err := parseLaunch(args, func(args []string) []string {
++	got, err := parseLaunch(false, args, func(args []string) []string {
+ 		calls++
+ 		if want := []string{"editor", "-config", "settings.yaml", "scene.flow"}; !slices.Equal(args, want) {
+ 			t.Fatalf("parser arguments = %q, want %q", args, want)
+@@ -95,7 +95,7 @@ func TestLaunchFilesCustomParser(t *testing.T) {
+ 	if err != nil || calls != 1 || !slices.Equal(got.Files, []string{doc}) {
+ 		t.Errorf("custom launch = (%+v, %v) with %d parser calls, want %q with one call", got, err, calls, doc)
+ 	}
+-	got, err = parseLaunch(args, func([]string) []string { return nil }, nil, false)
++	got, err = parseLaunch(false, args, func([]string) []string { return nil }, nil, false)
+ 	if err != nil || len(got.Files) != 0 || len(got.Links) != 0 {
+ 		t.Errorf("disabled launch = (%+v, %v), want no files or links", got, err)
+ 	}
+@@ -105,7 +105,7 @@ func TestLaunchFilesCustomParser(t *testing.T) {
+ 		urlPath = "/" + urlPath
+ 	}
+ 	fileURL := (&url.URL{Scheme: "file", Path: urlPath}).String()
+-	got, err = parseLaunch([]string{"open", fileURL}, func(args []string) []string {
++	got, err = parseLaunch(false, []string{"open", fileURL}, func(args []string) []string {
+ 		if want := []string{"open", doc}; !slices.Equal(args, want) {
+ 			t.Fatalf("parser arguments = %q, want %q", args, want)
+ 		}
+@@ -114,7 +114,7 @@ func TestLaunchFilesCustomParser(t *testing.T) {
+ 	if err != nil || !slices.Equal(got.Files, []string{absolute("settings.yaml"), doc}) {
+ 		t.Errorf("parsed files = (%q, %v), want %q", got.Files, err, []string{absolute("settings.yaml"), doc})
+ 	}
+-	got, err = parseLaunch([]string{"--", "editor"}, func(args []string) []string {
++	got, err = parseLaunch(false, []string{"--", "editor"}, func(args []string) []string {
+ 		t.Fatalf("no file arguments before --, but called parser with %q", args)
+ 		return nil
+ 	}, nil, false)
+@@ -133,7 +133,7 @@ func TestLaunchDataParser(t *testing.T) {
+ 	// 1. Valid payload, preserving "--" and everything after it, coexisting with Files and Links.
+ 	args := []string{"--new-tab", "--working-directory=/tmp/my folder/日本語", doc, "xtty://open", "--", "vim", "file.txt"}
+ 	rawPayload := []byte("tab:/tmp/my folder/日本語")
+-	got, err := parseLaunch(args, nil, func(in []string) ([]byte, error) {
++	got, err := parseLaunch(false, args, nil, func(in []string) ([]byte, error) {
+ 		if !slices.Equal(in, args) {
+ 			t.Fatalf("parseData args = %q, want %q", in, args)
+ 		}
+@@ -158,7 +158,7 @@ func TestLaunchDataParser(t *testing.T) {
+ 
+ 	// 2. Empty non-nil slice and nil slice both produce nil Data.
+ 	for _, ret := range [][]byte{nil, {}} {
+-		got, err := parseLaunch([]string{"--noop"}, nil, func([]string) ([]byte, error) {
++		got, err := parseLaunch(false, []string{"--noop"}, nil, func([]string) ([]byte, error) {
+ 			return ret, nil
+ 		}, false)
+ 		if err != nil || got.Data != nil {
+@@ -167,7 +167,7 @@ func TestLaunchDataParser(t *testing.T) {
+ 	}
+ 
+ 	// 3. No arguments does not invoke parseData.
+-	got, err = parseLaunch(nil, nil, func(in []string) ([]byte, error) {
++	got, err = parseLaunch(false, nil, nil, func(in []string) ([]byte, error) {
+ 		t.Fatalf("empty launch called parseData with %q", in)
+ 		return nil, nil
+ 	}, false)
+@@ -177,7 +177,7 @@ func TestLaunchDataParser(t *testing.T) {
+ 
+ 	// 4. Parse error aborts launch without invoking parseFiles.
+ 	wantErr := errors.New("unknown flag: --bogus")
+-	_, err = parseLaunch([]string{"--bogus", doc}, func(in []string) []string {
++	_, err = parseLaunch(false, []string{"--bogus", doc}, func(in []string) []string {
+ 		t.Fatalf("parseFiles called after parseData error with %q", in)
+ 		return nil
+ 	}, func([]string) ([]byte, error) {
+@@ -206,8 +206,27 @@ func TestLaunchWindowsLinkPrecedence(t *testing.T) {
+ 			t.Fatalf("Windows link launch called the data parser with %q", args)
+ 			return nil, nil
+ 		}
+-		if got, err := parseLaunch(args, parse, parseData, true); err != nil || len(got.Files) != 0 || len(got.Data) != 0 || !slices.Equal(got.Links, []string{link}) {
++		if got, err := parseLaunch(false, args, parse, parseData, true); err != nil || len(got.Files) != 0 || len(got.Data) != 0 || !slices.Equal(got.Links, []string{link}) {
+ 			t.Errorf("Windows link launch = (%+v, %v), want only link %q", got, err, link)
+ 		}
+ 	}
+ }
++
++func TestLoginLaunchHandoff(t *testing.T) {
++	for _, args := range [][]string{nil, {"--app-option"}} {
++		got, err := parseLaunch(true, args, func(in []string) []string {
++			if !slices.Equal(in, args) {
++				t.Fatalf("file parser received login marker: %q", in)
++			}
++			return nil
++		}, func(in []string) ([]byte, error) {
++			if !slices.Equal(in, append([]string{"--nsgo-launched-at-login"}, args...)) {
++				t.Fatalf("missing login marker: %q", in)
++			}
++			return []byte("login"), nil
++		}, true)
++		if err != nil || string(got.Data) != "login" {
++			t.Fatalf("login handed off as reopen: %+v, %v", got, err)
++		}
++	}
++}
+diff --git a/internal/platform/linux/linux.go b/internal/platform/linux/linux.go
+index a7c0f04..2f72955 100644
+--- a/internal/platform/linux/linux.go
++++ b/internal/platform/linux/linux.go
+@@ -529,7 +529,7 @@ func ResolveUpdates(c updates.Config, decide func(driver.UpdateOrigin) driver.Up
+ // Run opens a window showing app and runs GTK's main loop. Call it from
+ // main; it returns when the window closes.
+ func Run(app engine.App, opts Options) {
+-	args, err := engine.Launched(opts.LaunchFiles, opts.LaunchData)
++	args, err := engine.Launched(opts.LaunchFiles, opts.LaunchData, opts.LaunchedAtLogin)
+ 	if err != nil {
+ 		engine.FailLaunch(err)
+ 		return
+diff --git a/internal/platform/macos/macos.go b/internal/platform/macos/macos.go
+index a5f43bb..ef32116 100644
+--- a/internal/platform/macos/macos.go
++++ b/internal/platform/macos/macos.go
+@@ -827,7 +827,7 @@ func register(name string, super objc.Class, protocols []*objc.Protocol, methods
+ // is gone and its storage written, leaving the process to the caller,
+ // as NSH's run_app does.
+ func Run(app engine.App, opts Options) {
+-	args, err := engine.Launched(opts.LaunchFiles, opts.LaunchData)
++	args, err := engine.Launched(opts.LaunchFiles, opts.LaunchData, opts.LaunchedAtLogin)
+ 	if err != nil {
+ 		engine.FailLaunch(err)
+ 		return
+diff --git a/internal/platform/windows/chrome.go b/internal/platform/windows/chrome.go
+index 5bcd144..13061ff 100644
+--- a/internal/platform/windows/chrome.go
++++ b/internal/platform/windows/chrome.go
+@@ -313,6 +313,14 @@ func (w *window) windowCommand(c *driver.WindowCommand) {
+ 			return
+ 		}
+ 	}
++	if c.Action == driver.WindowClose {
++		// A secondary window can veto WM_CLOSE too. Preserve first show
++		// and leave teardown to WindowDestroy after the graph accepts it.
++		if w.hwnd != 0 && !w.destroying && !w.destroyed {
++			postMessageW.Call(w.hwnd, wmClose, 0, 0)
++		}
++		return
++	}
+ 	w.showFirst.command(c.Action)
+ 	switch c.Action {
+ 	case driver.WindowRetireMain:
+@@ -321,6 +329,7 @@ func (w *window) windowCommand(c *driver.WindowCommand) {
+ 		showWindow.Call(w.hwnd, swHide)
+ 		w.updateEnvironment()
+ 	case driver.WindowDestroy:
++		w.cancelPanelFrame()
+ 		if w.testID != 0 {
+ 			delete(w.opts.test.windows, w.testID)
+ 		}
+@@ -354,15 +363,6 @@ func (w *window) windowCommand(c *driver.WindowCommand) {
+ 		w.toggleFullScreen()
+ 	case driver.WindowSetFullScreen:
+ 		w.setFullScreen(c.On, c.DisplayID)
+-	case driver.WindowClose:
+-		w.cancelPanelFrame()
+-		w.destroying = true
+-		w.visible = false
+-		w.endPopupForDestroy()
+-		w.cancelDialogs()
+-		if w.hwnd != 0 {
+-			postMessageW.Call(w.hwnd, wmClose, 0, 0)
+-		}
+ 	case driver.WindowShow:
+ 		w.visible, w.focused = true, false
+ 		if !w.parentVisible() {
+diff --git a/internal/platform/windows/nativewindow_native_test.go b/internal/platform/windows/nativewindow_native_test.go
+index 1e6cdfb..c410d52 100644
+--- a/internal/platform/windows/nativewindow_native_test.go
++++ b/internal/platform/windows/nativewindow_native_test.go
+@@ -81,3 +81,12 @@ func TestNativeWindowHandleOfPlatformMain(t *testing.T) {
+ 		checkNativeHWND(t, own, "the main window")
+ 	})
+ }
++
++func TestWindowCloseDoesNotCommitToDestruction(t *testing.T) {
++	w := &window{visible: true, kind: driver.SurfaceWindow}
++	w.showFirst.arm(false)
++	w.windowCommand(&driver.WindowCommand{Action: driver.WindowClose})
++	if w.destroying || !w.visible || !w.showFirst.pending {
++		t.Fatal("close request destroyed or hid a secondary window before WM_CLOSE")
++	}
++}
+diff --git a/internal/platform/windows/windows.go b/internal/platform/windows/windows.go
+index 076b9ee..ce26148 100644
+--- a/internal/platform/windows/windows.go
++++ b/internal/platform/windows/windows.go
+@@ -825,7 +825,7 @@ func startRun(app engine.App, opts Options) (w *window, end func()) {
+ 	}
+ 	var args launch
+ 	if opts.test == nil {
+-		l, err := engine.Launched(opts.LaunchFiles, opts.LaunchData)
++		l, err := engine.Launched(opts.LaunchFiles, opts.LaunchData, opts.LaunchedAtLogin)
+ 		if err != nil {
+ 			end()
+ 			engine.FailLaunch(err)
+@@ -3201,14 +3201,16 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
+ 	if !w.embedded {
+ 		switch message {
+ 		case wmClose:
+-			if !w.destroying {
++			// Never let DefWindowProc destroy a window on a queued close.
++			// Accepted requests return as an explicit WindowDestroy.
++			if !w.destroying && !w.destroyed && w.engine != nil {
+ 				if w.primary && !w.opts.PlatformMain {
+ 					w.requestQuit()
+ 				} else {
+ 					w.engine.Dispatch(driver.Event{Kind: driver.EventWindowClose})
+ 				}
+-				return 0
+ 			}
++			return 0
+ 		case wmQueryEndSession:
+ 			return 1
+ 		case wmEndSession:

@@ -401,7 +401,7 @@ func (t *trayController) buildPopover(tray *shell.Tray) *shell.Surface {
 	width, height := t.popoverWidth, t.popoverHeight
 	t.mu.Unlock()
 	w := shell.NewWindow(PopoverLabel, shell.WindowOptions{
-		Tray: tray, Panel: true, Gap: popoverGap, Width: int(math.Ceil(width)), Height: int(math.Ceil(height)),
+		Tray: tray, Panel: true, Transparent: true, Gap: popoverGap, Width: int(math.Ceil(width)), Height: int(math.Ceil(height)),
 		Preload: t.a.h.PreloadScript(PopoverLabel),
 	})
 	w.OnClosing(func() {
@@ -954,9 +954,7 @@ func (t *trayController) watchCore(ctx context.Context) {
 			// Without focus, so no keystroke meant for another window
 			// approves anything; a notification in case the operator
 			// looks away.
-			t.a.openApproval(false)
-			locale := t.a.locale()
-			notify(prefs.T(locale, "host.rawAccess.notificationTitle"), prefs.T(locale, "host.rawAccess.notificationBody"))
+			t.a.presentRawApproval(ctx, shell.CanShowInactive())
 		}
 		if step.floating != nil {
 			t.a.setApprovalFloating(*step.floating)

@@ -1,10 +1,12 @@
 package shell
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log"
 	"strings"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 
@@ -23,6 +25,7 @@ func (s *Surface) mount(cx *core.Scope) core.Node {
 	if origin == buildinfo.AppOrigin {
 		if err := cx.ServeSchemeRequest(buildinfo.AppScheme, a.asset); err != nil {
 			log.Printf("astrlink: register app assets: %v", err)
+			s.fatalInit = true
 			return nil
 		}
 	}
@@ -47,14 +50,7 @@ func (s *Surface) mount(cx *core.Scope) core.Node {
 			setDragRegions(s.view, nil)
 			s.attach()
 		},
-		OnError: func(err error) {
-			// NSGo automatically recovers a crashed renderer once. Do not start a
-			// second reload loop. Retire pending calls before its replacement loads.
-			if errors.Is(err, core.ErrWebProcessGone) {
-				s.detach()
-			}
-			log.Printf("astrlink: WebView failed in %s (renderer exited: %t)", s.Label, errors.Is(err, core.ErrWebProcessGone))
-		},
+		OnError: s.webError,
 	}
 }
 
@@ -65,42 +61,126 @@ func (s *Surface) receive(m core.WebMessage) {
 	if s.page == nil {
 		s.attach()
 	}
-	e := s.page
-	s.app.router.Receive(e, m.Data)
-	if !e.ready && len(m.Data) <= bridge.InlineLimitBytes {
-		var hello struct {
-			Version  int    `json:"v"`
-			Kind     string `json:"kind"`
-			Document string `json:"document"`
-		}
-		if json.Unmarshal([]byte(m.Data), &hello) == nil && hello.Version == bridge.ProtocolVersion &&
-			hello.Kind == bridge.KindReady && hello.Document != "" {
-			e.ready = true
-			s.signalReady()
-			_ = s.app.router.Emit(e.caller, bridge.EventWindowFocus, s.state.focused)
-			_ = s.app.router.Emit(e.caller, bridge.EventWindowResized, struct{}{})
-		}
+	if s.page != nil {
+		s.app.router.Receive(s.page, m.Data)
 	}
+}
+
+// OnReady is called by the router only after it has pinned the document.
+// Return to the graph before emitting events back through the router.
+func (e *endpoint) OnReady(document string) {
+	if document == "" || e.ctx.Err() != nil {
+		return
+	}
+	s := e.surface
+	s.app.Post(func() {
+		if s.page != e || e.ready || e.ctx.Err() != nil {
+			return
+		}
+		e.ready = true
+		s.signalReady()
+		_ = s.app.router.Emit(e.caller, bridge.EventWindowFocus, s.focused())
+		_ = s.app.router.Emit(e.caller, bridge.EventWindowResized, struct{}{})
+	})
+}
+
+func (s *Surface) webError(err error) {
+	if s.IsDestroyed() || errors.Is(err, context.Canceled) || errors.Is(err, core.ErrWebPageLeft) {
+		return
+	}
+	// NSGo's WebView2 startFailed reports an underlying error before
+	// LoadStart. Navigation failures have a domain and can be reloaded.
+	var failure *core.WebError
+	controllerFailed := s.epoch == 0 && s.app.scope.Env().OS() == core.OSWindows &&
+		errors.As(err, &failure) && failure.Err != nil && failure.Domain == ""
+	switch {
+	case errors.Is(err, core.ErrWebProcessGone):
+		// NSGo attempts recovery once. Retire calls and input immediately.
+		s.detach()
+		log.Printf("astrlink: WebView renderer exited in %s", s.Label)
+	case errors.Is(err, errors.ErrUnsupported) || controllerFailed:
+		s.fatalInit = true
+		log.Printf("astrlink: WebView unavailable in %s", s.Label)
+	default:
+		// Do not log the failing page's URL.
+		log.Printf("astrlink: WebView initialization or navigation failed in %s (epoch %d)", s.Label, s.epoch)
+	}
+	s.loadFailed = true
+	s.signalReady()
+}
+
+func (s *Surface) cancelDeadline() {
+	if s.stopDeadline != nil {
+		s.stopDeadline()
+		s.stopDeadline = nil
+	}
+}
+
+func (s *Surface) waitForReady() {
+	if s.stopDeadline != nil || s.options.NoActivate {
+		return
+	}
+	timeout := s.options.ReadyTimeout
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	epoch := s.epoch
+	s.listeners.Run(func() {
+		s.stopDeadline = s.listeners.AfterFunc(timeout, func() {
+			if s.IsDestroyed() || s.epoch != epoch || s.ready == nil {
+				return
+			}
+			log.Printf("astrlink: %s WebView did not signal ready within %s (epoch %d), showing window for recovery", s.Label, timeout, epoch)
+			s.loadFailed = true
+			s.signalReady()
+		})
+	})
+}
+
+func (s *Surface) failMainWindow() {
+	log.Printf("astrlink: cannot create main WebView, quitting")
+	ctx, cancel := context.WithTimeout(s.app.ctx, 2*time.Second)
+	defer cancel()
+	if err := Notify(ctx, NotificationOptions{Title: s.app.profile.ProductName, Body: "Cannot initialize the desktop WebView."}); err != nil {
+		log.Printf("astrlink: WebView failure notification: %v", err)
+	}
+	Quit()
 }
 
 func (s *Surface) signalReady() {
-	// WebKitGTK defers its first navigation until the widget is mapped.
-	// Waiting for a handshake before showing it would deadlock. A login-hidden
-	// main window has no presentation request, so it stays hidden.
-	needsMap := s.app.scope.Env().OS() == core.OSLinux
-	if !s.shown && s.ready != nil && (needsMap || s.page != nil && s.page.ready) {
-		s.shown = true
-		fn := s.ready
-		s.ready = nil
-		s.app.callbacks.add(func() {
-			if !s.IsDestroyed() {
-				fn()
-			}
-		})
+	if s.shown || s.ready == nil || s.IsDestroyed() {
+		return
 	}
+	// WebKitGTK defers first navigation until the widget is mapped.
+	// Hidden login launches never request presentation or arm a deadline.
+	mappedFirst := s.app.scope.Env().OS() == core.OSLinux
+	recoverVisible := s.loadFailed && !s.options.NoActivate
+	if !s.fatalInit && !mappedFirst && !recoverVisible && (s.page == nil || !s.page.ready) {
+		s.waitForReady()
+		return
+	}
+	s.cancelDeadline()
+	s.shown = true
+	fn := s.ready
+	s.ready = nil
+	if s.fatalInit && s.options.Main {
+		fn = s.failMainWindow
+	}
+	s.app.callbacks.add(func() {
+		if !s.IsDestroyed() {
+			fn()
+		}
+	})
 }
 
-func (s *Surface) OnReadyToShow(fn func()) { s.do(func() { s.ready = fn; s.signalReady() }) }
+func (s *Surface) OnReadyToShow(fn func()) {
+	s.do(func() {
+		if !s.shown {
+			s.ready = fn
+			s.signalReady()
+		}
+	})
+}
 
 // ReloadAll is called from the dev supervisor worker.
 func ReloadAll() bool {
@@ -112,6 +192,8 @@ func ReloadAll() bool {
 	_ = a.Do(a.ctx, func() error {
 		for _, s := range a.windows {
 			s.detach()
+			s.loadFailed = false
+			s.signalReady()
 			s.view.Reload()
 			reloaded = true
 		}

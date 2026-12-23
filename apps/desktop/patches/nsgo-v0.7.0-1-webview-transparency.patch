@@ -80,7 +80,7 @@ index e95da0d..8513de9 100644
  		w.reloadWeb(v)
  	case driver.WebGoBack:
 diff --git a/internal/platform/windows/web.go b/internal/platform/windows/web.go
-index 5a285c1..27d27cf 100644
+index 5a285c1..1517c27 100644
 --- a/internal/platform/windows/web.go
 +++ b/internal/platform/windows/web.go
 @@ -72,6 +72,7 @@ var webBridge = driver.WebBridge("function (d) { window.chrome.webview.postMessa
@@ -127,3 +127,44 @@ index 5a285c1..27d27cf 100644
  		c2.call(controllerPutDefaultBackgroundColor, color)
  		c2.release()
  	}
+@@ -1624,9 +1640,10 @@ func (wv *webView) moved() {
+ 	}
+ }
+ 
+-// takeFocus gives the page the keyboard focus.
++// Mouse, touch and pen input can reach a nonactivating panel. Never
++// override WM_MOUSEACTIVATE by explicitly moving focus to its controller.
+ func (wv *webView) takeFocus() {
+-	if wv.controller != nil {
++	if wv.controller != nil && !wv.w.noActivate {
+ 		const programmatic = 0
+ 		wv.controller.call(controllerMoveFocus, programmatic)
+ 	}
+diff --git a/internal/platform/windows/web_test.go b/internal/platform/windows/web_test.go
+index d4fdd4a..267b548 100644
+--- a/internal/platform/windows/web_test.go
++++ b/internal/platform/windows/web_test.go
+@@ -13,6 +13,23 @@ import (
+ 	"github.com/nsgo-dev/nsgo/internal/driver"
+ )
+ 
++func TestWebFocusRespectsNoActivate(t *testing.T) {
++	calls := 0
++	controller := &comObject{vtbl: &[128]uintptr{
++		controllerMoveFocus: syscall.NewCallback(func(*comObject, uintptr) uintptr { calls++; return 0 }),
++	}}
++	wv := webView{w: &window{noActivate: true}, controller: controller}
++	wv.takeFocus()
++	if calls != 0 {
++		t.Fatal("nonactivating panel requested keyboard focus")
++	}
++	wv.w.noActivate = false
++	wv.takeFocus()
++	if calls != 1 {
++		t.Fatal("ordinary window did not request focus")
++	}
++}
++
+ func TestWebEnvironmentOptionsRegisterSchemes(t *testing.T) {
+ 	wantArgs := `--proxy-server=socks5://127.0.0.1:1080 --proxy-bypass-list="<-loopback>"`
+ 	o := newWebEnvironmentOptions([]string{"app", "gallery"}, wantArgs)

@@ -1,10 +1,12 @@
 package ui
 
 import (
+	"context"
 	"log"
 	"sync"
 
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
+	"github.com/QuantumNous/astrlink/desktop/internal/raw"
 	"github.com/QuantumNous/astrlink/desktop/internal/shell"
 )
 
@@ -18,7 +20,7 @@ import (
 
 // ApprovalLabel is the approval window's label
 // (RAW_ACCESS_APPROVAL_LABEL in the frontend).
-const ApprovalLabel = "raw-access-approval"
+const ApprovalLabel = raw.ApprovalLabel
 
 const (
 	approvalWidth     = 440
@@ -31,6 +33,23 @@ const (
 var approvalOpening struct {
 	sync.Mutex
 	building bool
+}
+
+// On Wayland the notification is the only way to present a new request
+// without taking focus. The same ID also makes ordinary notices actionable.
+func (a *App) presentRawApproval(ctx context.Context, canShowInactive bool) {
+	if canShowInactive {
+		a.openApproval(false)
+	}
+	locale := a.locale()
+	err := shell.Notify(ctx, shell.NotificationOptions{
+		ID:    ApprovalLabel,
+		Title: prefs.T(locale, "host.rawAccess.notificationTitle"),
+		Body:  prefs.T(locale, "host.rawAccess.notificationBody"),
+	})
+	if err != nil && ctx.Err() == nil {
+		log.Printf("astrlink: pending raw access notification: %v", err)
+	}
 }
 
 // openApproval opens the approval window. One opened for a new request
@@ -71,9 +90,6 @@ func (a *App) openApproval(focus bool) {
 		Preload:     a.h.PreloadScript(ApprovalLabel),
 	}
 
-	if announceInactiveApproval(focus, ApprovalLabel, options.Title) {
-		return
-	}
 	w := shell.NewWindow(ApprovalLabel, options)
 	if w == nil {
 		return

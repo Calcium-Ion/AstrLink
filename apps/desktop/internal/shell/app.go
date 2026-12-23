@@ -104,6 +104,18 @@ func (a *App) Observe(watch func(context.Context)) {
 	a.observers.Go(func() { watch(a.ctx) })
 }
 
+// WatchTermination routes supervisor stops through the same deferred quit as
+// the tray. The signal channel also buffers a stop during native startup.
+func (a *App) WatchTermination(signals <-chan os.Signal) {
+	a.Observe(func(ctx context.Context) {
+		select {
+		case <-ctx.Done():
+		case <-signals:
+			Quit()
+		}
+	})
+}
+
 func (a *App) beginShutdown() {
 	a.shutdown.Do(func() {
 		a.cancel()

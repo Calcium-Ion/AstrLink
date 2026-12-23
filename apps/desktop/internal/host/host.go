@@ -195,7 +195,7 @@ func (h *Host) Call(ctx context.Context, req control.Request) (control.Response,
 
 // Raw returns the raw content service.
 func (h *Host) Raw() raw.Raw {
-	return raw.Raw{Core: rawCore{h}, Pins: rawPins{h}, Changed: h.RawSealingChanged, Locale: h.locale}
+	return raw.Raw{Owner: CallerLabel, Core: rawCore{h}, Pins: rawPins{h}, Changed: h.RawSealingChanged, Locale: h.locale}
 }
 
 // locale is the language native prompts use.
@@ -336,7 +336,9 @@ func (h *Host) Start() {
 		return
 	}
 
-	h.OpenMainWindow()
+	if h.OpenMainWindow() == nil {
+		return
+	}
 	h.mu.Lock()
 	started := h.started
 	h.mu.Unlock()
@@ -446,6 +448,8 @@ func (h *Host) openMainWindow() *shell.Surface {
 	}
 	w := shell.NewWindow(MainLabel, shell.WindowOptions{Main: true, Title: h.instance.Name(), Preload: preload, Width: 950, Height: 620, MinWidth: 760, MinHeight: 600})
 	if w == nil {
+		log.Printf("astrlink: cannot create main window, quitting")
+		shell.Quit()
 		return nil
 	}
 	if h.mainOpened != nil {
