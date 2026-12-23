@@ -29,7 +29,8 @@ type Surface struct {
 	frame               Rectangle
 	state               windowState
 	ready               func()
-	shown               bool
+	shown               bool // initial OnReadyToShow callback already queued
+	foreground          bool // presentation requested and not since hidden
 	stopDeadline        func() bool
 	loadFailed          bool
 	fatalInit           bool
@@ -92,11 +93,17 @@ func (s *Surface) detach() {
 	}
 }
 
+func (s *Surface) detachForClose() {
+	s.foreground = false
+	s.ready = nil
+	s.detach()
+}
+
 func (s *Surface) dispose() {
 	if s.closed.Swap(true) {
 		return
 	}
-	s.detach()
+	s.detachForClose()
 	s.listeners.Dispose()
 	if s.app.windows[s.Label] == s {
 		delete(s.app.windows, s.Label)

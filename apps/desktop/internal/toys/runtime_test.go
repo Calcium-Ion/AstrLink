@@ -32,6 +32,12 @@ var petCaller = bridge.Caller{WindowID: 1, Label: PetLabel, Epoch: 1}
 
 func (w *fakeWindow) ID() uint64 { return petCaller.WindowID }
 
+func (w *fakeWindow) IsDestroyed() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.destroyed
+}
+
 func (w *fakeWindow) SetIgnoreMouseEvents(_ bridge.Caller, ignore bool) {
 	w.mu.Lock()
 	w.ignore = ignore
@@ -67,12 +73,13 @@ func (w *fakeWindow) take(event string) []any {
 }
 
 type fakeSystem struct {
-	mu       sync.Mutex
-	g        geometry
-	built    []*fakeWindow
-	frames   map[*fakeWindow]rect
-	probe    *fakeProbe
-	noScreen bool
+	mu           sync.Mutex
+	g            geometry
+	built        []*fakeWindow
+	frames       map[*fakeWindow]rect
+	probe        *fakeProbe
+	noScreen     bool
+	closeOnBuild bool
 }
 
 func (s *fakeSystem) available() bool { return true }
@@ -86,7 +93,7 @@ func (s *fakeSystem) geometry() (geometry, bool) {
 func (s *fakeSystem) build(label string, _ geometry, frame rect) (window, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	w := &fakeWindow{label: label, ignore: true}
+	w := &fakeWindow{label: label, ignore: true, destroyed: s.closeOnBuild}
 	s.built = append(s.built, w)
 	s.frames[w] = frame
 	return w, true
@@ -204,6 +211,20 @@ func TestThePetComesOutAndGoesWithHerSwitch(t *testing.T) {
 	f.r.reconcile()
 	if !pet.destroyed || f.r.window(PetLabel) != nil {
 		t.Fatal("the pet's window outlived her switch")
+	}
+}
+
+func TestToyClosedDuringBuildDoesNotBlockReopening(t *testing.T) {
+	f := newFixture(t, true)
+	f.sys.closeOnBuild = true
+	f.r.reconcile()
+	if f.r.window(PetLabel) != nil || len(f.r.placed) != 0 {
+		t.Fatal("registered a toy that closed during WebView initialization")
+	}
+	f.sys.closeOnBuild = false
+	f.r.reconcile()
+	if len(f.sys.built) != 2 || f.r.window(PetLabel) != f.sys.built[1] {
+		t.Fatal("failed WebView prevented a fresh toy from opening")
 	}
 }
 

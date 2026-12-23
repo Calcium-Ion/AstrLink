@@ -63,6 +63,8 @@ var events = map[string]*host.Event[any]{
 
 func (m desktopWindow) ID() uint64 { return m.w.ID }
 
+func (m desktopWindow) IsDestroyed() bool { return m.w.IsDestroyed() }
+
 func (m desktopWindow) SetIgnoreMouseEvents(caller bridge.Caller, ignore bool) {
 	m.w.SetIgnoreMouseEvents(caller, ignore)
 }

@@ -27,6 +27,7 @@ const (
 // window is a toy window as the runtime moves it and talks to its page.
 type window interface {
 	ID() uint64
+	IsDestroyed() bool
 	SetIgnoreMouseEvents(caller bridge.Caller, ignore bool)
 	Emit(event string, payload any)
 	Destroy()
@@ -369,8 +370,12 @@ func (r *Runtime) reconcile() {
 			return
 		}
 		r.mu.Lock()
-		r.windows[PetLabel] = w
-		r.placed[PetLabel] = frame
+		// WebView initialization can close the panel before build returns.
+		// Check under the same lock as Closed so we can't put it back.
+		if !w.IsDestroyed() {
+			r.windows[PetLabel] = w
+			r.placed[PetLabel] = frame
+		}
 		r.mu.Unlock()
 	case !on && existing != nil:
 		r.Closed(PetLabel)

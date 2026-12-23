@@ -174,11 +174,22 @@ func (s *Surface) failIfUnavailable() bool {
 	return true
 }
 
+func (s *Surface) closeFailedOverlay() bool {
+	if !s.fatalInit || !s.options.NoActivate {
+		return false
+	}
+	// Never present an always-on-top error placeholder. Detach while the
+	// panel still has a scope so it becomes click-through before OnClose.
+	s.detachForClose()
+	s.window.Close()
+	return true
+}
+
 func (s *Surface) signalReady() {
-	if s.IsDestroyed() {
+	if s.IsDestroyed() || s.closeFailedOverlay() {
 		return
 	}
-	if (s.ready != nil || s.shown || s.window.Visible()) && s.failIfUnavailable() {
+	if (s.ready != nil || s.foreground || s.window.Visible()) && s.failIfUnavailable() {
 		return
 	}
 	if s.shown || s.ready == nil {
@@ -194,6 +205,7 @@ func (s *Surface) signalReady() {
 	}
 	s.cancelDeadline()
 	s.shown = true
+	s.foreground = !s.options.NoActivate
 	fn := s.ready
 	s.ready = nil
 	s.app.callbacks.add(func() {
