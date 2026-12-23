@@ -9,13 +9,13 @@ import (
 	"github.com/QuantumNous/astrlink/desktop/internal/ui/webstore"
 )
 
-// legacyStorageFlag marks a localStorage that was handed the Tauri
-// shell's items: they are handed over once, so an item the pages remove
+// legacyStorageFlag marks a localStorage that was handed the previous
+// shells' items: they are handed over once, so an item the pages remove
 // later stays removed.
-const legacyStorageFlag = "astrlink.legacy-storage.v1"
+const legacyStorageFlag = "astrlink.legacy-storage.v2"
 
-// readLegacyStorage reads the desktop pages' items the Tauri shell's
-// webview kept for the app named identifier.
+// readLegacyStorage reads the desktop pages' items the old desktop
+// webviews kept for the app named identifier.
 func readLegacyStorage(identifier string) map[string]string {
 	home, err := os.UserHomeDir()
 	if err != nil {

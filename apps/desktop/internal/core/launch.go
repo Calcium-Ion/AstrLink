@@ -136,7 +136,7 @@ func linuxONNXRuntimePath(resourceDirectory string) string {
 
 // Locate finds the Core executable and the resource root it ships in.
 // `make desktop-sidecar` stages Core, its workers and the Linux ONNX Runtime
-// under resources/<os>-<arch>, which MyGo merges into the app's resource
+// under resources/<os>-<arch>, which packaging flattens into the resource
 // directory as bin/ and onnxruntime/; a `go run` reads them where they were
 // staged.
 func Locate(resourceDirectory string) (binary, root string, err error) {

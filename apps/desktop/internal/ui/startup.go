@@ -6,7 +6,7 @@ import (
 	"math"
 	"sync"
 
-	"github.com/egoist/mygo"
+	"github.com/QuantumNous/astrlink/desktop/internal/shell"
 )
 
 // The main window's opening size: a share of the display's work area at a
@@ -43,16 +43,16 @@ type Placement struct {
 // startupGeometry is where the main window opens on a display.
 type startupGeometry struct {
 	// Content is the page area's size.
-	Content mygo.Size
+	Content shell.Size
 	// Minimum is the minimum size, lowered on a small display.
-	Minimum  mygo.Size
-	Position mygo.Point
+	Minimum  shell.Size
+	Position shell.Point
 }
 
 // computeStartupGeometry fits the whole window, its frame included, in
 // work: frame is what the window adds around its page area. It reports
 // false when the work area is too small for any window.
-func computeStartupGeometry(work mygo.Rectangle, frame, minimum mygo.Size, minimumWidth, maximumWidth int) (startupGeometry, bool) {
+func computeStartupGeometry(work shell.Rectangle, frame, minimum shell.Size, minimumWidth, maximumWidth int) (startupGeometry, bool) {
 	share := math.Min(float64(work.Width)*workAreaFraction, float64(maximumWidth))
 	// The ratio's width, which the work area's height may limit, sets the
 	// height. The width only moves up to the minimum, within the share.
@@ -62,16 +62,16 @@ func computeStartupGeometry(work mygo.Rectangle, frame, minimum mygo.Size, minim
 	if opening <= frame.Width || height <= frame.Height {
 		return startupGeometry{}, false
 	}
-	content := mygo.Size{Width: opening - frame.Width, Height: height - frame.Height}
+	content := shell.Size{Width: opening - frame.Width, Height: height - frame.Height}
 	return startupGeometry{
 		Content: content,
 		// A fixed minimum must not force a small screen's window past its
 		// calculated bounds. Normal screens retain the configured minimum.
-		Minimum: mygo.Size{
+		Minimum: shell.Size{
 			Width:  min(minimum.Width, content.Width),
 			Height: min(minimum.Height, content.Height),
 		},
-		Position: mygo.Point{
+		Position: shell.Point{
 			X: work.X + (work.Width-opening)/2,
 			Y: work.Y + (work.Height-height)/2,
 		},
@@ -115,7 +115,7 @@ func contentFitPlacement(current Placement, minimumHeight int, contentHeight flo
 
 // onADisplay reports whether the middle of the window lies in one of the
 // work areas.
-func onADisplay(p Placement, work []mygo.Rectangle) bool {
+func onADisplay(p Placement, work []shell.Rectangle) bool {
 	x := p.X + p.Width/2
 	y := p.Y + p.Height/2
 	for _, area := range work {
@@ -141,7 +141,7 @@ type pendingContentFit struct {
 // built again after the hidden one was released opens in the same place.
 type remembered struct {
 	// minimum is the minimum fitting chose; nil before the first fit.
-	minimum *mygo.Size
+	minimum *shell.Size
 	// placement is the last place the window had while not maximized,
 	// which it returns to when unmaximized.
 	placement *Placement
@@ -157,38 +157,35 @@ type Startup struct {
 }
 
 // placementOf reads a window's corner and page area size.
-func placementOf(w *mygo.Window) Placement {
+func placementOf(w *shell.Surface) Placement {
 	bounds := w.Bounds()
-	width, height := w.ContentSize()
-	return Placement{X: bounds.X, Y: bounds.Y, Width: width, Height: height}
+	return Placement{X: bounds.X, Y: bounds.Y, Width: bounds.Width, Height: bounds.Height}
 }
 
 // displayOf is the display the window is on, else the primary one.
-func displayOf(w *mygo.Window) mygo.Display {
+func displayOf(w *shell.Surface) shell.Display {
 	bounds := w.Bounds()
-	if display := mygo.Screen.DisplayMatching(bounds); display.WorkArea.Width > 0 {
+	if display := shell.DisplayMatching(bounds); display.WorkArea.Width > 0 {
 		return display
 	}
-	return mygo.Screen.PrimaryDisplay()
+	return shell.PrimaryDisplay()
 }
 
 // FitToDisplay sizes and centers the hidden main window on its display.
 // It runs before the window first shows, and for a window built again
 // with no place to return to; a window the operator resized keeps its
 // size otherwise.
-func (s *Startup) FitToDisplay(w *mygo.Window) error {
+func (s *Startup) FitToDisplay(w *shell.Surface) error {
 	display := displayOf(w)
-	bounds := w.Bounds()
-	contentWidth, contentHeight := w.ContentSize()
-	frame := mygo.Size{Width: max(bounds.Width-contentWidth, 0), Height: max(bounds.Height-contentHeight, 0)}
+	// With NSGo TitleBarHidden, the content occupies the whole frame.
+	frame := shell.Size{}
 	geometry, ok := computeStartupGeometry(display.WorkArea, frame,
-		mygo.Size{Width: mainMinWidth, Height: mainMinHeight}, minStartupWidth, maxStartupWidth)
+		shell.Size{Width: mainMinWidth, Height: mainMinHeight}, minStartupWidth, maxStartupWidth)
 	if !ok {
 		return errors.New("the display's work area is too small for the main window")
 	}
 	w.SetMinimumSize(geometry.Minimum.Width, geometry.Minimum.Height)
-	w.SetContentSize(geometry.Content.Width, geometry.Content.Height)
-	w.SetPosition(geometry.Position.X, geometry.Position.Y)
+	w.SetBounds(shell.Rectangle{X: geometry.Position.X, Y: geometry.Position.Y, Width: geometry.Content.Width, Height: geometry.Content.Height})
 	// Read back what the platform applied; it may round a scaled size.
 	placed := placementOf(w)
 	s.mu.Lock()
@@ -204,7 +201,7 @@ func (s *Startup) FitToDisplay(w *mygo.Window) error {
 // the next module does not peek in. It never makes the window taller and
 // applies once; a window the operator moved or resized meanwhile keeps its
 // place. It reports whether the window changed.
-func (s *Startup) FitContentHeight(w *mygo.Window, heightCSS, devicePixelRatio float64) (bool, error) {
+func (s *Startup) FitContentHeight(w *shell.Surface, heightCSS, devicePixelRatio float64) (bool, error) {
 	s.mu.Lock()
 	pending := s.pending
 	s.pending = nil
@@ -235,15 +232,14 @@ func (s *Startup) FitContentHeight(w *mygo.Window, heightCSS, devicePixelRatio f
 	if !ok {
 		return false, nil
 	}
-	w.SetContentSize(placement.Width, placement.Height)
-	w.SetPosition(placement.X, placement.Y)
+	w.SetBounds(shell.Rectangle{X: placement.X, Y: placement.Y, Width: placement.Width, Height: placement.Height})
 	return true, nil
 }
 
 func positive(v float64) bool { return v > 0 && !math.IsInf(v, 0) }
 
 // Remember records where the main window is before it hides.
-func (s *Startup) Remember(w *mygo.Window) {
+func (s *Startup) Remember(w *shell.Surface) {
 	maximized := w.IsMaximized()
 	var placement *Placement
 	// A maximized window's frame is the display's; keep the one it returns
@@ -263,12 +259,12 @@ func (s *Startup) Remember(w *mygo.Window) {
 // Restore places a main window built again after the hidden one was
 // released: where the last one was while that is still on a display,
 // otherwise as at startup.
-func (s *Startup) Restore(w *mygo.Window) {
+func (s *Startup) Restore(w *shell.Surface) {
 	s.mu.Lock()
 	r := s.remembered
 	s.mu.Unlock()
-	var work []mygo.Rectangle
-	for _, display := range mygo.Screen.Displays() {
+	var work []shell.Rectangle
+	for _, display := range shell.Displays() {
 		work = append(work, display.WorkArea)
 	}
 	if r.placement != nil && onADisplay(*r.placement, work) {
@@ -279,10 +275,9 @@ func (s *Startup) Restore(w *mygo.Window) {
 		if r.minimum != nil {
 			w.SetMinimumSize(r.minimum.Width, r.minimum.Height)
 		}
-		// Position first: moving to a display with another scale rescales
-		// the window, and the size must hold where it ends up.
-		w.SetPosition(r.placement.X, r.placement.Y)
-		w.SetContentSize(r.placement.Width, r.placement.Height)
+		// NSGo chooses the target display scale from the frame's center.
+		p := r.placement
+		w.SetBounds(shell.Rectangle{X: p.X, Y: p.Y, Width: p.Width, Height: p.Height})
 	} else if err := s.FitToDisplay(w); err != nil {
 		log.Printf("astrlink: unable to place the main window on the current display: %v", err)
 	}

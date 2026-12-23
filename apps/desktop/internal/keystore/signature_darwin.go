@@ -8,7 +8,8 @@ import (
 	"sync"
 
 	"github.com/ebitengine/purego"
-	"github.com/egoist/mygo"
+
+	"github.com/QuantumNous/astrlink/desktop/internal/buildinfo"
 )
 
 // KeychainEnabled reports whether the local key lives in the keychain:
@@ -16,7 +17,7 @@ import (
 // and ad hoc signatures keep the key file, so a rebuild never raises a
 // keychain prompt.
 func KeychainEnabled() bool {
-	if mygo.IsDev() {
+	if buildinfo.Current().Development {
 		return false
 	}
 	executable, err := os.Executable()

@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+
+	"github.com/QuantumNous/astrlink/desktop/internal/buildinfo"
 )
 
 const (
@@ -29,7 +31,7 @@ const (
 
 // Instance is the AstrLink this process is.
 type Instance struct {
-	// Isolated is the development instance `mygo dev` runs beside the
+	// Isolated is the development instance `make dev` runs beside the
 	// installed one, with its own data, port and link scheme. Client
 	// configs, agent tools and the agent locator stay in the user's home,
 	// shared with the other AstrLink.
@@ -39,17 +41,8 @@ type Instance struct {
 // Current is the isolated development instance or the installed one.
 func Current(isolated bool) Instance { return Instance{Isolated: isolated} }
 
-// FromEnvironment is the instance this process is: the isolated one when
-// `mygo dev` started it, which it does with MYGO_ENV=development, and the
-// installed one otherwise, however it was built. `mygo build -debug` makes a
-// development build that still runs as the installed AstrLink, as the Tauri
-// shell's debug builds did; only the bundle `mygo dev` makes declares the
-// isolated link scheme, icon and App Group (mygo.config.ts).
-func FromEnvironment() Instance { return fromEnvironment(os.Getenv) }
-
-func fromEnvironment(getenv func(string) string) Instance {
-	return Current(getenv("MYGO_ENV") == "development")
-}
+// FromEnvironment uses the stamped profile independently of NSGo's debug mode.
+func FromEnvironment() Instance { return Current(buildinfo.Current().IsIsolated()) }
 
 // Identifier is the identifier the instance's directories are named after.
 func (i Instance) Identifier() string {

@@ -9,9 +9,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/egoist/mygo"
-
 	"github.com/QuantumNous/astrlink/desktop/internal/agents"
+	"github.com/QuantumNous/astrlink/desktop/internal/bridge"
 	cc "github.com/QuantumNous/astrlink/desktop/internal/clientconfig"
 	_ "github.com/QuantumNous/astrlink/desktop/internal/clientconfig/clients"
 	"github.com/QuantumNous/astrlink/desktop/internal/control"
@@ -26,15 +25,18 @@ import (
 // registerClientCommands binds the services that write client configs and
 // check the client proxy (src/native-host/commands-clients.ts), and keeps
 // the configs this gateway wrote on its current address.
-func registerClientCommands(h *host.Host, catalog *cc.CodexCatalogCache) {
+func registerClientCommands(router bridge.Router, h *host.Host, catalog *cc.CodexCatalogCache) error {
 	api := &control.API{Caller: h}
 	gateway := clientGateway{host: h, catalog: catalog, tokens: control.Tokens{API: api}, pricing: control.Pricing{API: api}}
-	mygo.Bind(Clients{host: h, gateway: gateway, writeClipboard: h.WriteClipboard})
+	if err := router.Bind(Clients{host: h, gateway: gateway, writeClipboard: h.WriteClipboard}); err != nil {
+		return err
+	}
 	h.OnStarted(func() {
 		if syncsClientConfigsAtStartup(h.Instance()) {
 			go syncClientConfigs(h, gateway)
 		}
 	})
+	return nil
 }
 
 // syncsClientConfigsAtStartup says whether the instance keeps its client

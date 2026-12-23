@@ -9,7 +9,8 @@ import (
 	"unsafe"
 
 	"github.com/ebitengine/purego"
-	"github.com/egoist/mygo"
+
+	"github.com/QuantumNous/astrlink/desktop/internal/shell"
 )
 
 // platformAvailable: an X11 session, where the pet's window may be placed
@@ -30,64 +31,11 @@ func screenOf(bounds, work rect) screen {
 
 func dockRect() *rect { return nil }
 
-func styleWindow(*mygo.Window) {}
+func styleWindow(*shell.Surface) {}
 
-var gtkFocus struct {
-	once        sync.Once
-	acceptFocus func(window uintptr, accept bool)
-	focusOnMap  func(window uintptr, focus bool)
-	ok          bool
-}
-
-// preventActivation keeps a click on the pet from giving AstrLink the
-// keyboard: her window takes no focus, as it maps or as it is clicked,
-// which the window manager learns from its input hint.
-func preventActivation(w *mygo.Window) {
-	gtkFocus.once.Do(func() {
-		lib, err := purego.Dlopen("libgtk-3.so.0", purego.RTLD_NOW|purego.RTLD_GLOBAL)
-		gtkFocus.ok = err == nil && register(lib, map[string]any{
-			"gtk_window_set_accept_focus": &gtkFocus.acceptFocus,
-			"gtk_window_set_focus_on_map": &gtkFocus.focusOnMap,
-		})
-	})
-	if !gtkFocus.ok {
-		log.Printf("astrlink: desktop toys: no GTK focus hints; a click on the pet may take the keyboard")
-		return
-	}
-	mygo.RunOnMain(func() {
-		if window := w.NativeHandle(); window != 0 {
-			gtkFocus.acceptFocus(window, false)
-			gtkFocus.focusOnMap(window, false)
-		}
-	})
-}
-
-func frontRegardless(*mygo.Window) {}
-
-// composited reports whether a compositor runs, which a see-through window
-// needs. GDK is loaded already; it is asked on the main thread.
-func composited() bool {
-	lib, err := purego.Dlopen("libgdk-3.so.0", purego.RTLD_NOW|purego.RTLD_GLOBAL)
-	if err != nil {
-		return false
-	}
-	var defaultScreen func() uintptr
-	var isComposited func(screen uintptr) bool
-	for name, fn := range map[string]any{"gdk_screen_get_default": &defaultScreen, "gdk_screen_is_composited": &isComposited} {
-		symbol, err := purego.Dlsym(lib, name)
-		if err != nil {
-			return false
-		}
-		purego.RegisterFunc(fn, symbol)
-	}
-	var on bool
-	mygo.RunOnMain(func() {
-		if screen := defaultScreen(); screen != 0 {
-			on = isComposited(screen)
-		}
-	})
-	return on
-}
+// NSGo creates an unmanaged X11 window for NoActivate panels.
+func preventActivation(*shell.Surface) {}
+func frontRegardless(*shell.Surface)   {}
 
 // screenSaverInfo is XScreenSaverInfo.
 type screenSaverInfo struct {

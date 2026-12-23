@@ -32,3 +32,14 @@ func TestLogindLocksOnlyForThisSession(t *testing.T) {
 		}
 	}
 }
+
+func TestSleepLockIgnoresWakeAndOtherSignals(t *testing.T) {
+	s := &dbus.Signal{Path: logindPath, Name: logindManager + ".PrepareForSleep", Body: []any{true}}
+	if !preparingForSleep(s) {
+		t.Fatal("missed suspend")
+	}
+	s.Body[0] = false
+	if preparingForSleep(s) || preparingForSleep(nil) {
+		t.Fatal("unexpected suspend")
+	}
+}

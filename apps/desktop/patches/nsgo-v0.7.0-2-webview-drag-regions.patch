@@ -1,0 +1,263 @@
+diff --git a/core/webview.go b/core/webview.go
+index 20040ef..48e6723 100644
+--- a/core/webview.go
++++ b/core/webview.go
+@@ -519,6 +519,19 @@ func (r *Ref) PostMessage(data string) { r.webCommand(driver.WebPostMessage, dat
+ // InjectJavaScript runs script in the web view's page.
+ func (r *Ref) InjectJavaScript(script string) { r.webCommand(driver.WebInjectJavaScript, script) }
+ 
++// SetWebDragRegions replaces native caption hit regions in surface points.
++// The copy belongs to the native thread and cannot be mutated by the caller.
++func (r *Ref) SetWebDragRegions(regions []Bounds) {
++	if r.n == nil || r.n.deleted || r.n.web == nil {
++		return
++	}
++	if len(regions) > 128 {
++		regions = nil
++	}
++	r.t.commands = append(r.t.commands, driver.MountItem{Kind: driver.ItemWebCommand, ID: r.n.id, WebCommand: driver.WebSetDragRegions, Payload: driver.WebDragRegions(slices.Clone(regions))})
++	r.t.changed = true
++}
++
+ // SendInput gives the web view's page input as the user's own, whose events are trusted and carry user activation, which no script the page runs can make: a click, typed text, a key, a move of the pointer, a press or release of a button, or the wheel. It takes the keyboard focus first. A move between WebDown and WebUp with no Button of its own holds the button pressed, dragging, and a WebUp with none releases it. It does nothing where Env.CanSendInput is false, and logs and drops input Env.CanSendWebInput refuses.
+ func (r *Ref) SendInput(in WebInput) {
+ 	if r.n == nil || r.n.deleted || r.n.web == nil {
+diff --git a/internal/driver/protocol.go b/internal/driver/protocol.go
+index 61efd32..e7cdb44 100644
+--- a/internal/driver/protocol.go
++++ b/internal/driver/protocol.go
+@@ -741,6 +741,11 @@ func validateWebCommandPayload(m *MountItem) error {
+ 			return payloadMismatch(m.Kind, "*driver.WebInput", p)
+ 		}
+ 		return nil
++	case WebSetDragRegions:
++		if regions, ok := p.(WebDragRegions); !ok || len(regions) > 128 {
++			return payloadMismatch(m.Kind, "driver.WebDragRegions", p)
++		}
++		return nil
+ 	case WebSnapshotPage:
+ 		if v, ok := p.(*WebSnapshot); !ok || v == nil {
+ 			return payloadMismatch(m.Kind, "*driver.WebSnapshot", p)
+diff --git a/internal/driver/webview.go b/internal/driver/webview.go
+index a3bb95f..1e5856c 100644
+--- a/internal/driver/webview.go
++++ b/internal/driver/webview.go
+@@ -687,6 +687,20 @@ type WebSnapshot struct {
+ // NoWebSnapshot is how a platform that cannot render a web view's page reports it.
+ const NoWebSnapshot = "this platform cannot render a web view's page"
+ 
++// WebSetDragRegions supplies WebDragRegions in surface coordinates.
++const WebSetDragRegions WebCommand = 241
++
++type WebDragRegions []Bounds
++
++func (regions WebDragRegions) Contains(p Point) bool {
++	for _, b := range regions {
++		if b.Contains(p) {
++			return true
++		}
++	}
++	return false
++}
++
+ // WebInput is input a web view's page takes as the user's hands give it:
+ // its events are trusted (isTrusted), which no script it runs can make.
+ type WebInput struct {
+diff --git a/internal/platform/linux/input.go b/internal/platform/linux/input.go
+index 0d4b88a..66d6cae 100644
+--- a/internal/platform/linux/input.go
++++ b/internal/platform/linux/input.go
+@@ -1260,8 +1260,10 @@ func (w *window) beginWindowDrag(button uint32, device uintptr, at driver.Point)
+ 	if root == nil || button != 1 {
+ 		return false
+ 	}
+-	drag := viewAt(root, at, func(v *view) bool { return v.props.WindowDrag != driver.WindowDragInherit })
+-	if drag == nil || drag.props.WindowDrag != driver.WindowDragOn {
++	drag := viewAt(root, at, func(v *view) bool {
++		return v.props.WindowDrag != driver.WindowDragInherit || v.kind == driver.KindWeb && !w.chrome.fullScreen && v.webDrag.Contains(at)
++	})
++	if drag == nil || (drag.kind != driver.KindWeb && drag.props.WindowDrag != driver.WindowDragOn) {
+ 		return false
+ 	}
+ 	if control := viewAt(root, at, func(v *view) bool {
+@@ -1933,6 +1935,45 @@ func (w *window) shieldEvent(event uintptr, fromPopup bool) bool {
+ 	if typ == gdkButtonPress {
+ 		w.engine.InputModality(driver.ModalityPointer)
+ 	}
++	// Capture these presses before WebKit's controllers. Preserve the GTK
++	// resize edges and caption controls above, and the usual drag threshold.
++	if !fromPopup && !w.shielding && !w.chrome.fullScreen {
++		switch typ {
++		case gdkButtonPress:
++			w.webPress = false
++			if gdkButtonEventGetButton(event) == 1 {
++				if root := w.view(w.root); root != nil {
++					v := hit(root, at, func(*view) bool { return true })
++					if v != nil && v.kind == driver.KindWeb && v.webDrag.Contains(at) {
++						w.down = driver.Event{Count: w.countMouseClicks(driver.MouseButtonLeft, at), Page: at}
++						w.windowMove = nil
++						w.webPress = w.beginWindowDrag(1, gdkEventGetDevice(event), at)
++						if w.webPress {
++							return true
++						}
++					}
++				}
++			}
++		case gdkMotionNotify:
++			if w.webPress {
++				if gdkEventGetModifierState(event)&gdkButtonsMask == 0 {
++					w.webPress = false
++					w.windowMove = nil
++					break
++				}
++				if m := w.windowMove; m != nil && math.Hypot(float64(at.X-m.at.X), float64(at.Y-m.at.Y)) > windowMoveSlop {
++					w.moveWindow()
++				}
++				return true
++			}
++		case gdkButtonRelease:
++			if w.webPress && gdkButtonEventGetButton(event) == 1 {
++				w.webPress = false
++				w.windowMove = nil
++				return true
++			}
++		}
++	}
+ 	// Report mouse button downs and ups for all five buttons directly from GDK button events so simultaneous multi-button holds are not dropped by GtkGestureSingle.
+ 	if (typ == gdkButtonPress || typ == gdkButtonRelease) && !isTouch(gdkEventGetDevice(event)) {
+ 		if btn := gtkMouseButton(gdkButtonEventGetButton(event)); btn != driver.MouseButtonNone {
+diff --git a/internal/platform/linux/linux.go b/internal/platform/linux/linux.go
+index e55ee58..837cd6b 100644
+--- a/internal/platform/linux/linux.go
++++ b/internal/platform/linux/linux.go
+@@ -143,6 +143,7 @@ type testOpen struct {
+ // window is one GTK window and the tree it shows. The engine's goroutine
+ // reaches its main-thread half only through Mount and post.
+ type window struct {
++	webPress        bool
+ 	surfaceID       uint32  // the engine surface, independent of the test host
+ 	parentWindow    *window // WindowOptions.Parent, separate from the app service opener
+ 	testID          uint32  // the opened test surface, 0 for a regular window
+@@ -2315,6 +2316,10 @@ func (w *window) apply(b *driver.MountBatch) {
+ 				wh.configure(w, v, it.Web())
+ 			}
+ 		case driver.ItemWebCommand:
++			if it.WebCommand == driver.WebSetDragRegions {
++				v.webDrag, _ = it.Data().(driver.WebDragRegions)
++				break
++			}
+ 			data := it.Data()
+ 			if it.WebCommand == driver.WebSnapshotPage {
+ 				opts, _ := it.Data().(*driver.WebSnapshot)
+diff --git a/internal/platform/linux/view.go b/internal/platform/linux/view.go
+index 91f8be0..1212948 100644
+--- a/internal/platform/linux/view.go
++++ b/internal/platform/linux/view.go
+@@ -19,6 +19,7 @@ import (
+ // view is the main thread's copy of one mounted view, drawn by its
+ // widget.
+ type view struct {
++	webDrag     driver.WebDragRegions
+ 	win         *window
+ 	widget      uintptr // NsgoView, or NsgoPassView for a box-none view
+ 	passWidget  bool    // widget is NsgoPassView
+diff --git a/internal/platform/macos/desktop.go b/internal/platform/macos/desktop.go
+index 2bce558..e054518 100644
+--- a/internal/platform/macos/desktop.go
++++ b/internal/platform/macos/desktop.go
+@@ -520,6 +520,24 @@ func (s *surface) dragWindow(event objc.ID) bool {
+ 	if !dragsWindow(hit, up) {
+ 		return false
+ 	}
++	return s.performWindowDrag(event)
++}
++
++func (s *surface) webDragWindow(event objc.ID) bool {
++	if s.native == 0 || s.windowFullScreen || s.fullScreenEntering || objc.Send[uint](event, sel("modifierFlags"))&(1<<18) != 0 {
++		return false
++	}
++	// Use the actual AppKit hit from restartClicks so the title-bar controls,
++	// resize edges and other native views always win over a page behind them.
++	v := webViewAt(s.clicks.view, s.native.Send(selSuperview))
++	if v == nil || len(v.webDrag) == 0 {
++		return false
++	}
++	p := fromWindow(s.native, eventLocation(event))
++	return v.webDrag.Contains(driver.Point{X: driver.Points(p.X), Y: driver.Points(p.Y)}) && s.performWindowDrag(event)
++}
++
++func (s *surface) performWindowDrag(event objc.ID) bool {
+ 	// A transparent window has no title bar whose double-click zooms or minimizes it, as a desktop pet's must not: it drags as for one click.
+ 	if objc.Send[int](event, sel("clickCount")) == 2 && !s.transparent {
+ 		defaults := objc.ID(apple.Class("NSUserDefaults")).Send(sel("standardUserDefaults"))
+diff --git a/internal/platform/macos/macos.go b/internal/platform/macos/macos.go
+index 445cac5..9d210a5 100644
+--- a/internal/platform/macos/macos.go
++++ b/internal/platform/macos/macos.go
+@@ -102,6 +102,7 @@ const longPressDelay = 500 * time.Millisecond
+ 
+ // view is the Go side of one native view.
+ type view struct {
++	webDrag      driver.WebDragRegions
+ 	surface      *surface
+ 	id           driver.NodeID
+ 	scrollTarget driver.NodeID
+@@ -627,6 +628,10 @@ func loadAppKit() {
+ 				s := windowSurface(self)
+ 				if s != nil {
+ 					event = s.restartClicks(event)
++					// WKWebView consumes mouseDown: before its host view sees it.
++					if objc.Send[uint](event, sel("type")) == evLeftDown && s.webDragWindow(event) {
++						return
++					}
+ 				}
+ 				apple.Super(self, cmd, event)
+ 				if s != nil && len(s.windowChildren) != 0 {
+@@ -3352,6 +3357,10 @@ func (s *surface) apply(b *driver.MountBatch) {
+ 				wh.configure(v, it.Web())
+ 			}
+ 		case driver.ItemWebCommand:
++			if it.WebCommand == driver.WebSetDragRegions {
++				v.webDrag, _ = it.Data().(driver.WebDragRegions)
++				break
++			}
+ 			if wh := webViews.Load(); wh != nil {
+ 				wh.command(v, it)
+ 			}
+diff --git a/internal/platform/windows/chrome.go b/internal/platform/windows/chrome.go
+index a377df3..5bcd144 100644
+--- a/internal/platform/windows/chrome.go
++++ b/internal/platform/windows/chrome.go
+@@ -1103,6 +1103,9 @@ func (w *window) windowDragAt(p driver.Point) bool {
+ 		return false
+ 	}
+ 	for v := pick(root, p); v != nil; v = v.parent {
++		if v.kind == driver.KindWeb && v.webDrag.Contains(p) {
++			return !w.chrome.fullScreen
++		}
+ 		switch v.props.WindowDrag {
+ 		case driver.WindowDragOn:
+ 			return true
+diff --git a/internal/platform/windows/windows.go b/internal/platform/windows/windows.go
+index bf2f517..dde8138 100644
+--- a/internal/platform/windows/windows.go
++++ b/internal/platform/windows/windows.go
+@@ -257,6 +257,7 @@ type paintStruct struct {
+ 
+ // view is the main thread's copy of one mounted view.
+ type view struct {
++	webDrag   driver.WebDragRegions
+ 	window    *window
+ 	id        driver.NodeID
+ 	kind      driver.ViewKind
+@@ -2320,6 +2321,10 @@ func (w *window) apply(b *driver.MountBatch) {
+ 				}
+ 			}
+ 		case driver.ItemWebCommand:
++			if it.WebCommand == driver.WebSetDragRegions {
++				v.webDrag, _ = it.Data().(driver.WebDragRegions)
++				break
++			}
+ 			if wh := webViews.Load(); wh != nil {
+ 				wh.command(v, it)
+ 			}

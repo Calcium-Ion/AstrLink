@@ -5,16 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"path/filepath"
 	"strings"
 	"unicode"
-
-	"github.com/egoist/mygo"
 
 	"github.com/QuantumNous/astrlink/desktop/internal/core"
 	"github.com/QuantumNous/astrlink/desktop/internal/currency"
 	"github.com/QuantumNous/astrlink/desktop/internal/host"
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
+	"github.com/QuantumNous/astrlink/desktop/internal/shell"
 )
 
 // ---- MainWindow ----
@@ -47,40 +45,29 @@ type Files struct{ a *App }
 // SaveTextFile asks where to save contents, offering defaultFilename, and
 // writes it there. It returns the path, nil when the operator canceled.
 func (Files) SaveTextFile(defaultFilename, contents string) (*string, error) {
-	options := mygo.SaveDialogOptions{DefaultPath: defaultFilename}
-	// Windows adds the filter's extension to a name typed without one.
-	switch strings.ToLower(filepath.Ext(defaultFilename)) {
-	case ".md":
-		options.Filters = []mygo.FileFilter{{Name: "Markdown (*.md)", Extensions: []string{"md"}}}
-	case ".txt":
-		options.Filters = []mygo.FileFilter{{Name: "TXT (*.txt)", Extensions: []string{"txt"}}}
-	}
-	path, err := mygo.Dialog.Save(options)
-	if err != nil || path == "" {
-		return nil, err
-	}
-	if err := os.WriteFile(path, []byte(contents), 0o644); err != nil {
-		return nil, err
-	}
-	return &path, nil
+	return shell.Save(shell.Context(), safeFilename(defaultFilename), []byte(contents), "")
 }
 
-// SaveGatewayFile asks where to save a file the gateway generated, such
-// as an image or a video, offering defaultFilename, and saves it there as
-// it streams in. It returns the path, nil when the operator canceled.
+// SaveGatewayFile stages the download privately, then lets the native save
+// dialog copy it to the chosen destination. A cancellation returns nil.
 func (f Files) SaveGatewayFile(ctx context.Context, link, defaultFilename string) (*string, error) {
 	source, ok := f.a.h.GatewayFile(link)
 	if !ok {
 		return nil, errors.New("not a file of the gateway")
 	}
-	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{DefaultPath: safeFilename(defaultFilename)})
-	if err != nil || path == "" {
+	temp, err := os.CreateTemp("", "astrlink-download-*")
+	if err != nil {
+		return nil, err
+	}
+	path := temp.Name()
+	defer os.Remove(path)
+	if err := temp.Close(); err != nil {
 		return nil, err
 	}
 	if err := core.SaveGatewayFile(ctx, source, path); err != nil {
 		return nil, err
 	}
-	return &path, nil
+	return shell.Save(ctx, safeFilename(defaultFilename), nil, path)
 }
 
 // safeFilename drops control characters and those no file name may hold

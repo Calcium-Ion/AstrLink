@@ -1,4 +1,4 @@
-// Package webstore reads the localStorage the Tauri shell's webview kept
+// Package webstore reads the localStorage kept by the previous shells
 // for the desktop pages. The pages now load from another origin (and on
 // Windows from another WebView2 profile), so they start with an empty
 // localStorage; the desktop hands them the old items once.
@@ -6,12 +6,15 @@ package webstore
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/QuantumNous/astrlink/desktop/internal/instance"
 )
 
 // Prefix namespaces the desktop pages' items. The web console's items
@@ -25,13 +28,13 @@ const (
 	maxTotal = 2 << 20
 )
 
-// source is one store the Tauri shell may have written.
+// source is one store the previous shells may have written.
 type source struct {
 	path string
 	read func() (map[string]string, error)
 }
 
-// Legacy returns the desktop pages' items the Tauri shell stored for the
+// Legacy returns the desktop pages' items the previous shells stored for the
 // app named identifier, under home with the environment getenv, as the
 // webview of goos laid them out. Stores that are missing are skipped; a
 // store that cannot be read is reported in errs and skipped.
@@ -84,52 +87,70 @@ func Select(items map[string]string) map[string]string {
 }
 
 func sources(goos, home string, getenv func(string) string, identifier string) []source {
+	isolated := identifier == instance.IsolatedIdentifier
+	previous := instance.Current(isolated)
+	nativeID := identifier
+	slug := "astrlink"
+	if isolated {
+		nativeID = "com.astrlink.desktop.dev"
+		slug = "astrlink-dev"
+	}
+	var list []source
 	switch goos {
 	case "windows":
 		base := getenv("LOCALAPPDATA")
 		if base == "" {
 			base = filepath.Join(home, "AppData", "Local")
 		}
-		dir := filepath.Join(base, identifier, "EBWebView", "Default", "Local Storage", "leveldb")
-		var list []source
-		// Tauri serves its pages at http://tauri.localhost, or https:// with
-		// useHttpsScheme.
-		for _, origin := range []string{"http://tauri.localhost", "https://tauri.localhost"} {
-			list = append(list, source{dir, func() (map[string]string, error) {
-				if _, err := os.Stat(dir); err != nil {
-					return nil, err
-				}
-				return ReadChromiumStorage(dir, origin)
-			}})
+		add := func(profile string, origins ...string) {
+			dir := filepath.Join(profile, "EBWebView", "Default", "Local Storage", "leveldb")
+			for _, origin := range origins {
+				list = append(list, source{dir, func() (map[string]string, error) { return ReadChromiumStorage(dir, origin) }})
+			}
 		}
-		return list
+		add(filepath.Join(base, identifier), "http://tauri.localhost", "https://tauri.localhost")
+		// MyGo used the product name for the WebView2 user data folder.
+		add(filepath.Join(base, previous.Name(), "WebView2"), "mygo://localhost", "http://mygo.localhost")
 	case "darwin":
-		// WKWebView's default data store, which wry used.
-		base := filepath.Join(home, "Library", "WebKit", identifier, "WebsiteData")
-		return webKitSources(filepath.Join(base, "LocalStorage"), filepath.Join(base, "Default"))
-	default:
-		// The WebContext wry made on the app's local data directory.
+		store := func(id string) string { return filepath.Join(home, "Library", "WebKit", id, "WebsiteData") }
+		add := func(id, scheme, host string) {
+			base := store(id)
+			list = append(list, webKitSources(filepath.Join(base, "LocalStorage"), filepath.Join(base, "Default"), scheme, host)...)
+		}
+		add(identifier, "tauri", "localhost")
+		add(identifier, "mygo", "localhost")
+		if nativeID != identifier {
+			add(nativeID, "mygo", "localhost")
+		}
+	case "linux":
 		data := getenv("XDG_DATA_HOME")
-		if data == "" || !filepath.IsAbs(data) {
+		if !filepath.IsAbs(data) {
 			data = filepath.Join(home, ".local", "share")
 		}
-		base := filepath.Join(data, identifier)
-		return webKitSources(filepath.Join(base, "localstorage"), filepath.Join(base, "storage"))
+		add := func(id, scheme, host string) {
+			base := filepath.Join(data, id)
+			list = append(list, webKitSources(filepath.Join(base, "localstorage"), filepath.Join(base, "storage"), scheme, host)...)
+		}
+		add(identifier, "tauri", "localhost")
+		// WebKitGTK names its default data directory after g_get_prgname().
+		for _, dir := range []string{identifier, slug} {
+			add(dir, "mygo", "localhost")
+			add(dir, "http", "mygo.localhost")
+		}
 	}
+	return list
 }
 
-// webKitSources are WebKit's two layouts: one database per origin named
-// after it in legacy, and, from WebKit 2.40 and Safari 17, a directory per
-// origin under general, named by a salted hash, which an "origin" file
-// beside its LocalStorage directory names.
-func webKitSources(legacy, general string) []source {
-	file := filepath.Join(legacy, "tauri_localhost_0.localstorage")
+// WebKit uses a per-origin file in its old layout, a salted hash and a
+// serialized pair of origins in its newer layout. Read only the exact
+// application top-level and frame pair, never a third-party frame.
+func webKitSources(legacy, general, scheme, host string) []source {
+	file := filepath.Join(legacy, scheme+"_"+host+"_0.localstorage")
 	list := []source{{file, func() (map[string]string, error) { return ReadWebKitStorage(file) }}}
 	matches, _ := filepath.Glob(filepath.Join(general, "*", "*", "origin"))
-	sort.Strings(matches)
 	for _, origin := range matches {
 		data, err := os.ReadFile(origin)
-		if err != nil || !isTauriOrigin(data) {
+		if err != nil || !matchesOrigin(data, scheme, host) {
 			continue
 		}
 		db := filepath.Join(filepath.Dir(origin), "LocalStorage", "localstorage.sqlite3")
@@ -138,8 +159,16 @@ func webKitSources(legacy, general string) []source {
 	return list
 }
 
-// isTauriOrigin reports whether a WebKit origin file, the serialized top
-// and frame origins, names tauri://localhost for both.
-func isTauriOrigin(data []byte) bool {
-	return bytes.Count(data, []byte("tauri")) >= 2 && bytes.Count(data, []byte("localhost")) >= 2
+func matchesOrigin(data []byte, scheme, host string) bool {
+	var pair []byte
+	for range 2 {
+		for _, s := range []string{scheme, host} {
+			pair = binary.LittleEndian.AppendUint32(pair, uint32(len(s)))
+			pair = append(pair, 1)
+			pair = append(pair, s...)
+		}
+		pair = append(pair, 0)
+	}
+	// WebKit can append a checksum after the encoded origins.
+	return bytes.HasPrefix(data, pair)
 }

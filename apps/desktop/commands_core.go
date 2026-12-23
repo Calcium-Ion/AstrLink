@@ -1,8 +1,7 @@
 package main
 
 import (
-	"github.com/egoist/mygo"
-
+	"github.com/QuantumNous/astrlink/desktop/internal/bridge"
 	"github.com/QuantumNous/astrlink/desktop/internal/control"
 	"github.com/QuantumNous/astrlink/desktop/internal/host"
 )
@@ -10,10 +9,10 @@ import (
 // registerCoreCommands binds the services of Core's lifecycle, preferences,
 // raw content and the control API commands
 // (src/native-host/commands-core.ts).
-func registerCoreCommands(h *host.Host, serviceUpdated func()) {
+func registerCoreCommands(router bridge.Router, h *host.Host, serviceUpdated func()) error {
 	api := &control.API{Caller: h}
 	core, preferences, shell := h.Services()
-	mygo.Bind(
+	return router.Bind(
 		core,
 		preferences,
 		shell,

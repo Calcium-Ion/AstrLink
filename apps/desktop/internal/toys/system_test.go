@@ -3,27 +3,24 @@ package toys
 import (
 	"testing"
 
-	"github.com/egoist/mygo"
+	"github.com/QuantumNous/astrlink/desktop/internal/shell"
 )
 
 func TestThePetWindowNeverActivatesAstrLink(t *testing.T) {
-	b := mygo.Rectangle{X: 1920, Y: 0, Width: 1280, Height: 719}
-	for _, goos := range []string{"darwin", "windows", "linux"} {
-		o := petWindowOptions(goos, b, "window.x = 1;")
-		if !o.Transparent || !o.Frameless || !o.AlwaysOnTop || !o.SkipTaskbar || !o.Hidden || !o.DisableShadow {
-			t.Fatalf("%s: %+v", goos, o)
-		}
-		if o.X != b.X || o.Y != b.Y || o.Width != b.Width || o.Height != b.Height || o.Page.PreloadScript != "window.x = 1;" {
-			t.Fatalf("%s: %+v", goos, o)
-		}
-		// Only macOS takes a panel's activation from its creation; Linux
-		// would make a layer surface of it, and Windows a tool window
-		// owned by the hidden application window.
-		if o.Panel != (goos == "darwin") {
-			t.Fatalf("%s: panel %v", goos, o.Panel)
-		}
-		if o.Page.BackgroundThrottling != mygo.ThrottlingOff {
-			t.Fatalf("%s: her page would slow down behind other apps", goos)
+	b := shell.Rectangle{X: 1920, Y: 0, Width: 1280, Height: 719}
+	o := petWindowOptions(b, "window.x = 1;")
+	if !o.Transparent || !o.Panel || !o.NoActivate || !o.AlwaysOnTop || !o.Positioned || o.X != b.X || o.Y != b.Y || o.Width != b.Width || o.Height != b.Height || o.Preload != "window.x = 1;" {
+		t.Fatal(o)
+	}
+}
+
+func TestTransformsMixedScaleAndNegativeOrigins(t *testing.T) {
+	displays := []shell.Display{{Bounds: shell.Rectangle{Width: 1280, Height: 720}, ScaleFactor: 1.5}, {Bounds: shell.Rectangle{X: -1600, Y: -80, Width: 1200, Height: 800}, ScaleFactor: 2}}
+	b := rect{-1550, -50, 200, 100}
+	for goos, want := range map[string]rect{"windows": {-2300, -60, 400, 200}, "darwin": b, "linux": {-3100, -100, 400, 200}} {
+		d := transforms(displays, goos)[1]
+		if got := d.pixels(b); got != want || d.points(got) != b {
+			t.Errorf("%s: %v, inverse %v", goos, got, d.points(got))
 		}
 	}
 }
