@@ -13,7 +13,7 @@ import (
 // The web view's JavaScriptCore runs JavaScript on the UI thread, a Go thread
 // with a signal stack, and its collector pauses that thread to scan it.
 func TestJavaScriptCoreCanPauseAGoThreadAfterKeep(t *testing.T) {
-	jsc, err := purego.Dlopen("libjavascriptcoregtk-4.1.so.0", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+	jsc, err := purego.Dlopen("libjavascriptcoregtk-6.0.so.1", purego.RTLD_NOW|purego.RTLD_GLOBAL)
 	if err != nil {
 		t.Skipf("no JavaScriptCore: %v", err)
 	}

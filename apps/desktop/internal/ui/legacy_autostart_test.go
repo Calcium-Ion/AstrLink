@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
 )
 
 // The entries auto-launch 0.5 wrote for the Tauri shell.
@@ -131,5 +133,14 @@ func TestTheShellsRunEntryIsRemoved(t *testing.T) {
 	failing := &fakeRun{fail: errors.New("access denied")}
 	if _, err := (legacyAutostart{goos: "windows", name: "AstrLink", run: failing}).Remove(); err == nil {
 		t.Fatal("a registry failure was not reported")
+	}
+}
+
+func TestLoginMarkersAcrossShells(t *testing.T) {
+	values := prefs.Preferences{Autostart: true, AutostartHidden: true}
+	for _, arg := range []string{"--autostart", "--mygo-opened-at-login", "--nsgo-launched-at-login"} {
+		if !startHidden(values, []string{arg}, false) || startHidden(values, []string{arg + "-extra"}, false) {
+			t.Fatal(arg)
+		}
 	}
 }

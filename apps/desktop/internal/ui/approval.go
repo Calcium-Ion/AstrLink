@@ -1,12 +1,11 @@
 package ui
 
 import (
+	"log"
 	"sync"
 
-	"github.com/egoist/mygo"
-
-	"github.com/QuantumNous/astrlink/desktop/internal/host"
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
+	"github.com/QuantumNous/astrlink/desktop/internal/shell"
 )
 
 // Approving an agent's request to read raw content happens only in a small
@@ -28,24 +27,10 @@ const (
 	approvalMinHeight = 460
 )
 
-// windowBackground is a window's background before its page paints,
-// following the theme.
-const windowBackground = "light-dark(#ffffff, #111827)"
-
 // approvalOpening keeps two requests from building two windows.
 var approvalOpening struct {
 	sync.Mutex
 	building bool
-}
-
-// chrome gives a secondary window the main window's frame: macOS keeps the
-// traffic lights over the page, elsewhere the page draws its title bar.
-func chrome(options *mygo.WindowOptions) {
-	if mac {
-		options.TitleBarStyle = mygo.TitleBarHidden
-	} else {
-		options.Frameless = true
-	}
 }
 
 // openApproval opens the approval window. One opened for a new request
@@ -74,24 +59,25 @@ func (a *App) openApproval(focus bool) {
 		approvalOpening.Unlock()
 	}()
 	view := a.tray.view()
-	options := mygo.WindowOptions{
-		Title:          prefs.T(a.locale(), "host.window.rawAccessApproval"),
-		URL:            "/",
-		Width:          approvalWidth,
-		Height:         approvalHeight,
-		UseContentSize: true,
-		MinWidth:       approvalMinWidth,
-		MinHeight:      approvalMinHeight,
-		Hidden:         true,
+	options := shell.WindowOptions{
+		Title:     prefs.T(a.locale(), "host.window.rawAccessApproval"),
+		Width:     approvalWidth,
+		Height:    approvalHeight,
+		MinWidth:  approvalMinWidth,
+		MinHeight: approvalMinHeight,
 		// The main window may be in the tray; a request must still be
 		// seen above whatever the operator works in.
-		AlwaysOnTop:     view.PendingRawAccess > 0,
-		BackgroundColor: windowBackground,
-		Page:            mygo.PageOptions{PreloadScript: a.h.PreloadScript(ApprovalLabel)},
+		AlwaysOnTop: view.PendingRawAccess > 0,
+		Preload:     a.h.PreloadScript(ApprovalLabel),
 	}
-	chrome(&options)
-	w := mygo.NewWindow(options)
-	host.Register(w, ApprovalLabel)
+
+	if announceInactiveApproval(focus, ApprovalLabel, options.Title) {
+		return
+	}
+	w := shell.NewWindow(ApprovalLabel, options)
+	if w == nil {
+		return
+	}
 	w.OnReadyToShow(func() {
 		if focus {
 			w.Show()
@@ -108,4 +94,18 @@ func (a *App) setApprovalFloating(floating bool) {
 	if w := windowByLabel(ApprovalLabel); w != nil {
 		w.SetAlwaysOnTop(floating)
 	}
+}
+
+// A Wayland compositor or an unpatched Linux host can activate a newly
+// presented window. Require an intentional click before showing it.
+func announceInactiveApproval(focus bool, label, title string) bool {
+	if focus || shell.CanShowInactive() {
+		return false
+	}
+	go func() {
+		if err := shell.Notify(shell.Context(), shell.NotificationOptions{ID: label, Title: title}); err != nil {
+			log.Printf("astrlink: pending approval notification: %v", err)
+		}
+	}()
+	return true
 }

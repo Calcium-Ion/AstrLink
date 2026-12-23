@@ -1,0 +1,52 @@
+diff --git a/core/window.go b/core/window.go
+index e0b848b..3eb1cda 100644
+--- a/core/window.go
++++ b/core/window.go
+@@ -943,14 +943,15 @@ type TrayOptions struct {
+ // Its methods do nothing on a nil Tray, which NewTray returns where the
+ // platform has no tray support.
+ type Tray struct {
+-	rt      *runtime
+-	owner   *Scope
+-	opts    TrayOptions
+-	cfg     driver.TrayConfig
+-	view    *Window
+-	bounds  Bounds // the rectangle reported by the latest native click
+-	visible *Signal[bool]
+-	removed bool
++	secondary func()
++	rt        *runtime
++	owner     *Scope
++	opts      TrayOptions
++	cfg       driver.TrayConfig
++	view      *Window
++	bounds    Bounds // the rectangle reported by the latest native click
++	visible   *Signal[bool]
++	removed   bool
+ 	// click is clicked, which NewTray sets, so an app without a tray icon links none of its menus' and panels' handling.
+ 	click func(*Tray, driver.Event)
+ }
+@@ -1053,6 +1054,14 @@ func (tr *Tray) Remove() {
+ 	tr.view.Close()
+ }
+ 
++// OnSecondaryClick overrides the secondary click. A nil callback restores
++// the normal TrayOptions.Menu behavior.
++func (tr *Tray) OnSecondaryClick(fn func()) {
++	if tr != nil && !tr.removed {
++		tr.secondary = fn
++	}
++}
++
+ // clicked handles a click on the icon: button 0 is the primary.
+ func (tr *Tray) clicked(ev driver.Event) {
+ 	tr.bounds, _ = ev.Data.(Bounds)
+@@ -1067,6 +1076,8 @@ func (tr *Tray) clicked(ev driver.Event) {
+ 		}
+ 	case button == 0 && o.OnClick != nil:
+ 		tr.rt.tree.within(tr.owner, o.OnClick)
++	case button == 1 && tr.secondary != nil:
++		tr.rt.tree.within(tr.owner, tr.secondary)
+ 	case o.Menu != nil:
+ 		tr.showMenu()
+ 	}

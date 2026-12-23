@@ -8,8 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/egoist/mygo"
-
 	"github.com/QuantumNous/astrlink/desktop/internal/darwin"
 	"github.com/QuantumNous/astrlink/desktop/internal/keystore"
 )
@@ -42,9 +40,9 @@ func (b systemBiometrics) Release(account, reason string) ([]byte, string) {
 	if outcome := darwin.EvaluateBiometry(reason, biometricWait); !outcome.Passed {
 		return nil, biometricOutcome(outcome)
 	}
-	key, err := mygo.Secrets.Service(BiometricKeychainService).Get(account)
+	key, err := keystore.SystemVault(BiometricKeychainService).Get(account)
 	switch {
-	case errors.Is(err, mygo.ErrSecretNotFound):
+	case errors.Is(err, keystore.ErrNotFound):
 		return nil, OutcomeBiometricUnavailable
 	case err != nil:
 		log.Printf("astrlink: unable to read the Touch ID key from the keychain: %v", err)
@@ -61,7 +59,7 @@ func (b systemBiometrics) Store(account string, key []byte) error {
 	if !b.enabled() {
 		return errors.New("Touch ID is not available in this build")
 	}
-	if err := mygo.Secrets.Service(BiometricKeychainService).Set(account, key); err != nil {
+	if err := keystore.SystemVault(BiometricKeychainService).Set(account, key); err != nil {
 		return errors.New("unable to keep the Touch ID key in the keychain: " + err.Error())
 	}
 	return nil
@@ -71,8 +69,8 @@ func (b systemBiometrics) Forget(account string) {
 	if !b.enabled() {
 		return
 	}
-	err := mygo.Secrets.Service(BiometricKeychainService).Delete(account)
-	if err != nil && !errors.Is(err, mygo.ErrSecretNotFound) {
+	err := keystore.SystemVault(BiometricKeychainService).Delete(account)
+	if err != nil && !errors.Is(err, keystore.ErrNotFound) {
 		log.Printf("astrlink: unable to remove the Touch ID key from the keychain: %v", err)
 	}
 }

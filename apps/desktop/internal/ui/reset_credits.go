@@ -8,12 +8,11 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/egoist/mygo"
-
 	"github.com/QuantumNous/astrlink/core/contract"
 	"github.com/QuantumNous/astrlink/desktop/internal/control"
 	"github.com/QuantumNous/astrlink/desktop/internal/core"
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
+	"github.com/QuantumNous/astrlink/desktop/internal/shell"
 )
 
 const (
@@ -32,7 +31,7 @@ type resetCreditReminders struct {
 	notices  *notices
 	path     string
 	next     map[contract.ServiceID]time.Time
-	show     func(context.Context, mygo.NotificationOptions) error
+	show     func(context.Context, shell.NotificationOptions) error
 }
 
 type accountResetCredits struct {
@@ -55,12 +54,12 @@ func (a *App) watchResetCredits(ctx context.Context) {
 		services: control.Services{API: &control.API{Caller: manager}},
 		notices:  &a.notices,
 		path:     a.noticesPath(),
-		show: func(ctx context.Context, options mygo.NotificationOptions) error {
-			return mygo.NewNotification(options).ShowContext(ctx)
+		show: func(ctx context.Context, options shell.NotificationOptions) error {
+			return shell.Notify(ctx, options)
 		},
 	}
 	resumed := make(chan struct{}, 1)
-	off := mygo.Power.OnResume(func() {
+	off := shell.OnResume(func() {
 		select {
 		case resumed <- struct{}{}:
 		default:
@@ -185,7 +184,7 @@ func expiringResetCredits(details contract.ResetCreditsDetails, now time.Time) [
 	return expiries[:min(len(expiries), details.AvailableCount)]
 }
 
-func resetCreditNotification(locale prefs.Locale, summary resetCreditSummary) mygo.NotificationOptions {
+func resetCreditNotification(locale prefs.Locale, summary resetCreditSummary) shell.NotificationOptions {
 	count := len(summary.creditKeys)
 	bodyKey := "host.resetCredits.body_other"
 	if summary.accounts > 1 {
@@ -193,7 +192,7 @@ func resetCreditNotification(locale prefs.Locale, summary resetCreditSummary) my
 	} else if count == 1 {
 		bodyKey = "host.resetCredits.body_one"
 	}
-	options := mygo.NotificationOptions{
+	options := shell.NotificationOptions{
 		ID:    resetCreditNotificationID,
 		Title: prefs.T(locale, "host.resetCredits.title"),
 		Body: prefs.T(locale, bodyKey, "count", strconv.Itoa(count), "accounts", strconv.Itoa(summary.accounts),

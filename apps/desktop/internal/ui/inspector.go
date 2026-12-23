@@ -8,12 +8,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egoist/mygo"
-
 	"github.com/QuantumNous/astrlink/desktop/internal/control"
 	"github.com/QuantumNous/astrlink/desktop/internal/darwin"
 	"github.com/QuantumNous/astrlink/desktop/internal/host"
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
+	"github.com/QuantumNous/astrlink/desktop/internal/shell"
 )
 
 // inspectorResize is how long a widening inspector takes to stretch
@@ -44,7 +43,12 @@ func (a *App) showInspector(selection json.RawMessage) (string, error) {
 	r.mu.Unlock()
 
 	if !existing {
-		a.buildInspector(label, cascade)
+		if err := a.buildInspector(label, cascade); err != nil {
+			r.mu.Lock()
+			r.remove(label)
+			r.mu.Unlock()
+			return "", err
+		}
 		// Leaving the conversation can cancel a window before it exists.
 		r.mu.Lock()
 		open := r.find(label) != nil
@@ -58,11 +62,15 @@ func (a *App) showInspector(selection json.RawMessage) (string, error) {
 		return label, nil
 	}
 	if w := windowByLabel(label); w != nil {
-		// Reveal a hidden or minimized inspector, but leave the keyboard
-		// where it is: the operator is clicking rows in the main window.
-		w.ShowInactive()
+		// Avoid raising an already visible inspector over the operator's list.
 		if w.IsMinimized() {
-			w.Restore()
+			w.Focus()
+		} else if !w.IsVisible() {
+			if shell.CanShowInactive() {
+				w.ShowInactive()
+			} else {
+				w.Show()
+			}
 		}
 		if err := host.TrajectoryInspectorSelect.Emit(w, selection); err != nil {
 			return "", err
@@ -91,38 +99,38 @@ func (a *App) updateInspector(selection json.RawMessage) error {
 	return nil
 }
 
-func (a *App) buildInspector(label string, cascade int) {
-	options := mygo.WindowOptions{
-		Title:           inspectorTitle(a.locale(), false),
-		URL:             "/",
-		Width:           inspectorWidth,
-		Height:          inspectorHeight,
-		UseContentSize:  true,
-		MinWidth:        inspectorMinWidth,
-		MinHeight:       inspectorMinHeight,
-		Hidden:          true,
-		BackgroundColor: windowBackground,
-		Page:            mygo.PageOptions{PreloadScript: a.h.PreloadScript(label)},
+func (a *App) buildInspector(label string, cascade int) error {
+	options := shell.WindowOptions{
+		Title:     inspectorTitle(a.locale(), false),
+		Width:     inspectorWidth,
+		Height:    inspectorHeight,
+		MinWidth:  inspectorMinWidth,
+		MinHeight: inspectorMinHeight,
+		Preload:   a.h.PreloadScript(label),
 	}
-	chrome(&options)
+
 	// Frameless or with the title bar over the page, so the content size
 	// is the whole frame.
 	if main := a.h.MainWindow(); main != nil {
 		if work := displayOf(main).WorkArea; work.Width > 0 {
 			frame := inspectorOpeningFrame(box(main.Bounds()), box(work), cascade)
+			options.Positioned = true
 			options.X, options.Y = int(math.Round(frame.X)), int(math.Round(frame.Y))
 			options.Width, options.Height = int(math.Round(frame.Width)), int(math.Round(frame.Height))
 		}
 	}
-	w := mygo.NewWindow(options)
-	host.Register(w, label)
+	w := shell.NewWindow(label, options)
+	if w == nil {
+		return errors.New("trajectory inspector window unavailable")
+	}
 	w.OnClosed(func() { a.windowClosed(label) })
 	w.OnReadyToShow(w.Show)
+	return nil
 }
 
 // callerInspector is the inspector window a call came from.
-func callerInspector(ctx context.Context) (*mygo.Window, string, error) {
-	w := mygo.CallerWindow(ctx)
+func callerInspector(ctx context.Context) (*shell.Surface, string, error) {
+	w := shell.CallerWindow(ctx)
 	label := host.Label(w)
 	if w == nil || !strings.HasPrefix(label, InspectorLabelPrefix) {
 		return nil, "", errors.New("only a trajectory inspector window can do this")
@@ -200,15 +208,15 @@ func (a *App) widenInspector(ctx context.Context, wide bool) (bool, error) {
 
 // moveFrame moves w to target: on macOS with AppKit's own animation, so the
 // window is seen to stretch rather than jump.
-func moveFrame(w *mygo.Window, current, target Box) {
+func moveFrame(w *shell.Surface, current, target Box) {
 	animated := false
 	if mac {
-		mygo.RunOnMain(func() {
-			animated = darwin.AnimateFrame(w.NativeHandle(), target.X-current.X, target.Width, inspectorResize)
+		w.WithNativeWindow(func(object uintptr) {
+			animated = darwin.AnimateFrame(object, target.X-current.X, target.Width, inspectorResize)
 		})
 	}
 	if !animated {
-		w.SetBounds(mygo.Rectangle{
+		w.SetBounds(shell.Rectangle{
 			X: int(math.Round(target.X)), Y: int(math.Round(target.Y)),
 			Width: int(math.Round(target.Width)), Height: int(math.Round(target.Height)),
 		})

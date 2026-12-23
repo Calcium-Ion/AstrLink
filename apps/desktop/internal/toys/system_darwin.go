@@ -9,7 +9,8 @@ import (
 
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
-	"github.com/egoist/mygo"
+
+	"github.com/QuantumNous/astrlink/desktop/internal/shell"
 )
 
 func platformAvailable() bool { return true }
@@ -28,8 +29,6 @@ const petCollection = 1<<0 | // CanJoinAllSpaces
 	1<<8 // FullScreenAuxiliary
 
 func screenOf(bounds, work rect) screen { return screen{frame: bounds, visible: work, scale: 1} }
-
-func composited() bool { return true }
 
 type cgRect struct{ x, y, w, h float64 }
 
@@ -141,9 +140,9 @@ func dockRect() *rect {
 
 // styleWindow puts the pet's window above the Dock, on every Space and over
 // full-screen apps, out of the window cycle.
-func styleWindow(w *mygo.Window) {
-	mygo.RunOnMain(func() {
-		ns := objc.ID(w.NativeHandle())
+func styleWindow(w *shell.Surface) {
+	w.WithNativeWindow(func(object uintptr) {
+		ns := objc.ID(object)
 		if ns == 0 {
 			return
 		}
@@ -155,9 +154,9 @@ func styleWindow(w *mygo.Window) {
 // preventActivation keeps the keyboard where it is, too: the panel becomes
 // the key window only for a control that needs typing. That the panel
 // never activates AstrLink comes from its creation (WindowOptions.Panel).
-func preventActivation(w *mygo.Window) {
-	mygo.RunOnMain(func() {
-		ns := objc.ID(w.NativeHandle())
+func preventActivation(w *shell.Surface) {
+	w.WithNativeWindow(func(object uintptr) {
+		ns := objc.ID(object)
 		selector := objc.RegisterName("setBecomesKeyOnlyIfNeeded:")
 		if ns == 0 || !respondsTo(ns, selector) {
 			log.Printf("astrlink: desktop toys: the pet's window is no panel; a click on her may activate AstrLink")
@@ -173,9 +172,9 @@ func respondsTo(object objc.ID, selector objc.SEL) bool {
 
 // frontRegardless orders the pet's window in front though AstrLink is not
 // the active app.
-func frontRegardless(w *mygo.Window) {
-	mygo.RunOnMain(func() {
-		if ns := objc.ID(w.NativeHandle()); ns != 0 {
+func frontRegardless(w *shell.Surface) {
+	w.WithNativeWindow(func(object uintptr) {
+		if ns := objc.ID(object); ns != 0 {
 			ns.Send(objc.RegisterName("orderFrontRegardless"))
 		}
 	})

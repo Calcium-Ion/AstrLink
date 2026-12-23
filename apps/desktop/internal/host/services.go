@@ -6,12 +6,12 @@ import (
 	"errors"
 	"net/url"
 
-	"github.com/egoist/mygo"
-
+	"github.com/QuantumNous/astrlink/desktop/internal/bridge"
 	"github.com/QuantumNous/astrlink/desktop/internal/control"
 	"github.com/QuantumNous/astrlink/desktop/internal/core"
 	"github.com/QuantumNous/astrlink/desktop/internal/keystore"
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
+	"github.com/QuantumNous/astrlink/desktop/internal/shell"
 )
 
 // ---- Core ----
@@ -156,7 +156,7 @@ type WindowState struct {
 
 // WindowState returns the state of the window the call came from.
 func (Window) WindowState(ctx context.Context) (WindowState, error) {
-	w := mygo.CallerWindow(ctx)
+	w := shell.CallerWindow(ctx)
 	if w == nil {
 		return WindowState{}, errors.New("no window made this call")
 	}
@@ -175,5 +175,5 @@ func (h *Host) Services() (Core, Preferences, Shell) {
 // CallerLabel is the label of the window a call came from, "" when the
 // caller is no window.
 func CallerLabel(ctx context.Context) string {
-	return Label(mygo.CallerWindow(ctx))
+	return bridge.CallerLabel(ctx)
 }

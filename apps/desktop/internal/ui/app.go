@@ -11,15 +11,15 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/egoist/mygo"
-
+	"github.com/QuantumNous/astrlink/desktop/internal/buildinfo"
+	"github.com/QuantumNous/astrlink/desktop/internal/control"
 	"github.com/QuantumNous/astrlink/desktop/internal/core"
 	"github.com/QuantumNous/astrlink/desktop/internal/currency"
-	"github.com/QuantumNous/astrlink/desktop/internal/darwin"
 	"github.com/QuantumNous/astrlink/desktop/internal/devreload"
 	"github.com/QuantumNous/astrlink/desktop/internal/host"
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
 	"github.com/QuantumNous/astrlink/desktop/internal/raw"
+	"github.com/QuantumNous/astrlink/desktop/internal/shell"
 	"github.com/QuantumNous/astrlink/desktop/internal/toys"
 )
 
@@ -40,24 +40,17 @@ type App struct {
 	// toys is the desktop pet, once the host started.
 	toys atomic.Pointer[toys.Runtime]
 
-	// quitting is set once a quit started, so closing a window no longer
-	// hides it.
-	quitting atomic.Bool
 	// builds counts the main windows built; the first is the startup one.
 	builds atomic.Int32
 	// notices are the notices shown once.
 	notices notices
-	// stop ends the background work at quit.
-	stopOnce sync.Once
-	stop     context.CancelFunc
-
 	// legacyStorage is the main window's script handing the pages what
-	// the Tauri shell's webview stored, read once.
+	// the previous WebViews stored, read once.
 	legacyStorage func() string
 }
 
 // New returns the app's window runtime and registers its lifecycle hooks.
-// Call it before App.Run; it starts once the host started.
+// Call it on the graph before the host starts.
 func New(h *host.Host) *App {
 	a := &App{h: h}
 	current.Store(a)
@@ -71,37 +64,22 @@ func New(h *host.Host) *App {
 	h.OnRecordsChanged(a.tray.recordsChanged)
 	h.OnPreferencesChanged(a.preferencesChanged)
 
-	app := mygo.App
-	app.OnBeforeQuit(func(*mygo.QuitEvent) { a.quitting.Store(true) })
-	app.OnQuitCanceled(func() { a.quitting.Store(false) })
-	app.OnWillQuit(func(*mygo.QuitEvent) { a.end() })
-	// Releasing hidden windows can close the last one; AstrLink stays in
-	// the tray until it is told to quit.
-	app.OnWindowAllClosed(func() {})
-	// The Dock icon (macOS).
-	app.OnActivate(func(bool) {
-		if !a.quitting.Load() {
-			a.ShowMain()
-		}
-	})
-	app.OnSecondInstance(a.secondInstance)
-	app.OnOpenURL(a.openURL)
-	// A click can also launch the app from a previous run's reminder.
-	app.OnNotificationClick(func(id string) {
+	shell.Current().OnLaunch(a.ShowMain, a.secondInstance, a.openURL, func(id string) {
 		switch {
+		case id == hiddenNotificationID:
+			a.ShowMain()
+		case id == ApprovalLabel:
+			a.openApproval(true)
+		case id == control.PluginApprovalLabel:
+			_ = a.PluginApprovalWindow().Open(true)
 		case strings.HasPrefix(id, resetCreditNotificationPrefix):
-			app.WhenReady(func() { a.tray.navigate("list") })
+			a.tray.navigate("list")
 		case strings.HasPrefix(id, acpPermissionPrefix+"config-"):
-			app.WhenReady(func() { a.tray.navigate("acpChanges") })
+			a.tray.navigate("acpChanges")
 		case strings.HasPrefix(id, acpPermissionPrefix):
-			app.WhenReady(func() { a.tray.navigate(acpActivityPage) })
+			a.tray.navigate(acpActivityPage)
 		}
 	})
-
-	// The raw unlock and every agent grant end when the operator leaves.
-	lock := a.sessionLock()
-	mygo.Power.OnSuspend(func() { lock.Lock("sleep") })
-	mygo.Power.OnLockScreen(func() { lock.Lock("screen lock") })
 	return a
 }
 
@@ -121,11 +99,10 @@ func (a *App) prefs() prefs.Preferences {
 
 func (a *App) locale() prefs.Locale { return a.prefs().Locale }
 
-// start runs on the main thread once the host started: Core, the
+// start runs on the lifecycle worker once the host started: Core, the
 // preferences and the main window are there.
 func (a *App) start() {
-	ctx, stop := context.WithCancel(context.Background())
-	a.stop = stop
+	ctx := shell.Context()
 	go a.removeLegacyAutostart()
 	a.startCurrency(ctx)
 	a.tray.start(ctx)
@@ -133,22 +110,12 @@ func (a *App) start() {
 	go a.watchACPPermissions(ctx)
 	a.startToys(ctx)
 	lock := a.sessionLock()
-	go lock.Watch(ctx)
-	if mac {
-		darwin.OnSessionResignActive(func() { lock.Lock("a user switch") })
+	shell.Current().Observe(lock.Watch)
+	off := shell.OnResume(func() { lock.Lock("wake") })
+	context.AfterFunc(ctx, off)
+	if p := buildinfo.Current(); p.Development && p.DevURL != "" {
+		go devreload.Run(ctx, p.DevURL, shell.ReloadAll)
 	}
-	if devURL := os.Getenv("MYGO_DEV_URL"); mygo.IsDev() && devURL != "" {
-		go devreload.Run(ctx, devURL, reloadPages)
-	}
-}
-
-// end stops the background work as the app quits.
-func (a *App) end() {
-	a.stopOnce.Do(func() {
-		if a.stop != nil {
-			a.stop()
-		}
-	})
 }
 
 func (a *App) sessionLock() raw.SessionLock {
@@ -163,18 +130,6 @@ func (a *App) sessionLock() raw.SessionLock {
 			return view.Phase == core.PhaseReady
 		},
 	}
-}
-
-// reloadPages reloads every page, for the dev reload supervisor.
-func reloadPages() bool {
-	reloaded := false
-	for _, w := range mygo.Windows() {
-		if !w.IsDestroyed() {
-			w.Page().Reload()
-			reloaded = true
-		}
-	}
-	return reloaded
 }
 
 func (a *App) removeLegacyAutostart() {
@@ -197,13 +152,13 @@ func (a *App) removeLegacyAutostart() {
 // startHidden reports whether this launch keeps the main window in the
 // tray: a login launch with both autostart preferences on.
 func startHidden(values prefs.Preferences, args []string, openedAtLogin bool) bool {
-	login := openedAtLogin || slices.Contains(args, LegacyAutostartArg)
+	login := openedAtLogin || slices.Contains(args, LegacyAutostartArg) || slices.Contains(args, legacyLoginArg) || slices.Contains(args, "--nsgo-launched-at-login")
 	return values.Autostart && values.AutostartHidden && login
 }
 
 // mainOpened places each main window as it is built, hidden, and shows it.
-func (a *App) mainOpened(w *mygo.Window) {
-	w.OnClose(func(e *mygo.CloseEvent) { a.mainClosing(w, e) })
+func (a *App) mainOpened(w *shell.Surface) {
+	w.OnClosing(func() { a.mainClosing(w) })
 	w.OnClosed(func() { a.windowClosed(host.MainLabel) })
 	if a.builds.Add(1) > 1 {
 		// Built again after the hidden one was released: where it was.
@@ -214,38 +169,42 @@ func (a *App) mainOpened(w *mygo.Window) {
 	if err := a.startup.FitToDisplay(w); err != nil {
 		log.Printf("astrlink: unable to size the main window for the current display: %v", err)
 	}
-	if startHidden(a.prefs(), os.Args[1:], mygo.App.WasOpenedAtLogin()) {
+	if startHidden(a.prefs(), os.Args[1:], shell.OpenedAtLogin()) {
 		a.reclaim.Hidden(host.MainLabel)
 		if mac {
-			mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
+			shell.SetDockVisible(false)
 		}
 		return
 	}
 	w.OnReadyToShow(w.Show)
 }
 
-func (a *App) mainClosing(w *mygo.Window, e *mygo.CloseEvent) {
-	if a.quitting.Load() {
+func (a *App) mainClosing(w *shell.Surface) {
+	if shell.Context().Err() != nil {
 		return
 	}
-	e.PreventDefault()
+
 	if a.prefs().CloseBehavior == prefs.CloseHideToTray {
-		a.hideMainToTray(w)
+		if a.tray.available() {
+			a.hideMainToTray(w)
+		} else {
+			w.Minimize()
+		}
 		return
 	}
 	// Closing this window alone ends nothing while the tray popover or a
 	// pinned inspector is still open.
-	mygo.App.Quit()
+	shell.Quit()
 }
 
-func (a *App) hideMainToTray(w *mygo.Window) {
+func (a *App) hideMainToTray(w *shell.Surface) {
 	a.startup.Remember(w)
 	w.Hide()
 	a.reclaim.Hidden(host.MainLabel)
 	// Hiding a window leaves a regular macOS app in the Dock; an accessory
 	// keeps the tray and pinned inspectors.
 	if mac {
-		mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
+		shell.SetDockVisible(false)
 	}
 	// An inspector following the list must not stay on screen showing a
 	// request the operator can no longer reach. Pinned ones stay.
@@ -255,16 +214,14 @@ func (a *App) hideMainToTray(w *mygo.Window) {
 	// to the tray is what the operator expects of it.
 	path := a.noticesPath()
 	if !a.notices.Seen(path, noticeHiddenToTray) {
-		a.notifyHidden(path)
+		go a.notifyHidden(path)
 	}
 }
 
 // notifyHidden shows hiddenNotification, which brings the window back when
 // clicked, and keeps that it was shown.
 func (a *App) notifyHidden(path string) {
-	n := mygo.NewNotification(hiddenNotification(a.locale()))
-	n.OnClick(a.ShowMain)
-	if err := n.Show(); err != nil {
+	if err := shell.Notify(shell.Context(), hiddenNotification(a.locale())); err != nil {
 		log.Printf("astrlink: unable to show a notification: %v", err)
 		return
 	}
@@ -286,7 +243,7 @@ func (a *App) noticesPath() string {
 // one was released.
 func (a *App) ShowMain() {
 	if mac {
-		mygo.App.SetActivationPolicy(mygo.ActivationPolicyRegular)
+		shell.SetDockVisible(true)
 	}
 	switch a.reclaim.Show(host.MainLabel) {
 	case ShowExisting:
@@ -300,17 +257,11 @@ func (a *App) ShowMain() {
 	}
 }
 
-func bringToFront(w *mygo.Window) {
-	w.Show()
-	if w.IsMinimized() {
-		w.Restore()
-	}
-	w.Focus()
-}
+func bringToFront(w *shell.Surface) { w.Focus() }
 
 // lookup finds a live window by label, for Reclaim.
 func (a *App) lookup(label string) ReclaimedWindow {
-	var w *mygo.Window
+	var w *shell.Surface
 	switch label {
 	case host.MainLabel:
 		w = a.h.MainWindow()
@@ -325,14 +276,7 @@ func (a *App) lookup(label string) ReclaimedWindow {
 	return w
 }
 
-func windowByLabel(label string) *mygo.Window {
-	for _, w := range mygo.Windows() {
-		if host.Label(w) == label && !w.IsDestroyed() {
-			return w
-		}
-	}
-	return nil
-}
+func windowByLabel(label string) *shell.Surface { return shell.Lookup(label) }
 
 // windowClosed forgets a window that closed and builds it again when a
 // show arrived while it was released.
@@ -342,7 +286,7 @@ func (a *App) windowClosed(label string) {
 		a.inspectors.remove(label)
 		a.inspectors.mu.Unlock()
 	}
-	if !a.reclaim.Destroyed(label) || a.quitting.Load() {
+	if !a.reclaim.Destroyed(label) || shell.Context().Err() != nil {
 		return
 	}
 	switch label {
@@ -357,7 +301,7 @@ func (a *App) windowClosed(label string) {
 
 // secondInstance answers a second launch: it shows the main window unless
 // it is a login launch that stays in the tray. Its links reach openURL.
-func (a *App) secondInstance(args []string, _ string) {
+func (a *App) secondInstance(args []string) {
 	if startHidden(a.prefs(), args, false) {
 		return
 	}
@@ -400,7 +344,7 @@ func ShowMainWindow() {
 // ReceiveLinks hands every link of the instance's scheme
 // (astrlink://, astrlink-isolated:// in development) to fn, starting with
 // one that arrived before, such as the link the app was launched with. fn
-// runs on the main thread and shows the main window itself
+// runs on the lifecycle worker and shows the main window itself
 // (ShowMainWindow); one link is confirmed at a time, so only the last one
 // waiting is kept.
 func ReceiveLinks(fn func(link string)) {
@@ -410,7 +354,7 @@ func ReceiveLinks(fn func(link string)) {
 	links.pending = ""
 	links.mu.Unlock()
 	if pending != "" {
-		mygo.RunOnMain(func() { fn(pending) })
+		fn(pending)
 	}
 }
 
@@ -453,8 +397,8 @@ func (a *App) startCurrency(ctx context.Context) {
 	rates.Choice = func() string { return a.prefs().DisplayCurrency }
 	rates.UseSystemProxy = func() bool { return a.prefs().UseSystemProxy }
 	system := currency.SystemCurrency(slices.Concat(
-		[]string{mygo.App.Region().Locale, currency.PosixLocale(os.Getenv)},
-		mygo.App.PreferredLanguages()))
+		[]string{shell.Region(), currency.PosixLocale(os.Getenv)},
+		shell.PreferredLanguages()))
 	rates.System = func() string { return system }
 	rates.Changed = a.currencyChanged
 	a.rates.Store(rates)
@@ -477,7 +421,7 @@ func (a *App) currencyChanged() {
 // notify shows a system notification; a failure is only logged, so it
 // never holds up what raised it.
 func notify(title, body string) {
-	if err := mygo.NewNotification(mygo.NotificationOptions{Title: title, Body: body}).Show(); err != nil {
+	if err := shell.Notify(shell.Context(), shell.NotificationOptions{Title: title, Body: body}); err != nil {
 		log.Printf("astrlink: unable to show a notification: %v", err)
 	}
 }

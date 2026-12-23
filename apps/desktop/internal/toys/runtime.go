@@ -191,7 +191,7 @@ type Runtime struct {
 // and poll.
 func New(ctx context.Context, deps Deps) *Runtime {
 	r := newRuntime(ctx, nil, deps)
-	r.sys = mygoSystem{preload: deps.Preload, closed: r.Closed}
+	r.sys = desktopSystem{preload: deps.Preload, closed: r.Closed}
 	return r
 }
 
@@ -551,6 +551,7 @@ func (r *Runtime) refreshGeometry() {
 		return
 	}
 	r.mu.Lock()
+	previous := r.geometry
 	r.geometry = &g
 	homes := r.homesLocked()
 	type move struct {
@@ -566,7 +567,7 @@ func (r *Runtime) refreshGeometry() {
 		want := placement(g, home)
 		h := r.hits[label]
 		// Not out of your hand; she goes once you let go.
-		if (h != nil && h.hold) || r.placed[label] == want {
+		if (h != nil && h.hold) || (r.placed[label] == want && screenScale(previous, want) == screenScale(&g, want)) {
 			continue
 		}
 		r.placed[label] = want
@@ -763,4 +764,4 @@ func (r *Runtime) sendFrames(p probe, last map[string]string) {
 
 // Available reports whether this desktop can show the pet, before any
 // runtime starts.
-func Available() bool { return platformAvailable() }
+func Available() bool { return desktopSystem{}.available() }

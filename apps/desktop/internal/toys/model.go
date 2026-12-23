@@ -292,3 +292,14 @@ func kindOf(owner string) string {
 	}
 	return "other"
 }
+
+func screenScale(g *geometry, frame rect) float64 {
+	if g != nil {
+		for _, s := range g.screens {
+			if s.frame == frame {
+				return s.scale
+			}
+		}
+	}
+	return 0
+}

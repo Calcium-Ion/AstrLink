@@ -6,8 +6,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/egoist/mygo"
-
+	"github.com/QuantumNous/astrlink/desktop/internal/buildinfo"
 	"github.com/QuantumNous/astrlink/desktop/internal/control"
 	"github.com/QuantumNous/astrlink/desktop/internal/core"
 	"github.com/QuantumNous/astrlink/desktop/internal/host"
@@ -45,7 +44,7 @@ func (a *App) startToys(ctx context.Context) {
 			return todayFrom(summary), true
 		},
 		ConfigDir: a.h.Directories().Config,
-		Debug:     mygo.IsDev(),
+		Debug:     buildinfo.Current().Development,
 		Preload:   a.h.PreloadScript,
 	})
 	a.toys.Store(runtime)

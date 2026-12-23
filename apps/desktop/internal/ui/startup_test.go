@@ -4,16 +4,16 @@ import (
 	"math"
 	"testing"
 
-	"github.com/egoist/mygo"
+	"github.com/QuantumNous/astrlink/desktop/internal/shell"
 )
 
-func work(x, y, width, height int) mygo.Rectangle {
-	return mygo.Rectangle{X: x, Y: y, Width: width, Height: height}
+func work(x, y, width, height int) shell.Rectangle {
+	return shell.Rectangle{X: x, Y: y, Width: width, Height: height}
 }
 
-func size(width, height int) mygo.Size { return mygo.Size{Width: width, Height: height} }
+func size(width, height int) shell.Size { return shell.Size{Width: width, Height: height} }
 
-func geometry(t *testing.T, area mygo.Rectangle, frame, minimum mygo.Size, minimumWidth, maximumWidth int) startupGeometry {
+func geometry(t *testing.T, area shell.Rectangle, frame, minimum shell.Size, minimumWidth, maximumWidth int) startupGeometry {
 	t.Helper()
 	g, ok := computeStartupGeometry(area, frame, minimum, minimumWidth, maximumWidth)
 	if !ok {
@@ -27,14 +27,14 @@ func TestRetinaLaptopLeavesSpaceBeyondTheMenuBarAndDock(t *testing.T) {
 	// menu bar and ends above the 58-point Dock, at a 2× scale factor. Its
 	// height sets the window's size, as on the old app: 1156 × 788 points.
 	g := geometry(t, work(0, 66, 3024, 1782), size(0, 0), size(1520, 1200), 2048, 2400)
-	if g.Content != size(2313, 1577) || g.Position != (mygo.Point{X: 355, Y: 168}) || g.Minimum != size(1520, 1200) {
+	if g.Content != size(2313, 1577) || g.Position != (shell.Point{X: 355, Y: 168}) || g.Minimum != size(1520, 1200) {
 		t.Fatalf("geometry = %+v", g)
 	}
 }
 
 func TestSmallDisplaysCanStartBelowTheNormalMinimumSize(t *testing.T) {
 	g := geometry(t, work(0, 24, 1024, 576), size(0, 0), size(760, 600), 1024, 1200)
-	if g.Content != size(839, 509) || g.Minimum != size(760, 509) || g.Position != (mygo.Point{X: 92, Y: 57}) {
+	if g.Content != size(839, 509) || g.Minimum != size(760, 509) || g.Position != (shell.Point{X: 92, Y: 57}) {
 		t.Fatalf("geometry = %+v", g)
 	}
 }
@@ -47,7 +47,7 @@ func TestScalesWithTheDisplayAndCentersOnOffsetMonitors(t *testing.T) {
 	} {
 		area := work(-1920*c.scale, 40, 1920*c.scale, 1000*c.scale)
 		g := geometry(t, area, size(0, 0), size(760*c.scale, 600*c.scale), 1024*c.scale, 1400*c.scale)
-		if g.Content != size(c.width, c.height) || g.Position != (mygo.Point{X: c.x, Y: c.y}) {
+		if g.Content != size(c.width, c.height) || g.Position != (shell.Point{X: c.x, Y: c.y}) {
 			t.Fatalf("scale %d: geometry = %+v", c.scale, g)
 		}
 	}
@@ -60,7 +60,7 @@ func TestScalesWithTheDisplayAndCentersOnOffsetMonitors(t *testing.T) {
 func TestWindowsFollowTheRatioBetweenTheMinimumAndMaximumWidths(t *testing.T) {
 	for _, c := range []struct {
 		name          string
-		area          mygo.Rectangle
+		area          shell.Rectangle
 		width, height int
 		minimumHeight int
 		x, y          int
@@ -84,7 +84,7 @@ func TestWindowsFollowTheRatioBetweenTheMinimumAndMaximumWidths(t *testing.T) {
 	} {
 		g := geometry(t, c.area, size(0, 0), size(mainMinWidth, mainMinHeight), minStartupWidth, maxStartupWidth)
 		if g.Content != size(c.width, c.height) || g.Minimum != size(mainMinWidth, c.minimumHeight) ||
-			g.Position != (mygo.Point{X: c.x, Y: c.y}) {
+			g.Position != (shell.Point{X: c.x, Y: c.y}) {
 			t.Errorf("%s %v: geometry = %+v", c.name, c.area, g)
 		}
 	}
@@ -99,20 +99,20 @@ func TestWindowsFollowTheRatioBetweenTheMinimumAndMaximumWidths(t *testing.T) {
 func TestWideDisplaysStopAtTheMaximumWidth(t *testing.T) {
 	// 2560 × 1080 logical ultrawide below a 25-point menu bar, at 2×.
 	g := geometry(t, work(0, 50, 5120, 2110), size(0, 0), size(1520, 1200), 2048, 2400)
-	if g.Content != size(2400, 1637) || g.Minimum != size(1520, 1200) || g.Position != (mygo.Point{X: 1360, Y: 286}) {
+	if g.Content != size(2400, 1637) || g.Minimum != size(1520, 1200) || g.Position != (shell.Point{X: 1360, Y: 286}) {
 		t.Fatalf("geometry = %+v", g)
 	}
 }
 
 func TestPortraitDisplaysAreLimitedByWidthAndIncludeNativeBorders(t *testing.T) {
 	g := geometry(t, work(1920, -200, 1000, 1600), size(16, 38), size(760, 600), 1024, 1200)
-	if g.Content != size(804, 521) || g.Minimum != size(760, 521) || g.Position != (mygo.Point{X: 2010, Y: 320}) {
+	if g.Content != size(804, 521) || g.Minimum != size(760, 521) || g.Position != (shell.Point{X: 2010, Y: 320}) {
 		t.Fatalf("geometry = %+v", g)
 	}
 }
 
 func TestRejectsUnusableWorkAreas(t *testing.T) {
-	for _, area := range []mygo.Rectangle{work(0, 0, 0, 0), work(0, 0, 10, 10)} {
+	for _, area := range []shell.Rectangle{work(0, 0, 0, 0), work(0, 0, 10, 10)} {
 		if _, ok := computeStartupGeometry(area, size(16, 38), size(760, 600), 1024, 1200); ok {
 			t.Fatalf("work area %v fitted a window", area)
 		}
@@ -127,14 +127,14 @@ func TestAWindowReturnsWhileItsDisplayIsConnected(t *testing.T) {
 	primary := work(0, 50, 2560, 1550)
 	left := work(-1920, 0, 1920, 1040)
 	// Mostly past the right edge, but its middle is still on screen.
-	if !onADisplay(placement(2000, 400, 1000, 600), []mygo.Rectangle{primary}) {
+	if !onADisplay(placement(2000, 400, 1000, 600), []shell.Rectangle{primary}) {
 		t.Fatal("a window whose middle is on screen counted as off it")
 	}
-	if !onADisplay(placement(-1700, 100, 1200, 800), []mygo.Rectangle{primary, left}) {
+	if !onADisplay(placement(-1700, 100, 1200, 800), []shell.Rectangle{primary, left}) {
 		t.Fatal("a window on the left display counted as off it")
 	}
 	// The left display was unplugged while the window was released.
-	if onADisplay(placement(-1700, 100, 1200, 800), []mygo.Rectangle{primary}) {
+	if onADisplay(placement(-1700, 100, 1200, 800), []shell.Rectangle{primary}) {
 		t.Fatal("a window on an unplugged display counted as on one")
 	}
 	if onADisplay(placement(0, 0, 1200, 800), nil) {
@@ -146,7 +146,7 @@ func TestAWindowReturnsWhileItsDisplayIsConnected(t *testing.T) {
 // configured 760 × 600 minimum, in physical pixels as the Tauri shell
 // placed it, and the minimum height it keeps. The arithmetic is the same
 // in any unit.
-func opening(t *testing.T, area mygo.Rectangle, scale float64) (Placement, int) {
+func opening(t *testing.T, area shell.Rectangle, scale float64) (Placement, int) {
 	t.Helper()
 	minimum := size(int(math.Round(760*scale)), int(math.Round(600*scale)))
 	g := geometry(t, area, size(0, 0), minimum, int(math.Floor(minStartupWidth*scale)), int(math.Floor(maxStartupWidth*scale)))
@@ -156,7 +156,7 @@ func opening(t *testing.T, area mygo.Rectangle, scale float64) (Placement, int) 
 func TestWindowsDisplaysShrinkToTheFirstTwoModules(t *testing.T) {
 	// 2560 × 1440 at 150% and 1920 × 1080 at 125%, above the taskbar.
 	for _, c := range []struct {
-		area         mygo.Rectangle
+		area         shell.Rectangle
 		scale, css   float64
 		height, x, y int
 	}{
@@ -175,7 +175,7 @@ func TestAPageTallerThanTheWindowKeepsTheOpeningHeight(t *testing.T) {
 	// 1920 × 1080 and 1366 × 768 at 100%, where the first two modules need
 	// more than the window opens with.
 	for _, c := range []struct {
-		area    mygo.Rectangle
+		area    shell.Rectangle
 		content float64
 	}{
 		{work(0, 0, 1920, 1032), 832},

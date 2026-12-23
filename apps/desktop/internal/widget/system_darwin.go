@@ -10,7 +10,8 @@ import (
 
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
-	"github.com/egoist/mygo"
+
+	"github.com/QuantumNous/astrlink/desktop/internal/shell"
 )
 
 // bridgeLibrary is the WidgetKit bridge the macOS build compiles from
@@ -38,7 +39,7 @@ func (b dylibBridge) Placed() int32 { return b.placed() }
 // loadBridge opens the WidgetKit bridge; without it, snapshots are still
 // written and the widget redraws on its own timeline.
 func loadBridge() Bridge {
-	resources, err := mygo.App.Path(mygo.PathResources)
+	resources, err := shell.Resources()
 	if err != nil {
 		return nil
 	}

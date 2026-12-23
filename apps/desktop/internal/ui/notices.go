@@ -11,9 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/egoist/mygo"
-
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
+	"github.com/QuantumNous/astrlink/desktop/internal/shell"
 )
 
 const (
@@ -144,12 +143,12 @@ func (n *notices) load(path string) map[string]bool {
 // Windows and Linux it shows the colour mark: a Windows balloon without an
 // image of its own shows the tray icon, grey while the gateway is not
 // running, and blurred from 32 pixels.
-func hiddenNotification(locale prefs.Locale) mygo.NotificationOptions {
+func hiddenNotification(locale prefs.Locale) shell.NotificationOptions {
 	titleKey, bodyKey := "host.tray.hiddenTitle", "host.tray.hiddenBody"
 	if mac {
 		titleKey, bodyKey = "host.tray.hiddenMenuBarTitle", "host.tray.hiddenMenuBarBody"
 	}
-	options := mygo.NotificationOptions{
+	options := shell.NotificationOptions{
 		ID:     hiddenNotificationID,
 		Title:  prefs.T(locale, titleKey),
 		Body:   prefs.T(locale, bodyKey),

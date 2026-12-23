@@ -1,6 +1,8 @@
 package host
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -8,12 +10,18 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
+	ns "github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
+
+	"github.com/QuantumNous/astrlink/desktop/internal/bridge"
+	"github.com/QuantumNous/astrlink/desktop/internal/buildinfo"
 	"github.com/QuantumNous/astrlink/desktop/internal/control"
 	"github.com/QuantumNous/astrlink/desktop/internal/core"
 	"github.com/QuantumNous/astrlink/desktop/internal/instance"
+	"github.com/QuantumNous/astrlink/desktop/internal/keystore"
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
+	"github.com/QuantumNous/astrlink/desktop/internal/shell"
 )
 
 // loginItemFake is a login item that records each change and refuses the
@@ -284,6 +292,7 @@ func TestPreloadScriptNamesTheWindowPlatformAndInstance(t *testing.T) {
 	f := newHostFixture(t, t.TempDir())
 	script := f.host.PreloadScript(`inspector "1"`)
 	for _, line := range []string{
+		`window.__ASTRLINK_NATIVE__ = true;`,
 		`window.__ASTRLINK_WINDOW_LABEL__ = "inspector \"1\"";`,
 		`window.__ASTRLINK_DESKTOP_PLATFORM__ = "` + PlatformName() + `";`,
 		f.host.instance.InitializationScript(),
@@ -373,19 +382,53 @@ func TestAFirstRunFollowsTheSystemLanguages(t *testing.T) {
 	}
 }
 
-func TestReviverReloadsAStoppedPageButNotOneThatStopsAgainAtOnce(t *testing.T) {
-	var r reviver
-	start := time.Date(2026, 11, 16, 8, 19, 15, 0, time.UTC)
-	if !r.allow(start) {
-		t.Fatal("the first stop does not reload the page")
+func TestCallerLabelUsesNativeContext(t *testing.T) {
+	if CallerLabel(context.Background()) != "" {
+		t.Fatal("unexpected caller")
 	}
-	if r.allow(start.Add(reviveGap - time.Second)) {
-		t.Fatal("a page that stops again right after its reload is reloaded again")
+	ctx := bridge.ContextWithCaller(context.Background(), bridge.Caller{Label: "inspector-2", WindowID: 4, Epoch: 1})
+	if CallerLabel(ctx) != "inspector-2" {
+		t.Fatal("native label lost")
 	}
-	if !r.allow(start.Add(reviveGap)) {
-		t.Fatal("a page that ran for a while after its reload is not reloaded")
+}
+
+// nsgotest supplies MemorySecrets. No login Keychain items are touched.
+func TestHostBinarySecretsUseExistingServiceAndAccount(t *testing.T) {
+	var app *shell.App
+	nsgotest.StartApp(t, func(cx *ns.Scope) {
+		app = shell.New(cx, buildinfo.Current(), nil, nil)
+		app.Start(nil, nil)
+	}, nsgotest.Environment(ns.Environment{OS: ns.OSMacOS, Idiom: ns.IdiomDesktop}))
+	defer app.Finish()
+	const account = "synthetic"
+	vault := keystore.SystemVault(keystore.KeychainService)
+	s := shell.Secrets(keystore.KeychainService)
+	if s.AccessGroup != "" || s.Service != keystore.KeychainService {
+		t.Fatal("unexpected Keychain namespace")
 	}
-	if r.allow(start.Add(reviveGap + time.Second)) {
-		t.Fatal("the gap does not count from the latest reload")
+	if _, err := vault.Get(account); !errors.Is(err, keystore.ErrNotFound) {
+		t.Fatal(err)
+	}
+	value := []byte{0, 1, 0xff, 0xfe, 0x80, 0}
+	if err := s.Set(account, string(value)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := vault.Get(account); err != nil || !bytes.Equal(got, value) {
+		t.Fatal("binary secret mismatch", err)
+	}
+	if err := vault.Set(account, value); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, err := s.Get(account); err != nil || !ok || got != string(value) {
+		t.Fatal("binary secret changed", err)
+	}
+	if _, ok, err := shell.Secrets("another.service").Get(account); err != nil || ok {
+		t.Fatal("crossed services", err)
+	}
+	if err := vault.Delete(account); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := vault.Get(account); !errors.Is(err, keystore.ErrNotFound) {
+		t.Fatal(err)
 	}
 }

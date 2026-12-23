@@ -39,7 +39,5 @@ func (s SessionLock) Lock(reason string) {
 	}()
 }
 
-// Watch follows the session's own lock, which MyGo's Power events do not
-// report on this platform, until ctx ends: logind on Linux. On macOS the
-// app layer adds the account switch (internal/darwin).
+// Watch follows session and sleep notifications for the application lifetime.
 func (s SessionLock) Watch(ctx context.Context) { watchSession(ctx, s.Lock) }
