@@ -84,21 +84,29 @@ func (e *endpoint) OnReady(document string) {
 	})
 }
 
+func (s *Surface) isFatalWebViewInitError(err error) bool {
+	// Packaged backends wrap ErrUnsupported for a permanently unavailable
+	// runtime or controller, including a controller recreated after a crash.
+	if errors.Is(err, errors.ErrUnsupported) {
+		return true
+	}
+	// Stock NSGo's WebView2 startFailed supplies the underlying error
+	// before LoadStart. Navigation failures have a domain and can reload.
+	var failure *core.WebError
+	return s.epoch == 0 && s.app.scope.Env().OS() == core.OSWindows &&
+		errors.As(err, &failure) && failure.Err != nil && failure.Domain == ""
+}
+
 func (s *Surface) webError(err error) {
 	if s.IsDestroyed() || errors.Is(err, context.Canceled) || errors.Is(err, core.ErrWebPageLeft) {
 		return
 	}
-	// NSGo's WebView2 startFailed reports an underlying error before
-	// LoadStart. Navigation failures have a domain and can be reloaded.
-	var failure *core.WebError
-	controllerFailed := s.epoch == 0 && s.app.scope.Env().OS() == core.OSWindows &&
-		errors.As(err, &failure) && failure.Err != nil && failure.Domain == ""
 	switch {
 	case errors.Is(err, core.ErrWebProcessGone):
 		// NSGo attempts recovery once. Retire calls and input immediately.
 		s.detach()
 		log.Printf("astrlink: WebView renderer exited in %s", s.Label)
-	case errors.Is(err, errors.ErrUnsupported) || controllerFailed:
+	case s.isFatalWebViewInitError(err):
 		s.fatalInit = true
 		log.Printf("astrlink: WebView unavailable in %s", s.Label)
 	default:
@@ -147,8 +155,33 @@ func (s *Surface) failMainWindow() {
 	Quit()
 }
 
+// A deadline can reveal the main window before the controller fails. Also
+// check explicit Show/Focus requests after a silent login launch.
+func (s *Surface) failIfUnavailable() bool {
+	if !s.fatalInit || !s.options.Main {
+		return false
+	}
+	if !s.failureQueued {
+		s.failureQueued = true
+		s.cancelDeadline()
+		s.ready = nil
+		s.app.callbacks.add(func() {
+			if !s.IsDestroyed() {
+				s.failMainWindow()
+			}
+		})
+	}
+	return true
+}
+
 func (s *Surface) signalReady() {
-	if s.shown || s.ready == nil || s.IsDestroyed() {
+	if s.IsDestroyed() {
+		return
+	}
+	if (s.ready != nil || s.shown || s.window.Visible()) && s.failIfUnavailable() {
+		return
+	}
+	if s.shown || s.ready == nil {
 		return
 	}
 	// WebKitGTK defers first navigation until the widget is mapped.
@@ -163,9 +196,6 @@ func (s *Surface) signalReady() {
 	s.shown = true
 	fn := s.ready
 	s.ready = nil
-	if s.fatalInit && s.options.Main {
-		fn = s.failMainWindow
-	}
 	s.app.callbacks.add(func() {
 		if !s.IsDestroyed() {
 			fn()

@@ -11,6 +11,7 @@ import (
 	"github.com/ebitengine/purego"
 
 	"github.com/QuantumNous/astrlink/desktop/internal/buildinfo"
+	"github.com/QuantumNous/astrlink/desktop/internal/core/launcher"
 )
 
 func preferredLanguages() []string {
@@ -53,11 +54,15 @@ func RegisterLinks() error {
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(entry), 0644); err != nil {
 		return err
 	}
-	return exec.CommandContext(Context(), "xdg-mime", "default", name, mime).Run()
+	cmd := exec.CommandContext(Context(), "xdg-mime", "default", name, mime)
+	cmd.Env = launcher.ChildEnv()
+	return cmd.Run()
 }
 
 func DecorationLayout() *string {
-	b, err := exec.CommandContext(Context(), "gsettings", "get", "org.gnome.desktop.wm.preferences", "button-layout").Output()
+	cmd := exec.CommandContext(Context(), "gsettings", "get", "org.gnome.desktop.wm.preferences", "button-layout")
+	cmd.Env = launcher.ChildEnv()
+	b, err := cmd.Output()
 	if err != nil {
 		return nil
 	}

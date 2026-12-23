@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+
+	"github.com/QuantumNous/astrlink/desktop/internal/core/launcher"
 )
 
 type processEventKind int
@@ -64,7 +66,7 @@ func (c *execChild) Kill() error { return c.cmd.Process.Kill() }
 // sidecar kept it, until the process ends.
 func spawnProcess(spec spawnSpec) (child, <-chan processEvent, error) {
 	cmd := exec.Command(spec.binary, spec.args...)
-	cmd.Env = append(os.Environ(), spec.env...)
+	cmd.Env = append(launcher.ChildEnv(), spec.env...)
 	configureCommand(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

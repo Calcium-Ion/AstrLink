@@ -161,14 +161,26 @@ export async function waitForGeneration(child, signal) {
   throw new Error("Timed out waiting for Rsbuild on " + devURL);
 }
 
-export async function stop(child) {
+export async function stop(
+  child,
+  { platform = process.platform, graceMs = 8000, supervised = true } = {},
+) {
   if (!child || child.exitCode !== null || child.signalCode) return;
   const done = once(child, "exit");
-  child.kill("SIGTERM");
+  if (supervised && child.stdin?.writable) {
+    // A concurrent user quit can close the read end before this write.
+    child.stdin.once("error", (err) => {
+      if (err.code !== "EPIPE") console.error(err);
+    });
+    child.stdin.end("quit\n");
+  }
+  // On Windows SIGTERM terminates a process immediately. The desktop
+  // needs time to shut down Core. Rsbuild has no supervision pipe.
+  if (platform !== "win32" || !supervised) child.kill("SIGTERM");
   // Core.StopAndWait can take two three-second waits during shutdown.
   const force = setTimeout(() => {
     if (child.exitCode === null && !child.signalCode) child.kill("SIGKILL");
-  }, 8000);
+  }, graceMs);
   try {
     await done;
   } finally {
@@ -229,12 +241,22 @@ export function devBuilder(
   };
 }
 
-function launch(options, args = []) {
+export function launch(options, args = [], start = spawn) {
   const { dir, platform, profile } = options;
   const binary = platform.startsWith("linux-")
     ? path.join(dir, "astrlink-launch")
     : executable(dir, platform, profile.productName);
-  return spawn(binary, args, { cwd: desktop, stdio: "inherit" });
+  return start(
+    binary,
+    args,
+    profile.development
+      ? {
+          cwd: desktop,
+          stdio: ["pipe", "inherit", "inherit"],
+          env: { ...process.env, ASTRLINK_DEV_SHUTDOWN_STDIN: "1" },
+        }
+      : { cwd: desktop, stdio: "inherit" },
+  );
 }
 
 async function develop(options) {
@@ -325,7 +347,7 @@ async function develop(options) {
     clearTimeout(timer);
     for (const watcher of watchers) watcher.close();
     await rebuild?.catch(() => {});
-    await Promise.all([stop(app), stop(web)]);
+    await Promise.all([stop(app), stop(web, { supervised: false })]);
     process.off("SIGTERM", quit);
     process.off("SIGINT", quit);
   }

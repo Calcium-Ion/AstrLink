@@ -15,7 +15,7 @@ export function executable(dir, platform, name) {
 export function verifyBuildSettings(settings, platform, profile) {
   const values = new Map(settings.map(({ Key, Value }) => [Key, Value]));
   if (platform.startsWith("linux-") && values.get("CGO_ENABLED") !== "0")
-    throw new Error("The Linux GTK launcher requires CGO_ENABLED=0");
+    throw new Error("Portable Linux builds require CGO_ENABLED=0");
   const tags = values.get("-tags") ?? "";
   if (profile.embeddedAssets !== tags.split(",").includes("astrlink_assets"))
     throw new Error("Incorrect asset build tags");

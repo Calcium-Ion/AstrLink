@@ -307,3 +307,315 @@ index 076b9ee..ce26148 100644
  		case wmQueryEndSession:
  			return 1
  		case wmEndSession:
+diff --git a/internal/driver/webview.go b/internal/driver/webview.go
+index 1e5856c..b5883f8 100644
+--- a/internal/driver/webview.go
++++ b/internal/driver/webview.go
+@@ -569,6 +569,13 @@ func RefusedNavigation(url string) string {
+ 	return "nsgo: the web view may not navigate to " + url + " (the webview capability's hosts or schemes)"
+ }
+ 
++// WebInitFailureEvent tells OnError that the native host cannot load any
++// page. Keep the platform cause (including HRESULTs) available to errors.As.
++func WebInitFailureEvent(id NodeID, url string, cause error) Event {
++	return Event{Kind: EventError, ID: id, Text: cause.Error(), Navigation: &WebNavigation{URL: url},
++		Data: &WebFailure{Err: errors.Join(errors.ErrUnsupported, cause)}}
++}
++
+ // ErrWebProcessGone is WebFailure.Err of the EventError a web view reports when the engine's process rendering its page ended, crashed or was killed, as by the system reclaiming memory (core.ErrWebProcessGone).
+ var ErrWebProcessGone = errors.New("nsgo: the web view's content process ended")
+ 
+diff --git a/internal/platform/linux/login.go b/internal/platform/linux/login.go
+index 0630927..0858380 100644
+--- a/internal/platform/linux/login.go
++++ b/internal/platform/linux/login.go
+@@ -48,16 +48,24 @@ func appLoginEntry(id, name, executable string) (loginEntry, error) {
+ 	return loginEntry{path: filepath.Join(config, "autostart", id+".desktop"), name: name, executable: executable}, nil
+ }
+ 
+-// loginExecutable is the file the session starts: the AppImage itself for an app in one, as its runtime mounts the app at a path of the run's own, else the running executable.
++// loginExecutable starts the outer image or installed runtime launcher when available.
+ func loginExecutable() (string, error) {
+ 	executable, err := os.Executable()
+ 	if err != nil {
+ 		return "", err
+ 	}
++	return loginProgram(executable), nil
++}
++
++func loginProgram(executable string) string {
+ 	if image := appimage.Path(executable); image != "" {
+-		return image, nil
++		return image
++	}
++	launcher := executable + "-launch"
++	if info, err := os.Stat(launcher); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0 {
++		return launcher
+ 	}
+-	return executable, nil
++	return executable
+ }
+ 
+ // desktopExecArg writes one argument of an Exec key as the Desktop Entry Specification reads it: quoted when it holds a reserved character, with ", `, $ and \ escaped inside the quotes, and % doubled, as field codes take it.
+diff --git a/internal/platform/linux/login_test.go b/internal/platform/linux/login_test.go
+index bf62398..d32dd85 100644
+--- a/internal/platform/linux/login_test.go
++++ b/internal/platform/linux/login_test.go
+@@ -131,6 +131,27 @@ func TestAppLoginEntryUsesXDGConfig(t *testing.T) {
+ 	}
+ }
+ 
++func TestLoginProgramPrefersLauncherOutsideImage(t *testing.T) {
++	dir := t.TempDir()
++	exe := filepath.Join(dir, "astrlink")
++	t.Setenv("APPDIR", "")
++	t.Setenv("APPIMAGE", "/home/user/AstrLink.AppImage")
++	if got := loginProgram(exe); got != exe {
++		t.Fatalf("unpackaged executable = %q", got)
++	}
++	if err := os.WriteFile(exe+"-launch", nil, 0755); err != nil {
++		t.Fatal(err)
++	}
++	entry, err := appLoginEntry("dev.astrlink", "AstrLink", loginProgram(exe))
++	if err != nil || !strings.Contains(string(entry.data()), "Exec="+desktopValue(desktopExecArg(exe+"-launch"))+" --nsgo-launched-at-login\n") {
++		t.Fatalf("launcher entry = %q, %v", entry.data(), err)
++	}
++	t.Setenv("APPDIR", dir)
++	if got := loginProgram(exe); got != os.Getenv("APPIMAGE") {
++		t.Fatalf("AppImage executable = %q", got)
++	}
++}
++
+ func TestLoginEntryStartsTheAppImage(t *testing.T) {
+ 	if _, err := os.Stat("/.flatpak-info"); err == nil {
+ 		t.Skip("runs in a Flatpak")
+diff --git a/internal/platform/linux/web.go b/internal/platform/linux/web.go
+index 8513de9..1b062eb 100644
+--- a/internal/platform/linux/web.go
++++ b/internal/platform/linux/web.go
+@@ -406,8 +406,7 @@ func (w *window) configureWeb(v *view, c *driver.WebConfig) {
+ 		v.web = &web{config: *c}
+ 		w.keyframeChanged(v)
+ 		if err := openWebKit(); err != nil {
+-			webWarned.Do(func() { logging.Errorf("nsgo: WebView is not available: %v; it shows a placeholder", err) })
+-			w.host(v, &v.web.hosted, webPlaceholder(), false)
++			w.webUnavailable(v, err)
+ 			return
+ 		}
+ 		w.makeWeb(v)
+@@ -489,6 +488,13 @@ func (w *window) webBackground(v *view) {
+ 	webkitWebViewSetBackgroundColor(wv.widget, &bg)
+ }
+ 
++// Every failed view reports the error, even when another view logged it first.
++func (w *window) webUnavailable(v *view, err error) {
++	webWarned.Do(func() { logging.Errorf("nsgo: WebView is not available: %v; it shows a placeholder", err) })
++	w.report(v, driver.WebInitFailureEvent(v.id, v.web.config.Source.Src, err))
++	w.host(v, &v.web.hosted, webPlaceholder(), false)
++}
++
+ // webPlaceholder is what a web view shows without WebKitGTK, as NSH's
+ // does: gray, which reads on light and dark apps alike.
+ func webPlaceholder() uintptr {
+@@ -554,6 +560,10 @@ func (w *window) makeWeb(v *view) {
+ 		}
+ 	}
+ 	wv.widget = gObjectNew(webkitWebViewGetType(), cstr("network-session"), session, uintptr(0))
++	if wv.widget == 0 {
++		w.webUnavailable(v, fmt.Errorf("WebKitGTK could not create the web view"))
++		return
++	}
+ 	wv.content = webkitWebViewGetUserContentManager(wv.widget)
+ 	wv.bridge = newWebBridgeState(randomWebToken)
+ 	wv.page = ""
+diff --git a/internal/platform/windows/web.go b/internal/platform/windows/web.go
+index 1517c27..f18a645 100644
+--- a/internal/platform/windows/web.go
++++ b/internal/platform/windows/web.go
+@@ -96,8 +96,6 @@ type webView struct {
+ 	failed bool
+ 	// inPrivate is set when the controller runs in-private (Incognito, or Proxy without a DataStore).
+ 	inPrivate bool
+-	// proxyErr is non-nil when WebConfig.Proxy is invalid; configure reports OnError instead of connecting directly.
+-	proxyErr error
+ 
+ 	config, applied        driver.WebConfig
+ 	configured, hasApplied bool
+@@ -177,14 +175,13 @@ func (w *window) newWeb(v *view, c *driver.WebConfig) *webView {
+ 	w.webs[wv] = true
+ 	folder, args, inPrivate, err := webViewEnvironmentSpec(w.profileFolder(), c)
+ 	if err != nil {
+-		wv.proxyErr = err
+-		wv.failed = true
++		wv.startFailed(err)
+ 		return wv
+ 	}
+ 	wv.inPrivate = inPrivate
+ 	p, err := w.newPortal()
+ 	if err != nil {
+-		wv.unavailable()
++		wv.startFailed(err)
+ 		return wv
+ 	}
+ 	wv.portal = p
+@@ -210,16 +207,6 @@ func (w *window) profileFolder() string {
+ // where nothing covers it.
+ func (wv *webView) composed() bool { return !wv.failed && !wv.closed && wv.portal != nil }
+ 
+-// unavailable shows the placeholder: there is no web view.
+-func (wv *webView) unavailable() {
+-	wv.failed = true
+-	if wv.portal != nil {
+-		wv.portal.release()
+-		wv.portal = nil
+-	}
+-	wv.w.redrawAll()
+-}
+-
+ func (wv *webView) report(e driver.Event) {
+ 	if wv.v.events.Has(e.Kind) {
+ 		e.ID = wv.v.id
+@@ -235,11 +222,6 @@ func (wv *webView) environmentReady(env *comObject, err error) {
+ 	if wv.closed {
+ 		return
+ 	}
+-	if errors.Is(err, errNoWebView2) {
+-		// Without the runtime the view is the placeholder, as NSH's.
+-		wv.unavailable()
+-		return
+-	}
+ 	if err != nil {
+ 		wv.startFailed(err)
+ 		return
+@@ -302,13 +284,13 @@ func (wv *webView) environmentReady(env *comObject, err error) {
+ // startFailed shows the placeholder for a web view WebView2 could not make, logging why and reporting it to the app as the source's failure, so neither waits for a page that never comes.
+ func (wv *webView) startFailed(err error) {
+ 	logging.Warnf("nsgo: the web view cannot show its page: %v", err)
+-	wv.unavailable()
+-	wv.report(driver.Event{
+-		Kind:       driver.EventError,
+-		Text:       err.Error(),
+-		Data:       &driver.WebFailure{Err: err},
+-		Navigation: &driver.WebNavigation{URL: wv.config.Source.Src},
+-	})
++	wv.failed = true
++	if wv.portal != nil {
++		wv.portal.release()
++		wv.portal = nil
++	}
++	wv.w.redrawAll()
++	wv.report(driver.WebInitFailureEvent(wv.v.id, wv.config.Source.Src, err))
+ }
+ 
+ // controllerReady sets the controller up and applies what waited for it.
+@@ -316,17 +298,17 @@ func (wv *webView) controllerReady(comp *comObject) {
+ 	wv.comp = comp
+ 	wv.controller = comp.query(&iidController)
+ 	if wv.controller == nil || wv.portal == nil {
+-		wv.unavailable()
++		wv.startFailed(errors.New("WebView2 composition controller is unavailable"))
+ 		return
+ 	}
+-	wv.controller.call(controllerGetCoreWebView2, uintptr(unsafe.Pointer(&wv.web)))
+-	if wv.web == nil {
+-		wv.unavailable()
++	if hr := wv.controller.call(controllerGetCoreWebView2, uintptr(unsafe.Pointer(&wv.web))); failed(hr) || wv.web == nil {
++		wv.controller.call(controllerClose)
++		wv.startFailed(hresultError("WebView2 controller has no web view", hr))
+ 		return
+ 	}
+-	if failed(comp.call(compPutRootVisualTarget, wv.portal.inner.ptr())) {
++	if hr := comp.call(compPutRootVisualTarget, wv.portal.inner.ptr()); failed(hr) {
+ 		wv.controller.call(controllerClose)
+-		wv.unavailable()
++		wv.startFailed(hresultError("WebView2 could not attach the composition visual", hr))
+ 		return
+ 	}
+ 	if c3 := wv.controller.query(&iidController3); c3 != nil {
+@@ -342,7 +324,7 @@ func (wv *webView) controllerReady(comp *comObject) {
+ 	}
+ 	if !wv.listenWindowRequests() {
+ 		wv.controller.call(controllerClose)
+-		wv.unavailable()
++		wv.startFailed(errors.New("WebView2 could not register window requests"))
+ 		return
+ 	}
+ 	wv.addScript(webBridge, func(string) bool { return true })
+@@ -968,13 +950,7 @@ func webError(status int32) string {
+ // configure takes c, applying it once the controller exists.
+ func (wv *webView) configure(c *driver.WebConfig) {
+ 	wv.config, wv.configured = *c, true
+-	if wv.proxyErr != nil {
+-		wv.report(driver.Event{
+-			Kind:       driver.EventError,
+-			Text:       wv.proxyErr.Error(),
+-			Data:       &driver.WebFailure{Err: wv.proxyErr},
+-			Navigation: &driver.WebNavigation{URL: c.Source.Src},
+-		})
++	if wv.failed {
+ 		return
+ 	}
+ 	if wv.needsRemake {
+diff --git a/internal/platform/windows/webstart_logic_test.go b/internal/platform/windows/webstart_logic_test.go
+index 3faccee..d033d36 100644
+--- a/internal/platform/windows/webstart_logic_test.go
++++ b/internal/platform/windows/webstart_logic_test.go
+@@ -33,7 +33,7 @@ func TestWebStartFailureReportsTheHRESULT(t *testing.T) {
+ 		t.Errorf("Text = %q; want the HRESULT", e.Text)
+ 	}
+ 	failure, ok := e.Data.(*driver.WebFailure)
+-	if !ok || errHR(failure.Err) != 0x80070490 {
++	if !ok || !errors.Is(failure.Err, errors.ErrUnsupported) || errHR(failure.Err) != 0x80070490 {
+ 		t.Errorf("Data = %#v; want a WebFailure carrying the HRESULT", e.Data)
+ 	}
+ 	if e.Navigation == nil || e.Navigation.URL != "https://example.com/" {
+@@ -41,8 +41,7 @@ func TestWebStartFailureReportsTheHRESULT(t *testing.T) {
+ 	}
+ }
+ 
+-// Without the runtime the view is NSH's placeholder, which is not an error to report.
+-func TestWebWithoutRuntimeShowsThePlaceholderQuietly(t *testing.T) {
++func TestWebWithoutRuntimeReportsPermanentFailure(t *testing.T) {
+ 	var events []driver.Event
+ 	w := &window{webs: map[*webView]bool{}}
+ 	wv := &webView{
+@@ -52,9 +51,14 @@ func TestWebWithoutRuntimeShowsThePlaceholderQuietly(t *testing.T) {
+ 	}
+ 	w.webs[wv] = true
+ 	wv.environmentReady(nil, errNoWebView2)
+-	if !wv.failed || len(events) != 0 {
+-		t.Fatalf("failed = %v, events = %+v; want the placeholder and no error", wv.failed, events)
++	if !wv.failed || len(events) != 1 || events[0].Kind != driver.EventError || events[0].ID != 3 {
++		t.Fatalf("failed = %v, events = %+v; want the placeholder and one error", wv.failed, events)
+ 	}
++	failure, ok := events[0].Data.(*driver.WebFailure)
++	if !ok || !errors.Is(failure.Err, errors.ErrUnsupported) || !errors.Is(failure.Err, errNoWebView2) {
++		t.Fatalf("missing WebView2 cause: %#v", events[0].Data)
++	}
++	events = nil
+ 	wv2 := &webView{
+ 		w:        w,
+ 		v:        &view{id: 4, events: driver.EventMask(1 << driver.EventError)},
+diff --git a/nsgotest/reports.go b/nsgotest/reports.go
+index 874222d..c40ac98 100644
+--- a/nsgotest/reports.go
++++ b/nsgotest/reports.go
+@@ -1068,6 +1068,18 @@ func (a *App) Navigate(selector string, nav driver.WebNavigation) {
+ 	}
+ }
+ 
++// FailWebInit reports the same permanent runtime failure as the Windows
++// and Linux backends to a headless surface's mounted WebView.
++func (s *Surface) FailWebInit(selector string, cause error) {
++	a := s.open()
++	a.t.Helper()
++	v := a.FindMounted(selector)
++	if v.Kind != KindWeb || !v.Events.Has(driver.EventError) {
++		a.t.Fatalf("nsgotest: %q has no web error listener", selector)
++	}
++	a.dispatch(driver.WebInitFailureEvent(v.ID, v.Web.Source.Src, cause))
++}
++
+ // EndWebProcess ends the engine's process showing the page of the web view selector matches, as a platform's does when it crashes or the system reclaims its memory: OnError receives a *core.WebError wrapping core.ErrWebProcessGone, pending Evaluates end with it, and the platform loads the page again. Headless, it reports only the error, for the page at the view's Src, its HTML's BaseURL or about:blank, and the page loading again is Navigate's to report. Under -target it needs a test host that can end the process, and skips the test's remaining steps without one.
+ func (a *App) EndWebProcess(selector string) {
+ 	a.t.Helper()

@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/QuantumNous/astrlink/desktop/internal/core/launcher"
 )
 
 // debOS is the system Debian packages install on. Tests on other systems
@@ -39,7 +41,9 @@ const aptGet = "/usr/bin/apt-get"
 
 // runPrivileged runs name with args through pkexec. Tests stand in for it.
 var runPrivileged = func(ctx context.Context, pkexec string, args ...string) ([]byte, error) {
-	return exec.CommandContext(ctx, pkexec, args...).CombinedOutput()
+	cmd := exec.CommandContext(ctx, pkexec, args...)
+	cmd.Env = launcher.ChildEnv()
+	return cmd.CombinedOutput()
 }
 
 // debInstalled reports whether the running app is the one the Debian package

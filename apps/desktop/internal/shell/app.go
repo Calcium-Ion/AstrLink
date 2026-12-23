@@ -143,7 +143,7 @@ func (a *App) Finish() {
 	}
 	if cmd := a.relaunch; cmd != nil {
 		if err := cmd.Start(); err != nil {
-			log.Printf("astrlink: unable to restart updated AppImage: %v", err)
+			log.Printf("astrlink: unable to restart updated desktop: %v", err)
 			return
 		}
 		_ = cmd.Process.Release()
@@ -165,7 +165,8 @@ func Relaunch() {
 func RelaunchAppImage(file string, args, env []string) {
 	a := Current()
 	cmd := exec.Command(file, args...)
-	// AppRun changes to a directory inside the old image's temporary mount.
+	// Linux packages restart through the new launcher. AppRun may have
+	// changed to a directory inside the old image's temporary mount.
 	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = "/", env, os.Stdout, os.Stderr
 	a.Post(func() { a.relaunch = cmd; desktop.RequestQuit(a.scope) })
 }

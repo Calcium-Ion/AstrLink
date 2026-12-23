@@ -79,13 +79,21 @@ try {
   if ($p.Args) { $launch.ArgumentList=$p.Args }
   Start-Process @launch
 } catch {
+  $rollbackFailed = $false
   while ($journal.Count) {
     $move = $journal.Pop()
     try { Move-WithRetry $move[0] $move[1] }
-    catch { Write-Warning "Rollback failed for $($move[1]): $_" }
+    catch {
+      $rollbackFailed = $true
+      Write-Warning "Rollback failed for $($move[1]): $_"
+    }
   }
-  if (Test-Path -LiteralPath $exe -PathType Leaf) {
+  if ((-not $rollbackFailed) -and (Test-Path -LiteralPath $exe -PathType Leaf)) {
     Start-Process -FilePath $exe -WorkingDirectory $p.Target
+  } elseif ($rollbackFailed) {
+    $message = "Rollback incomplete. AstrLink was not restarted. Recover manually using $work\backup and $work\rollback.jsonl."
+    $message | Set-Content -LiteralPath .\rollback-error.txt -Encoding UTF8
+    throw $message
   }
   throw
 }

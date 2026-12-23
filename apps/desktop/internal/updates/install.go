@@ -11,6 +11,19 @@ import (
 	"github.com/QuantumNous/astrlink/desktop/internal/updatearchive"
 )
 
+// NSGo's init may already have consumed --nsgo-launched-at-login. On Linux
+// re-exec the launcher with the kernel's argv, including empty arguments.
+func launcherArgs(launcher string, cmdline []byte, fallback []string) []string {
+	args := fallback
+	if raw, ok := strings.CutSuffix(string(cmdline), "\x00"); ok && raw != "" {
+		args = strings.Split(raw, "\x00")
+	}
+	if len(args) == 0 {
+		return []string{launcher}
+	}
+	return append([]string{launcher}, args[1:]...)
+}
+
 func hasBackup(work string) bool {
 	_, err := os.Stat(filepath.Join(work, "backup"))
 	return !errors.Is(err, os.ErrNotExist)
