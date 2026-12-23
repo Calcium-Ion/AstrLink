@@ -144,11 +144,11 @@ if (reuseWindowsWorkers) {
 // ONNX Runtime and the Windows VC++ runtime the installer embeds
 // (installer/windows.nsh).
 const binariesDirectory = path.join(desktopDirectory, "build", "staging");
-// The MyGo app ships resources/<os>-<arch> merged into its resource
+// The NSGo app ships resources/<os>-<arch> merged into its resource
 // directory: the programs under bin/, the Linux ONNX Runtime under
 // onnxruntime/ and the license notices under notices/. Each program keeps
 // its plain name, so Core finds its workers beside it.
-const mygoPlatform = {
+const resourcePlatform = {
   "aarch64-apple-darwin": "darwin-arm64",
   "x86_64-apple-darwin": "darwin-amd64",
   "x86_64-unknown-linux-gnu": "linux-amd64",
@@ -156,13 +156,13 @@ const mygoPlatform = {
   "x86_64-pc-windows-msvc": "windows-amd64",
   "aarch64-pc-windows-msvc": "windows-arm64",
 }[target];
-if (!mygoPlatform) {
-  throw new Error(`No MyGo platform directory for the Rust target ${target}.`);
+if (!resourcePlatform) {
+  throw new Error(`No NSGo platform directory for the Rust target ${target}.`);
 }
 const resourcesDirectory = path.join(
   desktopDirectory,
   "resources",
-  mygoPlatform,
+  resourcePlatform,
 );
 const resourcesBinDirectory = path.join(resourcesDirectory, "bin");
 const output = path.join(
@@ -184,7 +184,7 @@ const cliOutput = path.join(
 mkdirSync(binariesDirectory, { recursive: true });
 mkdirSync(resourcesBinDirectory, { recursive: true });
 
-// stageResource copies a staged file into the MyGo platform resources.
+// stageResource copies a staged file into the NSGo platform resources.
 function stageResource(source, relativePath) {
   const destination = path.join(resourcesDirectory, relativePath);
   mkdirSync(path.dirname(destination), { recursive: true });
@@ -197,7 +197,7 @@ function stageResource(source, relativePath) {
 // stageProgram copies a built program into bin/ under its plain name.
 function stageProgram(sidecar, name) {
   stageResource(sidecar, `bin/${name}${executableSuffix}`);
-  console.log(`Staged ${name} for MyGo: ${resourcesBinDirectory}`);
+  console.log(`Staged ${name} for NSGo: ${resourcesBinDirectory}`);
 }
 
 // onnxRuntimePackage returns the pinned NuGet package of a runtime version,
@@ -443,6 +443,10 @@ if (process.argv.includes("--test-runtime-only")) {
 // moejs, the plugin runtime Core embeds, and the Node.js modules it bundles.
 for (const [source, destination] of [
   ["LICENSE", "licenses/LICENSE"],
+  [
+    "apps/desktop/internal/updatearchive/LICENSE",
+    "licenses/LICENSES/MyGo-MIT.txt",
+  ],
   ["LICENSING.md", "licenses/LICENSING.md"],
   ["LICENSES/AGPL-3.0.txt", "licenses/LICENSES/AGPL-3.0.txt"],
   ["LICENSES/dsh-ptc-moejs-MIT.txt", "licenses/LICENSES/dsh-ptc-moejs-MIT.txt"],
@@ -497,7 +501,7 @@ execFileSync(
   },
 );
 
-console.log(`Staged astrlink-core for MyGo: ${output}`);
+console.log(`Staged astrlink-core for NSGo: ${output}`);
 stageProgram(output, "astrlink-core");
 
 execFileSync(
@@ -511,7 +515,7 @@ execFileSync(
 if (!target.includes("windows")) {
   chmodSync(cliOutput, 0o755);
 }
-console.log(`Staged astrlink-cli for MyGo: ${cliOutput}`);
+console.log(`Staged astrlink-cli for NSGo: ${cliOutput}`);
 stageProgram(cliOutput, "astrlink-cli");
 
 const macOSRuntime = await stageMacOSRuntime();
@@ -568,7 +572,7 @@ if (!target.includes("windows")) {
   chmodSync(workerOutput, 0o755);
 }
 
-console.log(`Staged astrlink-privacy-worker for MyGo: ${workerOutput}`);
+console.log(`Staged astrlink-privacy-worker for NSGo: ${workerOutput}`);
 stageProgram(workerOutput, "astrlink-privacy-worker");
 
 if (!reuseWindowsWorkers) {
@@ -603,7 +607,7 @@ if (!target.includes("windows")) {
 }
 
 console.log(
-  `Staged astrlink-classifier-worker for MyGo: ${classifierWorkerOutput}`,
+  `Staged astrlink-classifier-worker for NSGo: ${classifierWorkerOutput}`,
 );
 stageProgram(classifierWorkerOutput, "astrlink-classifier-worker");
 

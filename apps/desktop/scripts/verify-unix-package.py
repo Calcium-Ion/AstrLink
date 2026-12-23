@@ -147,16 +147,24 @@ def main():
             "Verification must run on the target operating system")
     require(platform.machine() == args.arch, "Verification must run on the target architecture")
 
-    # The layout `mygo build` packages: the resources are Contents/Resources
+    # The layout `bun run desktop:build` packages: the resources are Contents/Resources
     # of the app bundle on macOS and the app's directory on Linux.
     if args.platform == "macos":
         desktop = root / "Contents/MacOS/AstrLink"
         resources = root / "Contents/Resources"
+        widget = root / "Contents/PlugIns/AstrLinkWidgets.appex"
+        require(widget.is_dir(), "Missing signed widget")
+        for bundle in (widget, root):
+            command(["codesign", "--verify", "--strict", str(bundle)])
         runtime = resources / f"bin/libonnxruntime.{RUNTIME}.dylib"
         coreml_runtime = resources / f"bin/libonnxruntime.{COREML_RUNTIME}.dylib"
         coreml_notices = resources / f"notices/onnxruntime-{COREML_RUNTIME}"
     else:
         desktop = root / "astrlink"
+        require(os.access(root / "astrlink-launch", os.X_OK), "Missing GTK launcher")
+        for name in ("lib/libgtk-4.so.1", "licenses/NOTICE", "licenses/build.sh",
+                     "licenses/sources.lock", "licenses/cairo-script.patch"):
+            require((root / "nsgo-gtk" / name).is_file(), f"Missing NSGo runtime file {name}")
         resources = root
         runtime = resources / f"onnxruntime/libonnxruntime.so.{RUNTIME}"
     bin_dir = resources / "bin"

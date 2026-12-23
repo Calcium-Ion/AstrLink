@@ -19,7 +19,7 @@ import (
 // stand in for it.
 var debOS = "linux"
 
-// debPackage is the package `mygo build` names after the app's slug, which
+// debPackage is the package that
 // installs the app in /opt/<package>.
 const debPackage = "astrlink"
 
@@ -80,7 +80,7 @@ func packageLists(list, file string) bool {
 
 // debManifestName is the manifest of the Debian package update for target,
 // such as update-linux-amd64-deb.json, which a release publishes beside
-// MyGo's update-<target>.json.
+// the archive manifest update-<target>.json.
 func debManifestName(target string) string { return "update-" + target + "-deb.json" }
 
 // debInstallSupported reports whether a Debian package install can update

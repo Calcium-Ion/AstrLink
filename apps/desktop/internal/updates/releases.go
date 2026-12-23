@@ -292,7 +292,7 @@ func (l lookup) get(ctx context.Context, client *http.Client, endpoint string, a
 	if err != nil {
 		return nil, failure("network", "%v", err)
 	}
-	request.Header.Set("User-Agent", "mygo-updater")
+	request.Header.Set("User-Agent", "desktop-updater")
 	if accept != "" {
 		request.Header.Set("Accept", accept)
 	}

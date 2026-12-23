@@ -1,14 +1,15 @@
+import { packageUpdates } from "./package-updates.mjs";
 // Packages a release's updates. Every release carries two sets:
 //
-// - MyGo's update files, which `mygo build` writes with
+// - Signed archive updates, which `astrlink-updatepack` writes with
 //   MYGO_UPDATER_PRIVATE_KEY: update-<platform>.json, the signed
 //   <slug>-<version>-<platform>.tar.gz archives and their deltas. The app's
 //   updater (internal/updates) reads them. Linux also ships an AppImage
 //   (build-appimage.mjs), which updates itself from
 //   update-<platform>-appimage.json, and the Debian package, which an
 //   install of it updates from update-<platform>-deb.json; both are signed
-//   here as MyGo signs archives.
-// - latest.json, the manifest that releases before the MyGo app read,
+//   here as astrlink-updatepack signs archives.
+// - latest.json, the manifest that releases before archive updates read,
 //   signed with their Minisign key (TAURI_SIGNING_PRIVATE_KEY). It moves
 //   those installs onto this app: macOS replaces the app bundle with
 //   AstrLink-macOS-<arch>.app.tar.gz, Windows runs the new installer, which
@@ -51,15 +52,15 @@ export const targets = [
 export const releaseTargets = targets.filter(
   (target) => target !== "darwin-x86_64",
 );
-/** MyGo's name of each target, as in build/<platform> and update-<platform>.json. */
-export const mygoPlatforms = {
+/** Distribution name of each target, as in build/<platform> and update-<platform>.json. */
+export const archivePlatforms = {
   "darwin-aarch64": "darwin-arm64",
   "darwin-x86_64": "darwin-amd64",
   "windows-x86_64": "windows-amd64",
   "linux-x86_64": "linux-amd64",
 };
 /**
- * The AppImage of a MyGo platform, null for none: the name the AppImages of
+ * The AppImage of an archive platform, null for none: the name the AppImages of
  * earlier releases had, which their updater replaces itself with.
  */
 export function appImageName(platform, version) {
@@ -67,12 +68,12 @@ export function appImageName(platform, version) {
     ? `AstrLink_${version}_amd64.AppImage`
     : null;
 }
-/** The MyGo manifest an AppImage of the platform updates from. */
+/** The archive manifest an AppImage of the platform updates from. */
 export const appImageManifestName = (platform) =>
   `update-${platform}-appimage.json`;
 /**
- * The Debian package of a MyGo platform as the release ships it, null for
- * none: `mygo build` gives the package the Debian version, where "~" sorts
+ * The Debian package of an archive platform as the release ships it, null for
+ * none: `astrlink-updatepack` gives the package the Debian version, where "~" sorts
  * a pre-release before its release, and GitHub renames the "~" (assetName).
  */
 export function debName(platform, version) {
@@ -85,7 +86,7 @@ export function debName(platform, version) {
   ).replaceAll("+", "~");
   return assetName(`${slug}_${debian}_amd64.deb`);
 }
-/** The MyGo manifest an install of the platform's Debian package updates from. */
+/** The archive manifest an install of the platform's Debian package updates from. */
 export const debManifestName = (platform) => `update-${platform}-deb.json`;
 const readJSON = (file) => JSON.parse(readFileSync(file, "utf8"));
 const writeJSON = (file, value) =>
@@ -132,7 +133,7 @@ export function newestStable(tag, releases) {
   });
 }
 
-/** Stamps the release version into package.json, which mygo.config.ts and Core's build read. */
+/** Stamps the release version into package.json, which the desktop build and Core's build read. */
 export function stampVersion(root, tag) {
   const { version } = releaseVersion(tag);
   const file = path.join(root, "package.json"),
@@ -283,10 +284,10 @@ export function signUpdate(bytes, fileName, key, now = new Date()) {
   ).toString("base64");
 }
 
-/** Checks a MyGo update signature: Ed25519 over the SHA-256 of the file. */
-export function verifyMyGoSignature(bytes, signature, publicKey) {
+/** Checks an archive update signature: Ed25519 over the SHA-256 of the file. */
+export function verifyArchiveSignature(bytes, signature, publicKey) {
   const key = Buffer.from(publicKey.trim(), "base64");
-  requireValue(key.length === 32, "Invalid MyGo update public key");
+  requireValue(key.length === 32, "Invalid Archive update public key");
   const verifier = createPublicKey({
     key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), key]),
     format: "der",
@@ -299,20 +300,20 @@ export function verifyMyGoSignature(bytes, signature, publicKey) {
       verifier,
       Buffer.from(signature ?? "", "base64"),
     ),
-    "MyGo update signature mismatch",
+    "Archive update signature mismatch",
   );
 }
 
 /**
  * The key of MYGO_UPDATER_PRIVATE_KEY: base64 of the 64-byte Ed25519 key
- * `mygo keygen` writes, its seed then its public key, which must be
+ * `the original updater` writes, its seed then its public key, which must be
  * MYGO_UPDATER_PUBLIC_KEY.
  */
-export function mygoSecretKey(encoded, publicKey) {
+export function archiveSecretKey(encoded, publicKey) {
   const bytes = Buffer.from(encoded?.trim() ?? "", "base64");
   requireValue(
     bytes.length === 64,
-    "MYGO_UPDATER_PRIVATE_KEY is not a MyGo update key",
+    "MYGO_UPDATER_PRIVATE_KEY is not an archive update key",
   );
   const privateKey = createPrivateKey({
     key: Buffer.concat([
@@ -334,8 +335,8 @@ export function mygoSecretKey(encoded, publicKey) {
   return privateKey;
 }
 
-/** Signs a file as `mygo build` signs archives: Ed25519 over its SHA-256. */
-export function signMyGoUpdate(bytes, key) {
+/** Signs a file as `astrlink-updatepack` signs archives: Ed25519 over its SHA-256. */
+export function signArchiveUpdate(bytes, key) {
   return sign(null, createHash("sha256").update(bytes).digest(), key).toString(
     "base64",
   );
@@ -351,7 +352,7 @@ export function signingEnvironment(env = process.env) {
     requireValue(env[name]?.trim(), `Missing Actions ${kind} ${name}`);
 }
 
-/** The files of a MyGo build of one platform that a release ships. */
+/** The files of an archive build of one platform that a release ships. */
 export function releaseFiles(names, platform, version) {
   const archive = `${slug}-${version}-${platform}.tar.gz`;
   return names.filter(
@@ -369,40 +370,47 @@ export function releaseFiles(names, platform, version) {
 }
 
 /**
- * Verify the MyGo manifests of the release, update-<platform>.json and
+ * Verify the Archive manifests of the release, update-<platform>.json and
  * those of the AppImage and the Debian package, against their files and
  * key, and return the names of the files they list.
  */
-export function verifyMyGoUpdate(directory, platform, tag, publicKey) {
+export function verifyArchiveUpdate(directory, platform, tag, publicKey) {
   const { version } = releaseVersion(tag);
   // A file of this release, of the size and signature the manifest gives.
   const verified = (entry) => {
-    // MyGo escapes as Go's url.PathEscape does, which keeps a "+".
+    // astrlink-updatepack escapes as Go's url.PathEscape does, which keeps a "+".
     const url = new URL(entry.url),
       parts = url.pathname.split("/").map(decodeURIComponent),
       name = parts.at(-1);
     requireValue(
       url.origin === "https://github.com" &&
+        !url.username &&
+        !url.password &&
+        !url.search &&
+        !url.hash &&
+        name &&
+        !/[\\/]/.test(name) &&
+        !name.includes("..") &&
         parts.join("/") === `/${repository}/releases/download/${tag}/${name}`,
-      `MyGo update URL is not a file of ${tag}: ${platform}`,
+      `Archive update URL is not a file of ${tag}: ${platform}`,
     );
     const bytes = readFileSync(path.join(directory, name));
     requireValue(
       bytes.length === entry.size,
-      `MyGo update size mismatch: ${name}`,
+      `Archive update size mismatch: ${name}`,
     );
-    verifyMyGoSignature(bytes, entry.signature, publicKey);
+    verifyArchiveSignature(bytes, entry.signature, publicKey);
     return name;
   };
   const manifest = readJSON(path.join(directory, `update-${platform}.json`));
   requireValue(
     manifest.version === version,
-    `MyGo manifest version mismatch: ${platform}`,
+    `Archive manifest version mismatch: ${platform}`,
   );
   const names = [manifest, ...(manifest.deltas ?? [])].map(verified);
   requireValue(
     names[0] === `${slug}-${version}-${platform}.tar.gz`,
-    `Unexpected MyGo update archive: ${platform}`,
+    `Unexpected Archive update archive: ${platform}`,
   );
   const appImage = appImageName(platform, version);
   if (appImage) {
@@ -451,7 +459,7 @@ export function stageUpdate(
     readJSON(path.join(root, "package.json")).version === version,
     "Build version does not match release tag",
   );
-  const platform = mygoPlatforms[target];
+  const platform = archivePlatforms[target];
   const build = path.join(root, "build", platform);
   const output = path.join(root, "package");
   mkdirSync(output, { recursive: true });
@@ -459,7 +467,7 @@ export function stageUpdate(
   for (const name of shipped)
     cpSync(path.join(build, name), path.join(output, name));
   // The AppImage and the Debian package update whole, each from its own
-  // manifest, written as MyGo writes update-<platform>.json; its dates are
+  // manifest, written as astrlink-updatepack writes update-<platform>.json; its dates are
   // in seconds.
   const wholeFile = (name, manifestName) => {
     requireValue(existsSync(path.join(output, name)), `Missing ${name}`);
@@ -469,9 +477,9 @@ export function stageUpdate(
       date: now.toISOString().replace(/\.\d+Z$/, "Z"),
       url: releaseURL(tag, name),
       size: bytes.length,
-      signature: signMyGoUpdate(
+      signature: signArchiveUpdate(
         bytes,
-        mygoSecretKey(
+        archiveSecretKey(
           env.MYGO_UPDATER_PRIVATE_KEY,
           env.MYGO_UPDATER_PUBLIC_KEY,
         ),
@@ -491,12 +499,12 @@ export function stageUpdate(
       renameSync(path.join(output, built), path.join(output, deb));
     wholeFile(deb, debManifestName(platform));
   }
-  verifyMyGoUpdate(output, platform, tag, env.MYGO_UPDATER_PUBLIC_KEY);
+  verifyArchiveUpdate(output, platform, tag, env.MYGO_UPDATER_PUBLIC_KEY);
 
   let file;
   if (target.startsWith("darwin-")) {
     const arch = target === "darwin-aarch64" ? "arm64" : "x86_64";
-    // The app as `mygo build` left it, notarized and stapled by
+    // The finalized app, notarized and stapled by
     // notarize-macos.mjs before this runs.
     file = path.join(output, `AstrLink-macOS-${arch}.app.tar.gz`);
     requireValue(
@@ -549,7 +557,7 @@ function filesIn(directory) {
 }
 
 /**
- * Verify one staged platform: its MyGo updates and the package that moves
+ * Verify one staged platform: its Archive updates and the package that moves
  * earlier releases onto it. Returns the platform's latest.json entry.
  */
 function verifiedPlatform(files, target, tag, version, keys) {
@@ -566,19 +574,19 @@ function verifiedPlatform(files, target, tag, version, keys) {
     fragment.version === version &&
       fragment.tag === tag &&
       fragment.target === target &&
-      fragment.platform === mygoPlatforms[target],
+      fragment.platform === archivePlatforms[target],
     `Version or target mismatch: ${target}`,
   );
   // Manifests link their files by the names they were built with.
-  for (const name of verifyMyGoUpdate(
+  for (const name of verifyArchiveUpdate(
     directory,
     fragment.platform,
     tag,
-    keys.mygo,
+    keys.archive,
   ))
     requireValue(
       assetName(name) === name,
-      `GitHub would rename a MyGo update file: ${name}`,
+      `GitHub would rename an archive update file: ${name}`,
     );
   requireValue(
     typeof fragment.file === "string" &&
@@ -625,7 +633,7 @@ function releaseAssets(files) {
 }
 
 /**
- * What a release ships of a file. The MyGo manifests are built per platform
+ * What a release ships of a file. The archive manifests are built per platform
  * before the release has notes; the app reads its notes from them, so they
  * get the release's here. Their signatures cover the packages they list,
  * not the manifest.
@@ -782,9 +790,9 @@ function releaseKeys(env) {
       env.TAURI_UPDATER_PUBLIC_KEY,
       "Missing update public key",
     ),
-    mygo: requireValue(
+    archive: requireValue(
       env.MYGO_UPDATER_PUBLIC_KEY,
-      "Missing MyGo update public key",
+      "Missing Archive update public key",
     ),
   };
 }
@@ -962,9 +970,26 @@ if (
           { flag: "a" },
         );
     } else if (command === "stamp") stampVersion(desktop, args[0]);
-    else if (command === "preflight") signingEnvironment();
-    else if (command === "stage") stageUpdate(desktop, args[0], args[1]);
-    else if (command === "publish") publishRelease(args[0], args[1], args[2]);
+    else if (command === "preflight") {
+      signingEnvironment();
+      archiveSecretKey(
+        process.env.MYGO_UPDATER_PRIVATE_KEY,
+        process.env.MYGO_UPDATER_PUBLIC_KEY,
+      );
+    } else if (command === "stage") {
+      const [target, tag] = args;
+      const { version } = releaseVersion(tag);
+      signingEnvironment();
+      requireValue(
+        targets.includes(target) &&
+          readJSON(path.join(desktop, "package.json")).version === version,
+        "Invalid platform or release version",
+      );
+      // This runs after notarization, so the archive and all deltas contain
+      // the final stapled application.
+      packageUpdates(desktop, archivePlatforms[target], version, tag);
+      stageUpdate(desktop, target, tag);
+    } else if (command === "publish") publishRelease(args[0], args[1], args[2]);
     else if (command === "attach")
       attachRelease(args[0], args[1], args[2], args[3]);
     else

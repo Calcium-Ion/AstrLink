@@ -1,24 +1,12 @@
-// Builds the AppImage of the Linux app after `mygo build`, on x86_64 Debian
-// or Ubuntu with WebKitGTK 4.1 and its development files installed:
-//
-//   bun scripts/build-appimage.mjs   writes build/linux-amd64/AstrLink_<version>_amd64.AppImage
-//
-// The image holds the app as `mygo build` archives it for install.sh
-// (<slug>-<version>-linux-amd64.tar.gz) in usr/lib/astrlink, beside the GTK
-// 3 and WebKitGTK 4.1 of the build system and what they link, so that it
-// runs where those are not installed, as the AppImages of the releases
-// before the MyGo app did. MyGo opens these libraries by name when the app
-// starts (no cgo), so linuxdeploy is told which to deploy. Tauri's
-// linuxdeploy-plugin-gtk, which built those AppImages, adds GTK's modules
-// and schemas with the hook that sets them up, and writes ././ over
-// WebKitGTK's /usr paths: ../linux/AppRun starts the app in usr, from where
-// they lead to the helper processes copied here. linuxdeploy runs before
-// the app is added, so the app's files stay as `mygo build` wrote them.
+// Build on Debian 12, deploying WebKitGTK 6 and the matching helper processes.
+// The signed archive already contains the NSGo GTK 4.14 compatibility runtime.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
   copyFileSync,
+  cpSync,
+  realpathSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -31,6 +19,7 @@ import {
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { downloadWithRetry } from "./download-with-retry.mjs";
+import { checksums } from "./package-updates.mjs";
 import { appImageName } from "./release-updates.mjs";
 
 const desktop = fileURLToPath(new URL("..", import.meta.url));
@@ -44,13 +33,6 @@ export const tools = [
     url: "https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage",
     sha256: "c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d",
     size: 19_421_688,
-  },
-  {
-    // linuxdeploy runs the plugins it finds beside it.
-    name: "linuxdeploy-plugin-gtk.sh",
-    url: "https://raw.githubusercontent.com/tauri-apps/linuxdeploy-plugin-gtk/dda522bce37387f1b853d9095713bfaa924c8423/linuxdeploy-plugin-gtk.sh",
-    sha256: "7804c9eef13e59bf2783aad9882ef9db8f3f3f9e8d631874b1d348d550a3693f",
-    size: 14_622,
   },
   {
     name: "appimagetool-x86_64.AppImage",
@@ -68,39 +50,55 @@ export const tools = [
   },
 ];
 
-/**
- * The libraries MyGo opens by name (internal/linux of its module), deployed
- * with those they link, but for what every desktop has, such as libX11 and
- * libGL, which linuxdeploy's exclude list leaves to the system.
- */
 export const libraries = [
-  "libglib-2.0.so.0",
-  "libgobject-2.0.so.0",
-  "libgio-2.0.so.0",
-  "libgtk-3.so.0",
-  "libgdk-3.so.0",
-  "libgdk_pixbuf-2.0.so.0",
-  "libcairo.so.2",
-  "libpango-1.0.so.0",
-  "libatk-1.0.so.0",
-  "libepoxy.so.0",
-  "libwebkit2gtk-4.1.so.0",
-  "libjavascriptcoregtk-4.1.so.0",
+  "libgtk-4.so.1",
+  "libwebkitgtk-6.0.so.4",
+  "libjavascriptcoregtk-6.0.so.1",
   "libsoup-3.0.so.0",
   "libsecret-1.so.0",
-  // The tray icon.
-  "libayatana-appindicator3.so.1",
-  "libdbusmenu-glib.so.4",
-  "libdbusmenu-gtk3.so.4",
+  "libjpeg.so.62",
 ];
 
-/** WebKitGTK's helper processes, at the path it starts them from. */
-export const webKitDirectory = "usr/lib/x86_64-linux-gnu/webkit2gtk-4.1";
-export const webKitHelpers = [
-  "WebKitNetworkProcess",
-  "WebKitWebProcess",
-  "injected-bundle/libwebkit2gtkinjectedbundle.so",
-];
+export function discoverWebKit(list) {
+  const files = list
+    .split("\n")
+    .filter(
+      (file) =>
+        file.startsWith("/usr/") &&
+        /\/(WebKit\w+Process|injected-bundle\/[^/]+\.so)$/.test(file),
+    );
+  const directory = path.dirname(
+    files.find((x) => x.endsWith("/WebKitWebProcess")) ?? "",
+  );
+  if (
+    !directory.startsWith("/usr/lib/") ||
+    !files.includes(directory + "/WebKitNetworkProcess") ||
+    files.some((file) => !file.startsWith(directory + "/"))
+  )
+    throw new Error("Incomplete or inconsistent WebKit helper package");
+  return { directory, files };
+}
+
+// Release WebKit builds ignore WEBKIT_EXEC_PATH. Replace its compiled path
+// without shifting ELF offsets. AppRun enters the mounted usr directory.
+export function relocateHelpers(bytes, directory) {
+  const before = Buffer.from(directory),
+    after = Buffer.from("././/" + directory.slice(5));
+  if (!directory.startsWith("/usr/") || before.length !== after.length)
+    throw new Error("Invalid WebKit helper prefix");
+  let count = 0;
+  for (
+    let pos = bytes.indexOf(before);
+    pos >= 0;
+    pos = bytes.indexOf(before, pos + before.length)
+  ) {
+    after.copy(bytes, pos);
+    count++;
+  }
+  if (!count)
+    throw new Error("WebKit helper prefix not found in packaged library");
+  return count;
+}
 
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 function requireValue(value, message) {
@@ -136,7 +134,7 @@ export async function fetchTools(directory, download = downloadWithRetry) {
 
 /**
  * Adds the app of archive to appDir, in usr/lib/astrlink, with the AppRun
- * and, at the root, the desktop entry and icon `mygo build` wrote for it.
+ * and, at the root, the desktop entry and icon the desktop build wrote for it.
  */
 export function addApp(appDir, archive, root = desktop) {
   const app = path.join(appDir, "usr/lib/astrlink");
@@ -146,6 +144,7 @@ export function addApp(appDir, archive, root = desktop) {
     existsSync(path.join(app, "astrlink")),
     `${path.basename(archive)} holds no astrlink executable`,
   );
+  rmSync(path.join(appDir, "AppRun"), { force: true });
   copyFileSync(path.join(root, "linux/AppRun"), path.join(appDir, "AppRun"));
   chmodSync(path.join(appDir, "AppRun"), 0o755);
   for (const name of ["astrlink.desktop", "astrlink.png"])
@@ -165,7 +164,7 @@ export async function buildAppImage(root = desktop) {
   const archive = path.join(build, `astrlink-${version}-${platform}.tar.gz`);
   requireValue(
     existsSync(archive),
-    `Missing ${path.basename(archive)}: run mygo build first`,
+    `Missing ${path.basename(archive)}: run bun run desktop:build first`,
   );
   const work = path.join(root, "build", "appimage");
   const appDir = path.join(work, "AstrLink.AppDir");
@@ -183,10 +182,14 @@ export async function buildAppImage(root = desktop) {
     PATH: `${toolDirectory}:${process.env.PATH}`,
   };
 
-  for (const helper of webKitHelpers) {
-    const source = path.join("/", webKitDirectory, helper);
+  const { directory, files } = discoverWebKit(
+    execFileSync("dpkg-query", ["-L", "libwebkitgtk-6.0-4"], {
+      encoding: "utf8",
+    }),
+  );
+  for (const source of files) {
     requireValue(existsSync(source), `Missing ${source}`);
-    const target = path.join(appDir, webKitDirectory, helper);
+    const target = path.join(appDir, source);
     mkdirSync(path.dirname(target), { recursive: true });
     copyFileSync(source, target);
     chmodSync(target, statSync(source).mode);
@@ -198,11 +201,28 @@ export async function buildAppImage(root = desktop) {
   });
   execFileSync(
     tool["linuxdeploy-x86_64.AppImage"],
-    ["--appdir", appDir, ...deployed, "--plugin", "gtk"],
+    ["--appdir", appDir, ...deployed],
     { env, stdio: "inherit" },
   );
 
+  const webkit = realpathSync(
+    path.join(appDir, "usr/lib/libwebkitgtk-6.0.so.4"),
+  );
+  if (!webkit.startsWith(appDir + path.sep))
+    throw new Error("WebKit escaped staging directory");
+  const bytes = readFileSync(webkit);
+  relocateHelpers(bytes, directory);
+  writeFileSync(webkit, bytes);
+  const share = path.join(appDir, "usr/share");
+  cpSync("/usr/share/glib-2.0/schemas", path.join(share, "glib-2.0/schemas"), {
+    recursive: true,
+  });
+  execFileSync("glib-compile-schemas", [path.join(share, "glib-2.0/schemas")]);
   addApp(appDir, archive, root);
+  writeFileSync(
+    path.join(appDir, "webkit-helpers.json"),
+    JSON.stringify({ directory, files }),
+  );
   const output = path.join(build, appImageName(platform, version));
   rmSync(output, { force: true });
   execFileSync(
@@ -223,6 +243,7 @@ export async function buildAppImage(root = desktop) {
     `${path.basename(output)} is not an AppImage`,
   );
   console.log(`Built ${path.relative(root, output)}`);
+  checksums(build);
   return output;
 }
 

@@ -220,7 +220,7 @@ func TestAnAppImageUpdateReplacesTheFileAndStartsIt(t *testing.T) {
 				t.Fatalf("relaunched %q with %q", r.files, r.args)
 			}
 			if h.relaunched != 0 || h.updater.installed != nil {
-				t.Fatal("the AppImage went through MyGo's updater")
+				t.Fatal("the AppImage went through the archive updater")
 			}
 			if want := []string{"stop", "wait 10s"}; h.core.starts != 0 || !slices.Equal(h.core.events, want) {
 				t.Fatalf("core events %q starts %d", h.core.events, h.core.starts)

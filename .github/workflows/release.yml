@@ -29,10 +29,10 @@ jobs:
         with:
           bun-version: 1.3.14
           no-cache: true
-      - name: Validate tag and signing configuration
+      - name: Validate release tag and archive key pair
         env:
           RELEASE_TAG: ${{ github.ref_name }}
-          # MyGo's update key, and the key of the releases before the MyGo app.
+          # The archive signing key and the legacy Minisign transition key.
           MYGO_UPDATER_PUBLIC_KEY: ${{ vars.MYGO_UPDATER_PUBLIC_KEY }}
           MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
           TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}

@@ -20,7 +20,7 @@ env:
   ASTRLINK_CI_SYNTHETIC_MODELS_ONLY: "1"
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
-  # With the key, mygo.config.ts enables updates and install.sh updates the app.
+  # With the key, the desktop verifies signed archive, DEB and AppImage updates.
   MYGO_UPDATER_PUBLIC_KEY: ${{ vars.MYGO_UPDATER_PUBLIC_KEY }}
   TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
 
@@ -78,21 +78,12 @@ jobs:
           cache-directories: apps/privacy-worker/target/onnxruntime
       - name: Install frontend dependencies
         run: bun install --frozen-lockfile
-      # The AppImage carries this system's GTK 3 and WebKitGTK 4.1, which the
-      # app opens at run time (scripts/build-appimage.mjs); appimagetool
-      # validates its desktop entry.
-      - name: Install AppImage build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
-            gsettings-desktop-schemas dpkg-dev pkg-config desktop-file-utils
       - name: Stamp release version
         if: inputs.release_tag != ''
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: bun scripts/release-updates.mjs stamp "$RELEASE_TAG"
-      - name: Validate update signing configuration
+      - name: Validate the archive signing key pair
         if: inputs.release_tag != ''
         env:
           MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
@@ -102,13 +93,24 @@ jobs:
         run: bun ../../scripts/check-no-production-models.mjs
       - name: Stage Core and worker sidecars
         run: bun run sidecar:build
-      - name: Build Debian package and archive
-        env:
-          # Releases sign the archive and write update-linux-amd64.json.
-          MYGO_UPDATER_PRIVATE_KEY: ${{ inputs.release_tag != '' && secrets.MYGO_UPDATER_PRIVATE_KEY || '' }}
-        run: bun scripts/mygo.mjs build
-      - name: Build AppImage
-        run: bun scripts/build-appimage.mjs
+      - name: Build NSGo, stage GTK 4.14 and package the DEB and archive
+        run: |
+          bun scripts/nsgo.mjs build --staged
+          bun scripts/nsgo.mjs verify
+      - name: Bundle WebKitGTK 6.0 from the Debian 12 baseline
+        run: |
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE:/workspace" \
+            --volume "$(command -v bun):/usr/local/bin/bun:ro" \
+            --workdir /workspace/apps/desktop \
+            --env DEBIAN_FRONTEND=noninteractive \
+            debian:12-slim bash -euc '
+              apt-get update
+              apt-get install -y --no-install-recommends ca-certificates file binutils \
+                libwebkitgtk-6.0-4 libsecret-1-0 libglib2.0-bin libgtk-4-common \
+                gsettings-desktop-schemas desktop-file-utils patchelf squashfs-tools
+              bun scripts/build-appimage.mjs
+            '
       - name: Inspect Debian package contents and dependencies
         run: |
           shopt -s nullglob
@@ -119,7 +121,7 @@ jobs:
           test -f build/linux-amd64/install.sh
           test "$(dpkg-deb --field "${packages[0]}" Architecture)" = amd64
           dependencies="$(dpkg-deb --field "${packages[0]}" Depends)"
-          for dependency in 'libc6 (>= 2.36)' 'libstdc++6 (>= 12)' 'libgcc-s1'; do
+          for dependency in libwebkitgtk-6.0-4 libgtk-4-1 bubblewrap 'libc6 (>= 2.36)' 'libstdc++6 (>= 12)' 'libgcc-s1'; do
             if [[ "$dependencies" != *"$dependency"* ]]; then
               echo "Missing package dependency: $dependency" >&2
               exit 1
@@ -158,12 +160,15 @@ jobs:
             debian:12-slim bash -euc '
               apt-get update
               apt-get install -y --no-install-recommends python3 binutils ca-certificates \
+                xvfb xauth dbus-x11 libgl1-mesa-dri \
                 /workspace/apps/desktop/build/linux-amd64/*.deb
               python3 /workspace/apps/desktop/scripts/verify-unix-package.py \
                 --platform linux --arch x86_64 --root /opt/astrlink --logs /smoke
               # The archive install.sh installs holds the same app.
               python3 /workspace/apps/desktop/scripts/verify-unix-package.py \
                 --platform linux --arch x86_64 --root /archive --logs /archive-smoke
+              python3 /workspace/apps/desktop/scripts/verify-appimage.py --installed /opt/astrlink --logs /smoke
+              python3 /workspace/apps/desktop/scripts/verify-appimage.py --installed /archive --logs /archive-smoke
             '
       # Without the Debian package, so WebKitGTK comes from the image; the
       # libraries every desktop has, which linuxdeploy leaves out, come from
@@ -181,8 +186,8 @@ jobs:
             debian:12-slim bash -euc '
               apt-get update
               apt-get install -y --no-install-recommends python3 binutils ca-certificates \
-                xvfb xauth libegl1 libfontconfig1 libfribidi0 libgbm1 libharfbuzz0b \
-                libwayland-client0
+                xvfb xauth dbus-x11 bubblewrap xdg-dbus-proxy libgl1-mesa-dri libegl1 libfontconfig1 libfribidi0 libgbm1 libharfbuzz0b \
+                libwayland-client0 libx11-6 libxext6 libxrender1 libxrandr2 libxfixes3 libxcb1 libxau6 libxdmcp6 libgl1 libdrm2 libdbus-1-3 libxkbcommon0
               images=(/appimage/*.AppImage)
               python3 /workspace/apps/desktop/scripts/verify-unix-package.py \
                 --platform linux --arch x86_64 \

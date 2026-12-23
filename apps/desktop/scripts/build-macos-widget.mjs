@@ -9,10 +9,11 @@
 //                                                 draw every size and state
 //
 // The appex lands in build/macos-widget, signed with the app's identity, and
-// `mygo build` copies it into Contents/PlugIns (macos.plugIns) before it
+// package-macos.mjs copies it into Contents/PlugIns before it
 // signs the app around it. The bridge (macos-widget/HostBridge) lands in
 // resources/darwin-<arch>, which the app opens to ask WidgetKit to redraw.
 // Off macOS the build is skipped: cross-packaged apps have no widget.
+import { desktopProfile } from "./desktop-profile.mjs";
 import { spawnSync } from "node:child_process";
 import {
   cpSync,
@@ -32,7 +33,7 @@ const output = path.join(desktop, "build/macos-widget");
 const moduleName = "AstrLinkWidgets";
 // WidgetKit's configurable widgets and containerBackground need macOS 14.
 const minimumSystemVersion = "14.0";
-// The app's (macos.minimumSystemVersion in mygo.config.ts).
+// The app's (LSMinimumSystemVersion in nsgo.yaml).
 const appMinimumSystemVersion = "13.4";
 // The widget's own strings; app copy comes from the snapshot's language.
 const displayNames = {
@@ -87,10 +88,17 @@ function swiftc(sources, target, binary, extraArgs = []) {
   ]);
 }
 
-/** The app's packaging configuration, as `mygo build` reads it. */
-export async function bundleConfig() {
-  const { default: config } = await import("../mygo.config.ts");
-  return typeof config === "function" ? config({ command: "build" }) : config;
+export function bundleConfig() {
+  const profile = desktopProfile(false);
+  return {
+    name: profile.productName,
+    identifier: profile.nativeID,
+    version: profile.version,
+    macos: {
+      entitlements: "macos/Entitlements.plist",
+      signingIdentity: process.env.APPLE_SIGNING_IDENTITY?.trim(),
+    },
+  };
 }
 
 /** The App Group the app is signed with; the widget reads the same one. */
@@ -117,7 +125,7 @@ export function architectures(arch = "") {
   return [process.arch === "arm64" ? "arm64" : "x86_64"];
 }
 
-/** The MyGo resource directory of a swiftc architecture. */
+/** The NSGo resource directory of a swiftc architecture. */
 export function resourcePlatform(arch) {
   return `darwin-${arch === "arm64" ? "arm64" : "amd64"}`;
 }

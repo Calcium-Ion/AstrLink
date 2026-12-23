@@ -333,6 +333,8 @@ jobs:
             echo "$unformatted" >&2
             exit 1
           fi
+      - name: Validate the staged NSGo module and configuration
+        run: bun scripts/nsgo.mjs prepare
       - name: Vet desktop host
         run: go vet ./...
       - name: Test desktop host
@@ -372,13 +374,14 @@ jobs:
         run: >-
           bun ../../scripts/check-no-production-models.mjs --packaged
           resources/${{ matrix.platform }}
-      - name: Build the desktop widget
-        if: env.ASTRLINK_CI_BUILD_ARTIFACTS == 'true' && runner.os == 'macOS'
-        run: bun scripts/build-macos-widget.mjs
-      - name: Build MyGo package
+      - name: Install NSIS 3
+        if: env.ASTRLINK_CI_BUILD_ARTIFACTS == 'true' && runner.os == 'Windows'
+        run: choco install nsis -y --no-progress
+      - name: Build and verify the staged NSGo package
         if: env.ASTRLINK_CI_BUILD_ARTIFACTS == 'true'
-        # Builds the frontend first (buildCommand in mygo.config.ts).
-        run: bun scripts/mygo.mjs build
+        run: |
+          bun scripts/nsgo.mjs build --staged
+          bun scripts/nsgo.mjs verify
       - name: Reject model artifacts from frontend build
         if: env.ASTRLINK_CI_BUILD_ARTIFACTS == 'true'
         run: >-
