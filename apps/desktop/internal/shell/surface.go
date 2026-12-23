@@ -29,9 +29,11 @@ type Surface struct {
 	frame               Rectangle
 	state               windowState
 	ready               func()
-	shown               bool // initial OnReadyToShow callback already queued
-	foreground          bool // presentation requested and not since hidden
+	shown               bool   // initial OnReadyToShow callback already queued
+	foreground          bool   // presentation requested and not since hidden
+	presentGen          uint64 // Hide invalidates queued failures for this presentation
 	stopDeadline        func() bool
+	webCreated          bool
 	loadFailed          bool
 	fatalInit           bool
 	failureQueued       bool

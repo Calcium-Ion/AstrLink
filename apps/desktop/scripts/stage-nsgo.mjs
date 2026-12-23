@@ -76,6 +76,7 @@ import (
 
 var _ interface{ SetWebTransparent(bool) } = (*core.Ref)(nil)
 var _ interface{ SetWebDragRegions([]core.Bounds) } = (*core.Ref)(nil)
+var _ interface{ OnWebCreated(*core.Scope, func()) } = (*core.Ref)(nil)
 var _ interface{ OnSecondaryClick(func()) } = (*desktop.Tray)(nil)
 var _ interface{ ShowInactive() } = (*desktop.Window)(nil)
 var _ interface{ Focused() bool; OnFocus(*core.Scope, func(bool)) } = (*desktop.Window)(nil)

@@ -30,6 +30,12 @@ func (s *Surface) mount(cx *core.Scope) core.Node {
 		}
 	}
 	cx.ProvideAccess(pageAccess{origin})
+	if s.options.NoActivate && a.scope.Env().OS() == core.OSLinux {
+		onWebCreated(s.view, cx, func() {
+			s.webCreated = true
+			s.signalReady()
+		})
+	}
 	// NSGo can restrict network navigation by hostname only. Keep the exact
 	// scheme and port check on both sides of the preload/IPC boundary.
 	quoted, _ := json.Marshal(origin)
@@ -162,11 +168,23 @@ func (s *Surface) failIfUnavailable() bool {
 		return false
 	}
 	if !s.failureQueued {
+		gen := s.presentGen
 		s.failureQueued = true
 		s.cancelDeadline()
 		s.ready = nil
 		s.app.callbacks.add(func() {
-			if !s.IsDestroyed() {
+			// A close-to-tray callback ahead of us may have hidden the
+			// window. A later reopen owns its own failure notification.
+			var stillForeground bool
+			_ = s.app.Do(s.app.ctx, func() error {
+				stillForeground = !s.IsDestroyed() && s.fatalInit && s.presentGen == gen &&
+					(s.foreground || s.window.Visible())
+				if !stillForeground && s.presentGen == gen {
+					s.failureQueued = false
+				}
+				return nil
+			})
+			if stillForeground {
 				s.failMainWindow()
 			}
 		})
@@ -189,7 +207,7 @@ func (s *Surface) signalReady() {
 	if s.IsDestroyed() || s.closeFailedOverlay() {
 		return
 	}
-	if (s.ready != nil || s.foreground || s.window.Visible()) && s.failIfUnavailable() {
+	if (s.foreground || s.window.Visible()) && s.failIfUnavailable() {
 		return
 	}
 	if s.shown || s.ready == nil {
@@ -198,6 +216,11 @@ func (s *Surface) signalReady() {
 	// WebKitGTK defers first navigation until the widget is mapped.
 	// Hidden login launches never request presentation or arm a deadline.
 	mappedFirst := s.app.scope.Env().OS() == core.OSLinux
+	if mappedFirst && s.options.NoActivate && !s.webCreated {
+		// Without a native widget, mapping the panel could reveal
+		// WebKitGTK's error placeholder above every other window.
+		return
+	}
 	recoverVisible := s.loadFailed && !s.options.NoActivate
 	if !s.fatalInit && !mappedFirst && !recoverVisible && (s.page == nil || !s.page.ready) {
 		s.waitForReady()
@@ -205,7 +228,6 @@ func (s *Surface) signalReady() {
 	}
 	s.cancelDeadline()
 	s.shown = true
-	s.foreground = !s.options.NoActivate
 	fn := s.ready
 	s.ready = nil
 	s.app.callbacks.add(func() {
@@ -219,6 +241,8 @@ func (s *Surface) OnReadyToShow(fn func()) {
 	s.do(func() {
 		if !s.shown {
 			s.ready = fn
+			// A foreground launch can fail before the first Show or Focus.
+			s.foreground = fn != nil && !s.options.NoActivate
 			s.signalReady()
 		}
 	})
