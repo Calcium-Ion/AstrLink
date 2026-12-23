@@ -409,12 +409,14 @@ function toolName(tool: AgentToolStatus, t: Translate) {
 function DelegateRow({
   tool,
   shared,
+  hasRoles,
   instance,
   busy,
   onInstall,
 }: {
   tool: AgentToolStatus;
   shared: RelayRoute[];
+  hasRoles: boolean;
   instance: RelayStatus["instance"];
   busy: boolean;
   onInstall: () => void;
@@ -520,6 +522,19 @@ function DelegateRow({
           ref={preview}
           className="grid w-full min-w-0 grid-cols-1 gap-2 rounded-md bg-muted p-3 [&_strong]:truncate"
         >
+          {hasRoles && (
+            <CopyableValue
+              variant="block"
+              label={t("acpRelay.roles.auto")}
+              value={t(
+                instance === "dev"
+                  ? "acpRelay.delegate.devAutoPrompt"
+                  : "acpRelay.delegate.autoPrompt",
+              )}
+              placeholder=""
+              copyLabel={t("acpRelay.delegate.copy")}
+            />
+          )}
           {shared.length > 1 && (
             <>
               <p id={labelId} className="text-xs text-text-secondary">
@@ -801,6 +816,7 @@ function CallersPanel({
                     key={`${tool.wsl ?? ""}/${tool.id}`}
                     tool={tool}
                     shared={ready}
+                    hasRoles={!!status.roles?.some((role) => role.available)}
                     instance={status.instance}
                     busy={busy}
                     onInstall={() => onInstall(tool)}

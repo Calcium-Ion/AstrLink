@@ -24,6 +24,10 @@ type Relay struct {
 	mu         sync.Mutex
 	instance   string
 	routes     map[string]Route
+	roles      map[string]Role
+	changes    map[string]*roleChange
+	options    map[string]Capabilities
+	probing    map[string]bool
 	cipher     CatalogCipher
 	probes     map[string]*Probe
 	settings   string
@@ -42,13 +46,17 @@ type Relay struct {
 }
 
 type Snapshot struct {
-	Instance   string      `json:"instance"`
-	Agents     []Agent     `json:"agents"`
-	Turns      []Turn      `json:"turns"`
-	Candidates []Candidate `json:"candidates"`
+	Roles      []RoleView              `json:"roles"`
+	Changes    []ChangeView            `json:"changes,omitempty"`
+	Options    map[string]Capabilities `json:"sessionOptions,omitempty"`
+	Instance   string                  `json:"instance"`
+	Agents     []Agent                 `json:"agents"`
+	Turns      []Turn                  `json:"turns"`
+	Candidates []Candidate             `json:"candidates"`
 }
 
 type Turn struct {
+	Role       *RoleRun    `json:"role,omitempty"`
 	ID         string      `json:"id"`
 	Agent      string      `json:"agent"`
 	AgentName  string      `json:"agentName"`
@@ -100,6 +108,10 @@ type turn struct {
 }
 
 type Action struct {
+	Role       *Role       `json:"role,omitempty"`
+	ChangeID   string      `json:"changeId,omitempty"`
+	Failure    string      `json:"failure,omitempty"`
+	Model      string      `json:"model,omitempty"`
 	Action     string      `json:"action"`
 	Route      *RouteDraft `json:"route,omitempty"`
 	Revision   string      `json:"revision,omitempty"`
@@ -136,6 +148,10 @@ func start(ctx context.Context, instance, path, settings string, cipher CatalogC
 	}
 	ctx, stop := context.WithCancel(ctx)
 	r := &Relay{instance: instance, routes: routes, cipher: cipher, probes: map[string]*Probe{}, settings: settings, path: path, key: key, listener: ln, ctx: ctx, stop: stop, live: map[*connection]struct{}{}, locate: locate}
+	if err := r.loadRoles(); err != nil {
+		r.Close()
+		return nil, err
+	}
 	cache, err := os.UserCacheDir()
 	if err == nil {
 		cache = filepath.Join(cache, "astrlink", "acp-link")
@@ -205,6 +221,10 @@ func (r *Relay) connect(socket net.Conn) {
 	}
 	h.Token = ""
 	out := json.NewEncoder(socket)
+	if h.Mode == "config" {
+		r.serveConfig(socket, h)
+		return
+	}
 	if taskCommand(h.Mode) {
 		r.handleTask(socket, h, "")
 		return
@@ -228,6 +248,16 @@ func (r *Relay) connect(socket net.Conn) {
 	if h.Approval != "" && (h.Mode != "run" || h.Approval != "caller") {
 		_ = out.Encode(reply{Error: "invalid approval mode"})
 		return
+	}
+	if h.Role != nil {
+		if !async {
+			_ = out.Encode(reply{Error: "roles require a relay task"})
+			return
+		}
+		if err := r.startRole(&h); err != nil {
+			_ = out.Encode(reply{Error: err.Error()})
+			return
+		}
 	}
 	if h.Mode != "stdio" && h.Mode != "run" || !routeID.MatchString(h.Agent) {
 		_ = out.Encode(reply{Error: "unknown ACP agent or mode"})
@@ -261,6 +291,16 @@ func (r *Relay) runLocal(parent context.Context, socket net.Conn, in *bufio.Read
 	c := &connection{async: job, relay: r, hello: h, cancel: cancel, actions: make(chan decision, 16), prompts: map[string]*turn{}, permissions: map[string]*pendingPermission{}, directories: map[string]string{}, setups: map[string]sessionSetup{}}
 	r.mu.Lock()
 	route := r.routes[h.Agent]
+	if len(route.Projects) > 0 && (h.Mode == "stdio" || !route.allowsDirectory(h.Directory)) {
+		r.mu.Unlock()
+		_ = out.Encode(reply{Error: "route restricted to delegated tasks in allowed projects"})
+		return
+	}
+	if h.bound != nil && route.Revision != h.boundRoute {
+		r.mu.Unlock()
+		_ = out.Encode(reply{Error: "role executor changed before launch"})
+		return
+	}
 	if route.Enabled {
 		c.name = route.Name
 		r.live[c] = struct{}{}
@@ -289,7 +329,8 @@ func (r *Relay) Snapshot() Snapshot {
 		r.candidates = discover(r.locate, r.adapters)
 		r.scanned = time.Now()
 	}
-	return Snapshot{Instance: r.instance, Agents: r.catalog(), Turns: r.turnsLocked(), Candidates: r.candidates}
+	agents := r.catalog()
+	return Snapshot{Roles: r.roleViews(agents, true), Changes: r.changeViews(), Options: r.sessionOptions(), Instance: r.instance, Agents: agents, Turns: r.turnsLocked(), Candidates: r.candidates}
 }
 
 func (r *Relay) turns() []Turn {
@@ -327,6 +368,12 @@ func (r *Relay) Apply(a Action) error {
 		return errors.New("ACP Link is stopping")
 	}
 	switch a.Action {
+	case "saveRole", "deleteRole":
+		return r.changeRole(a)
+	case "approveChange", "rejectChange", "completeChange":
+		return r.operatorChange(a)
+	case "probeOptions":
+		return r.probeOptions(a.Agent, a.Model)
 	case "addLocal":
 		return r.addLocal(a.Agent)
 	case "rescan":
@@ -338,6 +385,9 @@ func (r *Relay) Apply(a Action) error {
 		return r.changeRoute(a)
 	}
 	for _, t := range r.recent {
+		if t.ID == a.Turn && a.Action == "cancel" && t.async != nil && t.conn == nil {
+			return t.async.apply(hello{Mode: "cancel"})
+		}
 		if t.ID != a.Turn || t.conn == nil {
 			continue
 		}
@@ -368,23 +418,32 @@ func (r *Relay) Apply(a Action) error {
 	return errors.New("turn is no longer active")
 }
 
+func newTurn(client, agent, name, directory, task string) *turn {
+	client = short(client, 64)
+	return &turn{Turn: Turn{
+		ID: newID(), Agent: agent, AgentName: name,
+		Client: client, ClientID: clientcatalog.ReportedID(client), Directory: short(directory, 4096),
+		Task: short(task, 180), State: "running", Started: time.Now().UTC(),
+		Steps: []Step{},
+	}}
+}
+
 func (r *Relay) addTurn(c *connection, prompt, session, directory, task string) *turn {
-	client := short(c.hello.Client, 64)
-	t := &turn{
-		Turn: Turn{
-			ID: newID(), Agent: c.hello.Agent, AgentName: c.name,
-			Client: client, ClientID: clientcatalog.ReportedID(client), Directory: short(directory, 4096),
-			Task: short(task, 180), State: "running", Started: time.Now().UTC(),
-			Steps: []Step{},
-		},
-		conn: c, session: session, promptID: prompt, async: c.async,
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if c.async != nil && c.async.turn != nil {
+		// Role tasks are visible before session configuration. Preserve the
+		// original task text and its receipt when the prompt is sent.
+		t := c.async.turn
+		t.conn, t.session, t.promptID = c, session, prompt
+		return t
 	}
+	t := newTurn(c.hello.Client, c.hello.Agent, c.name, directory, task)
+	t.conn, t.session, t.promptID, t.async = c, session, prompt, c.async
 	if c.remote != nil {
 		t.Worker = c.remote.grant.Worker
 		t.Device = c.remote.grant.Name
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	if c.async != nil {
 		c.async.turn = t
 	}
@@ -395,6 +454,10 @@ func (r *Relay) addTurn(c *connection, prompt, session, directory, task string) 
 func (r *Relay) finish(t *turn, state string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.finishLocked(t, state)
+}
+
+func (r *Relay) finishLocked(t *turn, state string) {
 	if t.State != "cancelled" {
 		t.State = state
 	}
@@ -407,7 +470,7 @@ func (r *Relay) finish(t *turn, state string) {
 	// Retain the 64 most recent finished turns plus every in-flight turn.
 	finished := 0
 	for index, previous := range slices.Backward(r.recent) {
-		if previous.conn == nil {
+		if previous.Ended != nil {
 			finished++
 			if finished > 64 {
 				r.recent = slices.Delete(r.recent, index, index+1)

@@ -134,6 +134,16 @@ const status = {
       guard: "skill_only" as const,
       guard_installed: false,
     },
+    {
+      id: "gemini" as const,
+      wsl: null,
+      detected: false,
+      skills: skills("/tmp/.gemini/skills", {}),
+      cli_access: "prompt" as const,
+      cli_access_installed: false,
+      guard: "skill_only" as const,
+      guard_installed: false,
+    },
   ],
   shared_paths: ["/tmp/.astrlink/agent-installs.json"],
   wsl_unchecked: [],
@@ -620,7 +630,7 @@ describe("AgentDebugSettings", () => {
     });
     expect(rows.slice(0, 4).some((row) => row.includes("WSL"))).toBe(false);
     // Local tools without an installation or setup stay folded below WSL.
-    expect(rows[7]).toBe("未检测到的工具（4）");
+    expect(rows[7]).toBe("未检测到的工具（5）");
     expect(container.textContent).toContain("0 / 6");
     expect(container.textContent).toContain(
       "Debian 未运行，没有检测其中的工具。启动后点「重新检测」。",
@@ -736,7 +746,7 @@ describe("AgentDebugSettings", () => {
     expect(toolRowNames()).toEqual([
       "Claude Code",
       "Codex",
-      "未检测到的工具（6）",
+      "未检测到的工具（7）",
     ]);
     const toggle = foldToggle();
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
@@ -751,15 +761,16 @@ describe("AgentDebugSettings", () => {
     expect(toolRowNames()).toEqual([
       "Claude Code",
       "Codex",
-      "未检测到的工具（6）",
+      "未检测到的工具（7）",
       "Cursor",
       "Grok Build",
       "Pi",
       "DeepSeek Harness",
       "oi",
       "Antigravity",
+      "Gemini CLI",
     ]);
-    expect(folded?.children).toHaveLength(6);
+    expect(folded?.children).toHaveLength(7);
 
     await act(async () => button("安装工具").click());
     const dialog = document.querySelector("[role='alertdialog']")!;
@@ -768,12 +779,12 @@ describe("AgentDebugSettings", () => {
     expect(dialog.contains(undetected)).toBe(true);
     expect(undetected.hasAttribute("open")).toBe(false);
     expect(undetected.querySelector("summary")?.textContent).toBe(
-      "未检测到的工具（6）",
+      "未检测到的工具（7）",
     );
     expect(undetected.textContent).toContain(
       "装好并启动一次后，点「重新检测」就能选择。",
     );
-    for (const id of ["cursor", "grok", "pi", "dsh", "oi", "agy"]) {
+    for (const id of ["cursor", "grok", "pi", "dsh", "oi", "agy", "gemini"]) {
       expect(undetected.contains(checkbox(id))).toBe(true);
       expect(checkbox(id).disabled).toBe(true);
     }
@@ -785,10 +796,10 @@ describe("AgentDebugSettings", () => {
   it("folds every tool and says so when none is detected", async () => {
     bridge.getAgentDebugStatus.mockResolvedValue(detectedOnly());
     await act(async () => root.render(<AgentDebugSettings />));
-    expect(toolRowNames()).toEqual(["未检测到的工具（8）"]);
+    expect(toolRowNames()).toEqual(["未检测到的工具（9）"]);
     expect(foldToggle().getAttribute("aria-expanded")).toBe("false");
     expect(container.textContent).toContain(
-      "暂未检测到支持的工具。请先安装并启动一次 Cursor、Claude Code、Codex、Grok Build、Pi、DeepSeek Harness、oi或Antigravity，再重新检测。",
+      "暂未检测到支持的工具。请先安装并启动一次 Cursor、Claude Code、Codex、Grok Build、Pi、DeepSeek Harness、oi、Antigravity或Gemini CLI，再重新检测。",
     );
     expect(button("安装工具").disabled).toBe(true);
   });

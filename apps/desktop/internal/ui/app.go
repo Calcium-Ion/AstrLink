@@ -91,6 +91,8 @@ func New(h *host.Host) *App {
 		switch {
 		case strings.HasPrefix(id, resetCreditNotificationPrefix):
 			app.WhenReady(func() { a.tray.navigate("list") })
+		case strings.HasPrefix(id, acpPermissionPrefix+"config-"):
+			app.WhenReady(func() { a.tray.navigate("acpChanges") })
 		case strings.HasPrefix(id, acpPermissionPrefix):
 			app.WhenReady(func() { a.tray.navigate(acpActivityPage) })
 		}

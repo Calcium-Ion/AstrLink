@@ -105,6 +105,14 @@ func (a AgentTools) RelayStatus(ctx context.Context) (json.RawMessage, error) {
 }
 
 func (a AgentTools) RelayAction(ctx context.Context, action json.RawMessage) (json.RawMessage, error) {
+	body, err := a.sendRelayAction(ctx, action)
+	if err != nil {
+		return body, err
+	}
+	return a.completeACPChange(ctx, action, body)
+}
+
+func (a AgentTools) sendRelayAction(ctx context.Context, action json.RawMessage) (json.RawMessage, error) {
 	res, err := control.Send(ctx, a.host, control.Request{Method: http.MethodPost, Path: acpRelayPath, Body: action})
 	return res.Body, err
 }

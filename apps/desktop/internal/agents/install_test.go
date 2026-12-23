@@ -526,7 +526,7 @@ func TestInstallAndUninstallDetectedTools(t *testing.T) {
 		want := map[AgentToolID]AgentCLIAccessKind{
 			ToolClaude: AccessAllowRules, ToolCodex: AccessExecPolicy,
 			ToolPi: AccessUnrestricted, ToolDsh: AccessUnrestricted,
-			ToolCursor: AccessPrompt, ToolGrok: AccessPrompt, ToolOi: AccessPrompt, ToolAgy: AccessPrompt,
+			ToolCursor: AccessPrompt, ToolGrok: AccessPrompt, ToolOi: AccessPrompt, ToolAgy: AccessPrompt, ToolGemini: AccessPrompt,
 		}[tool.ID]
 		if !tool.Detected || slices.ContainsFunc(tool.Skills, func(s AgentSkillStatus) bool { return !s.Installed }) {
 			t.Fatalf("%s: %+v", tool.ID, tool)

@@ -117,6 +117,10 @@ func (h *Hub) serveClient(socket *socketStream, a Access, hash string) {
 		return
 	}
 	req.Token = ""
+	if req.Role != nil || req.Config != nil {
+		fail("role and configuration operations require a local desktop instance")
+		return
+	}
 	if taskCommand(req.Mode) {
 		h.relay.handleTask(socket, req, a.ID)
 		return

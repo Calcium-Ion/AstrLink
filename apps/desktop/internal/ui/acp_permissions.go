@@ -33,7 +33,8 @@ func (p acpPermission) key() string { return p.turn + "/" + p.id }
 
 func acpPermissions(snapshot []byte) ([]acpPermission, error) {
 	var relay struct {
-		Turns []struct {
+		Changes []struct{ ChangeID, Status, Client, Target, Resource, Operation string }
+		Turns   []struct {
 			ID, AgentName, Client, State string
 			Permission                   *struct {
 				ID, Title string
@@ -48,6 +49,11 @@ func acpPermissions(snapshot []byte) ([]acpPermission, error) {
 	for _, turn := range relay.Turns {
 		if p := turn.Permission; turn.State == "permission" && p != nil && len(p.Options) > 0 {
 			pending = append(pending, acpPermission{turn.ID, p.ID, turn.AgentName, turn.Client, p.Title})
+		}
+	}
+	for _, c := range relay.Changes {
+		if c.Status == "pending_approval" {
+			pending = append(pending, acpPermission{turn: "config-" + c.ChangeID, id: c.ChangeID, agent: "ACP Link", client: c.Client, title: c.Resource + " " + c.Operation + " " + c.Target})
 		}
 	}
 	return pending, nil

@@ -89,7 +89,7 @@ var (
 	// placeholder.
 	placeholderBundle = loadBundle("redaction-placeholders", "0.1.0", false,
 		"SKILL.md", "references/shapes.md", "manifest.json")
-	delegateBundle = loadBundle("acp-delegate", "0.2.0", false, "SKILL.md", "manifest.json")
+	delegateBundle = loadBundle("acp-delegate", "0.3.0", false, "SKILL.md", "manifest.json")
 )
 
 // AgentSkillID names a skill AstrLink installs.
@@ -126,9 +126,10 @@ const (
 	ToolGrok   AgentToolID = "grok"
 	ToolPi     AgentToolID = "pi"
 	// ToolDsh is DeepSeek Harness, whose command is `dsh`.
-	ToolDsh AgentToolID = "dsh"
-	ToolOi  AgentToolID = "oi"
-	ToolAgy AgentToolID = "agy"
+	ToolDsh    AgentToolID = "dsh"
+	ToolOi     AgentToolID = "oi"
+	ToolAgy    AgentToolID = "agy"
+	ToolGemini AgentToolID = "gemini"
 )
 
 var allTools = func() []AgentToolID {
@@ -974,6 +975,8 @@ func toolDetected(home Home, id AgentToolID) bool {
 		return home.OiDetected()
 	case ToolAgy:
 		return home.AgyDetected()
+	case ToolGemini:
+		return isDir(home.GeminiDir())
 	}
 	return false
 }
@@ -984,6 +987,8 @@ func toolSkillDir(home Home, bundle *skillBundle, id AgentToolID) string {
 		return filepath.Join(home.ClaudeDir(), "skills", bundle.name)
 	case ToolGrok:
 		return filepath.Join(home.GrokDir(), "skills", bundle.name)
+	case ToolGemini:
+		return filepath.Join(home.GeminiDir(), "skills", bundle.name)
 	default:
 		client, ok := clientcatalog.FindSkill(string(id))
 		if !ok {
@@ -1545,7 +1550,7 @@ func toolCLIAccessKind(id AgentToolID) AgentCLIAccessKind {
 		return AccessAllowRules
 	case ToolCodex:
 		return AccessExecPolicy
-	case ToolCursor, ToolGrok, ToolOi, ToolAgy:
+	case ToolCursor, ToolGrok, ToolOi, ToolAgy, ToolGemini:
 		// The host applies its own shell permissions. No allow rule is
 		// installed for these clients.
 		return AccessPrompt

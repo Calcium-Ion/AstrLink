@@ -1,0 +1,1010 @@
+import { useEffect, useId, useState } from "react";
+import type {
+  RelayEditorChange,
+  RelayStatus,
+  RelayAction,
+  RelayRole,
+  RoleRun,
+  ConfigChange,
+} from "./acp-relay-model";
+import { applyRelayEditor } from "./bridge";
+import { changeDiff } from "./ACPEditorDialog";
+import { HelpDisclosure } from "@/components/HelpDisclosure";
+import { FileDiff } from "@/components/FileDiff";
+import { useT } from "./i18n";
+import { SplitWorkspace } from "@/components/SplitWorkspace";
+import { Panel, PanelBody, PanelHeader, PanelFooter } from "@/components/Panel";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  Select,
+  SelectTrigger,
+  SelectValue,
+  SelectItem,
+  SelectContent,
+} from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
+import {
+  Table,
+  TableHeader,
+  TableHead,
+  TableRow,
+  TableBody,
+  TableCell,
+} from "@/components/ui/table";
+import { DataRow } from "@/components/DataRow";
+import { StatusBadge } from "@/components/StatusBadge";
+import { Field } from "@/components/Field";
+import { ClientMark } from "@/components/ClientMark";
+import { FormMessage } from "@/components/FormMessage";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { cn } from "@/lib/utils";
+import {
+  Plus,
+  ChevronRight,
+  ArrowLeft,
+  ShieldCheck,
+  Terminal,
+} from "@/components/icons";
+
+const split =
+  "grid-rows-[minmax(0,1fr)] overflow-hidden @[720px]:grid-cols-[minmax(14.75rem,0.85fr)_minmax(0,2fr)]";
+const shell = "flex min-h-0 flex-col";
+const title = "flex min-w-0 items-center gap-2 text-sm font-semibold";
+const sub = "text-xs text-text-secondary";
+const row =
+  "flex h-auto w-full items-center justify-start rounded-none border-b px-3 py-3 text-left font-normal whitespace-normal last:border-b-0 aria-[current=true]:bg-accent";
+const pair = "grid grid-cols-1 items-end gap-3 @[430px]/editor:grid-cols-2";
+const cell = "whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-xs";
+const start = (executor: string): RelayRole => ({
+  id: "role-" + Date.now().toString(36),
+  name: "",
+  whenToUse: "",
+  instructions: "",
+  model: "",
+  effort: "",
+  mode: "",
+  approval: "manual",
+  executor,
+  enabled: true,
+  allowTuning: false,
+  revision: "",
+});
+
+function Pick({
+  label,
+  value,
+  choices,
+  onChange,
+  disabled = false,
+}: {
+  label: string;
+  value: string;
+  choices: [string, string][];
+  onChange: (v: string) => void;
+  disabled?: boolean;
+}) {
+  return (
+    <Field group label={label}>
+      <Select value={value} onValueChange={onChange} disabled={disabled}>
+        <SelectTrigger aria-label={label} className="w-full min-w-0">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {choices.map(([id, name]) => (
+            <SelectItem key={id} value={id}>
+              {name}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </Field>
+  );
+}
+function Setting({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  options?: string[];
+  onChange: (v: string) => void;
+}) {
+  const t = useT();
+  const id = useId();
+  const inherit = t("acpRelay.roles.inherit");
+  if (!options?.length || (value && !options.includes(value)))
+    return (
+      <Field label={label} htmlFor={id}>
+        <Input
+          id={id}
+          placeholder={inherit}
+          value={value}
+          maxLength={256}
+          onChange={(e) => onChange(e.target.value)}
+        />
+      </Field>
+    );
+  return (
+    <Pick
+      label={label}
+      value={value ? "id:" + value : "inherit"}
+      choices={[
+        ["inherit", inherit],
+        ...options.map((v): [string, string] => ["id:" + v, v]),
+      ]}
+      onChange={(v) => onChange(v === "inherit" ? "" : v.slice(3))}
+    />
+  );
+}
+
+type Props = {
+  requestedRole?: { id: string };
+  status: RelayStatus | null;
+  busy: boolean;
+  onSave: (action: RelayAction) => Promise<void>;
+  onSetup: () => void;
+};
+export function ACPRoles({
+  status,
+  busy,
+  onSave,
+  onSetup,
+  requestedRole,
+}: Props) {
+  const t = useT();
+  const [selected, select] = useState("");
+  const [draft, edit] = useState<RelayRole | null>(null);
+  const [narrow, show] = useState(false);
+  const [confirm, setConfirm] = useState<"delete" | "discard" | null>(null);
+  const [destination, setDestination] = useState<RelayRole>();
+  const [error, setError] = useState("");
+  const agents = status?.agents ?? [];
+  const roles = status?.roles ?? [];
+  const current = roles.find((role) => role.id === selected) ?? roles[0];
+  const item = draft ?? current;
+  const executor = agents.find((a) => a.id === item?.executor);
+  const caps = executor && status?.sessionOptions?.[executor.id];
+  const probing =
+    executor?.probe?.state === "checking" ||
+    executor?.probe?.state === "preparing";
+  const conflict =
+    !!draft?.revision &&
+    roles.find((r) => r.id === draft.id)?.revision !== draft.revision;
+  function choose(role?: RelayRole) {
+    if (draft) {
+      setDestination(role);
+      setConfirm("discard");
+      return;
+    }
+    openRole(role);
+  }
+  // Navigation always goes through the same draft-discard confirmation.
+  useEffect(() => {
+    if (!requestedRole) return;
+    const found = roles.find((role) => role.id === requestedRole.id);
+    if (found) choose(found);
+  }, [requestedRole]);
+  function openRole(role?: RelayRole) {
+    setError("");
+    show(true);
+    if (role) select(role.id);
+    else
+      edit(
+        start(
+          (agents.find((a) => a.enabled && a.available) ?? agents[0])?.id ?? "",
+        ),
+      );
+  }
+  function change(patch: Partial<RelayRole>) {
+    if (busy) return;
+    setError("");
+    edit({ ...item, ...patch });
+  }
+  function reset() {
+    edit(null);
+    setError("");
+    setConfirm(null);
+  }
+  async function submit(action: RelayAction) {
+    setError("");
+    try {
+      await onSave(action);
+      if (action.action === "probeOptions") return;
+      select(action.action === "deleteRole" ? "" : item.id);
+      reset();
+      if (action.action === "deleteRole") show(false);
+    } catch (e) {
+      setError(String(e));
+      setConfirm(null);
+    }
+  }
+  const canSave =
+    !!draft &&
+    !conflict &&
+    !!executor &&
+    !!draft.name.trim() &&
+    !!draft.whenToUse.trim() &&
+    /^[a-z0-9][a-z0-9_-]{0,63}$/.test(draft.id);
+  const routeChecks = executor?.probe;
+  const add = (
+    <Button
+      type="button"
+      size="sm"
+      variant="outline"
+      onClick={() => choose()}
+      disabled={busy || agents.length === 0}
+    >
+      <Plus />
+      {t("acpRelay.roles.new")}
+    </Button>
+  );
+  return (
+    <SplitWorkspace className={split} data-slot="acp-roles">
+      <Panel className={cn(shell, narrow && item && "@max-[720px]:hidden")}>
+        <PanelHeader size="sm" actions={add}>
+          <h2 className={title}>
+            {t("acpRelay.roles.mine")}
+            <Badge variant="secondary">{roles.length}</Badge>
+          </h2>
+        </PanelHeader>
+        <PanelBody className="p-0">
+          {roles.map((role) => (
+            <DataRow asChild key={role.id}>
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={busy}
+                className={row}
+                aria-current={role.id === item?.id ? "true" : undefined}
+                onClick={() => choose(role)}
+              >
+                <ClientMark
+                  client={
+                    agents.find((a) => a.id === role.executor)?.clientId ??
+                    role.executor
+                  }
+                  size={20}
+                />
+                <span className="grid min-w-0 flex-1 gap-1">
+                  <span className="truncate text-sm font-medium">
+                    {role.name}
+                  </span>
+                  <span className="truncate text-xs text-text-secondary">
+                    {role.executor} ·{" "}
+                    {role.model || t("acpRelay.roles.inherit")} {role.effort}
+                  </span>
+                </span>
+                {!role.available ? (
+                  <StatusBadge tone="pending">
+                    {t(
+                      role.enabled
+                        ? "acpRelay.roles.offline"
+                        : "acpRelay.roles.disabled",
+                    )}
+                  </StatusBadge>
+                ) : (
+                  <ChevronRight />
+                )}
+              </Button>
+            </DataRow>
+          ))}
+          {!roles.length && (
+            <div className="grid gap-3 p-4 text-sm text-text-secondary">
+              {t("acpRelay.roles.empty")}
+              {!agents.length && (
+                <Button variant="outline" size="sm" onClick={onSetup}>
+                  {t("acpRelay.views.setup")}
+                </Button>
+              )}
+            </div>
+          )}
+        </PanelBody>
+      </Panel>
+      <Panel
+        className={cn(
+          shell,
+          "@container/editor",
+          (!narrow || !item) && "@max-[720px]:hidden",
+        )}
+      >
+        {item ? (
+          <>
+            <PanelHeader
+              size="sm"
+              actions={
+                <div className="flex items-center gap-2 text-xs">
+                  {t("acpRelay.roles.enabled")}
+                  <Switch
+                    aria-label={t("acpRelay.roles.enabled")}
+                    checked={item.enabled}
+                    onCheckedChange={(enabled) => change({ enabled })}
+                    disabled={busy}
+                  />
+                </div>
+              }
+            >
+              <div className={title}>
+                <Button
+                  className="@[720px]/workspace-surface:hidden"
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label={t("acpRelay.roles.back")}
+                  onClick={() => show(false)}
+                >
+                  <ArrowLeft />
+                </Button>
+                <h2>
+                  {t(
+                    item.revision
+                      ? "acpRelay.roles.edit"
+                      : "acpRelay.roles.new",
+                  )}
+                </h2>
+                {draft && (
+                  <StatusBadge tone="pending">
+                    {t("acpRelay.roles.draft")}
+                  </StatusBadge>
+                )}
+              </div>
+            </PanelHeader>
+            <PanelBody
+              key={item.revision || "new"}
+              className="flex flex-col gap-3 py-3"
+            >
+              <div className={pair}>
+                <Field label={t("acpRelay.roles.name")} htmlFor="role-name">
+                  <Input
+                    id="role-name"
+                    value={item.name}
+                    maxLength={80}
+                    disabled={busy}
+                    onChange={(e) => change({ name: e.target.value })}
+                  />
+                </Field>
+                <Field label={t("acpRelay.roles.id")} htmlFor="role-id">
+                  <Input
+                    id="role-id"
+                    disabled={!!item.revision || busy}
+                    maxLength={64}
+                    value={item.id}
+                    onChange={(e) => change({ id: e.target.value })}
+                  />
+                </Field>
+              </div>
+              <Field label={t("acpRelay.roles.use")} htmlFor="role-use">
+                <Textarea
+                  id="role-use"
+                  className="min-h-14"
+                  rows={2}
+                  disabled={busy}
+                  value={item.whenToUse}
+                  placeholder={t("acpRelay.roles.example")}
+                  onChange={(e) => change({ whenToUse: e.target.value })}
+                />
+              </Field>
+              <div className={pair}>
+                <Pick
+                  label={t("acpRelay.roles.executor")}
+                  value={item.executor}
+                  disabled={busy}
+                  choices={agents.map((a) => [a.id, a.name + " · " + a.id])}
+                  onChange={(executor) =>
+                    change({ executor, model: "", effort: "", mode: "" })
+                  }
+                />
+                <Button
+                  size="sm"
+                  variant="outline"
+                  title={t("acpRelay.roles.probeHint")}
+                  disabled={
+                    busy || probing || !executor?.enabled || !executor.available
+                  }
+                  onClick={() =>
+                    void submit({
+                      action: "probeOptions",
+                      agent: item.executor,
+                      model: item.model,
+                    })
+                  }
+                >
+                  {t(
+                    probing ? "acpRelay.roles.probing" : "acpRelay.roles.probe",
+                  )}
+                </Button>
+              </div>
+              {!executor?.enabled || !executor.available ? (
+                <FormMessage tone="warning">
+                  {t("acpRelay.roles.unavailable")}
+                </FormMessage>
+              ) : routeChecks?.state === "failed" ? (
+                <FormMessage tone="error">{routeChecks.detail}</FormMessage>
+              ) : null}
+              <div className={pair}>
+                <Setting
+                  label={t("acpRelay.roles.model")}
+                  value={item.model}
+                  options={caps?.models}
+                  onChange={(model) => change({ model, effort: "" })}
+                />
+                <Setting
+                  label={t("acpRelay.roles.effort")}
+                  value={item.effort}
+                  options={
+                    !item.model || caps?.current.model === item.model
+                      ? caps?.efforts
+                      : undefined
+                  }
+                  onChange={(effort) => change({ effort })}
+                />
+              </div>
+              <div className={pair}>
+                <Setting
+                  label={t("acpRelay.roles.mode")}
+                  value={item.mode}
+                  options={
+                    !item.model || caps?.current.model === item.model
+                      ? caps?.modes
+                      : undefined
+                  }
+                  onChange={(mode) => change({ mode })}
+                />
+                <Pick
+                  label={t("acpRelay.roles.approval")}
+                  value={item.approval}
+                  choices={[
+                    ["manual", t("acpRelay.roles.manual")],
+                    ["caller", t("acpRelay.roles.caller")],
+                  ]}
+                  onChange={(v) =>
+                    change({ approval: v === "caller" ? "caller" : "manual" })
+                  }
+                />
+              </div>
+              <p className={sub}>{t("acpRelay.roles.check")}</p>
+              <Field
+                label={t("acpRelay.roles.instructions")}
+                htmlFor="role-instructions"
+              >
+                <Textarea
+                  id="role-instructions"
+                  rows={3}
+                  className="min-h-16"
+                  value={item.instructions}
+                  disabled={busy}
+                  onChange={(e) => change({ instructions: e.target.value })}
+                />
+              </Field>
+              <Label className="flex items-center justify-between gap-2 text-xs">
+                <span>{t("acpRelay.roles.tuning")}</span>
+                <Switch
+                  checked={item.allowTuning}
+                  disabled={busy}
+                  onCheckedChange={(allowTuning) => change({ allowTuning })}
+                />
+              </Label>
+            </PanelBody>
+            {(conflict || error) && (
+              <FormMessage tone="error">
+                {conflict ? t("acpRelay.roles.staleDraft") : error}
+              </FormMessage>
+            )}
+            <PanelFooter
+              className="gap-1 py-2"
+              actions={
+                <div className="flex flex-wrap justify-end gap-2">
+                  {draft && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={busy}
+                      onClick={reset}
+                    >
+                      {t("common.cancel")}
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    disabled={!canSave || busy}
+                    onClick={() =>
+                      void submit({
+                        action: "saveRole",
+                        role: rolePayload(item),
+                        revision: item.revision,
+                      })
+                    }
+                  >
+                    {t("common.save")}
+                  </Button>
+                </div>
+              }
+            >
+              {item.revision && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="text-danger-foreground"
+                  disabled={!!draft || busy}
+                  onClick={() => setConfirm("delete")}
+                >
+                  {t("common.delete")}
+                </Button>
+              )}
+            </PanelFooter>
+            <ConfirmDialog
+              open={!!confirm}
+              title={t(
+                confirm === "delete"
+                  ? "acpRelay.roles.delete"
+                  : "acpRelay.roles.discard",
+              )}
+              description={
+                confirm === "delete" ? item.name : t("acpRelay.roles.unsaved")
+              }
+              confirmLabel={t(
+                confirm === "delete" ? "common.delete" : "acpRelay.roles.drop",
+              )}
+              disabled={busy}
+              destructive
+              onCancel={() => setConfirm(null)}
+              onConfirm={() => {
+                if (confirm === "delete")
+                  void submit({
+                    action: "deleteRole",
+                    role: rolePayload(item),
+                    revision: item.revision,
+                  });
+                else {
+                  reset();
+                  openRole(destination);
+                }
+              }}
+            />
+          </>
+        ) : (
+          <PanelBody className="grid content-center justify-items-center gap-3 text-sm text-text-secondary">
+            {t("acpRelay.roles.intro")}
+          </PanelBody>
+        )}
+      </Panel>
+    </SplitWorkspace>
+  );
+}
+function rolePayload(role: RelayRole) {
+  const next = { ...role };
+  delete next.available;
+  return next;
+}
+
+function Value({ value }: { value: unknown }) {
+  const t = useT();
+  let text: string;
+  if (value === undefined || value === null) text = "—";
+  else if (typeof value === "boolean")
+    text = t(value ? "acpRelay.roles.enabled" : "acpRelay.roles.disabled");
+  else if (typeof value === "string") text = value || '""';
+  else text = JSON.stringify(value);
+  return (
+    <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">{text}</span>
+  );
+}
+
+function changeLabel(field: string, resource: ConfigChange["resource"]) {
+  const labels: Record<string, string> = {
+    caller: "roles.delegateAccess",
+    executor: resource === "role" ? "roles.executor" : "roles.runAccess",
+    skillId: "roles.skill",
+    projects: "roles.projects",
+    routes: "roles.editorRoutes",
+    command: "command",
+    args: "args",
+    name: resource === "role" ? "roles.name" : "name",
+    whenToUse: "roles.purpose",
+    instructions: "roles.rolePrompt",
+    model: "roles.model",
+    effort: "roles.effort",
+    mode: "roles.mode",
+    approval: "roles.approval",
+    enabled: "roles.enabled",
+  };
+  return labels[field] ? "acpRelay." + labels[field] : "";
+}
+
+// Show exactly what the desktop editor writer would change. A launcher
+// cannot supply a fake file diff or mark a failed preview as safe to apply.
+function useEditorPreview(entry?: ConfigChange) {
+  const [result, setResult] = useState<{
+    id: string;
+    change?: RelayEditorChange;
+    error?: string;
+  }>();
+  const id = entry?.changeId;
+  const editor =
+    entry?.status === "pending_approval" &&
+    entry.operation === "editor" &&
+    (entry.target === "zed" || entry.target === "jetbrains")
+      ? entry.target
+      : null;
+  const routes = entry?.after?.routes;
+  const routeKey = JSON.stringify(routes);
+  useEffect(() => {
+    if (!id || !editor || !Array.isArray(routes)) return;
+    let active = true;
+    applyRelayEditor(editor, routes, false)
+      .then((change) => {
+        if (active) setResult({ id, change });
+      })
+      .catch((e) => {
+        if (active) setResult({ id, error: String(e) });
+      });
+    return () => {
+      active = false;
+    };
+  }, [id, editor, routeKey]);
+  const preview = result?.id === id ? result : undefined;
+  return { editor, preview } as const;
+}
+
+export function ACPConfigChanges({
+  changes,
+  busy,
+  onAction,
+}: {
+  changes: ConfigChange[];
+  busy: boolean;
+  onAction: (a: RelayAction) => void;
+}) {
+  const t = useT();
+  const [selected, select] = useState("");
+  const [narrow, show] = useState(false);
+  const entry =
+    changes.find((v) => v.changeId === selected) ??
+    changes.find((v) => v.status === "pending_approval") ??
+    changes[0];
+  const { editor, preview } = useEditorPreview(entry);
+  if (!entry) return <FormMessage>{t("acpRelay.roles.noChanges")}</FormMessage>;
+  const pending = entry.status === "pending_approval";
+  const fields = Array.from(
+    new Set([
+      ...Object.keys(entry.before ?? {}),
+      ...Object.keys(entry.after ?? {}),
+    ]),
+  );
+  function badge(v: ConfigChange) {
+    return (
+      <StatusBadge
+        tone={
+          v.status === "applied"
+            ? "positive"
+            : v.status === "pending_approval"
+              ? "pending"
+              : v.status === "failed" || v.status === "conflict"
+                ? "negative"
+                : "neutral"
+        }
+      >
+        {t("acpRelay.roles." + v.status)}
+      </StatusBadge>
+    );
+  }
+  return (
+    <SplitWorkspace className={split} data-slot="acp-changes">
+      <Panel className={cn(shell, narrow && "@max-[720px]:hidden")}>
+        <PanelHeader size="sm">
+          <h2 className={title}>
+            <Terminal className="size-4" />
+            {t("acpRelay.roles.changes")}
+          </h2>
+        </PanelHeader>
+        <PanelBody className="p-0">
+          {changes.map((v) => (
+            <DataRow asChild key={v.changeId}>
+              <Button
+                className={row}
+                variant="ghost"
+                aria-current={v === entry ? "true" : undefined}
+                onClick={() => {
+                  select(v.changeId);
+                  show(true);
+                }}
+              >
+                <span className="grid min-w-0 flex-1 gap-1">
+                  <span className="truncate text-sm font-medium">
+                    {v.target}
+                  </span>
+                  <span className={cn(sub, "truncate")}>
+                    {v.client} · {v.resource} {v.operation}
+                  </span>
+                </span>
+                {badge(v)}
+              </Button>
+            </DataRow>
+          ))}
+        </PanelBody>
+      </Panel>
+      <Panel className={cn(shell, !narrow && "@max-[720px]:hidden")}>
+        <PanelHeader size="sm" actions={badge(entry)}>
+          <div className={title}>
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              className="@[720px]/workspace-surface:hidden"
+              aria-label={t("acpRelay.roles.back")}
+              onClick={() => show(false)}
+            >
+              <ArrowLeft />
+            </Button>
+            <h2 className="truncate">
+              {entry.client} · {entry.target}
+            </h2>
+          </div>
+        </PanelHeader>
+        <PanelBody
+          key={entry.changeId}
+          className="grid grid-cols-1 content-start gap-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <code className="text-xs break-all">
+              astrlink-acp {entry.resource} {entry.operation} {entry.target}
+            </code>
+            <span className={sub}>
+              {new Date(entry.created).toLocaleString()}
+            </span>
+          </div>
+          {entry.error && <FormMessage tone="error">{entry.error}</FormMessage>}
+          {pending && (
+            <FormMessage tone="warning">
+              {t(
+                entry.operation === "editor"
+                  ? "acpRelay.roles.editorWarning"
+                  : entry.resource === "access" &&
+                      entry.after?.executor === false &&
+                      entry.before?.executor === true
+                    ? "acpRelay.roles.pauseWarning"
+                    : "acpRelay.roles.changeWarning",
+              )}
+            </FormMessage>
+          )}
+          <Panel>
+            <Table className="table-fixed text-xs">
+              <TableHeader className="bg-muted/40">
+                <TableRow>
+                  {["param", "before", "after"].map((k) => (
+                    <TableHead key={k} className="whitespace-normal">
+                      {t("acpRelay.roles." + k)}
+                    </TableHead>
+                  ))}
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {fields.map((k) => (
+                  <TableRow key={k}>
+                    <TableCell className={cell}>
+                      {changeLabel(k, entry.resource)
+                        ? t(changeLabel(k, entry.resource))
+                        : k}
+                    </TableCell>
+                    <TableCell className={cell}>
+                      <Value value={entry.before?.[k]} />
+                    </TableCell>
+                    <TableCell className={cn(cell, "font-medium text-primary")}>
+                      <Value value={entry.after?.[k]} />
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </Panel>
+          {editor &&
+            (preview?.change ? (
+              <FileDiff
+                path={preview.change.path}
+                lines={changeDiff(editor, preview.change)}
+              />
+            ) : preview?.error ? (
+              <FormMessage tone="error">{preview.error}</FormMessage>
+            ) : (
+              <p className={sub}>{t("common.checking")}</p>
+            ))}
+          {!!entry.activeTasks && (
+            <p className={sub}>
+              {t("acpRelay.roles.active", { count: entry.activeTasks })}
+            </p>
+          )}
+          {!!entry.affected?.length && (
+            <p className="text-xs break-words text-text-secondary">
+              {t("acpRelay.roles.affected")} · {entry.affected.join(", ")}
+            </p>
+          )}
+          <p className={cn(sub, "break-all")}>{entry.changeId}</p>
+        </PanelBody>
+        {pending && (
+          <PanelFooter
+            className="py-2"
+            actions={
+              <div className="flex gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() =>
+                    onAction({
+                      action: "rejectChange",
+                      changeId: entry.changeId,
+                    })
+                  }
+                >
+                  {t("acpRelay.roles.reject")}
+                </Button>
+                <Button
+                  disabled={busy || (!!editor && !preview?.change)}
+                  size="sm"
+                  onClick={() =>
+                    onAction({
+                      action: "approveChange",
+                      changeId: entry.changeId,
+                    })
+                  }
+                >
+                  {t("acpRelay.roles.approve")}
+                </Button>
+              </div>
+            }
+          />
+        )}
+      </Panel>
+    </SplitWorkspace>
+  );
+}
+
+export function RoleReceipt({
+  run,
+  roles,
+  onRole,
+}: {
+  run: RoleRun;
+  roles?: RelayRole[];
+  onRole?: (id: string) => void;
+}) {
+  const t = useT();
+  const saved = roles?.find((r) => r.id === run.id);
+  return (
+    <section
+      data-slot="acp-role-receipt"
+      className="grid min-w-0 grid-cols-1 gap-2"
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <ShieldCheck className="size-4" />
+        {saved && onRole ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            className="max-w-full"
+            onClick={() => onRole(run.id)}
+            title={t("acpRelay.roles.openCurrent")}
+          >
+            <span className="truncate">{run.name}</span>
+            <ChevronRight />
+          </Button>
+        ) : (
+          <h3 className="break-all text-sm font-semibold">{run.name}</h3>
+        )}
+        <span className={sub}>{run.executor}</span>
+        <Badge variant="secondary">
+          {t("acpRelay.roles." + run.selection)}
+        </Badge>
+        <StatusBadge
+          tone={
+            run.state === "verified"
+              ? "positive"
+              : run.state === "blocked"
+                ? "negative"
+                : "pending"
+          }
+        >
+          {t(
+            run.state === "verified" &&
+              !Object.values(run.requested).some(Boolean)
+              ? "acpRelay.roles.inherit"
+              : "acpRelay.roles." + run.state,
+          )}
+        </StatusBadge>
+      </div>
+      {run.reason && <p className="text-sm break-words">{run.reason}</p>}
+      {run.error && <FormMessage tone="error">{run.error}</FormMessage>}
+      {!!run.candidates?.length && (
+        <HelpDisclosure
+          title={t("acpRelay.roles.atDispatch") + " · " + run.candidates.length}
+        >
+          <div className="grid gap-2">
+            {run.candidates.map((candidate) => {
+              const active = roles?.find(
+                (r) =>
+                  r.id === candidate.id && r.revision === candidate.revision,
+              );
+              return (
+                <div key={candidate.id} className="grid gap-1 break-words">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-foreground">
+                      {candidate.name}
+                    </span>
+                    {run.id === candidate.id && (
+                      <StatusBadge tone="positive">
+                        {t("acpRelay.roles.chosen")}
+                      </StatusBadge>
+                    )}
+                    {active ? (
+                      <span>
+                        {[
+                          active.executor,
+                          active.model,
+                          active.effort,
+                          active.mode,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </span>
+                    ) : (
+                      <code>{candidate.id}</code>
+                    )}
+                  </div>
+                  {active && <span>{active.whenToUse}</span>}
+                </div>
+              );
+            })}
+          </div>
+        </HelpDisclosure>
+      )}
+      {run.approval && (
+        <span className={sub}>
+          {t("acpRelay.roles.approval")} · {t("acpRelay.roles." + run.approval)}
+        </span>
+      )}
+      <Panel>
+        <Table className="table-fixed text-xs">
+          <TableHeader className="bg-muted/40">
+            <TableRow>
+              {["param", "configured", "requested", "reported"].map((h) => (
+                <TableHead key={h} className={cell}>
+                  {t("acpRelay.roles." + h)}
+                </TableHead>
+              ))}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {(["model", "effort", "mode"] as const).map((k) => (
+              <TableRow key={k}>
+                <TableCell className={cell}>
+                  {t("acpRelay.roles." + k)}
+                </TableCell>
+                <TableCell className={cell}>
+                  {run.configured[k] || t("acpRelay.roles.inherit")}
+                </TableCell>
+                <TableCell className={cell}>
+                  {run.requested[k] || t("acpRelay.roles.inherit")}
+                </TableCell>
+                <TableCell
+                  className={cn(
+                    cell,
+                    run.state === "blocked" &&
+                      run.requested[k] &&
+                      run.requested[k] !== run.reported[k] &&
+                      "text-danger-foreground",
+                  )}
+                >
+                  {run.reported[k] || "—"}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </Panel>
+    </section>
+  );
+}

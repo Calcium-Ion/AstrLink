@@ -36,3 +36,9 @@ func TestACPPermissionNotificationOpensActivity(t *testing.T) {
 		t.Fatalf("notification = %+v", options)
 	}
 }
+func TestACPConfigurationApprovalsAreDistinct(t *testing.T) {
+	p, err := acpPermissions([]byte(`{"changes":[{"changeId":"1","status":"applied"},{"changeId":"2","status":"pending_approval","resource":"role","operation":"create","target":"review","client":"Claude Code"}]}`))
+	if err != nil || len(p) != 1 || p[0].turn != "config-2" || p[0].title != "role create review" {
+		t.Fatal(p, err)
+	}
+}

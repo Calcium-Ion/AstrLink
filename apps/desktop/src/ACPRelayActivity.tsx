@@ -1,3 +1,4 @@
+import { RoleReceipt } from "./ACPRoles";
 import type { ReactNode } from "react";
 import { i18n, useT } from "./i18n";
 import {
@@ -155,7 +156,10 @@ function callSource(turn: RelayTurn) {
   return turn.device ? turn.client + " · " + turn.device : turn.client;
 }
 function callTarget(turn: RelayTurn) {
-  return turn.worker ? turn.agentName + " @ " + turn.worker : turn.agentName;
+  const name = turn.role
+    ? turn.role.name + " · " + turn.agentName
+    : turn.agentName;
+  return turn.worker ? name + " @ " + turn.worker : name;
 }
 
 function AgentMark({
@@ -218,6 +222,7 @@ function TurnDetail({
   onAction,
   showList,
   onBack,
+  onRole,
 }: {
   status: RelayStatus | null;
   turn: RelayTurn;
@@ -225,6 +230,7 @@ function TurnDetail({
   onAction: (action: RelayAction) => void;
   showList: boolean;
   onBack: () => void;
+  onRole?: (id: string) => void;
 }) {
   const t = useT();
   const permission = turn.permission;
@@ -338,6 +344,9 @@ function TurnDetail({
             </section>
           </FormMessage>
         )}
+        {turn.role && (
+          <RoleReceipt run={turn.role} roles={status?.roles} onRole={onRole} />
+        )}
         <section className="grid grid-cols-1 gap-2">
           <h3 className="text-xs font-medium text-muted-foreground">
             {t("acpRelay.activity.task")}
@@ -394,6 +403,7 @@ export function ACPRelayActivity({
   selected,
   onSelect,
   onAction,
+  onRole,
   onSetup,
 }: {
   isReady: boolean;
@@ -404,6 +414,7 @@ export function ACPRelayActivity({
   selected: string | null;
   onSelect: (turn: string) => void;
   onAction: (action: RelayAction) => void;
+  onRole?: (id: string) => void;
   onSetup: () => void;
 }) {
   const t = useT();
@@ -543,6 +554,7 @@ export function ACPRelayActivity({
           key={current.id}
           status={status}
           turn={current}
+          onRole={onRole}
           busy={busy}
           onAction={onAction}
           showList={showList}

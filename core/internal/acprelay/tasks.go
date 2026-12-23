@@ -26,6 +26,7 @@ type asyncTask struct {
 }
 
 type taskView struct {
+	Role      *RoleRun    `json:"role,omitempty"`
 	ID        string      `json:"taskId"`
 	Status    string      `json:"status"`
 	Session   string      `json:"sessionId,omitempty"`
@@ -242,10 +243,16 @@ func (r *Relay) startTask(socket net.Conn, h hello, owner string, run taskRunner
 	}
 	ctx, cancel := context.WithCancel(r.ctx)
 	j := &asyncTask{id: newID(), owner: owner, cancel: cancel, changed: make(chan struct{}), state: "running"}
+	if h.bound != nil {
+		j.turn = newTurn(h.Client, h.Agent, r.routes[h.Agent].Name, h.Directory, h.Task)
+		j.turn.Role = h.bound
+		j.turn.async = j
+		r.recent = append(r.recent, j.turn)
+	}
 	r.tasks[j.id] = j
 	r.wg.Go(func() { r.executeTask(ctx, j, h, run) })
 	r.mu.Unlock()
-	if out.Encode(reply{Task: &taskView{ID: j.id, Status: "running"}}) != nil {
+	if out.Encode(reply{Task: &taskView{ID: j.id, Status: "running", Role: h.bound}}) != nil {
 		cancel()
 	}
 }
@@ -269,7 +276,7 @@ func (r *Relay) executeTask(ctx context.Context, j *asyncTask, h hello, run task
 		err = errors.New(ack.Error)
 	}
 	if err == nil {
-		err = runDelegate(client, in, h, h.Session, h.Task, &text, io.Discard, j.owner != "")
+		err = runDelegate(client, in, h, h.Session, h.Task, &text, io.Discard, j.owner != "", func(s SessionSettings, err error) { r.reportRole(j, s, err) })
 	}
 	client.Close()
 	<-done
@@ -282,11 +289,20 @@ func (r *Relay) executeTask(ctx context.Context, j *asyncTask, h hello, run task
 	case err != nil:
 		j.state = "failed"
 		j.failure = short(err.Error(), 1024)
+		if j.turn != nil && j.turn.Role != nil && j.turn.Role.State == "starting" {
+			failed := *j.turn.Role
+			failed.State = "blocked"
+			failed.Error = j.failure
+			j.turn.Role = &failed
+		}
 	default:
 		j.state = "completed"
 		j.output = strings.TrimSuffix(text.String(), "\n")
 	}
 	j.finished = time.Now()
+	if j.turn != nil && j.turn.Ended == nil {
+		r.finishLocked(j.turn, j.state)
+	}
 	if r.taskExpiry == nil && r.tasks[j.id] == j {
 		r.taskExpiry = time.AfterFunc(taskRetention, r.expireTasks)
 	}
@@ -322,6 +338,7 @@ func (j *asyncTask) pending() *pendingPermission {
 func (j *asyncTask) view(result bool) *taskView {
 	v := &taskView{ID: j.id, Status: j.state, Failure: j.failure}
 	if j.turn != nil {
+		v.Role = j.turn.Role
 		v.Session = j.turn.session
 		v.Progress = append([]Step(nil), j.turn.Steps...)
 	}
@@ -363,7 +380,7 @@ func (j *asyncTask) view(result bool) *taskView {
 func (j *asyncTask) apply(q hello) error {
 	switch q.Mode {
 	case "cancel":
-		if j.state != "running" || j.turn != nil && j.turn.conn == nil {
+		if j.state != "running" || j.turn != nil && j.turn.Ended != nil {
 			return errors.New("task is no longer active")
 		}
 		j.state = "cancelled"

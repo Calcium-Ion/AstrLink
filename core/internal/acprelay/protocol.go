@@ -108,27 +108,33 @@ func short(value string, limit int) string {
 }
 
 type hello struct {
-	Task      string `json:"task,omitempty"`
-	Session   string `json:"session,omitempty"`
-	TaskID    string `json:"taskId,omitempty"`
-	RequestID string `json:"requestId,omitempty"`
-	After     string `json:"after,omitempty"`
-	Timeout   int    `json:"timeout,omitempty"`
-	Token     string `json:"token"`
-	Mode      string `json:"mode"`
-	Agent     string `json:"agent,omitempty"`
-	Client    string `json:"client,omitempty"`
-	Directory string `json:"directory,omitempty"`
-	Project   string `json:"project,omitempty"`
-	Approval  string `json:"approval,omitempty"`
-	Ticket    string `json:"ticket,omitempty"`
-	Decision  string `json:"decision,omitempty"`
+	Role         *RoleRequest   `json:"role,omitempty"`
+	Config       *configRequest `json:"config,omitempty"`
+	bound        *RoleRun
+	boundRoute   string
+	instructions string
+	Task         string `json:"task,omitempty"`
+	Session      string `json:"session,omitempty"`
+	TaskID       string `json:"taskId,omitempty"`
+	RequestID    string `json:"requestId,omitempty"`
+	After        string `json:"after,omitempty"`
+	Timeout      int    `json:"timeout,omitempty"`
+	Token        string `json:"token"`
+	Mode         string `json:"mode"`
+	Agent        string `json:"agent,omitempty"`
+	Client       string `json:"client,omitempty"`
+	Directory    string `json:"directory,omitempty"`
+	Project      string `json:"project,omitempty"`
+	Approval     string `json:"approval,omitempty"`
+	Ticket       string `json:"ticket,omitempty"`
+	Decision     string `json:"decision,omitempty"`
 }
 
 type reply struct {
-	Task   *taskView     `json:"task,omitempty"`
-	Error  string        `json:"error,omitempty"`
-	Agents []Destination `json:"agents,omitempty"`
+	Config json.RawMessage `json:"config,omitempty"`
+	Task   *taskView       `json:"task,omitempty"`
+	Error  string          `json:"error,omitempty"`
+	Agents []Destination   `json:"agents,omitempty"`
 }
 
 type message struct {
@@ -178,7 +184,7 @@ func dialContext(ctx context.Context, path string, request hello) (net.Conn, *bu
 	reader := bufio.NewReader(conn)
 	request.Token = d.Token
 	timeout := 8*time.Second + time.Duration(request.Timeout)*time.Second
-	if request.Mode == "stdio" || request.Mode == "run" {
+	if request.Mode == "stdio" || request.Mode == "run" || request.Mode == "config" && request.Config != nil && request.Config.Operation == "probe" {
 		timeout += adapterStartupTimeout
 	}
 	_ = conn.SetDeadline(time.Now().Add(timeout))

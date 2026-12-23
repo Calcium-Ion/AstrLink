@@ -352,7 +352,7 @@ it("names the caller reviewing a different agent's tool requests in Chinese", as
   );
   expect(dialog.textContent).toContain("由 Pi 决定是否允许本次操作");
   expect(dialog.textContent).toContain("1 分钟");
-  expect(dialog.textContent).toContain("调用记录");
+  expect(dialog.textContent).toContain("「任务」");
   expect(dialog.textContent).not.toContain("{{tool}}");
 });
 
@@ -537,11 +537,11 @@ it("starts in setup before the first call and links the empty activity view back
   await render(true);
   expect(
     container.querySelector('[role="tab"][aria-selected="true"]')?.textContent,
-  ).toBe("Sharing & setup");
-  await openTab("Activity");
+  ).toBe("Tool access");
+  await openTab("Tasks");
   const empty = container.querySelector('[data-slot="empty-state"]')!;
   expect(empty.textContent).toContain("No calls yet");
-  await act(async () => buttonIn(empty, "Sharing & setup").click());
+  await act(async () => buttonIn(empty, "Tool access").click());
   expect(container.querySelector('[data-slot="acp-agents"]')).not.toBeNull();
 });
 
@@ -577,7 +577,7 @@ it("opens recent calls on return and jumps from agent details to that agent's la
   bridge.getRelayStatus.mockResolvedValue(relay({ turns: [newer, completed] }));
   await render(true);
   expect(detail().textContent).toContain(newer.task);
-  await openTab("Sharing & setup");
+  await openTab("Tool access");
   await act(async () =>
     container
       .querySelector<HTMLButtonElement>('[aria-label="Team reviewer details"]')!
@@ -623,7 +623,7 @@ it("sends editor tool requests back to the client without any desktop approval c
   const card = detail().querySelector('[data-slot="acp-permission"]')!;
   expect(card.textContent).toContain("Return to Zed");
   expect(card.querySelector("button")).toBeNull();
-  await openTab("Sharing & setup");
+  await openTab("Tool access");
   expect(
     container.querySelector('[data-slot="acp-permission-banner"]'),
   ).toBeNull();
@@ -691,7 +691,7 @@ it("keeps the call count and opens a pending request even when a filter hides it
   await render(true);
   expect(
     container.querySelector('[role="tab"][aria-selected="true"]')?.textContent,
-  ).toBe("Activity2");
+  ).toBe("Tasks2");
   await act(async () => button("Failed0").click());
   expect(detail()).toBeNull();
   await act(async () => button("1 needs approval").click());
@@ -792,4 +792,202 @@ it("keeps Pi notification consent specific to Pi when the skill is shared", asyn
       { id: "pi", wsl: null, approval: "caller", pi_extension: true },
     ],
   );
+});
+
+const reviewRole = {
+  id: "review",
+  name: "Regression review",
+  executor: reviewer.id,
+  enabled: true,
+  available: true,
+  whenToUse: "Review patches for regressions",
+  instructions: "Only report actionable findings",
+  model: "large",
+  effort: "high",
+  mode: "read-only",
+  approval: "manual" as const,
+  allowTuning: false,
+  revision: "role-rev",
+};
+
+it("keeps a draft across tabs, separates instructions from role selection and saves the expected revision", async () => {
+  const status = relay({ roles: [reviewRole] });
+  bridge.getRelayStatus.mockResolvedValue(status);
+  bridge.changeRelay.mockResolvedValue(
+    relay({
+      roles: [
+        { ...reviewRole, enabled: false, available: false, revision: "next" },
+      ],
+    }),
+  );
+  await render(true, "roles");
+  expect(container.querySelector<HTMLTextAreaElement>("#role-use")?.value).toBe(
+    reviewRole.whenToUse,
+  );
+  expect(
+    container.querySelector<HTMLTextAreaElement>("#role-instructions")?.value,
+  ).toBe(reviewRole.instructions);
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>(
+        '[data-slot="acp-roles"] [role="switch"]',
+      )!
+      .click(),
+  );
+  await openTab("Tool access");
+  await openTab("Roles");
+  const scope = container.querySelector('[data-slot="acp-roles"]')!;
+  expect(scope.textContent).toContain("Unsaved");
+  await act(async () => buttonIn(scope, "Save").click());
+  const { available, ...payload } = reviewRole;
+  expect(available).toBe(true);
+  expect(bridge.changeRelay).toHaveBeenCalledExactlyOnceWith({
+    action: "saveRole",
+    role: { ...payload, enabled: false },
+    revision: "role-rev",
+  });
+  expect(scope.textContent).not.toContain("Unsaved");
+  await act(async () => buttonIn(scope, "New role").click());
+  expect(container.querySelector<HTMLInputElement>("#role-id")?.disabled).toBe(
+    false,
+  );
+  expect(buttonIn(scope, "Save").disabled).toBe(true);
+});
+
+it("loads the selected model's own session options without discarding the draft", async () => {
+  const status = relay({ roles: [reviewRole] });
+  bridge.getRelayStatus.mockResolvedValue(status);
+  bridge.changeRelay.mockResolvedValue({
+    ...status,
+    sessionOptions: {
+      [reviewer.id]: {
+        current: { model: "large", effort: "low", mode: "plan" },
+        models: ["large"],
+        efforts: ["low", "high"],
+        modes: ["plan", "read-only"],
+      },
+    },
+  });
+  await render(true, "roles");
+  await act(async () => button("Load session options").click());
+  expect(bridge.changeRelay).toHaveBeenCalledExactlyOnceWith({
+    action: "probeOptions",
+    agent: reviewer.id,
+    model: "large",
+  });
+  expect(
+    container.querySelector('[aria-label="Thinking level"]')?.textContent,
+  ).toContain("high");
+});
+
+it.each([
+  ["Apply this change", "approveChange", "applied"],
+  ["Reject", "rejectChange", "rejected"],
+] as const)(
+  "shows both sides of the access proposal and submits only its ID on %s",
+  async (label, action, result) => {
+    const item = {
+      changeId: "cfg",
+      resource: "access" as const,
+      operation: "set",
+      target: "gemini",
+      client: "Claude Code",
+      status: "pending_approval" as const,
+      created: new Date().toISOString(),
+      before: { caller: false },
+      after: { caller: true },
+      needsApproval: true,
+    };
+    bridge.getRelayStatus.mockResolvedValue(relay({ changes: [item] }));
+    bridge.changeRelay.mockResolvedValue(
+      relay({ changes: [{ ...item, status: result }] }),
+    );
+    await render(true);
+    const part = container.querySelector('[data-slot="acp-changes"]')!;
+    expect(part.textContent).toContain("gemini");
+    expect(part.textContent).toContain("Disabled");
+    expect(part.textContent).toContain("Enabled");
+    expect(onPendingChange).toHaveBeenLastCalledWith(1);
+    await act(async () => buttonIn(part, label).click());
+    expect(bridge.changeRelay).toHaveBeenCalledExactlyOnceWith({
+      action,
+      changeId: "cfg",
+    });
+    expect(onPendingChange).toHaveBeenLastCalledWith(0);
+  },
+);
+
+it("shows a blocked role task with requested and reported settings in task detail", async () => {
+  const settings = { model: "large", effort: "high", mode: "read-only" };
+  const turn: RelayTurn = {
+    ...completed,
+    state: "failed",
+    role: {
+      id: "review",
+      name: reviewRole.name,
+      executor: reviewer.id,
+      revision: "r1",
+      selection: "auto",
+      reason: "Regression risk",
+      candidates: [
+        { id: "review", name: "Regression review", revision: "r1" },
+        { id: "former", name: "Former role", revision: "r0" },
+      ],
+      approval: "manual",
+      state: "blocked",
+      configured: settings,
+      requested: { ...settings, effort: "xhigh" },
+      reported: { ...settings, effort: "low" },
+    },
+  };
+  bridge.getRelayStatus.mockResolvedValue(
+    relay({
+      turns: [turn],
+      roles: [{ ...reviewRole, id: "other", name: "Another role" }, reviewRole],
+    }),
+  );
+  await render(true, "activity");
+  const receipt = detail().querySelector('[data-slot="acp-role-receipt"]')!;
+  for (const label of [
+    "Automatic selection",
+    "Regression risk",
+    "Blocked before delivery",
+    "xhigh",
+    "low",
+  ])
+    expect(receipt.textContent).toContain(label);
+  expect(receipt.textContent).toContain("Former role");
+  expect(receipt.textContent).not.toContain("Another role");
+  await act(async () => buttonIn(receipt, reviewRole.name).click());
+  expect(container.querySelector<HTMLInputElement>("#role-name")?.value).toBe(
+    reviewRole.name,
+  );
+});
+
+it("checks editor changes against the host preview and blocks approval on preview error", async () => {
+  const item = {
+    changeId: "edit-zed",
+    resource: "access" as const,
+    operation: "editor",
+    target: "zed",
+    client: "Claude Code",
+    status: "pending_approval" as const,
+    created: new Date().toISOString(),
+    after: { routes: [reviewer.id] },
+    needsApproval: true,
+  };
+  bridge.applyRelayEditor.mockRejectedValue(
+    new Error("Editor settings unreadable"),
+  );
+  bridge.getRelayStatus.mockResolvedValue(relay({ changes: [item] }));
+  await render(true, "changes");
+  expect(bridge.applyRelayEditor).toHaveBeenCalledExactlyOnceWith(
+    "zed",
+    [reviewer.id],
+    false,
+  );
+  expect(container.textContent).toContain("Editor settings unreadable");
+  expect(button("Apply this change").disabled).toBe(true);
+  expect(button("Reject").disabled).toBe(false);
+  expect(bridge.changeRelay).not.toHaveBeenCalled();
 });

@@ -10,23 +10,8 @@ import (
 	"github.com/QuantumNous/astrlink/desktop/internal/wsl"
 )
 
-// ToolDirs holds the configuration directories that moved away from their
-// default place in a home, as CC Switch's directory settings record them;
-// "" keeps the default. Cursor has none.
-type ToolDirs struct {
-	Claude string
-	Codex  string
-	Grok   string
-	// Gemini is Gemini CLI's directory, `~/.gemini` by default.
-	Gemini string
-	// OpenCode is OpenCode's config directory, `~/.config/opencode` by
-	// default.
-	OpenCode string
-	// OpenClaw is OpenClaw's directory, `~/.openclaw` by default.
-	OpenClaw string
-	// Pi is Pi's agent directory, `~/.pi/agent` by default.
-	Pi string
-}
+// ToolDirs contains this home’s configuration directory overrides.
+type ToolDirs clientcatalog.ToolDirs
 
 // fields lists the directories, for code that treats each the same.
 func (d *ToolDirs) fields() []*string {

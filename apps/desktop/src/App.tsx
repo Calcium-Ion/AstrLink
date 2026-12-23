@@ -73,7 +73,7 @@ import { SafetyPolicy } from "./SafetyPolicy";
 import { AgentDebugSettings } from "./AgentDebugSettings";
 import { WebAgentTools } from "./WebAgentTools";
 import { ACPRelayPanel, type ACPRelayView } from "./ACPRelayPanel";
-import { pendingPermissions } from "./acp-relay-model";
+import { relayPendingCount } from "./acp-relay-model";
 import type { AgentSkillId } from "./agent-install-model";
 import { RawKeyReplacedGate } from "./RawSealingControls";
 import { useRawSealingStatus } from "./use-raw-sealing-status";
@@ -253,6 +253,8 @@ export function trayNavigationTarget(
     }
     case TRAY_PRIVACY_OVERVIEW_PAGE:
       return { kind: "safety", view: "overview" };
+    case "acpChanges":
+      return { kind: "acpRelay", view: "changes" };
     case ACP_ACTIVITY_PAGE:
       return { kind: "acpRelay", view: "activity" };
     case "overview":
@@ -542,7 +544,7 @@ export default function App() {
       try {
         const count = isWebEdition
           ? await getWebPendingCount()
-          : pendingPermissions((await getRelayStatus()).turns).length;
+          : relayPendingCount(await getRelayStatus());
         if (!cancelled) setACPPending(count);
       } catch (error) {
         console.error("Unable to read ACP Link permissions", error);

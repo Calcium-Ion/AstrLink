@@ -11,6 +11,7 @@ import {
 } from "./bridge";
 import {
   pendingPermissions,
+  pendingChanges,
   type RelayAction,
   type RelayEditorStatus,
   type RelayStatus,
@@ -18,6 +19,7 @@ import {
 } from "./acp-relay-model";
 import type { AgentInstallStatus } from "./agent-install-model";
 import { ACPRelaySetup } from "./ACPRelaySetup";
+import { ACPRoles, ACPConfigChanges } from "./ACPRoles";
 import {
   ACPRelayActivity,
   formatAgo,
@@ -34,11 +36,13 @@ import { StatusBadge } from "@/components/StatusBadge";
 import {
   Activity,
   BadgeAlert,
+  Bot,
+  Terminal,
   ChevronRight,
   Settings,
 } from "@/components/icons";
 
-export type ACPRelayView = "setup" | "activity";
+export type ACPRelayView = "setup" | "activity" | "roles" | "changes";
 
 const editorRefresh = 10_000;
 
@@ -133,6 +137,7 @@ export function ACPRelayPanel({
   const [filter, setFilter] = useState<ActivityFilter>("all");
   const [selected, setSelected] = useState<string | null>(null);
   const activityRef = useRef<HTMLDivElement>(null);
+  const [requestedRole, requestRole] = useState<{ id: string }>();
 
   // The target may already be selected with its approval above the viewport.
   function revealDetail() {
@@ -151,7 +156,16 @@ export function ACPRelayPanel({
 
   // Choose once per visit. A first call arriving during setup must not
   // unmount the user's editor or switch tabs under them.
-  const initialView = status && (status.turns.length ? "activity" : "setup");
+  const changeCount = pendingChanges(status).length;
+  const initialView =
+    status &&
+    (changeCount && !pendingPermissions(status.turns).length
+      ? "changes"
+      : status.turns.length
+        ? "activity"
+        : status.roles?.length
+          ? "roles"
+          : "setup");
   useEffect(() => {
     if (initialView) setView((current) => current ?? initialView);
   }, [initialView, request]);
@@ -213,8 +227,8 @@ export function ACPRelayPanel({
   const turns = status?.turns ?? [];
   const pending = pendingPermissions(turns);
   useEffect(() => {
-    if (status) onPendingChange?.(pending.length);
-  }, [status, pending.length, onPendingChange]);
+    if (status) onPendingChange?.(pending.length + changeCount);
+  }, [status, pending.length, changeCount, onPendingChange]);
 
   async function save(action: RelayAction) {
     const epoch = ++generation.current;
@@ -226,6 +240,10 @@ export function ACPRelayPanel({
         generation.current++;
         setStatus(next);
         setPollError("");
+        if (action.action === "approveChange" && !isWebEdition) {
+          void refreshTools();
+          void refreshEditors();
+        }
       }
     } finally {
       setBusy(false);
@@ -251,9 +269,11 @@ export function ACPRelayPanel({
     <Tabs
       className="h-full min-h-0 overflow-hidden"
       data-slot="acp-relay"
-      value={view ?? initialView ?? "setup"}
+      value={view === "changes" ? "activity" : (view ?? initialView ?? "setup")}
       onValueChange={(next) =>
-        next === "activity" ? openActivity(null) : setView("setup")
+        next === "activity"
+          ? openActivity(null)
+          : setView(next === "roles" ? "roles" : "setup")
       }
     >
       <PageHeader
@@ -269,10 +289,6 @@ export function ACPRelayPanel({
               className="ml-2"
               variant="line"
             >
-              <TabsTrigger value="setup">
-                <Settings aria-hidden="true" />
-                {t("acpRelay.views.setup")}
-              </TabsTrigger>
               <TabsTrigger value="activity">
                 <Activity aria-hidden="true" />
                 {t("acpRelay.views.activity")}
@@ -280,30 +296,63 @@ export function ACPRelayPanel({
                   {turns.length}
                 </Badge>
               </TabsTrigger>
+              {!isWebEdition && (
+                <TabsTrigger value="roles">
+                  <Bot aria-hidden="true" />
+                  {t("acpRelay.roles.tab")}
+                </TabsTrigger>
+              )}
+              <TabsTrigger value="setup">
+                <Settings aria-hidden="true" />
+                {t("acpRelay.views.setup")}
+              </TabsTrigger>
             </TabsList>
           </>
         }
         actions={
-          pending.length > 0 && view === "activity" ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              onClick={openPending}
-            >
-              <StatusBadge tone="pending">
-                {t("acpRelay.pending", { count: pending.length })}
-              </StatusBadge>
-              <ChevronRight aria-hidden="true" />
-            </Button>
-          ) : (
-            !turns.length &&
-            view === "setup" && (
-              <span className="hidden text-xs text-text-secondary @[680px]:block">
-                {t(isWebEdition ? "remoteACP.subtitle" : "acpRelay.subtitle")}
-              </span>
-            )
-          )
+          <>
+            {!isWebEdition &&
+              (view === "changes" || !!status?.changes?.length) && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={changeCount ? "outline" : "ghost"}
+                  onClick={() =>
+                    view === "changes" ? openActivity(null) : setView("changes")
+                  }
+                >
+                  <Terminal />
+                  {t(
+                    view === "changes"
+                      ? "acpRelay.roles.tasks"
+                      : "acpRelay.roles.changes",
+                  )}
+                  {changeCount > 0 && (
+                    <StatusBadge tone="pending">{changeCount}</StatusBadge>
+                  )}
+                </Button>
+              )}
+            {pending.length > 0 && view === "activity" ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={openPending}
+              >
+                <StatusBadge tone="pending">
+                  {t("acpRelay.pending", { count: pending.length })}
+                </StatusBadge>
+                <ChevronRight aria-hidden="true" />
+              </Button>
+            ) : (
+              !turns.length &&
+              view === "setup" && (
+                <span className="hidden text-xs text-text-secondary @[680px]:block">
+                  {t(isWebEdition ? "remoteACP.subtitle" : "acpRelay.subtitle")}
+                </span>
+              )
+            )}
+          </>
         }
       />
       {(error || pollError) && (
@@ -346,18 +395,45 @@ export function ACPRelayPanel({
           )}
         </div>
       </TabsContent>
+      {!isWebEdition && (
+        <TabsContent
+          forceMount
+          className="min-h-0 data-[state=inactive]:hidden"
+          value="roles"
+        >
+          <ACPRoles
+            requestedRole={requestedRole}
+            status={status}
+            busy={busy}
+            onSave={save}
+            onSetup={() => setView("setup")}
+          />
+        </TabsContent>
+      )}
       <TabsContent ref={activityRef} value="activity" className="min-h-0">
-        <ACPRelayActivity
-          isReady={isReady}
-          status={status}
-          busy={busy}
-          filter={filter}
-          onFilterChange={setFilter}
-          selected={selected}
-          onSelect={setSelected}
-          onAction={change}
-          onSetup={() => setView("setup")}
-        />
+        {view === "changes" ? (
+          <ACPConfigChanges
+            changes={status?.changes ?? []}
+            busy={busy}
+            onAction={change}
+          />
+        ) : (
+          <ACPRelayActivity
+            isReady={isReady}
+            status={status}
+            busy={busy}
+            filter={filter}
+            onFilterChange={setFilter}
+            selected={selected}
+            onRole={(id) => {
+              requestRole({ id });
+              setView("roles");
+            }}
+            onSelect={setSelected}
+            onAction={change}
+            onSetup={() => setView("setup")}
+          />
+        )}
       </TabsContent>
     </Tabs>
   );

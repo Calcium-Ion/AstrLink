@@ -79,6 +79,7 @@
   {
     "id": "gemini",
     "name": "Gemini CLI",
+    "skill": { "id": "gemini", "order": 9 },
     "command": "gemini",
     "npm": "@google/gemini-cli",
     "request": {
