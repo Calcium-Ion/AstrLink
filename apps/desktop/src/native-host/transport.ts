@@ -5,6 +5,7 @@ import {
   encode,
   CHUNK_BYTES,
   INLINE_LIMIT,
+  MAX_ACTIVE_CALLS,
   MAX_ENVELOPE,
   MAX_TRANSFERS,
   TRANSFER_TIMEOUT,
@@ -40,6 +41,8 @@ export class Transport {
   private sending = new Map<string, Sender>();
   private receiving = new Map<string, Receiver>();
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
+  private cancelIDs = new Set<string>();
+  private cancelFlush?: Promise<void>;
 
   constructor(
     readonly document: string,
@@ -54,8 +57,12 @@ export class Transport {
     this.post(encode(this.document, msg));
   }
 
-  on(name: string, listener: Listener) {
+  assertOpen() {
     if (this.closed) throw new Error("Desktop page closed");
+  }
+
+  on(name: string, listener: Listener) {
+    this.assertOpen();
     const listeners = this.listeners.get(name) ?? new Set<Listener>();
     this.listeners.set(name, listeners);
     const subscription: Listener = (value) => listener(value);
@@ -72,7 +79,7 @@ export class Transport {
     signal?: AbortSignal,
   ): Promise<T> {
     return new Promise((resolve, reject) => {
-      if (this.closed) throw new Error("Desktop page closed");
+      this.assertOpen();
       if (signal?.aborted)
         throw new HostError("canceled", "Desktop call canceled");
       const id = String(++this.nextID);
@@ -137,11 +144,42 @@ export class Transport {
 
   private cancel(id: string, message: string) {
     this.fail(id, new HostError("canceled", message));
-    try {
-      this.send({ kind: "cancel", id });
-    } catch {
-      // A destroyed WebView can no longer receive cancellation.
+    this.cancelIDs.add(id);
+    // Standalone aborts have no caller awaiting the flush.
+    if (!this.closed && !this.cancelFlush)
+      void this.flushCancels().catch(() => {});
+  }
+
+  // All synchronous aborts and their follow-up RPCs share this turn's flush.
+  flushCancels(): Promise<void> {
+    return (this.cancelFlush ??= new Promise<void>((resolve, reject) => {
+      queueMicrotask(() => {
+        this.cancelFlush = undefined;
+        // A failed post must not be followed by individual RPCs that could
+        // release a slot before the host has removed the batch.
+        if (this.postCancels()) resolve();
+        else reject(new Error("Could not send desktop cancellation"));
+      });
+    }));
+  }
+
+  private postCancels(): boolean {
+    const pending = [...this.cancelIDs];
+    this.cancelIDs.clear();
+    // A page can have more pending promises than the host can admit.
+    for (let i = 0; i < pending.length; i += MAX_ACTIVE_CALLS) {
+      const ids = pending.slice(i, i + MAX_ACTIVE_CALLS);
+      try {
+        this.send(
+          ids.length === 1
+            ? { kind: "cancel", id: ids[0] }
+            : { kind: "cancel", ids },
+        );
+      } catch {
+        return false;
+      }
     }
+    return true;
   }
 
   receive(raw: unknown) {
@@ -239,5 +277,7 @@ export class Transport {
       ...this.receiving.keys(),
     ]))
       this.cancel(id, "Desktop page closed");
+    // The page may disappear before its next microtask.
+    this.postCancels();
   }
 }

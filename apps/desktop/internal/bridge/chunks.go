@@ -25,19 +25,40 @@ type transferQueue struct {
 }
 
 type reservation struct {
-	queue *transferQueue
-	size  int
-	ready chan struct{}
+	queue    *transferQueue
+	callID   string
+	size     int
+	ready    chan struct{}
+	canceled bool // Removed from waiting without a grant, guarded by queue.mu.
+}
+
+func (q *transferQueue) reserve(size int) *reservation {
+	return q.reserveCall("", size)
 }
 
 // Enqueue synchronously in receive order. Only the worker waits for a grant.
-func (q *transferQueue) reserve(size int) *reservation {
-	r := &reservation{queue: q, size: size, ready: make(chan struct{})}
+func (q *transferQueue) reserveCall(callID string, size int) *reservation {
+	r := &reservation{queue: q, callID: callID, size: size, ready: make(chan struct{})}
 	q.mu.Lock()
 	q.waiting = append(q.waiting, r)
 	q.advanceLocked()
 	q.mu.Unlock()
 	return r
+}
+
+// Remove the whole batch before advancing past a blocked head. The workers
+// wake on context cancellation, never on a grant for a removed reservation.
+func (q *transferQueue) cancelWaiters(ids map[string]struct{}) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.waiting = slices.DeleteFunc(q.waiting, func(r *reservation) bool {
+		_, cancel := ids[r.callID]
+		if cancel {
+			r.canceled = true
+		}
+		return cancel
+	})
+	q.advanceLocked()
 }
 
 func (q *transferQueue) availableLocked() int {
@@ -92,6 +113,10 @@ func (r *reservation) resize(size int) bool {
 func (r *reservation) release() {
 	q := r.queue
 	q.mu.Lock()
+	defer q.mu.Unlock()
+	if r.canceled {
+		return
+	}
 	select {
 	case <-r.ready:
 		q.bytes -= r.size
@@ -101,7 +126,6 @@ func (r *reservation) release() {
 		q.waiting = slices.Delete(q.waiting, i, i+1)
 	}
 	q.advanceLocked()
-	q.mu.Unlock()
 }
 
 // Allocate only for chunks actually received. A declared 128 MiB size in a

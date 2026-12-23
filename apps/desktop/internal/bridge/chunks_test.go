@@ -324,6 +324,62 @@ func TestTransferQueueFairness(t *testing.T) {
 	last.release()
 }
 
+func TestCancelWaitersBeforeReleasingSlot(t *testing.T) {
+	q := transferQueue{budget: 10}
+	running := q.reserveCall("1", 8)
+	head := q.reserveCall("2", 7)
+	next := q.reserveCall("3", 1)
+	live := q.reserveCall("4", 2)
+
+	// Removing the head alone would allow both following calls to run.
+	// Simulate the running call unwinding before either queued worker wakes.
+	q.cancelWaiters(map[string]struct{}{"1": {}, "2": {}, "3": {}})
+	if len(q.waiting) != 0 || q.bytes != 10 || q.active != 2 {
+		t.Fatal("batch removal should admit only the unrelated waiter")
+	}
+	running.release()
+	for _, r := range []*reservation{head, next} {
+		select {
+		case <-r.ready:
+			t.Fatalf("canceled waiter %s was granted a slot", r.callID)
+		default:
+		}
+		r.release()
+	}
+	live.release()
+	if q.bytes != 0 || q.active != 0 {
+		t.Fatal("canceled waiters corrupted transfer accounting")
+	}
+}
+
+func TestBatchCancelChunkedTransfers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := NewRouter(WithInlineLimitBytes(128), WithChunkRawBytes(96), WithMaxEnvelopeBytes(512)).(*router)
+		handle(t, r, "large", func() string { return strings.Repeat("a", 300) })
+		ep := attach(t, r, Caller{WindowID: 1})
+		p := r.current(ep.caller)
+		ep.receive(t, r, Envelope{Kind: KindReady})
+		ep.receive(t, r, frame("in", make([]byte, 200), 96, 0))
+		if ep.next(t).Kind != KindChunkAck {
+			t.Fatal("missing ack for partial call")
+		}
+		ep.receive(t, r, call("out", "large"))
+		if ep.next(t).Kind != KindChunk {
+			t.Fatal("missing first reply chunk")
+		}
+		ep.receive(t, r, Envelope{Kind: KindCancel, Document: "old", IDs: []string{"in", "out"}})
+		synctest.Wait()
+		if p.incoming != 1 || len(p.outgoing) != 1 {
+			t.Fatal("stale page canceled live transfers")
+		}
+		ep.receive(t, r, Envelope{Kind: KindCancel, ID: "in", IDs: []string{"out", "out", "unknown"}})
+		assertIdle(t, p)
+		if p.incoming != 0 || len(ep.out) != 0 {
+			t.Fatal("batch left a partial call or sent a late reply")
+		}
+	})
+}
+
 func TestReplyReservationGrowth(t *testing.T) {
 	q := transferQueue{budget: outgoingBudget, headroom: snapshotHeadroom}
 	reply := q.reserve(serviceReplyBytes("ordinary"))

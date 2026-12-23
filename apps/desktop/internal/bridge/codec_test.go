@@ -34,3 +34,39 @@ func TestMalformedFrames(t *testing.T) {
 		}
 	}
 }
+
+func TestCancelFrames(t *testing.T) {
+	for _, raw := range []string{
+		`{"v":1,"kind":"cancel","document":"d","id":"1"}`,
+		`{"v":1,"kind":"cancel","document":"d","ids":["1","2","3"]}`,
+		`{"v":1,"kind":"cancel","document":"d","id":"1","ids":["1","2"]}`,
+	} {
+		msg, err := decode([]byte(raw))
+		if err != nil || !validInbound(msg) {
+			t.Fatalf("rejected %s: %v", raw, err)
+		}
+		if data, err := encode(msg); err != nil || string(data) != raw {
+			t.Fatalf("encoded %s as %s: %v", raw, data, err)
+		}
+	}
+	ids := make([]string, maxActiveCalls)
+	for i := range ids {
+		ids[i] = "1"
+	}
+	if !validInbound(Envelope{Kind: KindCancel, IDs: ids}) {
+		t.Fatal("rejected maximum batch")
+	}
+	for _, msg := range []Envelope{
+		{Kind: KindCancel},
+		{Kind: KindCancel, IDs: []string{}},
+		{Kind: KindCancel, ID: "1", IDs: []string{"2", ""}},
+		{Kind: KindCancel, IDs: []string{strings.Repeat("x", 129)}},
+		{Kind: KindCancel, IDs: append(ids, "2")},
+		{Kind: KindReady, IDs: []string{"1"}},
+		{Kind: KindCall, Method: "method", Args: []json.RawMessage{}, ID: "1", IDs: []string{"2"}},
+	} {
+		if validInbound(msg) {
+			t.Errorf("accepted invalid %s with %d IDs", msg.Kind, len(msg.IDs))
+		}
+	}
+}

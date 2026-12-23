@@ -7,6 +7,7 @@ import {
   hasNativeHost,
   getCurrentWindow,
 } from "./index";
+import { nativeRuntime } from "./runtime";
 
 function desktop() {
   const messages: Record<string, unknown>[] = [];
@@ -86,12 +87,53 @@ describe("native host", () => {
     expect(messages).toHaveLength(3);
   });
 
-  it("cancels the transport immediately even before Go registers a service test", async () => {
+  it("posts one atomic Batch Stop before any owner-scoped cancellation RPC", async () => {
+    const { messages, receive } = desktop();
+    const ids = ["running", "queued-1", "queued-2"];
+    const tests = Promise.allSettled(
+      ids.map((testId) =>
+        invoke("test_service", { serviceId: "svc", testId, input: {} }),
+      ),
+    );
+    const calls = messages.slice(1);
+    expect(calls.map((m) => m.method)).toEqual(
+      ids.map(() => "Services.TestService"),
+    );
+    const stops = Promise.allSettled(
+      ids.map((testId) =>
+        invoke("cancel_service_test", { serviceId: "svc", testId }),
+      ),
+    );
+    expect(messages).toHaveLength(4);
+    await nativeRuntime().transport.flushCancels();
+
+    const header = { v: 1, document: messages[0].document };
+    expect(messages.slice(4)).toEqual([
+      { ...header, kind: "cancel", ids: calls.map((m) => m.id) },
+      ...ids.map((testId, i) => ({
+        ...header,
+        kind: "call",
+        id: String(i + 4),
+        method: "Services.CancelServiceTest",
+        args: ["svc", testId],
+      })),
+    ]);
+    expect(await tests).toEqual(
+      ids.map(() => ({ status: "rejected", reason: "service_test_cancelled" })),
+    );
+    for (const rpc of messages.slice(5))
+      receive({ kind: "result", id: rpc.id, value: false });
+    expect(await stops).toEqual(
+      ids.map(() => ({ status: "fulfilled", value: true })),
+    );
+  });
+
+  it("cancels a single test before Go registers it and ignores finished tests", async () => {
     const { messages, receive } = desktop();
     const ids = { serviceId: "svc", testId: "test-1" };
     const test = invoke("test_service", { ...ids, input: { model: "m" } });
     const stop = invoke("cancel_service_test", ids);
-    // No reply or microtask turn should be needed to interrupt admission.
+    await expect(test).rejects.toBe("service_test_cancelled");
     expect(messages.slice(1)).toMatchObject([
       {
         kind: "call",
@@ -107,7 +149,6 @@ describe("native host", () => {
         args: ["svc", "test-1"],
       },
     ]);
-    await expect(test).rejects.toBe("service_test_cancelled");
     receive({ kind: "result", id: "2", value: false });
     await expect(stop).resolves.toBe(true);
 
@@ -115,9 +156,43 @@ describe("native host", () => {
     receive({ kind: "result", id: "3", value: "finished" });
     await expect(next).resolves.toBe("finished");
     const late = invoke("cancel_service_test", ids);
+    await nativeRuntime().transport.flushCancels();
     receive({ kind: "result", id: "4", value: false });
     await expect(late).resolves.toBe(false);
     expect(messages.filter((m) => m.kind === "cancel")).toHaveLength(1);
+  });
+
+  it("does not release a running slot by RPC if the batch post fails", async () => {
+    desktop();
+    const ids = ["running", "queued"].map((testId) => ({
+      serviceId: "svc",
+      testId,
+    }));
+    const tests = Promise.allSettled(
+      ids.map((args) => invoke("test_service", { ...args, input: {} })),
+    );
+    const post = vi
+      .spyOn(window.nsgo!, "postMessage")
+      .mockImplementation(() => {
+        throw new Error("post failed");
+      });
+    const stops = await Promise.allSettled(
+      ids.map((args) => invoke("cancel_service_test", args)),
+    );
+    expect(post).toHaveBeenCalledOnce();
+    expect(JSON.parse(post.mock.calls[0][0])).toMatchObject({
+      kind: "cancel",
+      ids: ["1", "2"],
+    });
+    expect(stops).toEqual(
+      ids.map(() => ({
+        status: "rejected",
+        reason: "Could not send desktop cancellation",
+      })),
+    );
+    expect(await tests).toEqual(
+      ids.map(() => ({ status: "rejected", reason: "service_test_cancelled" })),
+    );
   });
 
   it("keeps the original test cancellable after Go rejects a duplicate", async () => {
@@ -133,14 +208,15 @@ describe("native host", () => {
     });
     await expect(duplicate).rejects.toBe("service_test_already_running");
     const other = invoke("cancel_service_test", { ...ids, serviceId: "other" });
+    await nativeRuntime().transport.flushCancels();
     receive({ kind: "result", id: "3", value: false });
     await expect(other).resolves.toBe(false);
     expect(messages.some((m) => m.kind === "cancel")).toBe(false);
 
     const stop = invoke("cancel_service_test", ids);
+    await expect(first).rejects.toBe("service_test_cancelled");
     expect(messages.at(-2)).toMatchObject({ kind: "cancel", id: "1" });
     receive({ kind: "result", id: "4", value: true });
-    await expect(first).rejects.toBe("service_test_cancelled");
     await expect(stop).resolves.toBe(true);
   });
 
@@ -154,10 +230,26 @@ describe("native host", () => {
     const next = invoke("test_service", { ...ids, input: {} });
     await expect(first).rejects.toBe("service_test_cancelled");
     const stop = invoke("cancel_service_test", ids);
+    await expect(next).rejects.toBe("service_test_cancelled");
     expect(current.messages.at(-2)).toMatchObject({ kind: "cancel", id: "1" });
     current.receive({ kind: "result", id: "2", value: false });
-    await expect(next).rejects.toBe("service_test_cancelled");
     await expect(stop).resolves.toBe(true);
+  });
+
+  it("never sends a deferred cancellation RPC through a replacement page", async () => {
+    const old = desktop();
+    const ids = { serviceId: "svc", testId: "reused" };
+    const first = invoke("test_service", { ...ids, input: {} });
+    const stop = invoke("cancel_service_test", ids);
+    window.dispatchEvent(new Event("pagehide"));
+    const current = desktop();
+    const next = invoke("test_service", { ...ids, input: {} });
+    await expect(first).rejects.toBe("service_test_cancelled");
+    await expect(stop).rejects.toBe("Desktop page closed");
+    expect(old.messages.slice(2)).toMatchObject([{ kind: "cancel", id: "1" }]);
+    expect(current.messages).toHaveLength(2);
+    current.receive({ kind: "result", id: "1", value: "ok" });
+    await expect(next).resolves.toBe("ok");
   });
 
   it("wraps payloads and unsubscribes idempotently", async () => {

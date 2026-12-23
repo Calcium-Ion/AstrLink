@@ -47,11 +47,13 @@ func (r *router) Receive(ep Endpoint, raw string) {
 		r.log("bridge: invalid envelope")
 		return
 	}
-	if !p.accept(msg) || msg.ID == "" {
+	if !p.accept(msg) || msg.ID == "" && msg.Kind != KindCancel {
 		return
 	}
 	if msg.Kind != KindCall && !validInbound(msg) {
-		p.reject(msg.ID, errInvalidEnvelope)
+		if msg.ID != "" {
+			p.reject(msg.ID, errInvalidEnvelope)
+		}
 		return
 	}
 	if msg.Kind == KindCall && len(raw) > min(o.inlineLimitBytes, o.maxEnvelopeBytes) {
@@ -70,7 +72,7 @@ func (r *router) Receive(ep Endpoint, raw string) {
 		p.prepare(req, msg)
 		go p.run(req, msg, nil)
 	case KindCancel:
-		p.cancelRequest(msg.ID)
+		p.cancelRequests(msg)
 	case KindChunk:
 		p.receiveChunk(msg)
 	case KindChunkAck:
@@ -85,7 +87,13 @@ func (r *router) Receive(ep Endpoint, raw string) {
 func (p *page) prepare(req *request, msg Envelope) {
 	req.method = p.router.lookup(msg.Method)
 	if req.method != nil && req.method.replyBytes > 0 && validInbound(msg) {
-		req.slot = p.transfers.reserve(min(req.method.replyBytes, p.router.options.maxEnvelopeBytes))
+		// A chunked call can finish decoding during a batch cancel. Never
+		// enqueue it between removing the waiters and canceling their contexts.
+		p.mu.Lock()
+		if req.ctx.Err() == nil {
+			req.slot = p.transfers.reserveCall(msg.ID, min(req.method.replyBytes, p.router.options.maxEnvelopeBytes))
+		}
+		p.mu.Unlock()
 	}
 }
 

@@ -1020,6 +1020,70 @@ func TestQueuedServiceTestsNeverReachCoreAfterStop(t *testing.T) {
 	})
 }
 
+func TestBatchStopDoesNotAdmitQueuedServiceTests(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var quotas, tests, canceled atomic.Int32
+		release := make(chan struct{}, 3)
+		w := newServiceWindow(t, func(ctx context.Context, req Request) (Response, error) {
+			switch req.Path {
+			case ServicesPath + "/service_a/usage":
+				quotas.Add(1)
+				select {
+				case <-release:
+					return Response{Status: http.StatusOK, Body: raw(`{}`)}, nil
+				case <-ctx.Done():
+					return Response{}, ctx.Err()
+				}
+			case ServicesPath + "/service_a/test":
+				tests.Add(1)
+				<-ctx.Done()
+				canceled.Add(1)
+				return Response{}, ctx.Err()
+			default:
+				t.Errorf("unexpected path %s", req.Path)
+				return Response{}, errors.New("unexpected request")
+			}
+		})
+		for round := range 500 {
+			for i := range 3 {
+				w.call(fmt.Sprintf("quota-%d", i), "Services.GetServiceUsage", `"service_a"`)
+			}
+			w.call("1", "Services.TestService", `"service_a"`, `{}`, `"running"`)
+			synctest.Wait()
+			if quotas.Load() != 3 || tests.Load() != 1 {
+				t.Fatalf("round %d: expected three stalled quota reads and one running test", round)
+			}
+			w.call("2", "Services.TestService", `"service_a"`, `{}`, `"queued-1"`)
+			w.call("3", "Services.TestService", `"service_a"`, `{}`, `"queued-2"`)
+			synctest.Wait()
+			if tests.Load() != 1 || len(w.replies) != 0 {
+				t.Fatalf("round %d: expected two queued tests", round)
+			}
+
+			// The running test is first. Its slot becomes available while
+			// the quota reads are still stalled, before any follow-up RPC.
+			w.router.Receive(w, `{"v":1,"kind":"cancel","document":"d","ids":["1","2","3"]}`)
+			synctest.Wait()
+			if canceled.Swap(0) != 1 {
+				t.Fatalf("round %d: Stop must cancel exactly one running test", round)
+			}
+			for range 3 {
+				release <- struct{}{}
+			}
+			synctest.Wait()
+			if n := tests.Swap(0); n != 1 || len(w.replies) != 3 {
+				t.Fatalf("round %d: got %d dispatches to /test and %d replies", round, n, len(w.replies))
+			}
+			for range 3 {
+				if msg := w.next(t); msg.Kind != desktopbridge.KindResult || !strings.HasPrefix(msg.ID, "quota-") {
+					t.Fatalf("round %d: unexpected reply after Stop: %+v", round, msg)
+				}
+			}
+			quotas.Store(0)
+		}
+	})
+}
+
 func TestServiceTransportCancellation(t *testing.T) {
 	for _, id := range []*string{nil, ptr("test-1")} {
 		ctx, cancel := context.WithCancel(t.Context())
