@@ -12,7 +12,7 @@ import {
   Sync,
   Tokens,
   Usage,
-} from "../mygo";
+} from "./bindings";
 import type { CommandTable } from "./types";
 
 // Commands bound in commands_core.go: Core's lifecycle, preferences, links,

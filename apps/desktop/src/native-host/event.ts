@@ -14,6 +14,7 @@ export async function listen<T>(
   handler: (event: Event<T>) => void,
 ): Promise<UnlistenFn> {
   const event = eventTable[name as keyof typeof eventTable];
-  if (!event) throw new Error(`unknown desktop event: ${name}`);
+  if (!Object.hasOwn(eventTable, name))
+    throw new Error(`unknown desktop event: ${name}`);
   return event.on((payload) => handler({ payload: payload as T }));
 }

@@ -5,6 +5,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
+  asset: vi.fn(),
+  web: false,
   listPlugins: vi.fn(),
   getPluginHostSettings: vi.fn(),
   getPlugin: vi.fn(),
@@ -13,6 +15,15 @@ const mocks = vi.hoisted(() => ({
   warning: vi.fn(),
 }));
 
+vi.mock("./edition", () => ({
+  get isWebEdition() {
+    return mocks.web;
+  },
+}));
+vi.mock("./native-host/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./native-host/runtime")>()),
+  call: mocks.asset,
+}));
 vi.mock("./bridge", () => ({
   listPlugins: mocks.listPlugins,
   getPluginHostSettings: mocks.getPluginHostSettings,
@@ -88,6 +99,16 @@ describe("plugin interfaces", () => {
     localStorage.clear();
     plugins = {};
     appended = [];
+    mocks.web = false;
+    mocks.asset.mockResolvedValue({
+      content: "script",
+      mimeType: "text/javascript",
+    });
+    let nextID = 0;
+    vi.spyOn(URL, "createObjectURL").mockImplementation(
+      () => "blob:test-" + ++nextID,
+    );
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
     mocks.getPluginHostSettings.mockResolvedValue({ web_ui: false });
     mocks.updatePlugin.mockResolvedValue({ config: {} });
     // The window "loads" a script by running what the plugin's code would.
@@ -151,9 +172,13 @@ describe("plugin interfaces", () => {
       );
     };
     await render();
-    expect(appended).toEqual([
-      "astrlink-plugin://localhost/notes/client.js?v=v1",
-    ]);
+    expect(appended).toEqual(["blob:test-1"]);
+    expect(mocks.asset).toHaveBeenCalledWith("plugin.asset", {
+      key: "notes",
+      file: "client.js",
+      version: "v1",
+    });
+    expect(pluginOfScript(appended[0])).toBe("notes");
     expect(
       container.querySelector('[data-testid="notes-widget"]')?.textContent,
     ).toBe("notes");
@@ -178,6 +203,8 @@ describe("plugin interfaces", () => {
     await act(async () => pluginUi.refresh());
     await settle();
     expect(container.querySelector('[data-testid="notes-widget"]')).toBeNull();
+    expect(pluginOfScript(appended[0])).toBeNull();
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith(appended[0]);
   });
 
   it("keeps a failing component to itself and turns an interface off that keeps failing", async () => {
@@ -241,19 +268,52 @@ describe("plugin interfaces", () => {
     await settle();
   });
 
-  it("names where the code loads from on each platform", () => {
-    expect(pluginClientURL("notes", "abc")).toBe(
-      "astrlink-plugin://localhost/notes/client.js?v=abc",
+  it("ignores a superseded asset and revokes the old URL without dropping the new version", async () => {
+    let release!: (value: unknown) => void;
+    mocks.asset.mockReturnValueOnce(
+      new Promise((resolve) => {
+        release = resolve;
+      }),
     );
-    expect(
-      pluginOfScript("http://astrlink-plugin.localhost/notes/client.js?v=1"),
-    ).toBe("notes");
-    expect(pluginOfScript("/control/v1/plugins/notes/client.js?v=1")).toBe(
-      "notes",
+    mocks.listPlugins.mockResolvedValue(list({ key: "notes", version: "v1" }));
+    plugins.notes = () => {};
+    await render();
+    mocks.listPlugins.mockResolvedValue(list({ key: "notes", version: "v2" }));
+    await act(async () => pluginUi.refresh());
+    await settle();
+    release({ content: "old", mimeType: "text/javascript" });
+    await settle();
+    expect(appended).toEqual(["blob:test-1"]);
+    expect(pluginUi.get().loaded.notes).toBe("v2");
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:test-2");
+    expect(pluginOfScript("blob:test-1")).toBe("notes");
+  });
+
+  it("keeps same-origin web loading without desktop globals", async () => {
+    mocks.web = true;
+    mocks.getPluginHostSettings.mockResolvedValue({ web_ui: true });
+    mocks.listPlugins.mockResolvedValue(list({ key: "notes", version: "v1" }));
+    plugins.notes = () => {};
+    await render();
+    expect(appended[0]).toContain("/control/v1/plugins/notes/client.js?v=v1");
+    await expect(pluginClientURL("notes", "v 1")).resolves.toBe(
+      "/control/v1/plugins/notes/client.js?v=v%201",
     );
-    expect(
-      pluginOfScript("astrlink-plugin://localhost/ollama_rerank/client.js"),
-    ).toBe("ollama_rerank");
+    expect(pluginOfScript(appended[0])).toBe("notes");
     expect(pluginOfScript("https://example.com/app.js")).toBeNull();
+    expect(mocks.asset).not.toHaveBeenCalled();
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
+  });
+
+  it("does not install a rejected asset and releases failed scripts", async () => {
+    mocks.asset.mockRejectedValueOnce(new Error("unauthorized"));
+    mocks.listPlugins.mockResolvedValue(list({ key: "notes", version: "v1" }));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await render();
+    expect(appended).toEqual([]);
+    await act(async () => pluginUi.refresh());
+    await settle();
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:test-1");
+    expect(pluginUi.get().loaded).toEqual({});
   });
 });

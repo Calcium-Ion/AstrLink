@@ -1,8 +1,5 @@
-// The desktop host's commands: invoke(command, args) with the command's
-// snake_case name and camelCase arguments. Each command maps onto the
-// client `mygo generate` writes for the Go services (../mygo.ts); see the
-// commands-*.ts tables.
-import { isMyGo } from "mygo-runtime";
+// Map the public snake_case commands to the typed desktop services.
+import { nativeBridge } from "./runtime";
 import { agentsCommands } from "./commands-agents";
 import { clientsCommands } from "./commands-clients";
 import { coreCommands } from "./commands-core";
@@ -22,7 +19,7 @@ export const commandTable: CommandTable = {
 
 /** Reports whether the page runs in the desktop app. */
 export function isDesktopHost(): boolean {
-  return isMyGo();
+  return nativeBridge() !== undefined;
 }
 
 /**
@@ -34,7 +31,8 @@ export async function invoke<T>(
   args?: Record<string, unknown>,
 ): Promise<T> {
   const call = commandTable[command];
-  if (!call) throw `unknown desktop command: ${command}`;
+  if (!Object.hasOwn(commandTable, command))
+    throw `unknown desktop command: ${command}`;
   try {
     return (await call(args ?? {})) as T;
   } catch (error) {

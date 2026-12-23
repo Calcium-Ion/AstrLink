@@ -3,11 +3,15 @@ package control
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	desktopbridge "github.com/QuantumNous/astrlink/desktop/internal/bridge"
 )
 
 func TestPluginActionsMapToTheirControlRequests(t *testing.T) {
@@ -446,5 +450,124 @@ func TestMetadataCommandsSendTheirRequest(t *testing.T) {
 		if call() == nil || len(core.seen()) != 0 {
 			t.Errorf("%s reached Core", name)
 		}
+	}
+}
+
+func TestPluginAsset(t *testing.T) {
+	core := newFakeCore(t)
+	p := Plugins{API: &API{Caller: core}, Owner: desktopbridge.CallerLabel}
+	main := desktopbridge.ContextWithCaller(t.Context(), desktopbridge.Caller{Label: "main"})
+	valid := desktopbridge.PluginAssetRequest{Key: "notes", File: "client.js", Version: "v1"}
+	for _, label := range []string{"", PluginApprovalLabel, "tray-popover", "trajectory-inspector-1", "toy-main"} {
+		ctx := desktopbridge.ContextWithCaller(t.Context(), desktopbridge.Caller{Label: label})
+		if got, err := p.PluginAsset(ctx, valid); !errors.Is(err, desktopbridge.ErrUnauthorized) || got.Content != "" {
+			t.Errorf("caller %q got %+v, %v", label, got, err)
+		}
+	}
+	if _, err := (Plugins{API: p.API}).PluginAsset(main, valid); !errors.Is(err, desktopbridge.ErrUnauthorized) {
+		t.Errorf("missing owner: %v", err)
+	}
+	for _, key := range []string{"", "/notes", "../x", "Notes", "notes?", "_x", strings.Repeat("x", 65)} {
+		if _, err := p.PluginAsset(main, desktopbridge.PluginAssetRequest{Key: key, File: "client.js"}); err == nil {
+			t.Errorf("accepted key %q", key)
+		}
+	}
+	for _, file := range []string{"", "plugin.js", "../client.js", "client.js?token", "client.js/map", "client.js.map/.."} {
+		if _, err := p.PluginAsset(main, desktopbridge.PluginAssetRequest{Key: "notes", File: file}); err == nil {
+			t.Errorf("accepted file %q", file)
+		}
+	}
+	if len(core.seen()) != 0 {
+		t.Fatal("invalid call reached Core")
+	}
+
+	for _, tc := range []struct{ file, kind, body string }{
+		{"client.js", "text/javascript; charset=utf-8", `window.__astrlinkPlugins.define("笔记", () => {})`},
+		{"client.js.map", "application/json", `{"version":3}`},
+	} {
+		core.answer(http.StatusOK, "", tc.body)
+		got, err := p.PluginAsset(main, desktopbridge.PluginAssetRequest{Key: "1_notes", File: tc.file, Version: "?ignored=1"})
+		if err != nil || got.MIMEType != tc.kind || got.Content != tc.body {
+			t.Errorf("asset: %+v %v", got, err)
+		}
+		seen := core.seen()
+		if len(seen) != 1 || seen[0].method != "GET" || seen[0].path != "/control/v1/plugins/1_notes/"+tc.file || seen[0].auth != "Bearer operator-token" || seen[0].approval != "" {
+			t.Errorf("unexpected control request for %s", tc.file)
+		}
+	}
+	for _, status := range []int{http.StatusForbidden, http.StatusNotFound, http.StatusInternalServerError} {
+		core.answer(status, "", "operator-token")
+		if got, err := p.PluginAsset(main, valid); err == nil || strings.Contains(err.Error(), "operator-token") || got.Content != "" {
+			t.Errorf("unsafe response for %d", status)
+		}
+	}
+	p.API = &API{Caller: stubCaller{err: errors.New("operator-token")}}
+	if _, err := p.PluginAsset(main, valid); err == nil || strings.Contains(err.Error(), "operator-token") {
+		t.Fatal("exposed transport error")
+	}
+}
+
+type pluginEndpoint struct {
+	ctx     context.Context
+	caller  desktopbridge.Caller
+	replies chan []byte
+}
+
+func (e *pluginEndpoint) Caller() desktopbridge.Caller { return e.caller }
+func (e *pluginEndpoint) Context() context.Context     { return e.ctx }
+func (e *pluginEndpoint) Send(frame []byte) error {
+	select {
+	case e.replies <- frame:
+		return nil
+	case <-e.ctx.Done():
+		return e.ctx.Err()
+	}
+}
+
+func TestPluginAssetAliasAndApprovalOwnership(t *testing.T) {
+	core := newFakeCore(t)
+	core.answer(http.StatusOK, "", "define()")
+	approvals := &PluginApprovals{}
+	id := approvals.hold("notes", raw(`{}`), pendingPluginChange{})
+	router := desktopbridge.NewRouter()
+	if err := router.Bind(Plugins{API: &API{Caller: core}, Owner: desktopbridge.CallerLabel, Approvals: approvals}); err != nil {
+		t.Fatal(err)
+	}
+	for i, label := range []string{"main", PluginApprovalLabel} {
+		ep := &pluginEndpoint{ctx: t.Context(), caller: desktopbridge.Caller{WindowID: uint64(i + 1), Label: label, Epoch: 1}, replies: make(chan []byte, 1)}
+		router.Attach(ep)
+		defer router.Detach(ep.caller)
+		router.Receive(ep, `{"v":1,"kind":"ready","document":"d"}`)
+		invoke := func(reqID, method string, args ...any) desktopbridge.Envelope {
+			t.Helper()
+			params, _ := json.Marshal(append([]any{}, args...))
+			router.Receive(ep, `{"v":1,"kind":"call","document":"d","id":"`+reqID+`","method":"`+method+`","args":`+string(params)+`}`)
+			select {
+			case data := <-ep.replies:
+				var got desktopbridge.Envelope
+				if err := json.Unmarshal(data, &got); err != nil || got.ID != reqID || strings.Contains(string(data), "operator-token") {
+					t.Fatalf("invalid reply for %s", method)
+				}
+				return got
+			case <-time.After(3 * time.Second):
+				t.Fatalf("no reply for %s", method)
+			}
+			return desktopbridge.Envelope{}
+		}
+		asset := invoke("1", "plugin.asset", map[string]any{"key": "notes", "file": "client.js", "label": "main"})
+		pending := invoke("2", "Plugins.PluginApprovalPending")
+		if label == "main" {
+			if asset.Kind != "result" || !strings.Contains(string(asset.Value), "define()") {
+				t.Fatal("alias did not serve main")
+			}
+			if pending.Kind != "error" || invoke("3", "Plugins.PluginApprovalDecide", id, false, nil).Kind != "error" || approvals.Current() == nil {
+				t.Fatal("main accessed approval state")
+			}
+		} else if asset.Code != desktopbridge.ErrCodeUnauthorized || pending.Kind != "result" || !strings.Contains(string(pending.Value), id) {
+			t.Fatal("confirmation window must only read the pending change")
+		}
+	}
+	if len(core.seen()) != 1 {
+		t.Error("unauthorized asset request reached Core")
 	}
 }

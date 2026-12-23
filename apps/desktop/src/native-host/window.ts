@@ -1,13 +1,6 @@
-// The window hosting the page.
-// The label is what the host's preload script set for the window; the
-// controls are MyGo's, and the state the Window service reads.
-import {
-  currentWindow,
-  isMyGo,
-  onWindowActive,
-  windowActive,
-} from "mygo-runtime";
-import { Window, events } from "../mygo";
+import { events } from "./bindings";
+import { call, event, nativeRuntime } from "./runtime";
+import { hasNativeHost } from "./presence";
 import type { Event, UnlistenFn } from "./event";
 
 declare global {
@@ -30,23 +23,58 @@ export interface CurrentWindow {
   onFocusChanged(handler: (event: Event<boolean>) => void): Promise<UnlistenFn>;
 }
 
+type Action =
+  | "close"
+  | "minimize"
+  | "toggleMaximize"
+  | "isFocused"
+  | "isMaximized"
+  | "isFullscreen";
+
+const focusChanged = event<boolean>("window:focus");
+
+async function control(action: Action) {
+  return call<{ bool?: boolean }>("window.control", { action });
+}
+
+async function state(action: Action): Promise<boolean> {
+  const result = await control(action);
+  if (typeof result.bool !== "boolean") throw new Error("Invalid window state");
+  return result.bool;
+}
+
 const appWindow: CurrentWindow = {
   get label() {
     return window.__ASTRLINK_WINDOW_LABEL__ ?? "";
   },
-  close: () => currentWindow.close(),
-  minimize: () => currentWindow.minimize(),
-  toggleMaximize: () => currentWindow.toggleMaximize(),
-  isFocused: async () => windowActive(),
-  isFullscreen: async () => (await Window.windowState()).full_screen,
-  isMaximized: () => currentWindow.isMaximized(),
+  async close() {
+    await control("close");
+  },
+  async minimize() {
+    await control("minimize");
+  },
+  async toggleMaximize() {
+    await control("toggleMaximize");
+  },
+  async isFocused() {
+    const runtime = nativeRuntime();
+    if (runtime.focused !== undefined) return runtime.focused;
+    const focused = await state("isFocused");
+    // A focus transition while the read was in flight is more recent.
+    return runtime.focused ?? focused;
+  },
+  isFullscreen: () => state("isFullscreen"),
+  isMaximized: () => state("isMaximized"),
   onResized: async (handler) => events.windowResized.on(() => handler()),
   onFocusChanged: async (handler) =>
-    onWindowActive((focused) => handler({ payload: focused })),
+    focusChanged.on((focused) => {
+      if (typeof focused === "boolean") handler({ payload: focused });
+    }),
 };
 
 /** Returns the window hosting the page; throws outside the desktop app. */
 export function getCurrentWindow(): CurrentWindow {
-  if (!isMyGo()) throw new Error("not running in the AstrLink desktop app");
+  if (!hasNativeHost())
+    throw new Error("not running in the AstrLink desktop app");
   return appWindow;
 }

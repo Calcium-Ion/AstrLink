@@ -1,6 +1,6 @@
-// Whether the page runs with the desktop host, apart from ./core so a test
-// that mocks the commands keeps it.
-/** Reports whether the page has the desktop host: MyGo's runtime. */
+import { nativeBridge } from "./runtime";
+
+/** Presence for UI and browser previews, independent of command mocks. */
 export function hasNativeHost(): boolean {
-  return typeof window !== "undefined" && "mygo" in window;
+  return nativeBridge() !== undefined;
 }

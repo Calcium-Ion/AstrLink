@@ -1,4 +1,4 @@
-import { Release } from "../mygo";
+import { Release } from "./bindings";
 import type { CommandTable } from "./types";
 
 // Commands bound in commands_release.go: app updates and the privacy model

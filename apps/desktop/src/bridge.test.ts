@@ -679,7 +679,10 @@ describe("desktop bridge contract", () => {
   beforeEach(() => {
     invokeMock.mockReset();
     downloadMocks.downloadTextFile.mockReset();
-    vi.stubGlobal("window", { mygo: {} });
+    vi.stubGlobal("window", {
+      __ASTRLINK_NATIVE__: true,
+      nsgo: { postMessage: vi.fn() },
+    });
   });
 
   afterEach(() => {
@@ -2089,7 +2092,10 @@ describe("desktop bridge contract", () => {
 
 describe("provider test bridge", () => {
   it("uses the same cancellation ID for the test and cancel commands", async () => {
-    vi.stubGlobal("window", { mygo: {} });
+    vi.stubGlobal("window", {
+      __ASTRLINK_NATIVE__: true,
+      nsgo: { postMessage: vi.fn() },
+    });
     const input = {
       protocol: "openai.chat" as const,
       model: "test",
@@ -2122,7 +2128,10 @@ describe("provider test bridge", () => {
   });
 
   it("passes the selected provider and validates its result", async () => {
-    vi.stubGlobal("window", { mygo: {} });
+    vi.stubGlobal("window", {
+      __ASTRLINK_NATIVE__: true,
+      nsgo: { postMessage: vi.fn() },
+    });
     const input = {
       protocol: "openai.chat" as const,
       model: "test-model",

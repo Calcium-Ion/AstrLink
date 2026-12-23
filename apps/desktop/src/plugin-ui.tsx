@@ -41,7 +41,11 @@ import { isWebEdition } from "./edition";
 import { i18n, useT } from "./i18n";
 import { notify } from "./notify";
 import { useResolvedTheme } from "./theme";
-import { getDesktopPlatform } from "./window-chrome";
+import {
+  pluginAssetURL,
+  pluginForBlob,
+  releasePluginURL,
+} from "./native-host/plugin-assets";
 
 /**
  * Plugins' interface code (plugin platform v2, §6). A plugin's client.js,
@@ -84,9 +88,6 @@ export interface PluginSlotEntry {
 export type PluginNavigation =
   | { page: "overview" | "records" | "plugins" | "settings" }
   | { page: "plugin"; entry?: string };
-
-/** Must match `PluginScheme` in `internal/control/plugins.go`. */
-export const PLUGIN_SCHEME = "astrlink-plugin";
 
 const SAFE_MODE_KEY = "astrlink:plugin-ui-safe-mode";
 const LOADING_KEY = "astrlink:plugin-ui-loading";
@@ -145,6 +146,7 @@ class PluginUiStore {
     loaded: {},
   };
   private listeners = new Set<Listener>();
+  private scripts = new Map<string, string>();
   private failures = new Map<string, number[]>();
   private revisionListeners = new Set<Listener>();
   navigator: ((plugin: string, to: PluginNavigation) => void) | null = null;
@@ -182,6 +184,9 @@ class PluginUiStore {
 
   /** Drops what a plugin registered, as its interface stops. */
   drop(key: string) {
+    const url = this.scripts.get(key);
+    if (url) releasePluginURL(url);
+    this.scripts.delete(key);
     const loaded = { ...this.snapshot.loaded };
     delete loaded[key];
     this.set({
@@ -190,7 +195,8 @@ class PluginUiStore {
     });
   }
 
-  markLoaded(key: string, version: string) {
+  markLoaded(key: string, version: string, url: string) {
+    this.scripts.set(key, url);
     this.set({ loaded: { ...this.snapshot.loaded, [key]: version } });
   }
 
@@ -348,22 +354,24 @@ export function PluginSlot({
   );
 }
 
-/** Where the window loads a plugin's interface code from. */
-export function pluginClientURL(key: string, version: string): string {
-  const file = `${key}/client.js?v=${encodeURIComponent(version)}`;
-  if (isWebEdition) return `/control/v1/plugins/${file}`;
-  return getDesktopPlatform() === "windows"
-    ? `http://${PLUGIN_SCHEME}.localhost/${file}`
-    : `${PLUGIN_SCHEME}://localhost/${file}`;
+/** Web Edition keeps the same-origin Core URL and cookie authorization. */
+export async function pluginClientURL(
+  key: string,
+  version: string,
+): Promise<string> {
+  if (isWebEdition)
+    return `/control/v1/plugins/${key}/client.js?v=${encodeURIComponent(version)}`;
+  return pluginAssetURL(key, version);
 }
 
 /** The plugin whose interface code a script URL is, if any. */
 export function pluginOfScript(url: string | undefined): string | null {
+  if (!url) return null;
   const match =
-    /(?:astrlink-plugin:\/\/localhost|astrlink-plugin\.localhost|\/control\/v1\/plugins)\/([a-z0-9][a-z0-9_-]{0,63})\/client\.js/.exec(
-      url ?? "",
+    /\/control\/v1\/plugins\/([a-z0-9][a-z0-9_-]{0,63})\/client\.js(?:[?#]|$)/.exec(
+      url,
     );
-  return match ? match[1] : null;
+  return pluginForBlob(url) ?? match?.[1] ?? null;
 }
 
 type ClientFactory = (client: PluginClientHost) => void;
@@ -381,7 +389,10 @@ declare global {
   }
 }
 
-const defining = new Map<string, (factory: ClientFactory) => void>();
+const defining = new Map<
+  string,
+  { script: HTMLScriptElement; resolve: (factory: ClientFactory) => void }
+>();
 
 function installDefine() {
   if (window.__astrlinkPlugins) return;
@@ -389,32 +400,45 @@ function installDefine() {
     define(key, factory) {
       const waiting = defining.get(key);
       if (!waiting || typeof factory !== "function") return;
+      if (document.currentScript && document.currentScript !== waiting.script)
+        return;
       defining.delete(key);
-      waiting(factory);
+      waiting.resolve(factory);
     },
   };
 }
 
 /** Loads a plugin's wrapped interface code; resolves with its factory. */
-function loadScript(key: string, url: string): Promise<ClientFactory> {
+function loadScript(
+  key: string,
+  url: string,
+  signal: AbortSignal,
+): Promise<ClientFactory> {
   installDefine();
   return new Promise((resolve, reject) => {
-    defining.set(key, resolve);
     const script = document.createElement("script");
     script.src = url;
     script.async = true;
     script.dataset.plugin = key;
-    script.onerror = () => {
-      defining.delete(key);
+    const finish = () => {
+      signal.removeEventListener("abort", abort);
       script.remove();
+      if (defining.get(key)?.script === script) defining.delete(key);
+    };
+    const abort = () => {
+      finish();
+      reject(new Error("Plugin load canceled"));
+    };
+    signal.addEventListener("abort", abort, { once: true });
+    defining.set(key, { script, resolve });
+    script.onerror = () => {
+      finish();
       reject(new Error(`could not load the interface of ${key}`));
     };
     script.onload = () => {
-      script.remove();
-      if (defining.get(key) === resolve) {
-        defining.delete(key);
-        reject(new Error(`the interface of ${key} defined nothing`));
-      }
+      const missing = defining.get(key)?.script === script;
+      finish();
+      if (missing) reject(new Error(`the interface of ${key} defined nothing`));
     };
     document.head.append(script);
   });
@@ -583,14 +607,19 @@ export function PluginUiLoader({
     return () => {
       window.removeEventListener("error", onError);
       pluginUi.navigator = null;
+      for (const key of Object.keys(pluginUi.get().loaded)) pluginUi.drop(key);
     };
   }, []);
 
   useEffect(() => {
     if (!isReady) return;
-    let cancelled = false;
+    let loading: AbortController | undefined;
     let settle: ReturnType<typeof setTimeout> | undefined;
     const sync = async () => {
+      loading?.abort();
+      loading = new AbortController();
+      const { signal } = loading;
+      const stale = () => signal.aborted || pluginUi.get().safeMode !== "off";
       if (pluginUi.get().safeMode !== "off") return;
       let wanted: { key: string; name: string; version: string }[] = [];
       try {
@@ -606,7 +635,7 @@ export function PluginUiLoader({
       } catch {
         return;
       }
-      if (cancelled) return;
+      if (stale()) return;
       const loaded = pluginUi.get().loaded;
       for (const key of Object.keys(loaded)) {
         const still = wanted.find((item) => item.key === key);
@@ -620,29 +649,35 @@ export function PluginUiLoader({
       writeStorage(LOADING_KEY, String(Date.now()));
       await Promise.all(
         toLoad.map(async (item) => {
+          let url: string | undefined;
           try {
-            const factory = await loadScript(
-              item.key,
-              pluginClientURL(item.key, item.version),
-            );
-            if (cancelled || pluginUi.get().safeMode !== "off") return;
-            pluginUi.markLoaded(item.key, item.version);
+            url = await pluginClientURL(item.key, item.version);
+            if (stale()) return;
+            const factory = await loadScript(item.key, url, signal);
+            if (stale()) return;
+            pluginUi.markLoaded(item.key, item.version, url);
             factory(hostFor(item.key, item.name));
+            url = undefined; // The store now owns the URL until drop().
           } catch (error) {
+            if (stale()) return;
             console.error(
               `plugin ${item.key}: ${error instanceof Error ? error.message : String(error)}`,
             );
             pluginUi.fail(item.key, item.name);
+            pluginUi.drop(item.key);
+          } finally {
+            if (url) releasePluginURL(url);
           }
         }),
       );
+      if (signal.aborted) return;
       clearTimeout(settle);
       settle = setTimeout(() => writeStorage(LOADING_KEY, null), SETTLE_MS);
     };
     void sync();
     const stop = pluginUi.onRefresh(() => void sync());
     return () => {
-      cancelled = true;
+      loading?.abort();
       clearTimeout(settle);
       stop();
     };

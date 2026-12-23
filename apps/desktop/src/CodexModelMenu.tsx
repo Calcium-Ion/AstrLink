@@ -9,7 +9,7 @@ import {
 } from "@/components/ui/collapsible";
 import { getCodexModelReasoning } from "./bridge";
 import { maxListModels } from "./client-config-model";
-import type { CodexModelReasoning } from "./mygo";
+import type { CodexModelReasoning } from "./native-host/bindings";
 import { useT } from "./i18n";
 
 export function useCodexModelReasoning(

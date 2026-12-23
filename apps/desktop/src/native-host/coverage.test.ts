@@ -26,9 +26,7 @@ function sources(directory: string): string[] {
     if (entry.isDirectory()) {
       return entry.name === "native-host" ? [] : sources(path);
     }
-    return /\.tsx?$/.test(entry.name) &&
-      !/\.test\.tsx?$/.test(entry.name) &&
-      entry.name !== "mygo.ts"
+    return /\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name)
       ? [path]
       : [];
   });

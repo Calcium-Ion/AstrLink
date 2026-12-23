@@ -1,5 +1,5 @@
-import type { GoEvent } from "mygo-runtime";
-import { events } from "../mygo";
+import type { HostEvent } from "./runtime";
+import { events } from "./bindings";
 
 // The events the Go host emits, under the names the frontend listens to.
 export const eventTable = {
@@ -23,6 +23,6 @@ export const eventTable = {
   "toys:frames": events.toysFrames,
   "toys:idle": events.toysIdle,
   "toys:screen": events.toysScreen,
-} satisfies Record<string, GoEvent<unknown>>;
+} satisfies Record<string, HostEvent<unknown>>;
 
 export type EventName = keyof typeof eventTable;
