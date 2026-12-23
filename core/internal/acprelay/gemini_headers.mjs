@@ -24,13 +24,26 @@ export function bind(agent) {
   };
 }
 
+const realpath = realpathSync.native ?? realpathSync;
+
+function canonicalPath(value) {
+  if (!value) return null;
+  try {
+    const resolved = realpath(value);
+    return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  } catch {
+    return null;
+  }
+}
+
+const expected = canonicalPath(process.env.ASTRLINK_ACP_GEMINI);
 if (
   nodeModule.registerHooks &&
   process.argv.includes("--acp") &&
-  process.argv[1] &&
-  realpathSync(process.argv[1]) === process.env.ASTRLINK_ACP_GEMINI
+  expected &&
+  canonicalPath(process.argv[1]) === expected
 ) {
-  const bundle = dirname(process.env.ASTRLINK_ACP_GEMINI);
+  const bundle = dirname(expected);
   nodeModule.registerHooks({
     load(url, context, next) {
       const result = next(url, context);
@@ -40,8 +53,14 @@ if (
         !url.startsWith("file:")
       )
         return result;
-      const path = fileURLToPath(url);
+      let path;
+      try {
+        path = canonicalPath(fileURLToPath(url));
+      } catch {
+        return result;
+      }
       if (
+        !path ||
         dirname(path) !== bundle ||
         !/^gemini-[\w-]+\.js$/.test(basename(path))
       )
