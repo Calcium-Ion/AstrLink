@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"sync"
 )
 
@@ -67,6 +68,7 @@ func (r *router) Receive(ep Endpoint, raw string) {
 			p.reject(msg.ID, err)
 			return
 		}
+		p.prepare(req, msg)
 		go p.run(req, msg, nil)
 	case KindCancel:
 		p.cancelRequest(msg.ID)
@@ -79,11 +81,24 @@ func (r *router) Receive(ep Endpoint, raw string) {
 	}
 }
 
+// A potentially large read reserves space for the largest legal reply before
+// invoking the service. Reserve in call order without blocking Receive on a
+// worker, which would prevent acknowledgements and cancels from getting in.
+func (p *page) prepare(req *request, msg Envelope) {
+	req.method = p.router.lookup(msg.Method)
+	if req.method != nil && req.method.largeRead && validInbound(msg) {
+		req.slot = p.transfers.reserve(p.router.options.maxEnvelopeBytes)
+	}
+}
+
 // run owns the request through delivery of the final chunk. In particular,
 // large JSON decode, reflection and Core calls never run in a native callback.
 func (p *page) run(req *request, msg Envelope, chunks [][]byte) {
 	id := msg.ID
 	defer func() {
+		if req.slot != nil {
+			req.slot.release()
+		}
 		if recover() != nil {
 			p.router.log("bridge: panic dispatching command")
 			if req.ctx.Err() == nil {
@@ -104,36 +119,35 @@ func (p *page) run(req *request, msg Envelope, chunks [][]byte) {
 			return
 		}
 		msg = call
+		p.prepare(req, msg)
 	}
-	reply := p.router.dispatch(req.ctx, msg)
+	if req.slot != nil && req.slot.wait(req.ctx) != nil {
+		return
+	}
+	if p.ctx.Err() != nil {
+		return
+	}
+	value, err := req.invoke(msg)
 	if req.ctx.Err() != nil {
 		return
 	}
-	if err := p.deliver(req.ctx, reply); err != nil && req.ctx.Err() == nil {
+	reply := Envelope{ID: id, Kind: KindResult}
+	if err != nil {
+		reply = failure(id, err)
+	}
+	if err := p.deliver(req.ctx, reply, value, req.slot); err != nil && req.ctx.Err() == nil {
 		p.reject(id, err)
 	}
 }
 
-func (r *router) dispatch(ctx context.Context, msg Envelope) Envelope {
+func (req *request) invoke(msg Envelope) (any, error) {
 	if !validInbound(msg) {
-		return failure(msg.ID, errInvalidEnvelope)
+		return nil, errInvalidEnvelope
 	}
-	m := r.lookup(msg.Method)
-	if m == nil {
-		return failure(msg.ID, errUnknownMethod)
+	if req.method == nil {
+		return nil, errUnknownMethod
 	}
-	value, err := m.invoke(ctx, msg.Args)
-	if ctx.Err() != nil {
-		return failure(msg.ID, context.Canceled)
-	}
-	if err != nil {
-		return failure(msg.ID, err)
-	}
-	data, err := encode(value)
-	if err != nil {
-		return failure(msg.ID, errInternal)
-	}
-	return Envelope{ID: msg.ID, Kind: KindResult, Value: data}
+	return req.method.invoke(req.ctx, msg.Args)
 }
 
 // A single writer serializes native posts without holding registry/page locks.
@@ -212,19 +226,49 @@ func (p *page) reject(id string, err error) {
 	p.control(failure(id, err))
 }
 
-func (p *page) deliver(ctx context.Context, msg Envelope) error {
+func (p *page) deliver(ctx context.Context, msg Envelope, value any, slot *reservation) error {
 	msg.Version = ProtocolVersion
 	msg.Document = p.document
-	data, err := encode(msg)
+	o := p.router.options
+	// Ordinary Core reads can also turn out to be large. Once the raw body
+	// is known, wait before allocating its encoded response envelope.
+	if slot == nil && responseBodySize(value) > o.inlineLimitBytes {
+		slot = p.transfers.reserve(o.maxEnvelopeBytes)
+		defer slot.release()
+		if err := slot.wait(ctx); err != nil {
+			return err
+		}
+	}
+	var wire any = msg
+	if msg.Kind == KindResult {
+		// Marshal the result directly into its envelope, including explicit
+		// null, without retaining a second large json.RawMessage.
+		wire = struct {
+			Envelope
+			Value any `json:"value"`
+		}{msg, value}
+	}
+	data, err := encode(wire)
 	if err != nil {
 		return errInternal
 	}
-	o := p.router.options
 	if len(data) > o.maxEnvelopeBytes {
 		return errTooLarge
 	}
 	if len(data) <= o.inlineLimitBytes {
 		return p.write(ctx, data)
 	}
-	return p.sendChunks(ctx, msg.ID, data)
+	return p.sendChunks(ctx, msg.ID, data, slot)
+}
+
+func responseBodySize(value any) int {
+	switch v := value.(type) {
+	case json.RawMessage:
+		return len(v)
+	case []byte:
+		return len(v)
+	case string:
+		return len(v)
+	}
+	return 0
 }

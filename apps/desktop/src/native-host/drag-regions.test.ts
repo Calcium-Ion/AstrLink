@@ -28,6 +28,7 @@ function chrome() {
 }
 
 afterEach(() => {
+  call.mockReset();
   document.body.replaceChildren();
   delete window.nsgo;
   delete window.__ASTRLINK_NATIVE__;
@@ -109,4 +110,46 @@ it("coalesces resize callbacks, reports viewport metrics and clears the last mea
   stop();
   expect(disconnect).toHaveBeenCalled();
   expect(call.mock.lastCall![1].regions).toEqual([]);
+  await Promise.resolve();
+});
+
+it("keeps remounted StrictMode regions when the first mount replies late", async () => {
+  window.__ASTRLINK_NATIVE__ = true;
+  window.nsgo = { postMessage: vi.fn() };
+  let reply!: () => void;
+  const delayed = new Promise<void>((resolve) => {
+    reply = resolve;
+  });
+  call.mockReturnValueOnce(delayed);
+  const header = chrome();
+  const unmount = observeDragRegions(header)!;
+  unmount();
+  rect(header, 0, 0, 410, 36);
+  const stop = observeDragRegions(header)!;
+  expect(call).toHaveBeenCalledOnce();
+  reply();
+  await delayed;
+  await Promise.resolve();
+  expect(call.mock.calls.map(([, update]) => update.regions)).toEqual([
+    [{ x: 0, y: 0, width: 500, height: 36 }],
+    [{ x: 0, y: 0, width: 410, height: 36 }],
+  ]);
+  stop();
+  expect(call.mock.lastCall![1].regions).toEqual([]);
+  await Promise.resolve();
+});
+
+it("ignores an older observer's cleanup after a new owner has mounted", async () => {
+  window.__ASTRLINK_NATIVE__ = true;
+  window.nsgo = { postMessage: vi.fn() };
+  const old = observeDragRegions(chrome())!;
+  await Promise.resolve();
+  const stop = observeDragRegions(chrome())!;
+  await Promise.resolve();
+  old();
+  await Promise.resolve();
+  expect(call).toHaveBeenCalledTimes(2);
+  expect(call.mock.lastCall![1].regions).toHaveLength(1);
+  stop();
+  await Promise.resolve();
 });

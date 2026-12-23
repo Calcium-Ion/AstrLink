@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -48,6 +49,82 @@ func TestEventRoutingAndOrder(t *testing.T) {
 				t.Fatalf("broadcast: %+v", got)
 			}
 		}
+	})
+}
+
+func TestLargeEventsWaitInOrderBehindReplies(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := NewRouter(WithInlineLimitBytes(128), WithChunkRawBytes(96), WithMaxEnvelopeBytes(1024),
+			WithErrorLogger(t.Errorf)).(*router)
+		handle(t, r, "large", func() string { return strings.Repeat("a", 320) })
+		ep := attach(t, r, Caller{WindowID: 1})
+		ep.receive(t, r, Envelope{Kind: KindReady})
+		for i := range maxTransfers {
+			ep.receive(t, r, call(fmt.Sprint(i), "large"))
+			if first := ep.next(t); first.Kind != KindChunk || *first.Index != 0 {
+				t.Fatal("failed to occupy all transfers")
+			}
+		}
+		names := []string{"plugin-approval-changed", "tray:navigate", "app-update-status", "tray:navigate"}
+		values := []string{strings.Repeat("a", 250), "overview", strings.Repeat("b", 420), strings.Repeat("c", 350)}
+		for i, name := range names {
+			if err := r.Emit(ep.caller, name, values[i]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		synctest.Wait()
+		if len(ep.out) != 0 {
+			t.Fatal("event overtook the first blocked event")
+		}
+		ep.receive(t, r, Envelope{Kind: KindCancel, ID: "0"})
+		for i, name := range names {
+			msg := ep.next(t)
+			if len(values[i]) > 128 {
+				synctest.Wait()
+				if len(ep.out) != 0 {
+					t.Fatal("next event arrived before final acknowledgement")
+				}
+				msg = finishTransfer(t, r, ep, msg)
+			}
+			var value string
+			if msg.Kind != KindEvent || msg.Name != name || json.Unmarshal(msg.Payload, &value) != nil || value != values[i] {
+				t.Fatalf("event %d missing or out of order: %s %s", i, msg.Kind, msg.Name)
+			}
+		}
+		for i := 1; i < maxTransfers; i++ {
+			ep.receive(t, r, Envelope{Kind: KindCancel, ID: fmt.Sprint(i)})
+		}
+		assertIdle(t, r.current(ep.caller))
+	})
+}
+
+func TestEventFitsBesideLargeReply(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := NewRouter(WithInlineLimitBytes(128), WithChunkRawBytes(96), WithMaxEnvelopeBytes(1024)).(*router)
+		handle(t, r, "large", func() string { return strings.Repeat("x", 720) })
+		ep := attach(t, r, Caller{WindowID: 1})
+		p := r.current(ep.caller)
+		p.transfers.budget = 1200
+		ep.receive(t, r, Envelope{Kind: KindReady})
+		ep.receive(t, r, call("1", "large"))
+		reply := ep.next(t)
+		// Both the event name and payload require JSON escaping.
+		name, value := "update\"status", strings.Repeat("\u2028", 40)
+		if err := r.Emit(ep.caller, name, value); err != nil {
+			t.Fatal(err)
+		}
+		event := ep.next(t)
+		synctest.Wait()
+		if p.transfers.active != 2 || p.transfers.bytes != reply.Size+event.Size || p.transfers.bytes > p.transfers.budget {
+			t.Fatalf("incorrect charge for two simultaneous transfers: %d", p.transfers.bytes)
+		}
+		got := finishTransfer(t, r, ep, event)
+		var payload string
+		if got.Name != name || json.Unmarshal(got.Payload, &payload) != nil || payload != value {
+			t.Fatal("incorrect event envelope")
+		}
+		finishTransfer(t, r, ep, reply)
+		assertIdle(t, p)
 	})
 }
 

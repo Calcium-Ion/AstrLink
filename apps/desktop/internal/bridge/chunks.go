@@ -3,14 +3,91 @@ package bridge
 import (
 	"context"
 	"encoding/base64"
+	"slices"
 	"strconv"
+	"sync"
 	"time"
 )
 
 const (
 	maxTransfers    = 4
+	outgoingBudget  = 192 << 20
 	transferTimeout = 30 * time.Second
 )
+
+// Replies and events share one FIFO per document. Reserve both resources
+// together so a sender never holds one while waiting for the other.
+type transferQueue struct {
+	mu                    sync.Mutex
+	budget, bytes, active int
+	waiting               []*reservation
+}
+
+type reservation struct {
+	queue *transferQueue
+	size  int
+	ready chan struct{}
+}
+
+// Enqueue synchronously in receive order. Only the worker waits for a grant.
+func (q *transferQueue) reserve(size int) *reservation {
+	r := &reservation{queue: q, size: size, ready: make(chan struct{})}
+	q.mu.Lock()
+	q.waiting = append(q.waiting, r)
+	q.advanceLocked()
+	q.mu.Unlock()
+	return r
+}
+
+func (q *transferQueue) advanceLocked() {
+	for len(q.waiting) > 0 && q.active < maxTransfers {
+		r := q.waiting[0]
+		// An otherwise valid envelope can exceed a smaller configured budget.
+		// Allow it alone, without letting smaller requests skip the line.
+		if q.active > 0 && q.bytes+r.size > q.budget {
+			return
+		}
+		q.waiting[0] = nil
+		q.waiting = q.waiting[1:]
+		q.active++
+		q.bytes += r.size
+		close(r.ready)
+	}
+}
+
+func (r *reservation) wait(ctx context.Context) error {
+	select {
+	case <-r.ready:
+	case <-ctx.Done():
+	}
+	return ctx.Err()
+}
+
+// Once encoded, keep only the actual wire size charged until the last ack.
+func (r *reservation) shrink(size int) {
+	q := r.queue
+	q.mu.Lock()
+	q.bytes -= r.size - size
+	r.size = size
+	q.advanceLocked()
+	q.mu.Unlock()
+}
+
+// Also called when cancellation races a grant or interrupts a queued wait.
+func (r *reservation) release() {
+	q := r.queue
+	q.mu.Lock()
+	select {
+	case <-r.ready:
+		q.bytes -= r.size
+		q.active--
+	default:
+		i := slices.Index(q.waiting, r)
+		q.waiting = slices.Delete(q.waiting, i, i+1)
+	}
+	q.advanceLocked()
+	q.mu.Unlock()
+}
 
 // Allocate only for chunks actually received. A declared 128 MiB size in a
 // first frame must not itself reserve 128 MiB.
@@ -97,19 +174,29 @@ func (p *page) acknowledge(msg Envelope) {
 	}
 }
 
-func (p *page) sendChunks(parent context.Context, id string, raw []byte) error {
-	p.mu.Lock()
-	if len(p.outgoing) >= maxTransfers {
-		p.mu.Unlock()
-		return errBusy
+func (p *page) sendChunks(parent context.Context, id string, raw []byte, slot *reservation) error {
+	if slot == nil {
+		slot = p.transfers.reserve(len(raw))
+		defer slot.release()
+		if err := slot.wait(parent); err != nil {
+			return err
+		}
+	} else {
+		slot.shrink(len(raw))
 	}
+	p.mu.Lock()
 	if id == "" {
-		p.eventID++
-		id = "event:" + strconv.FormatUint(p.eventID, 10)
+		for {
+			p.eventID++
+			id = "event:" + strconv.FormatUint(p.eventID, 10)
+			if p.active[id] == nil {
+				break
+			}
+		}
 	}
 	if p.outgoing[id] != nil {
 		p.mu.Unlock()
-		return errBusy
+		return errInvalidEnvelope
 	}
 	ctx, cancel := context.WithCancel(parent)
 	tx := &transmission{cancel: cancel}

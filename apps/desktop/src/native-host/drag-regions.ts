@@ -73,36 +73,54 @@ function measurement(regions: Region[]) {
   };
 }
 
-export function observeDragRegions(header: HTMLElement) {
-  if (!hasNativeHost()) return;
-  let last = "";
-  let sending = false;
-  let pending: ReturnType<typeof measurement> | undefined;
+// The native window has one set of regions. Its writer must outlive a React
+// effect so a remount can replace a queued clear while a call is in flight.
+class DragReports {
+  owner = 0;
+  private last = "";
+  private sending = false;
+  private pending?: { owner: number; bounds: ReturnType<typeof measurement> };
 
-  // Serialize updates so a slow native resize cannot overwrite newer bounds.
-  const report = async (regions: Region[]) => {
-    pending = measurement(regions);
-    if (sending) return;
-    sending = true;
-    while (pending) {
-      const update = pending;
-      pending = undefined;
+  async report(owner: number, regions: Region[]) {
+    if (owner !== this.owner) return;
+    this.pending = { owner, bounds: measurement(regions) };
+    if (this.sending) return;
+    this.sending = true;
+    while (this.pending) {
+      const update = this.pending;
+      this.pending = undefined;
+      if (update.owner !== this.owner) continue;
       const key = JSON.stringify(update);
-      if (key === last) continue;
+      if (key === this.last) continue;
       try {
-        await call("window.dragRegions", update);
-        last = key;
+        await call("window.dragRegions", update.bounds);
+        if (update.owner === this.owner) this.last = key;
       } catch {
         console.error("Unable to update window drag regions");
       }
     }
-    sending = false;
-  };
+    this.sending = false;
+  }
+}
+
+const reports = new WeakMap<Document, DragReports>();
+
+export function observeDragRegions(header: HTMLElement) {
+  if (!hasNativeHost()) return;
+  const doc = header.ownerDocument;
+  const writer = reports.get(doc) ?? new DragReports();
+  reports.set(doc, writer);
+  const owner = ++writer.owner;
+  let stopped = false;
+  const current = () => !stopped && owner === writer.owner;
   // ResizeObserver already runs before paint. Waiting another animation
   // frame would leave old hit targets over controls that just moved.
-  const update = () => void report(dragRegions(header));
+  const update = () => {
+    if (current()) void writer.report(owner, dragRegions(header));
+  };
   const resize = new ResizeObserver(update);
   const watch = () => {
+    if (!current()) return;
     resize.disconnect();
     resize.observe(header);
     for (const element of header.querySelectorAll("*")) resize.observe(element);
@@ -121,16 +139,19 @@ export function observeDragRegions(header: HTMLElement) {
     scale.addEventListener("change", onScale, { once: true });
   };
   const onScale = () => {
+    if (!current()) return;
     observeScale();
     update();
   };
   observeScale();
   watch();
   return () => {
+    if (stopped) return;
+    stopped = true;
     scale.removeEventListener("change", onScale);
     mutations.disconnect();
     resize.disconnect();
     window.removeEventListener("resize", update);
-    if (last || sending) void report([]);
+    if (owner === writer.owner) void writer.report(owner, []);
   };
 }

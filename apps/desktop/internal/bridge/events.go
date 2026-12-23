@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 )
 
@@ -95,9 +96,34 @@ func (p *page) startEventsLocked() {
 			p.events[0] = Envelope{}
 			p.events = p.events[1:]
 			p.mu.Unlock()
-			if err := p.deliver(p.ctx, msg); err != nil && p.ctx.Err() == nil {
+			if err := p.deliverEvent(msg); err != nil && p.ctx.Err() == nil {
 				p.router.log("bridge: event delivery failed")
 			}
 		}
 	}()
+}
+
+func (p *page) deliverEvent(msg Envelope) error {
+	// emit already encoded the payload with our wire options. Measure the
+	// escaped header with a one-byte placeholder so an event can use the
+	// remaining budget without copying the whole payload while it waits.
+	var slot *reservation
+	if len(msg.Payload) > p.router.options.inlineLimitBytes {
+		header := msg
+		header.Version, header.Document, header.Payload = ProtocolVersion, p.document, json.RawMessage("0")
+		data, err := encode(header)
+		if err != nil {
+			return errInternal
+		}
+		size := len(data) - 1 + len(msg.Payload)
+		if size > p.router.options.maxEnvelopeBytes {
+			return errTooLarge
+		}
+		slot = p.transfers.reserve(size)
+		defer slot.release()
+		if err := slot.wait(p.ctx); err != nil {
+			return err
+		}
+	}
+	return p.deliver(p.ctx, msg, nil, slot)
 }
