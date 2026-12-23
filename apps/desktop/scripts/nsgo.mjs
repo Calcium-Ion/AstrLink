@@ -1,6 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   renameSync,
@@ -14,6 +15,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { desktopProfile, devURL, linkerFlags } from "./desktop-profile.mjs";
 import {
   desktop,
+  patchFiles,
   stageModule,
   validateStage,
   resolveTarget,
@@ -83,8 +85,38 @@ const run = (cmd, args, cwd = desktop) =>
     stdio: "inherit",
     env: { ...process.env, GOWORK: "off" },
   });
+
+function frontendOptions(root) {
+  return {
+    cwd: root,
+    stdio: "inherit",
+    env: { ...process.env, GOWORK: "off", PUBLIC_ASTRLINK_EDITION: "desktop" },
+  };
+}
+
+export function buildFrontend(root, execute = execFileSync) {
+  // Rsbuild writes the Web Edition to dist-web. Require this desktop build
+  // to produce its own entry point, even when an older dist was present.
+  const index = path.join(root, "dist/index.html");
+  rmSync(index, { force: true });
+  execute("bun", ["run", "build"], frontendOptions(root));
+  const entry = lstatSync(index, { throwIfNoEntry: false });
+  if (!entry?.isFile() || !entry.size)
+    throw new Error("Desktop build did not produce a fresh dist/index.html");
+}
+
+export function startDevServer(root, start = spawn) {
+  // Launch the local executable directly so shutdown also stops Rsbuild.
+  return start(
+    process.execPath,
+    [path.join(root, "node_modules/@rsbuild/core/bin/rsbuild.js"), "dev"],
+    frontendOptions(root),
+  );
+}
+
 async function build(options) {
   const { root, platform, profile, dir, installers } = options;
+  if (profile.embeddedAssets) buildFrontend(root);
   const { work, source, clean } = stageModule(root, platform, profile);
   try {
     resolveTarget(work, platform, profile);
@@ -129,17 +161,74 @@ export async function waitForGeneration(child, signal) {
   throw new Error("Timed out waiting for Rsbuild on " + devURL);
 }
 
-async function stop(child) {
+export async function stop(child) {
   if (!child || child.exitCode !== null || child.signalCode) return;
   const done = once(child, "exit");
   child.kill("SIGTERM");
-  const force = setTimeout(() => child.kill("SIGKILL"), 10000);
+  // Core.StopAndWait can take two three-second waits during shutdown.
+  const force = setTimeout(() => {
+    if (child.exitCode === null && !child.signalCode) child.kill("SIGKILL");
+  }, 8000);
   try {
     await done;
   } finally {
     clearTimeout(force);
   }
 }
+
+const sidecarRoots = ["../../core", "../../convo"];
+
+// The full sidecar:build also stages runtimes and builds Rust workers.
+// For Go edits repeat just its two Go builds into the resources NSGo copies.
+function buildGoSidecars({ root, platform, profile }, execute) {
+  const bin = path.join(root, "resources", platform, "bin");
+  mkdirSync(bin, { recursive: true });
+  const suffix = platform.startsWith("windows-") ? ".exe" : "";
+  for (const name of ["astrlink-core", "astrlink-cli"]) {
+    const args = ["build", "-trimpath"];
+    if (name === "astrlink-core")
+      args.push(
+        "-ldflags",
+        `-X github.com/QuantumNous/astrlink/core/internal/buildinfo.Version=${profile.version}`,
+      );
+    args.push("-o", path.join(bin, name + suffix), "./cmd/" + name);
+    execute("go", args, path.resolve(root, "../../core"));
+  }
+}
+
+export function devBuilder(
+  options,
+  { execute = run, buildDesktop = build } = {},
+) {
+  let sidecarsDirty = false;
+  return {
+    changed(sub, name) {
+      // Include go:embed inputs. Remember these across debounced desktop
+      // changes and during shutdown of the previous process.
+      if (sidecarRoots.includes(sub)) {
+        sidecarsDirty = true;
+        return true;
+      }
+      return (
+        !!name &&
+        (/\.(?:go|mod|sum|s|m|h|patch)$/.test(name) ||
+          name === "nsgo.yaml" ||
+          sub === "src/i18n/locales" ||
+          (sub === "internal" &&
+            /^(ui[/\\]icons|agents[/\\]bundle)/.test(name)))
+      );
+    },
+    async build() {
+      if (sidecarsDirty) {
+        buildGoSidecars(options, execute);
+        // A failed build must be retried before launching any desktop.
+        sidecarsDirty = false;
+      }
+      await buildDesktop(options);
+    },
+  };
+}
+
 function launch(options, args = []) {
   const { dir, platform, profile } = options;
   const binary = platform.startsWith("linux-")
@@ -150,6 +239,7 @@ function launch(options, args = []) {
 
 async function develop(options) {
   const { root } = options;
+  const builder = devBuilder(options);
   const shutdown = new AbortController();
   const quit = () => shutdown.abort();
   const watchers = [];
@@ -158,12 +248,7 @@ async function develop(options) {
     stale = false;
   process.on("SIGTERM", quit);
   process.on("SIGINT", quit);
-  // Start the local executable directly, so shutdown also stops Rsbuild.
-  const web = spawn(
-    process.execPath,
-    [path.join(root, "node_modules/@rsbuild/core/bin/rsbuild.js"), "dev"],
-    { cwd: root, stdio: "inherit" },
-  );
+  const web = startDevServer(root);
   web.once("exit", (code) => {
     if (!shutdown.signal.aborted) {
       process.exitCode = code || 1;
@@ -187,7 +272,7 @@ async function develop(options) {
         app = undefined;
         await stop(previous);
         if (shutdown.signal.aborted) return;
-        await build(options);
+        await builder.build();
         if (shutdown.signal.aborted) return;
         const child = launch(options);
         app = child;
@@ -220,25 +305,14 @@ async function develop(options) {
       ".",
       "internal",
       "src/i18n/locales",
-      "../../core",
-      "../../convo",
+      ...sidecarRoots,
       "patches",
     ]) {
       const folder = path.join(root, sub);
       if (!existsSync(folder)) continue;
       watchers.push(
         watch(folder, { recursive: sub !== "." }, (_, name) => {
-          if (
-            !name ||
-            !(
-              /\.(?:go|mod|sum|s|m|h|patch)$/.test(name) ||
-              name === "nsgo.yaml" ||
-              sub === "src/i18n/locales" ||
-              (sub === "internal" &&
-                /^(ui[/\\]icons|agents[/\\]bundle)/.test(name))
-            )
-          )
-            return;
+          if (!builder.changed(sub, name)) return;
           clearTimeout(timer);
           timer = setTimeout(restart, 250);
         }),
@@ -285,7 +359,8 @@ export async function main([command, ...args]) {
   if (command === "verify") return verifyDesktop(options);
   if (!["dev", "start", "build"].includes(command))
     throw new Error("Expected dev, start, build, prepare or verify");
-  run("bun", ["run", profile.development ? "branding:sync" : "build"]);
+  patchFiles(desktop);
+  if (profile.development) run("bun", ["run", "branding:sync"]);
   if (!args.includes("--staged")) run("bun", ["run", "sidecar:build"]);
   if (platform.startsWith("darwin-") && !profile.development)
     run("bun", [

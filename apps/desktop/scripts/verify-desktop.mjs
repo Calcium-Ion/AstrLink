@@ -12,6 +12,15 @@ export function executable(dir, platform, name) {
   );
 }
 
+export function verifyBuildSettings(settings, platform, profile) {
+  const values = new Map(settings.map(({ Key, Value }) => [Key, Value]));
+  if (platform.startsWith("linux-") && values.get("CGO_ENABLED") !== "0")
+    throw new Error("The Linux GTK launcher requires CGO_ENABLED=0");
+  const tags = values.get("-tags") ?? "";
+  if (profile.embeddedAssets !== tags.split(",").includes("astrlink_assets"))
+    throw new Error("Incorrect asset build tags");
+}
+
 export function verifyDesktop({
   root,
   dir,
@@ -19,6 +28,8 @@ export function verifyDesktop({
   profile,
   installers = true,
 }) {
+  // Recheck the exact patch set and compile its APIs even on a cache hit.
+  const source = patchedModule(root, { platform });
   const mac = platform.startsWith("darwin-"),
     win = platform.startsWith("windows-");
   const binary = executable(dir, platform, profile.productName);
@@ -39,8 +50,9 @@ export function verifyDesktop({
     JSON.parse(execFileSync("go", args, { cwd: root, encoding: "utf8" }));
   const build = goJSON("version", "-m", "-json", binary);
   const nsgo = build.Deps.find((dep) => dep.Path === moduleName);
-  if (nsgo?.Version !== version || nsgo.Replace?.Path !== patchedModule(root))
+  if (nsgo?.Version !== version || nsgo.Replace?.Path !== source)
     throw new Error("Expected a desktop linked against the staged NSGo module");
+  verifyBuildSettings(build.Settings, platform, profile);
   const pinned = new Map(
     goJSON("mod", "edit", "-json").Require.map((dep) => [
       dep.Path,
@@ -52,9 +64,6 @@ export function verifyDesktop({
       throw new Error(
         "Unexpected desktop dependency: " + dep.Path + "@" + dep.Version,
       );
-  const tags = build.Settings.find((s) => s.Key === "-tags")?.Value ?? "";
-  if (profile.embeddedAssets !== tags.split(",").includes("astrlink_assets"))
-    throw new Error("Incorrect asset build tags");
   for (const name of readdirSync(resources))
     if (/^(linux|windows|darwin)-(arm64|amd64)$/.test(name))
       throw new Error("Unmerged resource tree: " + name);

@@ -16,6 +16,37 @@ func hasBackup(work string) bool {
 	return !errors.Is(err, os.ErrNotExist)
 }
 
+// Verify the application's designated identity first. A release may also
+// contain a separately signed widget with its own bundle identifier.
+func verifyBundleSignatures(dir string, codesign func(...string) ([]byte, error)) error {
+	const requirement = `=anchor apple generic and identifier "com.astrlink.desktop" and certificate leaf[subject.OU] = "7XWQYGN832"`
+	if out, err := codesign("--verify", "--strict", "-R", requirement, dir); err != nil {
+		return fmt.Errorf("bundle identity: %w: %s", err, out)
+	}
+	widget := filepath.Join(dir, "Contents/PlugIns/AstrLinkWidgets.appex")
+	info, err := os.Lstat(widget)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("invalid widget bundle")
+	}
+	if out, err := codesign("--verify", "--strict", widget); err != nil {
+		return fmt.Errorf("widget signature: %w: %s", err, out)
+	}
+	return nil
+}
+
+// Desktop entries have both string escaping and Exec argument quoting.
+// Only the executable is quoted, leaving the template's %U field intact.
+func desktopExec(exe string) string {
+	quoted := strings.NewReplacer("\\", "\\\\\\\\", "\"", "\\\\\"", "$", "\\\\$", "`", "\\\\`", "%", "%%").Replace(exe)
+	return `Exec="` + quoted + `"`
+}
+
 // The on-disk ownership contract is for top-level entries. A new release
 // cannot claim a pre-existing portable file just by including its name.
 type filePlan struct {

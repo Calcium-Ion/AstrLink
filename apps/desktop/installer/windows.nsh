@@ -195,9 +195,6 @@ FunctionEnd
   ClearErrors
   Pop $1
   Pop $0
-  Call EnsureWebView2
-  !insertmacro AstrLinkInstallVcRuntime
-  !insertmacro AstrLinkRemoveLegacyInstall
 !macroend
 
 !macro customInstall
@@ -570,11 +567,6 @@ FunctionEnd
 !macroend
 !insertmacro ASTRLINK_PROCESS_FUNCTIONS ""
 !insertmacro ASTRLINK_PROCESS_FUNCTIONS "un."
-
-; Run before any payload files are overwritten.
-Section "-AstrLinkProcesses"
-  Call AstrLinkStopProcesses
-SectionEnd
 
 ; Also wait for workers during uninstallation.
 !macro customUnInstall

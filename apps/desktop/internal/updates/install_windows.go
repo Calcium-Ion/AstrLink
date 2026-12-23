@@ -16,7 +16,7 @@ func installPlatform(work, dir, target, _ string) (bool, error) {
 		return false, err
 	}
 	var args []string
-	for _, arg := range os.Args[1:] {
+	for _, arg := range relaunchArgs(os.Args[1:]) {
 		args = append(args, syscall.EscapeArg(arg))
 	}
 	data, err := json.Marshal(struct {
@@ -51,13 +51,21 @@ $p = Get-Content -LiteralPath .\plan.json -Raw -Encoding UTF8 | ConvertFrom-Json
 Wait-Process -Id $p.Parent -ErrorAction SilentlyContinue
 $backup = New-Item -ItemType Directory -Path .\backup
 $journal = [Collections.Stack]::new()
+function Move-WithRetry($a, $b) {
+  for ($n=0; ; $n++) {
+    try {
+      # Never nest an old directory inside a replacement we couldn't move back.
+      if (Test-Path -LiteralPath $b) { throw "Destination already exists: $b" }
+      Move-Item -LiteralPath $a -Destination $b
+      return
+    }
+    catch { if ($n -ge 60) { throw }; Start-Sleep -Milliseconds 250 }
+  }
+}
 function Move-Entry($from, $to, $name) {
   $a = Join-Path $from $name
   $b = Join-Path $to $name
-  for ($n=0; ; $n++) {
-    try { Move-Item -LiteralPath $a -Destination $b; break }
-    catch { if ($n -ge 60) { throw }; Start-Sleep -Milliseconds 250 }
-  }
+  Move-WithRetry $a $b
   $journal.Push(@($b,$a))
   @($b,$a) | ConvertTo-Json -Compress | Add-Content -LiteralPath .\rollback.jsonl -Encoding UTF8
 }
@@ -73,9 +81,12 @@ try {
 } catch {
   while ($journal.Count) {
     $move = $journal.Pop()
-    Move-Item -LiteralPath $move[0] -Destination $move[1]
+    try { Move-WithRetry $move[0] $move[1] }
+    catch { Write-Warning "Rollback failed for $($move[1]): $_" }
   }
-  Start-Process -FilePath $exe -WorkingDirectory $p.Target
+  if (Test-Path -LiteralPath $exe -PathType Leaf) {
+    Start-Process -FilePath $exe -WorkingDirectory $p.Target
+  }
   throw
 }
 Set-Location -LiteralPath $p.Target

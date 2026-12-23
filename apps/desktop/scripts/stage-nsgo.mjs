@@ -40,21 +40,71 @@ export function moduleSource(root = desktop) {
   return info;
 }
 
+const expectedPatches = [
+  "nsgo-v0.7.0-1-webview-transparency.patch",
+  "nsgo-v0.7.0-2-webview-drag-regions.patch",
+  "nsgo-v0.7.0-3-secondary-tray-click.patch",
+  "nsgo-v0.7.0-4-linux-inactive-show.patch",
+  "nsgo-v0.7.0-5-window-focus.patch",
+  "nsgo-v0.7.0-6-windows-close-and-login.patch",
+];
+
 export function patchFiles(root) {
   const dir = path.join(root, "patches");
-  return existsSync(dir)
-    ? readdirSync(dir)
-        .filter(
-          (name) =>
-            name.startsWith("nsgo-" + version + "-") && name.endsWith(".patch"),
-        )
-        .sort()
-        .map((name) => path.join(dir, name))
+  const actual = existsSync(dir)
+    ? readdirSync(dir).filter((name) => name.endsWith(".patch"))
     : [];
+  const missing = expectedPatches.filter((name) => !actual.includes(name));
+  const unexpected = actual.filter((name) => !expectedPatches.includes(name));
+  if (missing.length || unexpected.length)
+    throw new Error(
+      "Invalid NSGo patch set" +
+        (missing.length ? " (missing " + missing.join(", ") + ")" : "") +
+        (unexpected.length
+          ? " (unexpected " + unexpected.join(", ") + ")"
+          : ""),
+    );
+  return expectedPatches.map((name) => path.join(dir, name));
 }
 
-export function patchedModule(root, info = moduleSource(root)) {
+export const apiProbeSource = `package probe
+
+import (
+  "${moduleName}/core"
+  "${moduleName}/desktop"
+)
+
+var _ interface{ SetWebTransparent(bool) } = (*core.Ref)(nil)
+var _ interface{ SetWebDragRegions([]core.Bounds) } = (*core.Ref)(nil)
+var _ interface{ OnSecondaryClick(func()) } = (*desktop.Tray)(nil)
+var _ interface{ ShowInactive() } = (*desktop.Window)(nil)
+var _ interface{ Focused() bool; OnFocus(*core.Scope, func(bool)) } = (*desktop.Window)(nil)
+var _ interface{ RequestClose() } = (*desktop.Window)(nil)
+`;
+
+// Build a non-main package in the patched module's dependency context.
+// Keep the probe outside the shared cache entry and skip linking or running it.
+function verifyAPIs(source, platform) {
+  const tmp = mkdtempSync(path.join(path.dirname(source), "probe-"));
+  try {
+    const probe = path.resolve(tmp, "probe.go");
+    writeFileSync(probe, apiProbeSource);
+    const env = { ...goEnv, CGO_ENABLED: "0" };
+    if (platform) [env.GOOS, env.GOARCH] = platform.split("-");
+    execFileSync("go", ["build", "-mod=readonly", "-buildvcs=false", probe], {
+      cwd: source,
+      env,
+      stdio: "pipe",
+    });
+    return source;
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+export function patchedModule(root, { info, platform } = {}) {
   const patches = patchFiles(root);
+  info ??= moduleSource(root);
   const hash = createHash("sha256").update(version).update(info.Sum);
   for (const file of patches)
     hash
@@ -62,7 +112,7 @@ export function patchedModule(root, info = moduleSource(root)) {
       .update(createHash("sha256").update(readFileSync(file)).digest());
   const cache = path.join(root, ".nsgo", "modules");
   const dest = path.join(cache, version + "-" + hash.digest("hex"));
-  if (existsSync(path.join(dest, "go.mod"))) return dest;
+  if (existsSync(path.join(dest, "go.mod"))) return verifyAPIs(dest, platform);
   mkdirSync(cache, { recursive: true });
   const work = mkdtempSync(path.join(cache, "stage-"));
   try {
@@ -82,10 +132,12 @@ export function patchedModule(root, info = moduleSource(root)) {
         stdio: "pipe",
         env: { ...process.env, GIT_CEILING_DIRECTORIES: cache },
       });
+    verifyAPIs(work, platform);
     try {
       renameSync(work, dest);
     } catch (error) {
       if (!existsSync(path.join(dest, "go.mod"))) throw error;
+      return verifyAPIs(dest, platform);
     }
     return dest;
   } finally {
@@ -97,7 +149,7 @@ export function stageModule(
   root,
   platform,
   profile,
-  source = patchedModule(root),
+  source = patchedModule(root, { platform }),
 ) {
   const base = path.join(root, ".nsgo");
   mkdirSync(base, { recursive: true });
