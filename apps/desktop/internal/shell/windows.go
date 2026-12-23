@@ -161,11 +161,18 @@ func (s *Surface) OnClosing(fn func()) { s.do(func() { s.onClosing = fn }) }
 
 func (s *Surface) OnClosed(fn func()) { s.do(func() { s.onClosed = fn }) }
 
-func (s *Surface) Show() {
+func (s *Surface) present(fn func()) {
 	s.do(func() {
-		if s.failIfUnavailable() {
+		if s.closeFailedOverlay() || s.failIfUnavailable() {
 			return
 		}
+		s.foreground = !s.options.NoActivate
+		fn()
+	})
+}
+
+func (s *Surface) Show() {
+	s.present(func() {
 		if t := s.options.Tray; t != nil {
 			t.present(s)
 			return
@@ -177,24 +184,19 @@ func (s *Surface) Show() {
 	})
 }
 
-func (s *Surface) ShowInactive() { s.do(func() { showInactive(s.window, s.options.Panel) }) }
+func (s *Surface) ShowInactive() { s.present(func() { showInactive(s.window, s.options.Panel) }) }
 
 func (s *Surface) Hide() {
 	s.do(func() {
 		s.cancelDeadline()
 		s.ready = nil
+		s.foreground = false
 		s.state.visible = false
 		s.window.Hide()
 	})
 }
 
-func (s *Surface) Focus() {
-	s.do(func() {
-		if !s.failIfUnavailable() {
-			s.window.Focus()
-		}
-	})
-}
+func (s *Surface) Focus() { s.present(func() { s.window.Focus() }) }
 
 // Close and Destroy permanently dispose a window. Only user actions run the policy.
 func (s *Surface) Close() { s.Destroy() }

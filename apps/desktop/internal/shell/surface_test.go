@@ -238,8 +238,8 @@ func TestReloadRetiresEveryPageAndDropsQueuedTraffic(t *testing.T) {
 	}
 }
 
-func TestOverlayStartsTransparentWithoutFocusOrPointerCapture(t *testing.T) {
-	m, _, _ := testApp(t)
+func testOverlay(t *testing.T, m *nsgotest.App) *Surface {
+	t.Helper()
 	s := worker(m, func() *Surface {
 		return NewWindow("toy-pet", WindowOptions{
 			Width: 1280, Height: 719, X: -1280, Positioned: true, Panel: true, NoActivate: true, Transparent: true, AlwaysOnTop: true,
@@ -248,6 +248,12 @@ func TestOverlayStartsTransparentWithoutFocusOrPointerCapture(t *testing.T) {
 	if s == nil || len(m.Opened) != 1 {
 		t.Fatal("panel unavailable")
 	}
+	return s
+}
+
+func TestOverlayStartsTransparentWithoutFocusOrPointerCapture(t *testing.T) {
+	m, _, _ := testApp(t)
+	s := testOverlay(t, m)
 	o := m.Opened[0]
 	if o.Kind != nsgotest.SurfacePanel || !o.Hidden || !o.NoAnimation || !o.NoActivate || !o.Transparent || o.PointerEvents != core.WindowPointerNone || !o.Frame.Move || o.Frame.X != -1280 {
 		t.Fatalf("bad overlay %+v", o)
@@ -547,6 +553,104 @@ func TestMissingRuntimeWaitsForForegroundRequest(t *testing.T) {
 	}
 }
 
+func TestHiddenMainDefersControllerFailureUntilReopened(t *testing.T) {
+	for _, action := range []string{"show", "focus", "reclaim"} {
+		t.Run(action, func(t *testing.T) {
+			m, a, _ := testAppOn(t, core.OSWindows)
+			s, page := testWindow(t, m, "main")
+			worker(m, func() bool { s.OnReadyToShow(s.Show); return true })
+			page.PostMessage("id:desktop-page", readyMessage)
+			m.WaitUntil(time.Second, s.window.Visible)
+			worker(m, func() bool { s.Hide(); return true })
+			if !s.shown || s.foreground || s.window.Visible() {
+				t.Fatal("hide did not retire the initial foreground presentation")
+			}
+			page.EndWebProcess("id:desktop-page")
+			if s.page != nil || s.fatalInit {
+				t.Fatal("browser exit should detach the page and allow controller recreation")
+			}
+			reportUnavailable(m, s, page, errors.New("controller recreation failed"))
+			if !s.fatalInit || s.failureQueued || s.window.Visible() || s.IsDestroyed() || len(m.Notifications) != 0 || m.Quits != 0 {
+				t.Fatalf("hidden main after crash: fatal=%v queued=%v visible=%v destroyed=%v notifications=%d quits=%d",
+					s.fatalInit, s.failureQueued, s.window.Visible(), s.IsDestroyed(), len(m.Notifications), m.Quits)
+			}
+
+			switch action {
+			case "show":
+				worker(m, func() bool { s.Show(); return true })
+			case "focus":
+				worker(m, func() bool { s.Focus(); return true })
+			case "reclaim":
+				worker(m, func() bool { s.Destroy(); return true })
+				fresh, next := testWindow(t, m, "main")
+				worker(m, func() bool { fresh.OnReadyToShow(fresh.Focus); return true })
+				next.PostMessage("id:desktop-page", readyMessage)
+				m.WaitUntil(time.Second, fresh.window.Visible)
+				if fresh.ID == s.ID || fresh.fatalInit || len(m.Notifications) != 0 || m.Quits != 0 {
+					t.Fatal("reclaimed main window carried its failure into the new surface")
+				}
+				return
+			}
+			m.WaitUntil(time.Second, func() bool { return m.Quits == 1 })
+			if len(m.Notifications) != 1 || a.ctx.Err() == nil || s.window.Visible() {
+				t.Fatal("reopening the failed main window should notify and quit without presenting it")
+			}
+		})
+	}
+}
+
+func TestFatalToyWebViewFailureClosesWithoutPresentation(t *testing.T) {
+	m, a, _ := testAppOn(t, core.OSWindows)
+	s := testOverlay(t, m)
+	page := m.Surface("index:0")
+	outcome := make(chan string, 2)
+	worker(m, func() bool {
+		s.OnClosed(func() { outcome <- "closed" })
+		s.OnReadyToShow(func() { s.ShowInactive(); outcome <- "presented" })
+		return true
+	})
+	reportUnavailable(m, s, page, errors.New("WebView2 missing"))
+	m.WaitUntil(time.Second, func() bool { return len(outcome) != 0 })
+	if got := <-outcome; got != "closed" {
+		t.Fatalf("failed toy was %s", got)
+	}
+	if !s.fatalInit || s.shown || s.ready != nil || s.stopDeadline != nil || s.window.Visible() || !s.window.Closed() {
+		t.Fatal("failed overlay kept a window or a presentation request")
+	}
+	if !s.IsDestroyed() || !s.listeners.Disposed() || a.windows[s.Label] != nil || len(m.Surfaces()) != 0 {
+		t.Fatal("failed overlay did not run normal close cleanup")
+	}
+	for _, cmd := range page.Window() {
+		if cmd.Action == nsgotest.WindowShow || cmd.Action == nsgotest.WindowOrderFront {
+			t.Fatal("failed overlay sent a native presentation command")
+		}
+		if cmd.Action == nsgotest.WindowSetPointerEvents && cmd.PointerEvents != core.WindowPointerNone {
+			t.Fatal("failed overlay captured the pointer")
+		}
+	}
+	if len(m.Notifications) != 0 || m.Quits != 0 || a.ctx.Err() != nil {
+		t.Fatal("failed overlay interrupted the gateway")
+	}
+}
+
+func TestFailedOverlayRejectsExplicitPresentation(t *testing.T) {
+	for name, present := range map[string]func(*Surface){
+		"show": (*Surface).Show, "inactive": (*Surface).ShowInactive, "focus": (*Surface).Focus,
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, _, _ := testAppOn(t, core.OSWindows)
+			s := testOverlay(t, m)
+			// A synchronous mount failure can set fatalInit before OnReadyToShow.
+			m.Post(func() { s.fatalInit = true })
+			m.Settle()
+			worker(m, func() bool { present(s); return true })
+			if s.window.Visible() || !s.IsDestroyed() || m.Quits != 0 || len(m.Notifications) != 0 {
+				t.Fatal("explicit presentation retained or showed a failed overlay")
+			}
+		})
+	}
+}
+
 func TestFatalWebViewErrorAfterDeadlineOrLinuxMapping(t *testing.T) {
 	for name, platform := range map[string]core.OS{"deadline": core.OSWindows, "mapped": core.OSLinux} {
 		t.Run(name, func(t *testing.T) {
@@ -557,7 +661,7 @@ func TestFatalWebViewErrorAfterDeadlineOrLinuxMapping(t *testing.T) {
 				m.Advance(10 * time.Second)
 			}
 			m.WaitUntil(time.Second, s.window.Visible)
-			if !s.shown || s.ready != nil || s.stopDeadline != nil || s.fatalInit {
+			if !s.shown || !s.foreground || s.ready != nil || s.stopDeadline != nil || s.fatalInit {
 				t.Fatal("expected the foreground window to have finished presentation")
 			}
 			reportUnavailable(m, s, page, errors.New("controller unavailable"))

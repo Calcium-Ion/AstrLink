@@ -120,7 +120,7 @@ func (a *App) beginShutdown() {
 	a.shutdown.Do(func() {
 		a.cancel()
 		for _, w := range a.windows {
-			w.detach()
+			w.detachForClose()
 		}
 		go func() {
 			<-a.started
