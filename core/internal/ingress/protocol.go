@@ -392,6 +392,9 @@ func inspectJSONMetadata(request *http.Request, protocol contract.ProtocolID, ma
 	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
 		return requestMetadata{}, errInvalidMetadata
 	}
+	if raw, err = consumeACPBody(request, raw, fields); err != nil {
+		return requestMetadata{}, err
+	}
 	var metadata requestMetadata
 	if rawModel, ok := fields["model"]; ok {
 		trimmed := bytes.TrimSpace(rawModel)

@@ -15,32 +15,41 @@ import (
 	"time"
 
 	"github.com/QuantumNous/astrlink/core/clientcatalog"
+	"github.com/QuantumNous/astrlink/core/internal/storage"
 )
 
+type DesktopStore interface {
+	CatalogCipher
+	storage.ACPActivityStore
+}
+
 type Relay struct {
-	adapters   *adapterStore
-	candidates []Candidate
-	scanned    time.Time
-	mu         sync.Mutex
-	instance   string
-	routes     map[string]Route
-	roles      map[string]Role
-	changes    map[string]*roleChange
-	options    map[string]Capabilities
-	probing    map[string]bool
-	cipher     CatalogCipher
-	probes     map[string]*Probe
-	settings   string
-	path       string
-	key        string
-	listener   net.Listener
-	ctx        context.Context
-	stop       context.CancelFunc
-	wg         sync.WaitGroup
-	live       map[*connection]struct{}
-	recent     []*turn
-	tasks      map[string]*asyncTask
-	taskExpiry *time.Timer
+	adapters    *adapterStore
+	candidates  []Candidate
+	scanned     time.Time
+	mu          sync.Mutex
+	instance    string
+	routes      map[string]Route
+	roles       map[string]Role
+	changes     map[string]*roleChange
+	options     map[string]Capabilities
+	probing     map[string]bool
+	cipher      DesktopStore
+	probes      map[string]*Probe
+	settings    string
+	path        string
+	key         string
+	listener    net.Listener
+	ctx         context.Context
+	stop        context.CancelFunc
+	wg          sync.WaitGroup
+	live        map[*connection]struct{}
+	recent      []*turn
+	history     activityHistory
+	gateway     string
+	activeCalls sync.Map // public call ID -> per-launch proof, only while prompting
+	tasks       map[string]*asyncTask
+	taskExpiry  *time.Timer
 	// Tests can substitute a protocol fixture for the installed executable.
 	locate func(string) string
 }
@@ -49,6 +58,7 @@ type Snapshot struct {
 	Roles      []RoleView              `json:"roles"`
 	Changes    []ChangeView            `json:"changes,omitempty"`
 	Options    map[string]Capabilities `json:"sessionOptions,omitempty"`
+	Activity   ActivityStats           `json:"activity"`
 	Instance   string                  `json:"instance"`
 	Agents     []Agent                 `json:"agents"`
 	Turns      []Turn                  `json:"turns"`
@@ -82,7 +92,7 @@ type Step struct {
 	Time   time.Time `json:"time"`
 }
 
-// A turn keeps only its latest tool calls.
+// Polls and CLI status carry only the most recent steps. Call details keep every step.
 const stepLimit = 32
 
 type Permission struct {
@@ -100,6 +110,7 @@ type Option struct {
 
 type turn struct {
 	Turn
+	log      *callLog
 	conn     *connection
 	session  string
 	promptID string
@@ -124,7 +135,7 @@ type Action struct {
 
 // StartDesktop starts the desktop instance's local delegation endpoint. It
 // has its own credential; neither control-plane credential authorizes a run.
-func StartDesktop(ctx context.Context, instance, settingsDir string, cipher CatalogCipher) (*Relay, error) {
+func StartDesktop(ctx context.Context, instance, settingsDir string, cipher DesktopStore) (*Relay, error) {
 	path, err := descriptorPath(instance)
 	if err != nil {
 		return nil, err
@@ -132,7 +143,7 @@ func StartDesktop(ctx context.Context, instance, settingsDir string, cipher Cata
 	return start(ctx, instance, path, filepath.Join(settingsDir, "acp-agents.json"), cipher, resolveExecutable)
 }
 
-func start(ctx context.Context, instance, path, settings string, cipher CatalogCipher, locate func(string) string) (*Relay, error) {
+func start(ctx context.Context, instance, path, settings string, cipher DesktopStore, locate func(string) string) (*Relay, error) {
 	routes, err := loadCatalog(settings, cipher)
 	if err != nil {
 		return nil, err
@@ -152,6 +163,10 @@ func start(ctx context.Context, instance, path, settings string, cipher CatalogC
 		r.Close()
 		return nil, err
 	}
+	if err := r.openHistory(ctx, cipher); err != nil {
+		r.Close()
+		return nil, err
+	}
 	cache, err := os.UserCacheDir()
 	if err == nil {
 		cache = filepath.Join(cache, "astrlink", "acp-link")
@@ -167,6 +182,7 @@ func (r *Relay) stopWorkers() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.stop()
+	r.checkpointLocked()
 	if r.taskExpiry != nil {
 		r.taskExpiry.Stop()
 	}
@@ -270,13 +286,15 @@ func (r *Relay) connect(socket net.Conn) {
 	}
 	if async {
 		r.mu.Lock()
-		enabled := r.routes[h.Agent].Enabled
+		route := r.routes[h.Agent]
 		r.mu.Unlock()
-		if !enabled {
+		if !route.Enabled {
 			_ = out.Encode(reply{Error: "route not found or disabled in ACP Link"})
 			return
 		}
-		r.startTask(socket, h, "", func(ctx context.Context, conn net.Conn, job *asyncTask) {
+		activity := newTurn(h.Client, h.Agent, route.Name, h.Directory, h.Task)
+		activity.Role = h.bound
+		r.startTask(socket, h, "", activity, func(ctx context.Context, conn net.Conn, job *asyncTask) {
 			r.runLocal(ctx, conn, bufio.NewReader(conn), h, job)
 		})
 		return
@@ -291,6 +309,7 @@ func (r *Relay) runLocal(parent context.Context, socket net.Conn, in *bufio.Read
 	c := &connection{async: job, relay: r, hello: h, cancel: cancel, actions: make(chan decision, 16), prompts: map[string]*turn{}, permissions: map[string]*pendingPermission{}, directories: map[string]string{}, setups: map[string]sessionSetup{}}
 	r.mu.Lock()
 	route := r.routes[h.Agent]
+	gateway := r.gateway
 	if len(route.Projects) > 0 && (h.Mode == "stdio" || !route.allowsDirectory(h.Directory)) {
 		r.mu.Unlock()
 		_ = out.Encode(reply{Error: "route restricted to delegated tasks in allowed projects"})
@@ -319,7 +338,13 @@ func (r *Relay) runLocal(parent context.Context, socket net.Conn, in *bufio.Read
 		_ = out.Encode(reply{Error: err.Error()})
 		return
 	}
-	c.run(ctx, in, socket, route.process(launch, h.Directory))
+	if ctx.Err() != nil {
+		return
+	}
+	cmd := route.process(launch, h.Directory)
+	c.tag, c.hook = configureClient(cmd, route.ClientID, gateway, launchTag(h.Mode, job))
+	defer c.hook.close()
+	c.run(ctx, in, socket, cmd)
 }
 
 func (r *Relay) Snapshot() Snapshot {
@@ -330,7 +355,7 @@ func (r *Relay) Snapshot() Snapshot {
 		r.scanned = time.Now()
 	}
 	agents := r.catalog()
-	return Snapshot{Roles: r.roleViews(agents, true), Changes: r.changeViews(), Options: r.sessionOptions(), Instance: r.instance, Agents: agents, Turns: r.turnsLocked(), Candidates: r.candidates}
+	return Snapshot{Roles: r.roleViews(agents, true), Changes: r.changeViews(), Options: r.sessionOptions(), Instance: r.instance, Agents: agents, Turns: r.turnsLocked(), Activity: r.history.stats, Candidates: r.candidates}
 }
 
 func (r *Relay) turns() []Turn {
@@ -362,6 +387,9 @@ func (r *Relay) turnsLocked() []Turn {
 
 // Apply is only called with the operator's authority.
 func (r *Relay) Apply(a Action) error {
+	if a.Action == "clearHistory" {
+		return r.clearHistory(r.ctx)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.ctx.Err() != nil {
@@ -385,10 +413,13 @@ func (r *Relay) Apply(a Action) error {
 		return r.changeRoute(a)
 	}
 	for _, t := range r.recent {
-		if t.ID == a.Turn && a.Action == "cancel" && t.async != nil && t.conn == nil {
-			return t.async.apply(hello{Mode: "cancel"})
+		if t.ID != a.Turn {
+			continue
 		}
-		if t.ID != a.Turn || t.conn == nil {
+		if a.Action == "cancel" && t.async != nil {
+			return t.async.cancelTask()
+		}
+		if t.conn == nil {
 			continue
 		}
 		d := decision{turn: t, action: a.Action}
@@ -396,6 +427,7 @@ func (r *Relay) Apply(a Action) error {
 		case "cancel":
 			if t.conn.hello.Mode == "run" || t.conn.remote != nil {
 				t.State = "cancelled"
+				r.activeCalls.Delete(t.ID)
 				t.conn.cancel()
 				return nil
 			}
@@ -420,7 +452,7 @@ func (r *Relay) Apply(a Action) error {
 
 func newTurn(client, agent, name, directory, task string) *turn {
 	client = short(client, 64)
-	return &turn{Turn: Turn{
+	return &turn{log: &callLog{task: task}, Turn: Turn{
 		ID: newID(), Agent: agent, AgentName: name,
 		Client: client, ClientID: clientcatalog.ReportedID(client), Directory: short(directory, 4096),
 		Task: short(task, 180), State: "running", Started: time.Now().UTC(),
@@ -428,26 +460,37 @@ func newTurn(client, agent, name, directory, task string) *turn {
 	}}
 }
 
-func (r *Relay) addTurn(c *connection, prompt, session, directory, task string) *turn {
+func (r *Relay) addTurn(c *connection, prompt, session, directory, task string, attachments ...json.RawMessage) *turn {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if c.async != nil && c.async.turn != nil {
-		// Role tasks are visible before session configuration. Preserve the
-		// original task text and its receipt when the prompt is sent.
-		t := c.async.turn
-		t.conn, t.session, t.promptID = c, session, prompt
-		return t
-	}
-	t := newTurn(c.hello.Client, c.hello.Agent, c.name, directory, task)
-	t.conn, t.session, t.promptID, t.async = c, session, prompt, c.async
-	if c.remote != nil {
-		t.Worker = c.remote.grant.Worker
-		t.Device = c.remote.grant.Name
-	}
+	var t *turn
 	if c.async != nil {
-		c.async.turn = t
+		// A background task already has a row, even during agent setup.
+		t = c.async.turn
+	} else {
+		t = newTurn(c.hello.Client, c.hello.Agent, c.name, directory, task)
+		if c.tag != nil {
+			t.ID = c.tag.ID
+		}
+		t.log.taskAttachments = attachments
+		if c.remote != nil {
+			t.Worker = c.remote.grant.Worker
+			t.Device = c.remote.grant.Name
+		}
+		r.recordLocked(t)
 	}
-	r.recent = append(r.recent, t)
+	t.conn, t.session, t.promptID = c, session, prompt
+	// A static launch header is valid only for the first prompt of run.
+	tag := c.tag
+	c.tag = nil
+	if t.State != "cancelled" {
+		if c.hook != nil && !c.hook.single {
+			tag = c.hook.prompt(t.ID, session)
+		}
+		if tag != nil {
+			r.activeCalls.Store(t.ID, tag.Proof)
+		}
+	}
 	return t
 }
 
@@ -463,53 +506,29 @@ func (r *Relay) finishLocked(t *turn, state string) {
 	}
 	ended := time.Now().UTC()
 	t.Ended = &ended
+	r.activeCalls.Delete(t.ID)
+	if t.conn != nil && t.conn.hook != nil {
+		t.conn.hook.end(t.session)
+	}
 	t.conn = nil
 	t.pending = nil
 	t.async.notify()
 	t.async = nil // Activity history must not retain the private result.
-	// Retain the 64 most recent finished turns plus every in-flight turn.
+	if t.State == "failed" {
+		r.history.stats.Failed++
+	}
+	r.queueHistoryLocked(t)
+	t.log = nil
+	// Only the poll cache is bounded. All calls remain in SQLite.
 	finished := 0
 	for index, previous := range slices.Backward(r.recent) {
 		if previous.Ended != nil {
 			finished++
-			if finished > 64 {
+			if finished > activityPageSize {
 				r.recent = slices.Delete(r.recent, index, index+1)
 				break
 			}
 		}
-	}
-}
-
-// step records a tool call or its progress. An update for a call that is
-// no longer listed only adds it back when it carries a title.
-func (r *Relay) step(t *turn, update toolCall) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if t.conn == nil {
-		return
-	}
-	for i := range t.Steps {
-		if t.Steps[i].ID != update.ID {
-			continue
-		}
-		if update.Title != "" {
-			t.Steps[i].Title = update.Title
-		}
-		if update.Status != "" {
-			t.Steps[i].Status = update.Status
-		}
-		return
-	}
-	if update.Title == "" {
-		return
-	}
-	status := update.Status
-	if status == "" {
-		status = "pending"
-	}
-	t.Steps = append(t.Steps, Step{ID: update.ID, Title: update.Title, Kind: update.Kind, Status: status, Time: time.Now().UTC()})
-	if extra := len(t.Steps) - stepLimit; extra > 0 {
-		t.Steps = slices.Delete(t.Steps, 0, extra)
 	}
 }
 

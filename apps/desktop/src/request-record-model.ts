@@ -318,6 +318,7 @@ export interface RequestRecord {
   client_type?: ClientType;
   /** Orchestrator that launched the client, when known. */
   client_host?: ClientHost;
+  acp_call_id?: string;
   recovery?: RequestRecovery;
   id: string;
   parent_request_id: string | null;
@@ -647,6 +648,7 @@ export interface RequestSession {
   client_type?: ClientType;
   /** Orchestrator that launched the session, when known. */
   client_host?: ClientHost;
+  acp_call_id?: string;
   id: string;
   title: string;
   started_at: string;
@@ -1594,6 +1596,9 @@ function parseRequestRecordAt(value: unknown, path: string): RequestRecord {
       : { recovery: parseRecovery(record.recovery, `${path}.recovery`) }),
     ...optionalClientType(record.client_type),
     ...optionalClientHost(record.client_host),
+    ...(record.acp_call_id
+      ? { acp_call_id: stringAt(record.acp_call_id, `${path}.acp_call_id`) }
+      : {}),
     id: stringAt(record.id, `${path}.id`),
     parent_request_id: Object.hasOwn(record, "parent_request_id")
       ? nullableStringAt(record.parent_request_id, `${path}.parent_request_id`)
@@ -1867,6 +1872,9 @@ function parseRequestSessionAt(value: unknown, path: string): RequestSession {
   return {
     ...optionalClientType(session.client_type),
     ...optionalClientHost(session.client_host),
+    ...(session.acp_call_id
+      ? { acp_call_id: stringAt(session.acp_call_id, `${path}.acp_call_id`) }
+      : {}),
     id: stringAt(session.id, `${path}.id`),
     title: stringAt(session.title, `${path}.title`),
     started_at: stringAt(session.started_at, `${path}.started_at`),

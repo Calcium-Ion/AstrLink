@@ -146,7 +146,21 @@ export interface RelayStatus {
   grants?: RemoteGrant[];
   agents: RelayRoute[];
   candidates: RelayCandidate[];
+  /** The poll contains recent calls plus every live call, including approvals. */
   turns: RelayTurn[];
+  activity?: { total: number; failed: number; pageSize: number };
+}
+
+export interface RelayCallDetail extends RelayTurn {
+  taskAttachments?: unknown[];
+  replyAttachments?: unknown[];
+  reply: string;
+  updates?: Record<string, unknown[]>;
+}
+
+export interface RelayHistoryPage {
+  turns: RelayTurn[];
+  more: boolean;
 }
 
 export function pendingChanges(status: RelayStatus | null) {
@@ -165,6 +179,7 @@ export type RelayAction =
     }
   | { action: "probeOptions"; agent: string; model: string }
   | { action: "approveChange" | "rejectChange"; changeId: string }
+  | { action: "clearHistory" }
   | { action: "addLocal"; agent: string }
   | { action: "rescan" }
   | {

@@ -879,6 +879,16 @@
       "done": "完成"
     },
     "activity": {
+      "reply": "最终回复",
+      "attachments": "附件（{{count}}）",
+      "waitingReply": "尚未收到回复",
+      "noReply": "没有文本回复",
+      "openCall": "打开 ACP Link 调用记录",
+      "detailError": "无法读取这条调用记录，记录可能已被清理。",
+      "clear": "清理日志",
+      "clearTitle": "清理已结束的调用记录？",
+      "clearHint": "将永久删除当前实例所有已结束的 ACP 调用记录，包括任务内容、执行步骤和最终回复。进行中和待确认的任务会保留。请求日志仍会保留，但会移除对应的 ACP 链接。",
+      "confirmClear": "确认清理",
       "filterLabel": "筛选调用记录",
       "filters": {
         "all": "全部",

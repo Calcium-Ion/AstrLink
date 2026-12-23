@@ -19,6 +19,9 @@ export const agentsCommands = {
   agent_debug_status: () => AgentTools.agentDebugStatus(),
   pick_relay_executable: () => AgentTools.pickRelayExecutable(),
   acp_relay_status: () => AgentTools.relayStatus(),
+  acp_relay_detail: (a: { turn: string }) => AgentTools.relayDetail(a.turn),
+  acp_relay_history: (a: { filter: string; before: string }) =>
+    AgentTools.relayHistory(a.filter, a.before),
   acp_relay_action: (a: { action: unknown }) =>
     AgentTools.relayAction(a.action),
   acp_relay_launcher: () => AgentTools.relayLauncher(),

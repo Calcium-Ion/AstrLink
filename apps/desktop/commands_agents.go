@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -88,8 +89,6 @@ func preferences(h *host.Host) prefs.Preferences {
 // agent tools in the desktop user's home and in WSL homes.
 type AgentTools struct{ host *host.Host }
 
-const acpRelayPath = "/control/v1/acp-relay"
-
 // PickRelayExecutable lets the operator register a local ACP program outside PATH.
 func (AgentTools) PickRelayExecutable() (*string, error) {
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{})
@@ -100,7 +99,18 @@ func (AgentTools) PickRelayExecutable() (*string, error) {
 }
 
 func (a AgentTools) RelayStatus(ctx context.Context) (json.RawMessage, error) {
-	res, err := control.Send(ctx, a.host, control.Request{Method: http.MethodGet, Path: acpRelayPath})
+	res, err := control.Send(ctx, a.host, control.Request{Method: http.MethodGet, Path: control.ACPRelayPath})
+	return res.Body, err
+}
+
+func (a AgentTools) RelayHistory(ctx context.Context, filter, before string) (json.RawMessage, error) {
+	query := url.Values{"view": {"history"}, "filter": {filter}, "before": {before}}
+	res, err := control.Send(ctx, a.host, control.Request{Method: http.MethodGet, Path: control.ACPRelayPath + "?" + query.Encode()})
+	return res.Body, err
+}
+
+func (a AgentTools) RelayDetail(ctx context.Context, turn string) (json.RawMessage, error) {
+	res, err := control.Send(ctx, a.host, control.Request{Method: http.MethodGet, Path: control.ACPRelayDetailPrefix + url.QueryEscape(turn)})
 	return res.Body, err
 }
 
@@ -113,7 +123,7 @@ func (a AgentTools) RelayAction(ctx context.Context, action json.RawMessage) (js
 }
 
 func (a AgentTools) sendRelayAction(ctx context.Context, action json.RawMessage) (json.RawMessage, error) {
-	res, err := control.Send(ctx, a.host, control.Request{Method: http.MethodPost, Path: acpRelayPath, Body: action})
+	res, err := control.Send(ctx, a.host, control.Request{Method: http.MethodPost, Path: control.ACPRelayPath, Body: action})
 	return res.Body, err
 }
 

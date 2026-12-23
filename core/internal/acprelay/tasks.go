@@ -23,6 +23,7 @@ type asyncTask struct {
 	cancel                 context.CancelFunc
 	finished               time.Time
 	state, failure, output string
+	oversized              bool
 }
 
 type taskView struct {
@@ -212,7 +213,7 @@ func (r *Relay) revokeTasks(owner string) {
 
 type taskRunner func(context.Context, net.Conn, *asyncTask)
 
-func (r *Relay) startTask(socket net.Conn, h hello, owner string, run taskRunner) {
+func (r *Relay) startTask(socket net.Conn, h hello, owner string, activity *turn, run taskRunner) {
 	out := json.NewEncoder(socket)
 	if strings.TrimSpace(h.Task) == "" || len(h.Session) > 512 {
 		_ = out.Encode(reply{Error: "invalid task or session"})
@@ -242,13 +243,9 @@ func (r *Relay) startTask(socket net.Conn, h hello, owner string, run taskRunner
 		delete(r.tasks, oldest.id)
 	}
 	ctx, cancel := context.WithCancel(r.ctx)
-	j := &asyncTask{id: newID(), owner: owner, cancel: cancel, changed: make(chan struct{}), state: "running"}
-	if h.bound != nil {
-		j.turn = newTurn(h.Client, h.Agent, r.routes[h.Agent].Name, h.Directory, h.Task)
-		j.turn.Role = h.bound
-		j.turn.async = j
-		r.recent = append(r.recent, j.turn)
-	}
+	j := &asyncTask{id: newID(), owner: owner, turn: activity, cancel: cancel, changed: make(chan struct{}), state: "running"}
+	activity.async = j
+	r.recordLocked(activity)
 	r.tasks[j.id] = j
 	r.wg.Go(func() { r.executeTask(ctx, j, h, run) })
 	r.mu.Unlock()
@@ -284,23 +281,27 @@ func (r *Relay) executeTask(ctx context.Context, j *asyncTask, h hello, run task
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	switch {
-	case ctx.Err() != nil || j.turn != nil && j.turn.State == "cancelled":
+	case ctx.Err() != nil || j.turn.State == "cancelled":
 		j.state = "cancelled"
 	case err != nil:
 		j.state = "failed"
 		j.failure = short(err.Error(), 1024)
-		if j.turn != nil && j.turn.Role != nil && j.turn.Role.State == "starting" {
-			failed := *j.turn.Role
+		if v := j.turn.Role; v != nil && v.State == "starting" {
+			failed := *v
 			failed.State = "blocked"
 			failed.Error = j.failure
 			j.turn.Role = &failed
 		}
 	default:
 		j.state = "completed"
-		j.output = strings.TrimSuffix(text.String(), "\n")
+		j.oversized = text.overflow
+		if !j.oversized {
+			j.output = strings.TrimSuffix(text.String(), "\n")
+		}
 	}
 	j.finished = time.Now()
-	if j.turn != nil && j.turn.Ended == nil {
+	if j.turn.Ended == nil {
+		// Launch or session setup ended before session/prompt.
 		r.finishLocked(j.turn, j.state)
 	}
 	if r.taskExpiry == nil && r.tasks[j.id] == j {
@@ -310,20 +311,24 @@ func (r *Relay) executeTask(ctx context.Context, j *asyncTask, h hello, run task
 	j.notify()
 }
 
-// Bound the amount of agent text retained in memory. Never return a silently
-// truncated answer as successful.
-type taskOutput struct{ bytes.Buffer }
+// Bound the private CLI result, but drain the stream through end_turn so
+// the operator's transcript still receives the complete answer.
+type taskOutput struct {
+	bytes.Buffer
+	overflow bool
+}
 
 func (b *taskOutput) Write(data []byte) (int, error) {
-	if b.Len()+len(data) > 1<<20 {
-		return 0, errors.New("asynchronous output exceeds 1 MiB")
+	if b.overflow || b.Len()+len(data) > 1<<20 {
+		b.overflow = true
+		return len(data), nil
 	}
 	return b.Buffer.Write(data)
 }
 func (b *taskOutput) WriteString(data string) (int, error) { return b.Write([]byte(data)) }
 
 func (j *asyncTask) pending() *pendingPermission {
-	if j.turn == nil || j.turn.conn == nil || j.turn.State == "cancelled" {
+	if j.turn.conn == nil || j.turn.State == "cancelled" {
 		return nil
 	}
 	// Prioritize actionable requests even when another one was handed off.
@@ -336,12 +341,9 @@ func (j *asyncTask) pending() *pendingPermission {
 }
 
 func (j *asyncTask) view(result bool) *taskView {
-	v := &taskView{ID: j.id, Status: j.state, Failure: j.failure}
-	if j.turn != nil {
-		v.Role = j.turn.Role
-		v.Session = j.turn.session
-		v.Progress = append([]Step(nil), j.turn.Steps...)
-	}
+	v := &taskView{ID: j.id, Status: j.state, Failure: j.failure, Role: j.turn.Role}
+	v.Session = j.turn.session
+	v.Progress = append([]Step(nil), j.turn.Steps...)
 	if result && j.state == "completed" {
 		v.Output = &j.output
 	}
@@ -377,15 +379,24 @@ func (j *asyncTask) view(result bool) *taskView {
 	return v
 }
 
+func (j *asyncTask) cancelTask() error {
+	if j.state != "running" || j.turn.Ended != nil {
+		return errors.New("task is no longer active")
+	}
+	j.state = "cancelled"
+	j.turn.State = "cancelled"
+	if c := j.turn.conn; c != nil {
+		c.relay.activeCalls.Delete(j.turn.ID)
+	}
+	j.cancel()
+	j.notify()
+	return nil
+}
+
 func (j *asyncTask) apply(q hello) error {
 	switch q.Mode {
 	case "cancel":
-		if j.state != "running" || j.turn != nil && j.turn.Ended != nil {
-			return errors.New("task is no longer active")
-		}
-		j.state = "cancelled"
-		j.cancel()
-		j.notify()
+		return j.cancelTask()
 	case "approve", "deny", "ask":
 		p := j.pending()
 		if j.state != "running" || p == nil || p.display.ID != q.RequestID || !p.reviewing() || p.tool == nil {
@@ -436,6 +447,10 @@ func (r *Relay) queryTask(ctx context.Context, q hello, owner string) (*taskView
 		if err := j.apply(q); err != nil {
 			r.mu.Unlock()
 			return nil, err
+		}
+		if q.Mode == "result" && j.oversized {
+			r.mu.Unlock()
+			return nil, errors.New("output exceeds the 1 MiB CLI limit. See the full response in ACP Link call details")
 		}
 		v := j.view(q.Mode == "result")
 		changed := j.changed

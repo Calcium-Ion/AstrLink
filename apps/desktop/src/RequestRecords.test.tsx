@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const bridgeMocks = vi.hoisted(() => ({
   deleteRequestRecord: vi.fn(),
+  getRelayDetail: vi.fn(),
   getAuditSettings: vi.fn(),
   getCoreStatus: vi.fn(),
   getPreferences: vi.fn(),
@@ -880,6 +881,78 @@ describe("RequestRecords", () => {
       `${i18n.t("records.provider")}${i18n.t("records.allServicesFailed")}`,
       `${i18n.t("records.provider")}service_removed`,
     ]);
+  });
+
+  it("marks an ACP session and opens its complete call without leaving requests", async () => {
+    const call = { ...firstRecord, acp_call_id: "activity-1" };
+    const summary = sessionFromRecord(call, { acp_call_id: call.acp_call_id });
+    bridgeMocks.listRequestSessions.mockResolvedValue({
+      items: [summary],
+      next_cursor: null,
+    });
+    bridgeMocks.getRequestSession.mockResolvedValue({
+      ...summary,
+      turns: [call],
+    });
+    bridgeMocks.getRelayDetail.mockResolvedValue({
+      id: call.acp_call_id,
+      agent: "pi",
+      agentName: "Pi",
+      client: "Codex",
+      directory: "/example",
+      task: "Full task from ACP",
+      steps: [],
+      reply: "Complete result from Pi",
+      state: "completed",
+      started: call.started_at,
+      ended: call.completed_at,
+    });
+    await renderRecords();
+    const row = container.querySelector<HTMLButtonElement>(
+      '[data-testid="request-session-row"]',
+    )!;
+    expect(row.querySelector('[data-slot="acp-marker"]')?.textContent).toBe(
+      "ACP Link",
+    );
+    await act(async () => row.click());
+    const link = container.querySelector<HTMLButtonElement>(
+      `button[aria-label="${i18n.t("acpRelay.activity.openCall")}"]`,
+    )!;
+    await act(async () => link.click());
+    const modal = document.querySelector('[role="dialog"]')!;
+    expect(modal.textContent).toContain("Full task from ACP");
+    expect(modal.textContent).toContain("Complete result from Pi");
+    expect(bridgeMocks.getRelayDetail).toHaveBeenCalledWith(call.acp_call_id);
+    await act(async () =>
+      modal
+        .querySelector<HTMLButtonElement>('[data-slot="dialog-close"],button')!
+        .click(),
+    );
+    await settleFilterLayer();
+    expect(container.querySelector("#request-detail-heading")).not.toBeNull();
+  });
+
+  it("does not attribute an untagged request to another call in the session", async () => {
+    const summary = sessionFromRecord(firstRecord, { acp_call_id: "previous" });
+    bridgeMocks.listRequestSessions.mockResolvedValue({
+      items: [summary],
+      next_cursor: null,
+    });
+    bridgeMocks.getRequestSession.mockResolvedValue({
+      ...summary,
+      turns: [firstRecord],
+    });
+    await renderRecords();
+    const row = container.querySelector<HTMLButtonElement>(
+      '[data-testid="request-session-row"]',
+    )!;
+    await act(async () => row.click());
+    expect(container.querySelector("#request-detail-heading")).not.toBeNull();
+    expect(
+      container.querySelector(
+        `button[aria-label="${i18n.t("acpRelay.activity.openCall")}"]`,
+      ),
+    ).toBeNull();
   });
 
   it("shows cumulative runtime in both the list and detail across a long idle gap", async () => {

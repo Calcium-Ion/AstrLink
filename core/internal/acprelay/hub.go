@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/QuantumNous/astrlink/core/internal/storage"
 )
 
 // Access records are private to the server edition. Inference tokens, console
@@ -45,12 +47,13 @@ type WorkerView struct {
 }
 
 type remoteStatus struct {
-	Instance   string       `json:"instance"`
-	Workers    []WorkerView `json:"workers"`
-	Grants     []Access     `json:"grants"`
-	Turns      []Turn       `json:"turns"`
-	Agents     []Agent      `json:"agents"`
-	Candidates []Candidate  `json:"candidates"`
+	Activity   ActivityStats `json:"activity"`
+	Instance   string        `json:"instance"`
+	Workers    []WorkerView  `json:"workers"`
+	Grants     []Access      `json:"grants"`
+	Turns      []Turn        `json:"turns"`
+	Agents     []Agent       `json:"agents"`
+	Candidates []Candidate   `json:"candidates"`
 }
 
 type workerLink struct {
@@ -61,9 +64,10 @@ type workerLink struct {
 }
 
 type job struct {
-	ID      string `json:"id"`
-	Project string `json:"project"`
-	Agent   string `json:"agent"`
+	ID      string   `json:"id"`
+	Project string   `json:"project"`
+	Agent   string   `json:"agent"`
+	Tag     *callTag `json:"callTag,omitempty"`
 }
 
 const workerSlots = 8
@@ -71,6 +75,7 @@ const workerSlots = 8
 type jobTicket struct {
 	ID       string `json:"id"`
 	Rejected bool   `json:"rejected,omitempty"`
+	Tagged   bool   `json:"tagged,omitempty"`
 }
 
 type pendingJob struct {
@@ -91,7 +96,7 @@ type Hub struct {
 	sessions map[sessionKey]time.Time
 }
 
-func OpenHub(ctx context.Context, dir string, reset bool) (*Hub, error) {
+func OpenHub(ctx context.Context, dir string, reset bool, store storage.ACPActivityStore) (*Hub, error) {
 	path := filepath.Join(dir, "acp-access.json")
 	keys := map[string]Access{}
 	if reset {
@@ -106,7 +111,11 @@ func OpenHub(ctx context.Context, dir string, reset bool) (*Hub, error) {
 		return nil, err
 	}
 	ctx, stop := context.WithCancel(ctx)
-	r := &Relay{ctx: ctx, stop: stop}
+	r := &Relay{instance: "server", ctx: ctx, stop: stop}
+	if err := r.openHistory(ctx, store); err != nil {
+		stop()
+		return nil, err
+	}
 	return &Hub{path: path, keys: keys, online: map[string]*workerLink{}, pending: map[string]pendingJob{}, active: map[*remoteSession]context.CancelFunc{}, sessions: map[sessionKey]time.Time{}, relay: r}, nil
 }
 
@@ -123,7 +132,9 @@ func digest(token string) string {
 func (h *Hub) snapshot() remoteStatus {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	status := remoteStatus{Instance: "server", Workers: []WorkerView{}, Grants: []Access{}, Agents: []Agent{}, Candidates: []Candidate{}, Turns: h.relay.turns()}
+	h.relay.mu.Lock()
+	status := remoteStatus{Instance: "server", Workers: []WorkerView{}, Grants: []Access{}, Agents: []Agent{}, Candidates: []Candidate{}, Turns: h.relay.turnsLocked(), Activity: h.relay.history.stats}
+	h.relay.mu.Unlock()
 	for _, a := range h.keys {
 		if a.Worker != "" {
 			status.Grants = append(status.Grants, a)
@@ -233,6 +244,10 @@ func (h *Hub) change(q manageRequest) (string, error) {
 func (h *Hub) Management(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
+	if view := r.URL.Query().Get("view"); r.Method == http.MethodGet && (view == "history" || view == "detail") {
+		h.relay.serveHistory(w, r)
+		return
+	}
 	if r.Method == http.MethodGet && r.URL.Query().Get("view") == "pending" {
 		// The navigation badge needs no task, grant or project data.
 		h.relay.mu.Lock()
@@ -257,7 +272,7 @@ func (h *Hub) Management(w http.ResponseWriter, r *http.Request) {
 		}
 		var err error
 		switch q.Action {
-		case "permission", "cancel":
+		case "permission", "cancel", "clearHistory":
 			err = h.relay.Apply(Action{Action: q.Action, Turn: q.Turn, Permission: q.Permission, Option: q.Option})
 		default:
 			secret, err = h.change(q)
@@ -316,6 +331,16 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case channelPath:
 		owned = !h.match(socket, a, hash)
 	case clientPath:
+		// A foreground client may still finish a turn as the hub shuts down.
+		// Keep its final database update inside Close's wait.
+		h.relay.mu.Lock()
+		if h.relay.ctx.Err() != nil {
+			h.relay.mu.Unlock()
+			return
+		}
+		h.relay.wg.Add(1)
+		h.relay.mu.Unlock()
+		defer h.relay.wg.Done()
 		h.serveClient(socket, a, hash)
 	}
 }

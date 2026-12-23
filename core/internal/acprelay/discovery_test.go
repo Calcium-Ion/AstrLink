@@ -11,6 +11,8 @@ func TestDetectClientAndACPLauncherIndependently(t *testing.T) {
 	store := newAdapterStore(t.TempDir())
 	available := map[string]string{"codex": "/cli/codex", "claude-agent-acp": "/bin/claude-agent-acp", "pi-acp": "/bin/pi-acp", "oi": "/bin/oi"}
 	available["agy"] = "/cli/agy"
+	available["dim"] = "/cli/dim"
+	available["dsh"] = "/cli/dsh"
 	locate := func(name string) string { return available[name] }
 	scan := func() map[string]Candidate {
 		result := map[string]Candidate{}
@@ -34,6 +36,12 @@ func TestDetectClientAndACPLauncherIndependently(t *testing.T) {
 	}
 	if c := found["antigravity"]; !c.Available || c.NeedsAdapter || c.Path != available["agy"] || !slices.Equal(c.Args, []string{"acp"}) {
 		t.Fatalf("native agy: %+v", c)
+	}
+	if c := found["dimagent"]; !c.Available || c.NeedsAdapter || c.Path != available["dim"] || !slices.Equal(c.Args, []string{"acp"}) {
+		t.Fatalf("native DimAgent: %+v", c)
+	}
+	if c := found["deepseek_harness"]; !c.Available || c.NeedsAdapter || c.Path != available["dsh"] || !slices.Equal(c.Args, []string{"--profile", "acp"}) {
+		t.Fatalf("native DeepSeek Harness: %+v", c)
 	}
 	available["pi"] = "/cli/pi"
 	available["codex-acp"] = "/bin/codex-acp"

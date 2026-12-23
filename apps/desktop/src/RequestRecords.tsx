@@ -1,3 +1,4 @@
+import { ACPCallLink } from "./ACPRelayActivity";
 import { useWorkspaceSnapshot } from "./workspace-snapshots";
 import { SessionChannelBindings } from "./SessionChannelBindings";
 import { SessionMemory } from "./SessionMemory";
@@ -371,6 +372,7 @@ function sessionSummaryKey(session: RequestSession): string {
     session.status,
     session.client_type ?? "",
     session.client_host ?? "",
+    session.acp_call_id ?? "",
     session.requested_model ?? "",
     session.model_redirect?.from ?? "",
     session.model_redirect?.to ?? "",
@@ -406,6 +408,7 @@ function sessionDetailKey(detail: RequestSessionDetail): string {
       turn.status,
       turn.client_type ?? "",
       turn.client_host ?? "",
+      turn.acp_call_id ?? "",
       turn.requested_model ?? "",
       turn.model_redirect?.from ?? "",
       turn.model_redirect?.to ?? "",
@@ -3165,6 +3168,15 @@ const SessionRow = memo(function SessionRow({
           >
             {title}
           </strong>
+          {session.acp_call_id && (
+            <Badge
+              variant="secondary"
+              className="shrink-0"
+              data-slot="acp-marker"
+            >
+              {t("acpRelay.title")}
+            </Badge>
+          )}
           {session.privacy_warned ? (
             <StatusBadge
               className="shrink-0"
@@ -3341,6 +3353,15 @@ const SessionLane = memo(function SessionLane({
               >
                 {title}
               </strong>
+              {session.acp_call_id && (
+                <Badge
+                  variant="secondary"
+                  className="shrink-0"
+                  data-slot="acp-marker"
+                >
+                  {t("acpRelay.title")}
+                </Badge>
+              )}
               {session.privacy_warned ? (
                 <StatusBadge
                   className="shrink-0"
@@ -3535,6 +3556,11 @@ const SubagentLane = memo(function SubagentLane({
               className="min-w-0 truncate text-sm"
               title={session.title || title}
             >
+              {session.acp_call_id && (
+                <Badge variant="secondary" className="mr-1">
+                  {t("acpRelay.title")}
+                </Badge>
+              )}
               {title}
             </span>
             <span className="hidden text-xs text-muted-foreground @[720px]/request-list:flex">
@@ -4082,6 +4108,8 @@ function RecordDetail({
   };
 
   const clientHost = session.client_host ?? record.client_host;
+  // A session may include both delegated and ordinary requests.
+  const acpCall = record.acp_call_id;
 
   return (
     <section
@@ -4119,6 +4147,7 @@ function RecordDetail({
               ) : null}
             </StatusBadge>
             {clientHost ? <ClientHostPill clientHost={clientHost} /> : null}
+            {acpCall && <ACPCallLink id={acpCall} />}
             {/* Subagent links sit beside the status, clear of the title row. */}
             {subagents && subagents.length > 0 ? (
               <DropdownMenu>

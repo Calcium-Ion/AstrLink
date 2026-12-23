@@ -10,8 +10,9 @@ import (
 )
 
 func TestRemoteACPConsoleBoundary(t *testing.T) {
-	c := newFixture(t, testPassword).console
-	hub, err := acprelay.OpenHub(t.Context(), t.TempDir(), false)
+	fixture := newFixture(t, testPassword)
+	c := fixture.console
+	hub, err := acprelay.OpenHub(t.Context(), t.TempDir(), false, fixture.store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,6 +41,14 @@ func TestRemoteACPConsoleBoundary(t *testing.T) {
 	pending.path += "?view=pending"
 	if brief := pending.do(c); brief.Code != 200 || strings.TrimSpace(brief.Body.String()) != `{"pending":0}` {
 		t.Fatal("badge should contain only the pending count")
+	}
+	history := call{method: "GET", path: acprelay.RemotePath + "?view=history&filter=all"}
+	if history.do(c).Code != http.StatusUnauthorized {
+		t.Fatal("anonymous history read")
+	}
+	history.cookie = post.cookie
+	if result := history.do(c); result.Code != http.StatusOK || strings.TrimSpace(result.Body.String()) != `{"turns":[],"more":false}` {
+		t.Fatalf("history page should contain only activity: %s", result.Body.String())
 	}
 	get.path += "/client"
 	if get.do(c).Code != http.StatusUnauthorized {

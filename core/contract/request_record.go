@@ -8,6 +8,13 @@ import (
 	"unicode/utf8"
 )
 
+// These two hop-local headers link one agent's inference requests to its
+// ACP activity. They never grant access to inference or to the transcript.
+const (
+	ACPCallIDHeader    = "X-AstrLink-ACP-Call-ID"
+	ACPCallProofHeader = "X-AstrLink-ACP-Call-Proof"
+)
+
 type RequestID string
 
 func (id RequestID) Validate() error {
@@ -576,6 +583,7 @@ type RequestRecord struct {
 	ClientType ClientType `json:"client_type,omitempty"`
 	// ClientHost names the orchestrator that launched the client, when known.
 	ClientHost      ClientHost       `json:"client_host,omitempty"`
+	ACPCallID       string           `json:"acp_call_id,omitempty"`
 	Recovery        *RequestRecovery `json:"recovery,omitempty"`
 	ID              RequestID        `json:"id"`
 	ParentRequestID *RequestID       `json:"parent_request_id"`
@@ -937,6 +945,7 @@ type RequestSession struct {
 	ClientType ClientType `json:"client_type,omitempty"`
 	// ClientHost mirrors the latest known orchestrator that launched the session.
 	ClientHost ClientHost `json:"client_host,omitempty"`
+	ACPCallID  string     `json:"acp_call_id,omitempty"`
 	ID         SessionID  `json:"id"`
 	// Title is empty when no call has a preview or model; clients name it.
 	Title         string     `json:"title"`

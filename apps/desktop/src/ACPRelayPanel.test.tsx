@@ -16,6 +16,8 @@ import { settleClosedLayer } from "./lib/test-layer-settle";
 
 const bridge = vi.hoisted(() => ({
   getRelayStatus: vi.fn(),
+  getRelayHistory: vi.fn(),
+  getRelayDetail: vi.fn(),
   changeRelay: vi.fn(),
   getRelayEditors: vi.fn(),
   applyRelayEditor: vi.fn(),
@@ -702,6 +704,107 @@ it("keeps the call count and opens a pending request even when a filter hides it
   expect(body.scrollTop).toBe(0);
 });
 
+it("pages by the last call and counts all calls while keeping off-page approvals reachable", async () => {
+  const older = { ...completed, id: "older", task: "Past review" };
+  const newest = { ...completed, id: "newest", task: "Current review" };
+  bridge.getRelayStatus.mockResolvedValue(
+    relay({
+      turns: [newest, completed, waiting],
+      activity: { total: 89, failed: 27, pageSize: 2 },
+    }),
+  );
+  bridge.getRelayHistory.mockResolvedValueOnce({
+    turns: [older, waiting],
+    more: true,
+  });
+  await render(true);
+  expect(button("All89")).toBeTruthy();
+  expect(button("Failed27")).toBeTruthy();
+  const list = () =>
+    container.querySelector<HTMLElement>('[data-slot="acp-turns"]')!;
+  const nav = (name: string) =>
+    list().querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!;
+  expect(list().textContent).toContain("1 / 45");
+  expect(list().querySelectorAll("li")).toHaveLength(2);
+  expect(list().textContent).not.toContain(waiting.task);
+  await act(async () => nav("Next page").click());
+  expect(bridge.getRelayHistory).toHaveBeenCalledExactlyOnceWith(
+    "all",
+    completed.id,
+  );
+  expect(list().textContent).toContain("2 / 45");
+  expect(list().textContent).toContain(older.task);
+  expect(list().textContent).not.toContain(newest.task);
+  await act(async () => nav("Previous page").click());
+  expect(list().textContent).toContain(newest.task);
+  bridge.getRelayHistory.mockResolvedValueOnce({
+    turns: [{ ...older, state: "failed" }],
+    more: true,
+  });
+  await act(async () => button("Failed27").click());
+  expect(bridge.getRelayHistory).toHaveBeenLastCalledWith("failed", "");
+  expect(list().textContent).toContain("1 / 14");
+  expect(detail().textContent).toContain(older.task);
+  await act(async () => button("1 needs approval").click());
+  expect(detail().textContent).toContain(waiting.task);
+  expect(buttonIn(detail(), "Allow once").disabled).toBe(false);
+});
+
+it("ignores a delayed history response after switching filters and retries a failed page", async () => {
+  bridge.getRelayStatus.mockResolvedValue(
+    relay({
+      turns: [completed],
+      activity: { total: 2, failed: 1, pageSize: 1 },
+    }),
+  );
+  let resolve!: (data: unknown) => void;
+  bridge.getRelayHistory.mockReturnValueOnce(
+    new Promise((done) => {
+      resolve = done;
+    }),
+  );
+  await render(true);
+  const next = () =>
+    container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Next page"]',
+    )!;
+  await act(async () => next().click());
+  await act(async () => button("Running0").click());
+  await act(async () => resolve({ turns: [completed], more: false }));
+  expect(detail()).toBeNull();
+  await act(async () => button("All2").click());
+  bridge.getRelayHistory.mockRejectedValueOnce(
+    new Error("history unavailable"),
+  );
+  await act(async () => next().click());
+  expect(container.textContent).toContain("history unavailable");
+  bridge.getRelayHistory.mockResolvedValueOnce({
+    turns: [{ ...completed, id: "old", task: "Previous call" }],
+    more: false,
+  });
+  await act(async () => button("Retry").click());
+  expect(detail().textContent).toContain("Previous call");
+  expect(next().disabled).toBe(true);
+});
+
+it("opens an older actionable request from a notification even behind editor reviews", async () => {
+  const editor = {
+    ...waiting,
+    id: "editor",
+    permission: { ...waiting.permission!, options: [] },
+  };
+  bridge.getRelayStatus.mockResolvedValue(
+    relay({
+      turns: [editor, waiting],
+      activity: { total: 42, failed: 0, pageSize: 1 },
+    }),
+  );
+  await render(true, "activity");
+  expect(buttonIn(detail(), "Allow once").disabled).toBe(false);
+  expect(onPendingChange).toHaveBeenLastCalledWith(1);
+  expect(bridge.getRelayHistory).not.toHaveBeenCalled();
+});
+
 it("opens the activity view a notification asks for", async () => {
   bridge.getRelayStatus.mockResolvedValue(
     relay({ turns: [completed, waiting] }),
@@ -792,6 +895,54 @@ it("keeps Pi notification consent specific to Pi when the skill is shared", asyn
       { id: "pi", wsl: null, approval: "caller", pi_extension: true },
     ],
   );
+});
+
+it("reads only the selected transcript and clears finished calls with an in-app confirmation", async () => {
+  const other = { ...completed, id: "other", task: "Previous call" };
+  const current = relay({
+    turns: [completed, other],
+    activity: { total: 79, failed: 1, pageSize: 2 },
+  });
+  bridge.getRelayStatus.mockResolvedValue(current);
+  bridge.getRelayDetail.mockResolvedValueOnce({
+    ...completed,
+    task: "Complete text beyond the preview",
+    taskAttachments: [{ type: "resource_link", name: "instructions.txt" }],
+    reply: "Final response text",
+    steps: [{ ...waiting.steps[0], title: "Long step title" }],
+    updates: { "call-1": [{ rawOutput: "unabridged tool result" }] },
+  });
+  bridge.changeRelay.mockResolvedValue(
+    relay({ activity: { total: 0, failed: 0, pageSize: 20 } }),
+  );
+  await render(true);
+  expect(bridge.getRelayDetail).toHaveBeenCalledExactlyOnceWith(completed.id);
+  expect(detail().textContent).toContain("Complete text beyond the preview");
+  expect(detail().textContent).toContain("Final response text");
+  await act(async () => button("Attachments (1)").click());
+  expect(detail().textContent).toContain("instructions.txt");
+  await act(async () =>
+    detail()
+      .querySelectorAll<HTMLButtonElement>(
+        '[data-slot="trace-collapsible-trigger"]',
+      )[1]!
+      .click(),
+  );
+  expect(detail().textContent).toContain("unabridged tool result");
+  await act(async () => button("Clear history").click());
+  expect(document.querySelector("[role=alertdialog]")?.textContent).toContain(
+    "Running calls",
+  );
+  await act(async () => button("Cancel").click());
+  await settleClosedLayer();
+  expect(bridge.changeRelay).not.toHaveBeenCalled();
+  await act(async () => button("Clear history").click());
+  await act(async () => button("Clear finished calls").click());
+  await settleClosedLayer();
+  expect(bridge.changeRelay).toHaveBeenCalledExactlyOnceWith({
+    action: "clearHistory",
+  });
+  expect(container.textContent).toContain("No calls yet");
 });
 
 const reviewRole = {
@@ -946,6 +1097,7 @@ it("shows a blocked role task with requested and reported settings in task detai
       roles: [{ ...reviewRole, id: "other", name: "Another role" }, reviewRole],
     }),
   );
+  bridge.getRelayDetail.mockResolvedValue({ ...turn, reply: "" });
   await render(true, "activity");
   const receipt = detail().querySelector('[data-slot="acp-role-receipt"]')!;
   for (const label of [

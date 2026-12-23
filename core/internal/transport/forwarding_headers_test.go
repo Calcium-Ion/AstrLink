@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/QuantumNous/astrlink/core/contract"
 )
 
 // proxyChainHeaders is what Caddy, nginx, Traefik and Cloudflare add in front
@@ -32,6 +34,8 @@ var proxyChainHeaders = map[string]string{
 }
 
 func setProxyChainHeaders(header http.Header) {
+	header.Set(contract.ACPCallIDHeader, "local-call")
+	header.Set(contract.ACPCallProofHeader, "local-proof")
 	for name, value := range proxyChainHeaders {
 		// Raw map writes keep non-canonical spellings, as an HTTP/2 hop would.
 		header[name] = []string{value}
@@ -40,6 +44,9 @@ func setProxyChainHeaders(header http.Header) {
 
 func assertNoProxyChainHeaders(t *testing.T, header http.Header) {
 	t.Helper()
+	if header.Get(contract.ACPCallIDHeader) != "" || header.Get(contract.ACPCallProofHeader) != "" {
+		t.Error("ACP call headers reached the provider")
+	}
 	for name := range proxyChainHeaders {
 		for received := range header {
 			if strings.EqualFold(received, name) {
@@ -62,6 +69,7 @@ func TestForwardDropsProxyChainHeadersEvenFromTargetOverlays(t *testing.T) {
 	overlay.Set("X-Forwarded-For", "198.51.100.9")
 	overlay.Set("Via", "1.1 adapter")
 	overlay.Set("X-Provider-Keep", "kept")
+	overlay.Set(contract.ACPCallProofHeader, "overlay")
 	target := Target{BaseURL: mustParseURL(t, upstream.URL), RequestHeaders: overlay}
 	request := httptest.NewRequest(http.MethodPost, "http://gateway.example/v1/responses", strings.NewReader(`{"input":"hello"}`))
 	request.Header.Set("Content-Type", "application/json")
@@ -103,6 +111,7 @@ func TestResponsesSocketDropsProxyChainHeaders(t *testing.T) {
 
 	overlay := http.Header{}
 	overlay.Set("X-Real-IP", "198.51.100.9")
+	overlay.Set(contract.ACPCallIDHeader, "overlay")
 	target := Target{BaseURL: mustParseURL(t, upstream.URL), RequestHeaders: overlay}
 	request := httptest.NewRequest(http.MethodPost, "http://gateway.example/v1/responses", strings.NewReader(`{"model":"test","input":"hello"}`))
 	request.Header.Set("X-Client-Keep", "kept")

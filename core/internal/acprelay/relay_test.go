@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,7 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/QuantumNous/astrlink/core/internal/storage/envelope"
+	"github.com/QuantumNous/astrlink/core/contract"
+	"github.com/QuantumNous/astrlink/core/internal/storage/sqlite"
+	"github.com/QuantumNous/astrlink/core/internal/testutil/sqliteschema"
 )
 
 // A real child process lets the tests exercise framing, session ownership,
@@ -34,6 +37,11 @@ func TestACPBackendHelper(t *testing.T) {
 		switch m.Method {
 		case "initialize":
 			_ = out.Encode(rpcResult(m.ID, map[string]any{"protocolVersion": 1}))
+			if os.Getenv("ACP_TEST_AUTH_STATUS") == "1" {
+				for _, method := range []string{"_auth/status_update", "auth/status_update"} {
+					_ = out.Encode(message{Version: "2.0", Method: method, Params: json.RawMessage(`{"account":"local-only"}`)})
+				}
+			}
 		case "_fixture/launch":
 			_ = out.Encode(rpcResult(m.ID, map[string]any{"arg": os.Args[len(os.Args)-1], "value": os.Getenv("RELAY_FIXTURE_VALUE"), "gatewayEnv": os.Getenv("ASTRLINK_FIXTURE_PRIVATE")}))
 		case "session/new":
@@ -42,11 +50,43 @@ func TestACPBackendHelper(t *testing.T) {
 			_ = out.Encode(rpcResult(m.ID, map[string]any{}))
 		case "session/prompt":
 			promptID = m.ID
+			if origin := os.Getenv("ACP_FIXTURE_GATEWAY"); origin != "" {
+				req, _ := http.NewRequest("POST", origin+"/v1/messages", nil)
+				for line := range strings.SplitSeq(os.Getenv("ANTHROPIC_CUSTOM_HEADERS"), "\n") {
+					if key, value, ok := strings.Cut(line, ":"); ok {
+						req.Header.Set(key, strings.TrimSpace(value))
+					}
+				}
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					os.Exit(1)
+				}
+				resp.Body.Close()
+				_ = out.Encode(rpcResult(promptID, map[string]string{"stopReason": "end_turn"}))
+				continue
+			}
 			update := func(kind string, fields map[string]any) {
 				fields["sessionUpdate"] = kind
 				_ = out.Encode(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{"sessionId": "session-A", "update": fields}})
 			}
-			update("tool_call", map[string]any{"toolCallId": "call-1", "title": "Read relay.go", "kind": "read", "status": "in_progress"})
+			if os.Getenv("ACP_RELAY_LONG_ANSWER") == "1" {
+				for _, part := range []string{strings.Repeat("x", 1<<20+1), "final chunk"} {
+					update("agent_message_chunk", map[string]any{"content": textBlock{"text", part}})
+				}
+				_ = out.Encode(rpcResult(promptID, map[string]string{"stopReason": "end_turn"}))
+				continue
+			}
+			title := "Read relay.go"
+			if dir := os.Getenv("ASTRLINK_ACP_DIR"); dir != "" {
+				hook := clientHook{dir: dir}
+				raw, err := os.ReadFile(hook.sessionPath("session-A"))
+				var headers map[string]string
+				if err != nil || json.Unmarshal(raw, &headers) != nil || !validHandle(headers[contract.ACPCallProofHeader]) {
+					os.Exit(1)
+				}
+				title = headers[contract.ACPCallIDHeader]
+			}
+			update("tool_call", map[string]any{"toolCallId": "call-1", "title": title, "kind": "read", "status": "in_progress"})
 			update("tool_call_update", map[string]any{"toolCallId": "call-1", "status": "completed"})
 			update("tool_call_update", map[string]any{"toolCallId": "unknown", "status": "completed"})
 			_ = out.Encode(map[string]any{"jsonrpc": "2.0", "id": "ask-1", "method": "session/request_permission", "params": map[string]any{"sessionId": "session-A", "toolCall": map[string]any{"title": "Read project file", "kind": "read", "rawInput": map[string]string{"path": "fixture.txt"}}, "options": []Option{{"allow-1", "Allow once", "allow_once"}, {"deny-1", "Deny once", "reject_once"}}}})
@@ -63,23 +103,22 @@ func TestACPBackendHelper(t *testing.T) {
 	}
 }
 
-type fixtureCipher struct{ envelope.KeyRing }
-
-func (c fixtureCipher) SealACPConfig(b []byte) ([]byte, error) {
-	return c.SealColumn("acp_relay_config", "local", b)
-}
-func (c fixtureCipher) OpenACPConfig(b []byte) ([]byte, error) {
-	return c.OpenColumn("acp_relay_config", "local", b)
+func testActivityStore(t *testing.T) *sqlite.Store {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "activity.sqlite")
+	sqliteschema.Seed(t, path)
+	store, err := sqlite.Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	return store
 }
 
 func emptyRelay(t *testing.T) *Relay {
 	t.Helper()
 	dir := t.TempDir()
-	key, err := envelope.NewKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	r, err := start(t.Context(), "default", filepath.Join(dir, "relay.json"), filepath.Join(dir, "settings.json"), fixtureCipher{envelope.KeyRing{Secrets: key}}, resolveExecutable)
+	r, err := start(t.Context(), "default", filepath.Join(dir, "relay.json"), filepath.Join(dir, "settings.json"), testActivityStore(t), resolveExecutable)
 	if err != nil {
 		t.Fatal(err)
 	}

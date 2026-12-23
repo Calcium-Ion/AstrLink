@@ -30,6 +30,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { FormMessage } from "@/components/FormMessage";
 import { HelpPopover } from "@/components/HelpPopover";
 import { StatusBadge } from "@/components/StatusBadge";
@@ -40,6 +41,7 @@ import {
   Terminal,
   ChevronRight,
   Settings,
+  Shredder,
 } from "@/components/icons";
 
 export type ACPRelayView = "setup" | "activity" | "roles" | "changes";
@@ -131,10 +133,12 @@ export function ACPRelayPanel({
   const [tools, setTools] = useState<AgentInstallStatus | null>(null);
   const [error, setError] = useState("");
   const [pollError, setPollError] = useState("");
+  const [clearing, setClearing] = useState(false);
   const [busy, setBusy] = useState(false);
   const generation = useRef(0);
   const [view, setView] = useState<ACPRelayView | undefined>(request?.view);
   const [filter, setFilter] = useState<ActivityFilter>("all");
+  const [cursors, setCursors] = useState<string[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const activityRef = useRef<HTMLDivElement>(null);
   const [requestedRole, requestRole] = useState<{ id: string }>();
@@ -150,18 +154,20 @@ export function ACPRelayPanel({
   useEffect(() => {
     setView(request?.view);
     setFilter("all");
+    setCursors([]);
     setSelected(null);
     revealDetail();
   }, [request]);
 
   // Choose once per visit. A first call arriving during setup must not
   // unmount the user's editor or switch tabs under them.
+  const total = status?.activity?.total ?? status?.turns.length ?? 0;
   const changeCount = pendingChanges(status).length;
   const initialView =
     status &&
     (changeCount && !pendingPermissions(status.turns).length
       ? "changes"
-      : status.turns.length
+      : total
         ? "activity"
         : status.roles?.length
           ? "roles"
@@ -226,6 +232,20 @@ export function ACPRelayPanel({
 
   const turns = status?.turns ?? [];
   const pending = pendingPermissions(turns);
+  const finished = total - turns.filter((turn) => !turn.ended).length;
+  const firstPendingOffPage =
+    pending.length > 0 &&
+    turns.indexOf(pending[0]) >= (status?.activity?.pageSize ?? turns.length);
+  // A notification can point to a task older than the latest page.
+  useEffect(() => {
+    if (
+      request?.view === "activity" &&
+      selected === null &&
+      firstPendingOffPage
+    ) {
+      setFilter("permission");
+    }
+  }, [request, selected, firstPendingOffPage]);
   useEffect(() => {
     if (status) onPendingChange?.(pending.length + changeCount);
   }, [status, pending.length, changeCount, onPendingChange]);
@@ -257,12 +277,16 @@ export function ACPRelayPanel({
     nextFilter: ActivityFilter = "all",
   ) {
     setFilter(nextFilter);
+    setCursors([]);
     setSelected(turn);
     setView("activity");
   }
   function openPending() {
     revealDetail();
-    openActivity(pending[0].id, pending.length > 1 ? "permission" : "all");
+    openActivity(
+      pending[0].id,
+      pending.length > 1 || firstPendingOffPage ? "permission" : "all",
+    );
   }
 
   return (
@@ -293,7 +317,7 @@ export function ACPRelayPanel({
                 <Activity aria-hidden="true" />
                 {t("acpRelay.views.activity")}
                 <Badge variant="secondary" className="tabular-nums">
-                  {turns.length}
+                  {total}
                 </Badge>
               </TabsTrigger>
               {!isWebEdition && (
@@ -332,6 +356,22 @@ export function ACPRelayPanel({
                   )}
                 </Button>
               )}
+            {view === "activity" && finished > 0 && status?.activity && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={busy}
+                aria-label={t("acpRelay.activity.clear")}
+                title={t("acpRelay.activity.clear")}
+                onClick={() => setClearing(true)}
+              >
+                <Shredder aria-hidden="true" />
+                <span className="hidden @[700px]:inline">
+                  {t("acpRelay.activity.clear")}
+                </span>
+              </Button>
+            )}
             {pending.length > 0 && view === "activity" ? (
               <Button
                 type="button"
@@ -345,7 +385,7 @@ export function ACPRelayPanel({
                 <ChevronRight aria-hidden="true" />
               </Button>
             ) : (
-              !turns.length &&
+              !total &&
               view === "setup" && (
                 <span className="hidden text-xs text-text-secondary @[680px]:block">
                   {t(isWebEdition ? "remoteACP.subtitle" : "acpRelay.subtitle")}
@@ -354,6 +394,22 @@ export function ACPRelayPanel({
             )}
           </>
         }
+      />
+      <ConfirmDialog
+        open={clearing}
+        title={t("acpRelay.activity.clearTitle")}
+        description={t("acpRelay.activity.clearHint")}
+        confirmLabel={t("acpRelay.activity.confirmClear")}
+        tone="warning"
+        destructive
+        disabled={busy}
+        onCancel={() => setClearing(false)}
+        onConfirm={() => {
+          setClearing(false);
+          void save({ action: "clearHistory" })
+            .then(() => openActivity(null))
+            .catch((cause) => setError(String(cause)));
+        }}
       />
       {(error || pollError) && (
         <FormMessage tone="error">{error || pollError}</FormMessage>
@@ -423,7 +479,12 @@ export function ACPRelayPanel({
             status={status}
             busy={busy}
             filter={filter}
-            onFilterChange={setFilter}
+            onFilterChange={(next) => openActivity("", next)}
+            cursors={cursors}
+            onPageChange={(next) => {
+              setCursors(next);
+              setSelected("");
+            }}
             selected={selected}
             onRole={(id) => {
               requestRole({ id });

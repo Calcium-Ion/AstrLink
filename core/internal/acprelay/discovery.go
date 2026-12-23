@@ -22,9 +22,10 @@ type Candidate struct {
 }
 
 type Launch struct {
-	Command string   `json:"command"`
-	Args    []string `json:"args"`
-	env     map[string]string
+	Command  string   `json:"command"`
+	Args     []string `json:"args"`
+	env      map[string]string
+	clientID string // Set by a worker only for an explicitly selected catalog preset.
 }
 
 func discover(locate func(string) string, adapters *adapterStore) []Candidate {
@@ -48,6 +49,9 @@ func discover(locate func(string) string, adapters *adapterStore) []Candidate {
 }
 
 func localCandidate(c clientcatalog.Client, locate func(string) string, adapters *adapterStore) Candidate {
+	if c.ID == "dimagent" {
+		c.Command = dimCommand(locate)
+	}
 	program := c.ACP.Command
 	if program == "" {
 		program = c.Command
@@ -55,6 +59,19 @@ func localCandidate(c clientcatalog.Client, locate func(string) string, adapters
 	route := Route{Managed: true, ClientID: c.ID, ID: c.ID, Name: c.Name, Command: program, Args: c.ACP.Args}
 	agent := route.view(locate, adapters)
 	return Candidate{Agent: agent, ClientCommand: c.Command, ClientPath: locate(c.Command), RequiresClient: c.ACP.RequiresClient, NeedsAdapter: agent.Available && agent.Path == ""}
+}
+
+// Rust beta shares the standard command. Alpha and nightly can be installed
+// separately. Keep an existing default install ahead of preview channels.
+var dimCommands = []string{"dim", "dimcode", "dima", "dim-nightly", "dimn"}
+
+func dimCommand(locate func(string) string) string {
+	for _, name := range dimCommands {
+		if locate(name) != "" {
+			return name
+		}
+	}
+	return dimCommands[0]
 }
 
 func shellShim(path string) bool {
@@ -153,6 +170,10 @@ func (route Route) launch(locate func(string) string) (Launch, bool) {
 	switch {
 	case name == "npx":
 		pkg = "npm"
+	case route.ClientID == "dimagent" && name == "dima":
+		pkg = "dimcode-alpha"
+	case route.ClientID == "dimagent" && name == "dimcode":
+		pkg = "dimcode"
 	case known && client.ACP != nil && name == client.ACP.Command:
 		pkg = client.ACP.Package
 	case known && name == client.Command:

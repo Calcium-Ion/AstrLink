@@ -879,6 +879,16 @@
       "done": "Done"
     },
     "activity": {
+      "reply": "Final response",
+      "attachments": "Attachments ({{count}})",
+      "waitingReply": "Waiting for a response",
+      "noReply": "No text response",
+      "openCall": "Open ACP Link call",
+      "detailError": "Could not load this call. Its history may have been cleared.",
+      "clear": "Clear history",
+      "clearTitle": "Clear finished calls?",
+      "clearHint": "Permanently delete all finished ACP calls on this instance, including tasks, steps and final responses. Running calls and pending approvals stay available. Request logs are kept without their links to deleted calls.",
+      "confirmClear": "Clear finished calls",
       "filterLabel": "Filter calls",
       "filters": {
         "all": "All",

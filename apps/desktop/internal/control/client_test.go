@@ -67,6 +67,8 @@ func TestTimeouts(t *testing.T) {
 		{"POST", "/control/v1/services/service_http/probe-models", ServiceModelProbeTimeout},
 		{"GET", "/control/v1/requests/req_" + id + "/audit", AuditContentTimeout},
 		{"GET", "/control/v1/requests/req_" + id + "/audit/context", AuditContentTimeout},
+		{"GET", "/control/v1/acp-relay?view=detail&turn=" + id, AuditContentTimeout},
+		{"GET", "/control/v1/acp-relay", RequestTimeout},
 		{"GET", "/control/v1/request-memory?no_project=true", RequestListTimeout},
 		{"GET", "/control/v1/request-memory/entry?file=a.md", RequestListTimeout},
 		{"GET", "/control/v1/request-sessions?limit=50", RequestListTimeout},
@@ -84,12 +86,15 @@ func TestTimeouts(t *testing.T) {
 	}
 }
 
-func TestBodyLimitRaisesOnlyForAuditContentAndOneConversation(t *testing.T) {
+func TestBodyLimitRaisesOnlyForAuditContentAndIndividualDetails(t *testing.T) {
 	const id = "req_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	for path, want := range map[string]int64{
 		"/control/v1/requests/" + id + "/audit":                   MaxAuditContentBody,
 		"/control/v1/requests/" + id + "/audit/context":           MaxAuditContentBody,
 		"/control/v1/request-sessions/session_a":                  MaxSessionDetailBody,
+		"/control/v1/acp-relay?view=detail&turn=" + id:            MaxSessionDetailBody,
+		"/control/v1/acp-relay?view=history&filter=all":           MaxControlBody,
+		"/control/v1/acp-relay":                                   MaxControlBody,
 		"/control/v1/requests":                                    MaxControlBody,
 		"/control/v1/requests/" + id:                              MaxControlBody,
 		"/control/v1/request-sessions":                            MaxControlBody,

@@ -18,6 +18,7 @@ import (
 
 	"github.com/QuantumNous/astrlink/core/contract"
 	"github.com/QuantumNous/astrlink/core/internal/accountauth"
+	"github.com/QuantumNous/astrlink/core/internal/acprelay"
 	"github.com/QuantumNous/astrlink/core/internal/buildinfo"
 	"github.com/QuantumNous/astrlink/core/internal/controlapi"
 	"github.com/QuantumNous/astrlink/core/internal/coreapp"
@@ -30,6 +31,9 @@ import (
 )
 
 func main() {
+	if code, handled := acprelay.RunClientBridge(); handled {
+		os.Exit(code)
+	}
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "serve":
@@ -156,6 +160,9 @@ func main() {
 		dependencies.ControlHandler = core.control
 		dependencies.RetentionSweep = core.retentionSweep
 		dependencies.NewInferenceHandler = func(address string, networkExposed bool) (http.Handler, error) {
+			if core.relay != nil {
+				core.relay.UseGatewayAddress(address)
+			}
 			core.serviceTester.UseGatewayAddress(address)
 			core.pluginHost.UseGatewayAddress(address)
 			core.claudeOfficial.listening(address)

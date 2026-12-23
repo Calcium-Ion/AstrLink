@@ -97,6 +97,9 @@ func (route Route) resolve(locate func(string) string, store *adapterStore) (Lau
 		return route.launch(locate)
 	}
 	route.Command = c.Command
+	if c.ID == "dimagent" {
+		route.Command = dimCommand(locate)
+	}
 	if c.ACP.Command != "" {
 		route.Command = c.ACP.Command
 	}

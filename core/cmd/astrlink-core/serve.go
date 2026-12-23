@@ -145,15 +145,16 @@ func serve(
 	if err != nil {
 		return err
 	}
-	inference, err := ingress.NewNetworkProduction(core.gateway)
-	if err != nil {
-		return fmt.Errorf("configure inference gate: %w", err)
-	}
-	acp, err := acprelay.OpenHub(ctx, config.dataDirectory, passwordReset)
+	acp, err := acprelay.OpenHub(ctx, config.dataDirectory, passwordReset, core.acpHistory)
 	if err != nil {
 		return fmt.Errorf("configure remote ACP: %w", err)
 	}
 	defer acp.Close()
+	core.gateway.ValidACPCall = acp.ValidACPCall
+	inference, err := ingress.NewNetworkProduction(core.gateway)
+	if err != nil {
+		return fmt.Errorf("configure inference gate: %w", err)
+	}
 	webConsole, err := console.New(console.Config{
 		ACP:         acp,
 		RawPassword: core.rawVault, Control: core.control, Sessions: sessions, PasswordReset: passwordReset,

@@ -105,8 +105,10 @@ type testNetwork struct {
 
 // persistentCore is the opened store and everything wired to it.
 type persistentCore struct {
-	control  *controlapi.Handler
-	rawVault *controlapi.Vault
+	relay      *acprelay.Relay
+	acpHistory storage.ACPActivityStore
+	control    *controlapi.Handler
+	rawVault   *controlapi.Vault
 	// gateway configures the inference plane; the caller adds its host gate.
 	gateway ingress.Dependencies
 	// serviceTester tests providers; it learns the gateway's address once
@@ -406,6 +408,7 @@ func openPersistentCore(ctx context.Context, options persistentOptions) (*persis
 			logf("ACP Link unavailable: %v", err)
 		} else {
 			relayManagement = relay.Management
+			gatewayDependencies.ValidACPCall = relay.ValidACPCall
 		}
 	}
 	handler, err := controlapi.NewWithDependencies(options.version, controlapi.Dependencies{
@@ -492,6 +495,8 @@ func openPersistentCore(ctx context.Context, options persistentOptions) (*persis
 	go func() { defer monitors.Done(); syncEngine.Run(monitorCtx, logf) }()
 	go func() { defer monitors.Done(); taskEngine.Run(monitorCtx) }()
 	return &persistentCore{
+		relay:          relay,
+		acpHistory:     store,
 		control:        handler,
 		rawVault:       rawVault,
 		gateway:        gatewayDependencies,

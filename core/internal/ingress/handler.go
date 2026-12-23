@@ -76,6 +76,7 @@ func (function AccessTokenAuthenticatorFunc) AuthenticateAccessToken(ctx context
 }
 
 type Dependencies struct {
+	ValidACPCall             func(id, proof string) bool
 	ModelMetadata            pricing.ModelMetadataStore
 	ProxyCredentials         secretstore.SecretStore
 	Resolver                 endpoint.Resolver
@@ -159,6 +160,7 @@ func (function PolicyWarningReporterFunc) ReportPolicyWarning(warning privacy.Wa
 
 type Handler struct {
 	modelMetadata    pricing.ModelMetadataStore
+	validACPCall     func(id, proof string) bool
 	requestMetadata  MetadataResolver
 	plugins          *pluginhost.Host
 	tasks            *taskplugin.Engine
@@ -347,6 +349,7 @@ func NewWithDependencies(dependencies Dependencies) *Handler {
 	return &Handler{
 		modelMetadata:     dependencies.ModelMetadata,
 		providerTransport: providerTransport,
+		validACPCall:      dependencies.ValidACPCall,
 		requestMetadata:   dependencies.Metadata,
 		plugins:           dependencies.Plugins,
 		tasks:             dependencies.Tasks,
@@ -372,6 +375,7 @@ func NewWithDependencies(dependencies Dependencies) *Handler {
 }
 
 func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
+	request = consumeACPHeaders(request)
 	// The policy warning header is owned by this local response boundary.
 	// Strip any client-supplied value so it cannot be spoofed upstream.
 	request.Header.Del(PolicyWarningHeader)
@@ -1122,6 +1126,9 @@ func (handler *Handler) startRecordSession(request *http.Request, classified Req
 		}
 	}
 	session.resolveSession(request.Context(), handler.requestRecords, handler.recordLogger)
+	if tag, ok := request.Context().Value(acpHeadersKey{}).(acpHeaders); ok && tag.id != "" && handler.validACPCall != nil && handler.validACPCall(tag.id, tag.proof) {
+		session.acpCallID = tag.id
+	}
 	if handler.requestMetadata != nil {
 		session.metadata = handler.requestMetadata.Resolve(request.Header, accessTokenID, nil)
 	}

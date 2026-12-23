@@ -20,6 +20,9 @@ import (
 )
 
 func main() {
+	if code, handled := acprelay.RunClientBridge(); handled {
+		os.Exit(code)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	var code int
 	if strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") == "astrlink-acp" {

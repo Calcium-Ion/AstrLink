@@ -30,6 +30,7 @@ const (
 // websocket messages. Frame boundaries need not coincide with JSON lines.
 type socketStream struct {
 	net.Conn
+	tagged          bool // Set before delivering an accepted worker channel to the hub.
 	ws              *websocket.Conn
 	reader          io.Reader
 	once            sync.Once

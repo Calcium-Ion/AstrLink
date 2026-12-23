@@ -752,7 +752,8 @@ const requestSessionSummaryColumns = `
     requested_model, reasoning_effort, service_id, local_access_token_id,
     http_status, turn_index, input_preview,
     (SELECT COUNT(*) FROM request_records children
-     WHERE children.parent_request_id = request_records.id), model_redirect_json, client_type, client_host, privacy_decision,
+     WHERE children.parent_request_id = request_records.id), model_redirect_json, client_type, client_host,
+    ` + requestACPCallColumn + `, privacy_decision,
     output_json, parent_session_id, reasoning_effort_update`
 
 // sessionSummaryQuery reads the root turns of sessions, each session's in
@@ -804,7 +805,7 @@ func loadSessionSummaries(ctx context.Context, reader historyReader, items []ses
 	}
 	defer rows.Close()
 	var id, sessionID, startedAt, status, protocol string
-	var completedAt, model, reasoning, service, token, preview, redirect, client, clientHost, decision, output, parent, reasoningUpdate sql.NullString
+	var completedAt, model, reasoning, service, token, preview, redirect, client, clientHost, acpCallID, decision, output, parent, reasoningUpdate sql.NullString
 	// The latest call's output, decoded once per session rather than per call.
 	var latestOutput string
 	var httpStatus, turn sql.NullInt64
@@ -837,7 +838,7 @@ func loadSessionSummaries(ctx context.Context, reader historyReader, items []ses
 	for rows.Next() {
 		if err := rows.Scan(&id, &sessionID, &startedAt, &completedAt, &status, &protocol,
 			&model, &reasoning, &service, &token, &httpStatus, &turn, &preview,
-			&children, &redirect, &client, &clientHost, &decision, &output, &parent, &reasoningUpdate); err != nil {
+			&children, &redirect, &client, &clientHost, &acpCallID, &decision, &output, &parent, &reasoningUpdate); err != nil {
 			return nil, err
 		}
 		if string(current.ID) != sessionID {
@@ -915,6 +916,9 @@ func loadSessionSummaries(ctx context.Context, reader historyReader, items []ses
 		current.Status = contract.SessionStatusFromRequest(record.EffectiveStatus())
 		hadSuccess = hadSuccess || record.EffectiveStatus() == contract.RequestStatusSucceeded
 		current.InputProtocol, current.ClientType = record.InputProtocol, record.ClientType
+		if acpCallID.Valid {
+			current.ACPCallID = acpCallID.String
+		}
 		if record.ClientHost != "" {
 			current.ClientHost = record.ClientHost
 		}
@@ -1000,10 +1004,14 @@ func sessionFromTurns(turns []contract.RequestRecord) (contract.RequestSession, 
 	warned := false
 	var parent *contract.SessionID
 	var clientHost contract.ClientHost
+	var acpCallID string
 	for _, turn := range turns {
 		callCount += 1 + turn.ChildCount
 		if turn.PrivacyDecision != nil && *turn.PrivacyDecision == contract.PrivacyDecisionWarn {
 			warned = true
+		}
+		if turn.ACPCallID != "" {
+			acpCallID = turn.ACPCallID
 		}
 		if turn.ClientHost != "" {
 			clientHost = turn.ClientHost
@@ -1016,6 +1024,7 @@ func sessionFromTurns(turns []contract.RequestRecord) (contract.RequestSession, 
 	session := contract.RequestSession{
 		ClientType:         latest.ClientType,
 		ClientHost:         clientHost,
+		ACPCallID:          acpCallID,
 		ID:                 id,
 		Title:              title,
 		StartedAt:          first.StartedAt,

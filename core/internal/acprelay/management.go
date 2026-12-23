@@ -2,8 +2,11 @@ package acprelay
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
+
+	"github.com/QuantumNous/astrlink/core/internal/storage"
 )
 
 // Management is mounted on the operator-only control plane. The client
@@ -17,6 +20,10 @@ func (r *Relay) Management(w http.ResponseWriter, req *http.Request) {
 	}
 	switch req.Method {
 	case http.MethodGet:
+		if view := req.URL.Query().Get("view"); view == "history" || view == "detail" {
+			r.serveHistory(w, req)
+			return
+		}
 	case http.MethodPost:
 		var a Action
 		reader := json.NewDecoder(http.MaxBytesReader(w, req.Body, 512<<10))
@@ -35,4 +42,36 @@ func (r *Relay) Management(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	_ = json.NewEncoder(w).Encode(r.Snapshot())
+}
+
+// Both the desktop operator and the authenticated web console use this view.
+func (r *Relay) serveHistory(w http.ResponseWriter, req *http.Request) {
+	query := req.URL.Query()
+	if query.Get("view") == "detail" {
+		id := query.Get("turn")
+		if !validHandle(id) {
+			http.Error(w, `{"error":{"code":"invalid_request","message":"invalid activity ID"}}`, 400)
+			return
+		}
+		d, err := r.detail(req.Context(), id)
+		if errors.Is(err, storage.ErrNotFound) {
+			http.Error(w, `{"error":{"code":"acp_call_not_found","message":"ACP call not found"}}`, 404)
+		} else if err != nil {
+			http.Error(w, `{"error":{"code":"acp_history_failed","message":"cannot load ACP call"}}`, 500)
+		} else {
+			_ = json.NewEncoder(w).Encode(d)
+		}
+		return
+	}
+	before, filter := query.Get("before"), query.Get("filter")
+	if (before != "" && !validHandle(before)) || (filter != "all" && filter != "failed") {
+		http.Error(w, `{"error":{"code":"invalid_request","message":"invalid ACP history cursor or filter"}}`, http.StatusBadRequest)
+		return
+	}
+	page, err := r.activityPage(req.Context(), before, filter == "failed")
+	if err != nil {
+		http.Error(w, `{"error":{"code":"acp_history_failed","message":"cannot load ACP history"}}`, http.StatusInternalServerError)
+		return
+	}
+	_ = json.NewEncoder(w).Encode(page)
 }

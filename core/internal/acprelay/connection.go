@@ -15,6 +15,8 @@ import (
 // One native stdio connection stays pinned to one backend process. JSON-RPC
 // IDs, extension messages and session IDs pass through unchanged.
 type connection struct {
+	tag         *callTag
+	hook        *clientHook
 	async       *asyncTask
 	name        string
 	remote      *remoteSession
@@ -131,6 +133,21 @@ func (c *connection) stream(ctx context.Context, input *bufio.Reader, socket net
 	}
 	_ = socket.SetDeadline(time.Time{})
 	client, agent := frames(ctx, input), frames(ctx, bufio.NewReader(stdout))
+	deliver := c.hook.bindDim(ctx, stdin, agent, func(f frame) error {
+		if c.remote != nil && !c.remote.acceptAgent(c, f.m) {
+			return io.ErrUnexpectedEOF
+		}
+		if c.hello.Mode == "run" && f.m.Method == "_relay/permission" {
+			// Only Core can issue a caller review ticket.
+			return nil
+		}
+		_ = socket.SetWriteDeadline(time.Now().Add(30 * time.Second))
+		if notice := c.fromAgent(f.m); notice != nil {
+			return json.NewEncoder(socket).Encode(notice)
+		}
+		_, err := socket.Write(f.raw)
+		return err
+	})
 	var reviewClock <-chan time.Time
 	if c.remote != nil {
 		ticker := time.NewTicker(time.Second)
@@ -181,10 +198,18 @@ func (c *connection) stream(ctx context.Context, input *bufio.Reader, socket net
 					}
 					continue
 				}
-				f.raw, _ = json.Marshal(f.m)
+				if c.remote.perPrompt && f.m.Method == "session/prompt" {
+					c.tag = &callTag{ID: newID(), Proof: newID()}
+					f.raw, _ = json.Marshal(workerPrompt{f.m, c.tag})
+				} else {
+					f.raw, _ = json.Marshal(f.m)
+				}
 				f.raw = append(f.raw, '\n')
 			}
 			c.fromClient(f.m)
+			if c.hook.beforeSend(f.m) != nil {
+				return
+			}
 			if _, err := stdin.Write(f.raw); err != nil {
 				return
 			}
@@ -195,22 +220,7 @@ func (c *connection) stream(ctx context.Context, input *bufio.Reader, socket net
 				}
 				return
 			}
-			if c.remote != nil && !c.remote.acceptAgent(c, f.m) {
-				return
-			}
-			if c.hello.Mode == "run" && f.m.Method == "_relay/permission" {
-				// Only Core can issue a caller review ticket.
-				continue
-			}
-			if notice := c.fromAgent(f.m); notice != nil {
-				_ = socket.SetWriteDeadline(time.Now().Add(30 * time.Second))
-				if json.NewEncoder(socket).Encode(notice) != nil {
-					return
-				}
-				continue
-			}
-			_ = socket.SetWriteDeadline(time.Now().Add(30 * time.Second))
-			if _, err := socket.Write(f.raw); err != nil {
+			if deliver(f) != nil {
 				return
 			}
 		case d := <-c.actions:
@@ -261,23 +271,27 @@ func (c *connection) fromClient(m message) {
 	case "session/prompt":
 		var p struct {
 			SessionID string
-			Prompt    []textBlock
+			Prompt    []json.RawMessage
 		}
 		if json.Unmarshal(m.Params, &p) != nil || p.SessionID == "" || id == "" || c.prompts[id] != nil || len(c.prompts) >= 64 {
 			return
 		}
-		var task string
-		for _, b := range p.Prompt {
-			if b.Type == "text" && strings.TrimSpace(b.Text) != "" {
-				task = b.Text
-				break
+		var parts []string
+		var attachments []json.RawMessage
+		for _, raw := range p.Prompt {
+			var b textBlock
+			if json.Unmarshal(raw, &b) == nil && b.Type == "text" {
+				parts = append(parts, b.Text)
+			} else {
+				attachments = append(attachments, raw)
 			}
 		}
+		task := strings.Join(parts, "")
 		dir := c.directories[p.SessionID]
 		if dir == "" {
 			dir = c.hello.Directory
 		}
-		c.prompts[id] = c.relay.addTurn(c, id, p.SessionID, dir, task)
+		c.prompts[id] = c.relay.addTurn(c, id, p.SessionID, dir, task, attachments...)
 	case "":
 		if c.hello.Mode == "stdio" {
 			c.clearPermission(id)
@@ -311,25 +325,49 @@ func validOptions(options []Option) bool {
 	return true
 }
 
-type toolCall struct {
-	ID, Title, Kind, Status string
-}
-
-// toolCallOf reads a tool call, or an update to one, from session/update.
-func toolCallOf(params json.RawMessage) (session string, call toolCall, ok bool) {
+// Only prompt updates belong to the call. Session/load replays and approval
+// payloads must never enter its transcript.
+func (c *connection) recordUpdate(params json.RawMessage) {
 	var p struct {
 		SessionID string
-		Update    struct {
+		Update    json.RawMessage
+	}
+	if json.Unmarshal(params, &p) != nil {
+		return
+	}
+	for _, t := range c.prompts {
+		if t.session != p.SessionID && !(p.SessionID == "" && c.hello.Mode == "run" && len(c.prompts) == 1) {
+			continue
+		}
+		var update struct {
 			SessionUpdate, ToolCallID, Title, Kind, Status string
 		}
+		if json.Unmarshal(p.Update, &update) != nil {
+			return
+		}
+		switch update.SessionUpdate {
+		case "agent_message_chunk":
+			var chunk struct{ Content json.RawMessage }
+			var block textBlock
+			if json.Unmarshal(p.Update, &chunk) == nil && json.Unmarshal(chunk.Content, &block) == nil {
+				c.relay.mu.Lock()
+				if t.log != nil {
+					if block.Type == "text" {
+						t.log.reply.WriteString(block.Text)
+					} else {
+						t.log.replyAttachments = append(t.log.replyAttachments, chunk.Content)
+					}
+					c.relay.markDirtyLocked(t)
+				}
+				c.relay.mu.Unlock()
+			}
+		case "tool_call", "tool_call_update":
+			if update.ToolCallID != "" {
+				c.relay.step(t, Step{ID: update.ToolCallID, Title: update.Title, Kind: update.Kind, Status: update.Status}, p.Update, update.SessionUpdate == "tool_call")
+			}
+		}
+		return
 	}
-	if json.Unmarshal(params, &p) != nil || p.Update.ToolCallID == "" || len(p.Update.ToolCallID) > 256 {
-		return "", toolCall{}, false
-	}
-	if p.Update.SessionUpdate != "tool_call" && p.Update.SessionUpdate != "tool_call_update" {
-		return "", toolCall{}, false
-	}
-	return p.SessionID, toolCall{p.Update.ToolCallID, short(p.Update.Title, 300), short(p.Update.Kind, 32), short(p.Update.Status, 32)}, true
 }
 
 // Delegated calls get a relay notice in place of the agent's permission RPC.
@@ -337,14 +375,7 @@ func toolCallOf(params json.RawMessage) (session string, call toolCall, ok bool)
 func (c *connection) fromAgent(m message) *message {
 	id := string(m.ID)
 	if m.Method == "session/update" && id == "" {
-		if session, call, ok := toolCallOf(m.Params); ok {
-			for _, t := range c.prompts {
-				if t.session == session {
-					c.relay.step(t, call)
-					break
-				}
-			}
-		}
+		c.recordUpdate(m.Params)
 		return nil
 	}
 	if m.Method == "session/request_permission" && id != "" {

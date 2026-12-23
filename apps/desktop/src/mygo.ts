@@ -2242,9 +2242,15 @@ export const AgentTools = {
   relayAction(action: unknown): Promise<unknown> {
     return call("AgentTools.RelayAction", action);
   },
+  relayDetail(turn: string): Promise<unknown> {
+    return call("AgentTools.RelayDetail", turn);
+  },
   /** RelayEditors reports the routes each editor starts through ACP Link. */
   relayEditors(): Promise<EditorStatus[]> {
     return call("AgentTools.RelayEditors");
+  },
+  relayHistory(filter: string, before: string): Promise<unknown> {
+    return call("AgentTools.RelayHistory", filter, before);
   },
   /**
    * RelayLauncher installs the launcher another ACP client starts as

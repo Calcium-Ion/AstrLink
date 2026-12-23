@@ -39,7 +39,7 @@ func startRemoteFixture(t *testing.T) *remoteFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := OpenHub(t.Context(), dir, false)
+	h, err := OpenHub(t.Context(), dir, false, testActivityStore(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,6 +55,7 @@ func startRemoteFixture(t *testing.T) *remoteFixture {
 		t.Fatal(err)
 	}
 	w := &worker{profile: profile{server.URL, token}, projects: map[string]string{"project": project}, agents: map[string]Launch{"codex": {Command: os.Args[0], Args: []string{"-test.run=^TestACPBackendHelper$"}}}}
+	w.agents["pi"] = Launch{clientID: "pi", Command: os.Args[0], Args: []string{"-test.run=^TestACPBackendHelper$"}, env: map[string]string{"ACP_TEST_AUTH_STATUS": "1"}}
 	ready := make(startedLog, 1)
 	done := make(chan error, 1)
 	ctx, stop := context.WithCancel(t.Context())
@@ -80,7 +81,11 @@ func startRemoteFixture(t *testing.T) *remoteFixture {
 }
 func (f *remoteFixture) grant(t *testing.T, name, mode string, review bool) profile {
 	t.Helper()
-	secret, err := f.hub.change(manageRequest{Action: "grant", Access: Access{Name: name, Worker: "build", Agent: "codex", Project: "project", Mode: mode, Review: review}})
+	return f.agentGrant(t, "codex", name, mode, review)
+}
+func (f *remoteFixture) agentGrant(t *testing.T, agent, name, mode string, review bool) profile {
+	t.Helper()
+	secret, err := f.hub.change(manageRequest{Action: "grant", Access: Access{Name: name, Worker: "build", Agent: agent, Project: "project", Mode: mode, Review: review}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +207,7 @@ func TestRemoteScopes(t *testing.T) {
 			t.Fatal("unsafe remote URL")
 		}
 	}
-	h, err := OpenHub(t.Context(), f.dir, false)
+	h, err := OpenHub(t.Context(), f.dir, false, f.hub.relay.history.store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,8 +225,8 @@ func TestRemoteScopes(t *testing.T) {
 
 func TestRemoteEditorPermissions(t *testing.T) {
 	f := startRemoteFixture(t)
-	editor := f.grant(t, "zed", "stdio", false)
-	conn, in, _, err := editor.connect(t.Context(), hello{Mode: "stdio", Agent: "build/codex", Project: "project"})
+	editor := f.agentGrant(t, "pi", "zed", "stdio", false)
+	conn, in, _, err := editor.connect(t.Context(), hello{Mode: "stdio", Agent: "build/pi", Project: "project"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,18 +249,32 @@ func TestRemoteEditorPermissions(t *testing.T) {
 	send(message{Version: "2.0", ID: json.RawMessage("1"), Method: "initialize", Params: json.RawMessage(`{"clientInfo":{"name":"Zed"},"clientCapabilities":{"terminal":true}}`)})
 	read()
 	send(message{Version: "2.0", ID: json.RawMessage("2"), Method: "session/new", Params: json.RawMessage(`{"cwd":"/local/private","mcpServers":[{"name":"local"}]}`)})
-	read()
-	send(message{Version: "2.0", ID: json.RawMessage("3"), Method: "session/prompt", Params: json.RawMessage(`{"sessionId":"session-A","prompt":[{"type":"text","text":"hi"}]}`)})
-	for m := read(); ; m = read() {
-		if m.Method == "session/request_permission" {
-			turn := f.hub.snapshot().Turns[0]
-			if turn.Directory != "project" || turn.ClientID != "zed" || turn.Permission == nil || len(turn.Permission.Options) != 0 {
-				t.Fatalf("editor=%+v", turn)
+	if m := read(); string(m.ID) != "2" || m.Method != "" {
+		t.Fatal("worker forwarded local account information")
+	}
+	var previous string
+	for _, id := range []string{"3", "4"} {
+		seen := false
+		send(message{Version: "2.0", ID: json.RawMessage(id), Method: "session/prompt", Params: json.RawMessage(`{"sessionId":"session-A","prompt":[{"type":"text","text":"hi"}]}`)})
+		for m := read(); ; m = read() {
+			if m.Method == "session/request_permission" {
+				turn := f.hub.snapshot().Turns[0]
+				if turn.Directory != "project" || turn.ClientID != "zed" || turn.Permission == nil || len(turn.Permission.Options) != 0 {
+					t.Fatalf("editor=%+v", turn)
+				}
+				if turn.ID == previous || len(turn.Steps) == 0 || turn.Steps[0].Title != turn.ID || turn.Task != "hi" {
+					t.Fatal("worker did not receive the exact public call ID separately from the prompt")
+				}
+				previous = turn.ID
+				seen = true
+				send(rpcResult(m.ID, map[string]any{"outcome": map[string]string{"outcome": "selected", "optionId": "deny-1"}}))
 			}
-			send(rpcResult(m.ID, map[string]any{"outcome": map[string]string{"outcome": "selected", "optionId": "deny-1"}}))
+			if string(m.ID) == id {
+				break
+			}
 		}
-		if string(m.ID) == "3" {
-			break
+		if !seen {
+			t.Fatal("worker skipped editor permission")
 		}
 	}
 }
@@ -297,7 +316,7 @@ func TestRemoteStartupError(t *testing.T) {
 }
 
 func TestRemoteSessionIsolation(t *testing.T) {
-	h, err := OpenHub(t.Context(), t.TempDir(), false)
+	h, err := OpenHub(t.Context(), t.TempDir(), false, testActivityStore(t))
 	if err != nil {
 		t.Fatal(err)
 	}

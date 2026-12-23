@@ -85,6 +85,7 @@ func (h *Hub) match(socket *socketStream, a Access, hash string) bool {
 		close(p.result)
 		return false
 	}
+	socket.tagged = ticket.Tagged
 	select {
 	case p.result <- socket:
 		return true
@@ -95,6 +96,7 @@ func (h *Hub) match(socket *socketStream, a Access, hash string) bool {
 
 type sessionKey struct{ grant, id string }
 type remoteSession struct {
+	perPrompt   bool
 	hub         *Hub
 	grant       Access
 	initID      string
@@ -151,8 +153,13 @@ func (h *Hub) serveClient(socket *socketStream, a Access, hash string) {
 		fail("worker or route offline")
 		return
 	}
+	if req.Client == "" {
+		req.Client = "CLI"
+	}
 	if async {
-		h.relay.startTask(socket, req, a.ID, func(ctx context.Context, conn net.Conn, task *asyncTask) {
+		activity := newTurn(req.Client, a.Agent, clientcatalog.Name(a.Agent), a.Project, req.Task)
+		activity.Worker, activity.Device = a.Worker, a.Name
+		h.relay.startTask(socket, req, a.ID, activity, func(ctx context.Context, conn net.Conn, task *asyncTask) {
 			h.runRemote(ctx, conn, bufio.NewReader(conn), req, a, hash, link, task)
 		})
 		return
@@ -167,7 +174,7 @@ func (h *Hub) runRemote(parent context.Context, socket net.Conn, in *bufio.Reade
 	stopLink := context.AfterFunc(link.ctx, cancel)
 	defer stopLink()
 	defer cancel()
-	j := job{newID(), a.Project, a.Agent}
+	j := job{ID: newID(), Project: a.Project, Agent: a.Agent, Tag: launchTag(req.Mode, task)}
 	wait, stop := context.WithTimeout(ctx, 20*time.Second)
 	defer stop()
 	p := pendingJob{link, wait, make(chan *socketStream)}
@@ -207,10 +214,11 @@ func (h *Hub) runRemote(parent context.Context, socket net.Conn, in *bufio.Reade
 	defer agent.Close()
 	stop()
 	req.Token, req.Agent, req.Directory = "", a.Agent, a.Project
-	if req.Client == "" {
-		req.Client = "CLI"
-	}
 	c := &connection{async: task, relay: h.relay, hello: req, remote: session, name: clientcatalog.Name(a.Agent), cancel: cancel, actions: make(chan decision, 16), prompts: map[string]*turn{}, permissions: map[string]*pendingPermission{}, directories: map[string]string{}, setups: map[string]sessionSetup{}}
+	if agent.tagged {
+		c.tag = j.Tag
+		session.perPrompt = j.Tag == nil
+	}
 	c.stream(ctx, in, socket, agent, agent, func() {})
 }
 

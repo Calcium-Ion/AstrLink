@@ -1602,6 +1602,23 @@ END`,
 END`,
 			`ALTER TABLE response_affinities ADD COLUMN key_id TEXT NOT NULL DEFAULT ''`,
 		}},
+		{Version: 66, Name: "acp_call_history_and_request_links", Statements: []string{
+			`CREATE TABLE acp_relay_calls (
+    seq INTEGER PRIMARY KEY,
+    instance TEXT NOT NULL,
+    id TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('running', 'completed', 'cancelled', 'failed')),
+    started_at INTEGER NOT NULL,
+    ended_at INTEGER,
+    summary BLOB NOT NULL,
+    detail BLOB NOT NULL,
+    UNIQUE (id, instance)
+)`,
+			`CREATE INDEX acp_relay_calls_recent ON acp_relay_calls (instance, seq DESC)`,
+			`CREATE INDEX acp_relay_calls_state ON acp_relay_calls (instance, state, seq DESC)`,
+			`ALTER TABLE request_records ADD COLUMN acp_call_id TEXT`,
+			`CREATE INDEX request_records_acp_call ON request_records (acp_call_id) WHERE acp_call_id IS NOT NULL`,
+		}},
 	}
 }
 

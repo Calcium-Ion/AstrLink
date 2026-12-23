@@ -4,6 +4,8 @@ import type {
   RelayEditorChange,
   RelayEditorID,
   RelayEditorStatus,
+  RelayCallDetail,
+  RelayHistoryPage,
   RelayLauncher,
   RelayStatus,
 } from "./acp-relay-model";
@@ -1860,6 +1862,27 @@ export async function getRelayStatus(): Promise<RelayStatus> {
   if (isWebEdition) return (await consoleRequest("/console/v1/acp")).value;
   requireNativeBridge();
   return invoke<RelayStatus>("acp_relay_status");
+}
+
+export async function getRelayDetail(turn: string): Promise<RelayCallDetail> {
+  if (isWebEdition) {
+    const query = new URLSearchParams({ view: "detail", turn });
+    return (await consoleRequest(`/console/v1/acp?${query}`)).value;
+  }
+  requireNativeBridge();
+  return invoke<RelayCallDetail>("acp_relay_detail", { turn });
+}
+
+export async function getRelayHistory(
+  filter: "all" | "failed",
+  before: string,
+): Promise<RelayHistoryPage> {
+  if (isWebEdition) {
+    const query = new URLSearchParams({ view: "history", filter, before });
+    return (await consoleRequest(`/console/v1/acp?${query}`)).value;
+  }
+  requireNativeBridge();
+  return invoke<RelayHistoryPage>("acp_relay_history", { filter, before });
 }
 
 export async function changeRelay(action: RelayAction): Promise<RelayStatus> {

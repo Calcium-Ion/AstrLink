@@ -91,6 +91,7 @@ func runWorker(ctx context.Context, args []string, log io.Writer) error {
 		if err != nil {
 			return fmt.Errorf("prepare %s: %w", id, err)
 		}
+		launch.clientID = id
 		w.agents[id] = launch
 	}
 	for {
@@ -174,6 +175,13 @@ func workerMessage(m message, dir string) (message, error) {
 	return m, nil
 }
 
+// This envelope exists on the hub-to-worker hop only. The worker encodes
+// the embedded ACP message alone when writing to the agent's stdin.
+type workerPrompt struct {
+	message
+	Tag *callTag `json:"callTag"`
+}
+
 func (w *worker) execute(ctx context.Context, j job) error {
 	socket, err := w.profile.dial(ctx, channelPath)
 	if err != nil {
@@ -191,7 +199,10 @@ func (w *worker) execute(ctx context.Context, j job) error {
 	if resolved, err := filepath.EvalSymlinks(dir); err != nil || resolved != dir {
 		return errors.New("project directory changed")
 	}
-	cmd := (Route{ClientID: j.Agent}).process(w.agents[j.Agent], dir)
+	launch := w.agents[j.Agent]
+	cmd := (Route{ClientID: j.Agent}).process(launch, dir)
+	tag, hook := configureClient(cmd, launch.clientID, strings.TrimSuffix(w.profile.Server, "/"), j.Tag)
+	defer hook.close()
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -209,7 +220,7 @@ func (w *worker) execute(ctx context.Context, j job) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer func() { cancel(); kill(); socket.Close(); _ = cmd.Wait() }()
 	accepted = true
-	if err = json.NewEncoder(socket).Encode(jobTicket{ID: j.ID}); err != nil {
+	if err = json.NewEncoder(socket).Encode(jobTicket{ID: j.ID, Tagged: tag != nil || hook != nil}); err != nil {
 		return err
 	}
 	_ = socket.SetDeadline(time.Time{})
@@ -218,6 +229,19 @@ func (w *worker) execute(ctx context.Context, j job) error {
 	stop := context.AfterFunc(ctx, func() { stdin.Close(); socket.Close() })
 	defer stop()
 	out := json.NewEncoder(stdin)
+	prompts := make(map[string]string)
+	deliver := hook.bindDim(ctx, stdin, agent, func(f frame) error {
+		// Never send local account status over the remote ACP channel.
+		if len(f.m.ID) == 0 && (f.m.Method == "_auth/status_update" || f.m.Method == "auth/status_update") {
+			return nil
+		}
+		if session := prompts[string(f.m.ID)]; f.m.Method == "" && session != "" {
+			hook.end(session)
+			delete(prompts, string(f.m.ID))
+		}
+		_, err := socket.Write(f.raw)
+		return err
+	})
 	for {
 		select {
 		case <-ctx.Done():
@@ -236,6 +260,19 @@ func (w *worker) execute(ctx context.Context, j job) error {
 			if err != nil {
 				return err
 			}
+			if hook != nil && !hook.single && m.Method == "session/prompt" {
+				var headers struct {
+					Tag *callTag `json:"callTag"`
+				}
+				var p struct{ SessionID string }
+				if json.Unmarshal(f.raw, &headers) == nil && json.Unmarshal(m.Params, &p) == nil && p.SessionID != "" {
+					prompts[string(m.ID)] = p.SessionID
+					hook.publish(headers.Tag, p.SessionID)
+				}
+			}
+			if err := hook.beforeSend(m); err != nil {
+				return err
+			}
 			if err := out.Encode(m); err != nil {
 				return err
 			}
@@ -246,7 +283,7 @@ func (w *worker) execute(ctx context.Context, j job) error {
 				}
 				return nil
 			}
-			if _, err := socket.Write(f.raw); err != nil {
+			if err := deliver(f); err != nil {
 				return err
 			}
 		}
