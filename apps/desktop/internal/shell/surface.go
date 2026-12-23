@@ -20,6 +20,7 @@ type Surface struct {
 	Label               string
 	app                 *App
 	window              *desktop.Window
+	listeners           *core.Scope
 	view                *core.Ref
 	options             WindowOptions
 	closed              atomic.Bool
@@ -29,6 +30,9 @@ type Surface struct {
 	state               windowState
 	ready               func()
 	shown               bool
+	stopDeadline        func() bool
+	loadFailed          bool
+	fatalInit           bool
 	onClosing, onClosed func()
 }
 
@@ -65,15 +69,24 @@ func (s *Surface) attach() {
 		return
 	}
 	s.epoch++
+	s.loadFailed = false
 	ctx, cancel := context.WithCancel(s.app.ctx)
 	s.page = &endpoint{surface: s, caller: bridge.Caller{WindowID: s.ID, Label: s.Label, Epoch: s.epoch}, ctx: ctx, cancel: cancel}
 	s.app.router.Attach(s.page)
+	s.signalReady()
 }
 
 func (s *Surface) detach() {
+	s.cancelDeadline()
 	if old := s.page; old != nil {
 		s.page = nil
 		old.cancel()
+		if s.options.NoActivate && !s.window.Closed() {
+			desktop.SetWindowPointerEvents(s.window.Scope(), desktop.WindowPointerNone)
+		}
+		if s.options.OnDetach != nil {
+			s.options.OnDetach(old.caller)
+		}
 		s.app.router.Detach(old.caller)
 	}
 }
@@ -83,6 +96,7 @@ func (s *Surface) dispose() {
 		return
 	}
 	s.detach()
+	s.listeners.Dispose()
 	if s.app.windows[s.Label] == s {
 		delete(s.app.windows, s.Label)
 	}
@@ -137,6 +151,15 @@ func CallerWindow(ctx context.Context) *Surface {
 	return s
 }
 
+// WithCaller serializes a small state update with page replacement and
+// rejects stale epochs. fn runs on the graph and must not call back into it.
+func WithCaller(ctx context.Context, fn func(bridge.Caller)) {
+	_ = Current().withCaller(ctx, func(s *Surface) error {
+		fn(s.page.caller)
+		return nil
+	})
+}
+
 func (s *Surface) Emit(name string, payload any) error {
 	var ep *endpoint
 	latest := name == "toys:pointer" || name == "toys:frames"
@@ -173,13 +196,13 @@ func (a *App) control(ctx context.Context, req bridge.WindowControlRequest) (res
 	err = a.withCaller(ctx, func(s *Surface) error {
 		switch req.Action {
 		case bridge.WindowControlClose:
-			desktop.CloseWindow(s.window.Scope())
+			s.requestClose()
 		case bridge.WindowControlMinimize:
 			desktop.MinimizeWindow(s.window.Scope())
 		case bridge.WindowControlToggleMaximize:
 			desktop.ToggleMaximize(s.window.Scope())
 		case bridge.WindowControlIsFocused:
-			res.Bool = new(s.state.focused)
+			res.Bool = new(s.focused())
 		case bridge.WindowControlIsMaximized:
 			res.Bool = new(s.state.maximized)
 		case bridge.WindowControlIsFullscreen:
@@ -215,8 +238,8 @@ func (e *endpoint) coalesce(name string, payload any) {
 	}
 	if _, queued := e.pending[name]; !queued {
 		s := e.surface
-		s.app.scope.Run(func() {
-			s.app.scope.AfterFunc(time.Second/60, func() {
+		s.listeners.Run(func() {
+			s.listeners.AfterFunc(time.Second/60, func() {
 				if s.page != e || e.ctx.Err() != nil {
 					return
 				}

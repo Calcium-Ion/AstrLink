@@ -3,6 +3,9 @@ package main
 
 import (
 	"log"
+	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/nsgo-dev/nsgo"
 	"github.com/nsgo-dev/nsgo/core"
@@ -16,6 +19,9 @@ import (
 )
 
 func main() {
+	termination := make(chan os.Signal, 1)
+	signal.Notify(termination, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(termination)
 	profile := buildinfo.Current()
 	var app *shell.App
 	var startupErr error
@@ -23,6 +29,7 @@ func main() {
 		nsgo.Run(func(scope *core.Scope) {
 			router := bridge.NewRouter(bridge.WithErrorLogger(log.Printf))
 			app = shell.New(scope, profile, frontendAssets(), router)
+			app.WatchTermination(termination)
 			sigstack.Keep(shell.Context())
 			h := host.New()
 			if startupErr = registerCommands(router, h, app); startupErr != nil {

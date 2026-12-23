@@ -3,7 +3,6 @@
 package darwin
 
 import (
-	"runtime"
 	"sync"
 	"time"
 
@@ -20,11 +19,10 @@ var la struct {
 	once sync.Once
 	ok   bool
 
-	poolPush, poolPop uintptr
-	canEvaluate       func(ctx objc.ID, sel objc.SEL, policy int, err *objc.ID) bool
-	evaluate          func(ctx objc.ID, sel objc.SEL, policy int, reason objc.ID, reply objc.Block)
-	code              func(err objc.ID, sel objc.SEL) int
-	stringUTF8        func(obj objc.ID, sel objc.SEL, text *byte) objc.ID
+	canEvaluate func(ctx objc.ID, sel objc.SEL, policy int, err *objc.ID) bool
+	evaluate    func(ctx objc.ID, sel objc.SEL, policy int, reason objc.ID, reply objc.Block)
+	code        func(err objc.ID, sel objc.SEL) int
+	stringUTF8  func(obj objc.ID, sel objc.SEL, text *byte) objc.ID
 }
 
 func loadLocalAuthentication() bool {
@@ -43,12 +41,6 @@ func loadLocalAuthentication() bool {
 		if err != nil {
 			return
 		}
-		if la.poolPush, err = purego.Dlsym(lib, "objc_autoreleasePoolPush"); err != nil {
-			return
-		}
-		if la.poolPop, err = purego.Dlsym(lib, "objc_autoreleasePoolPop"); err != nil {
-			return
-		}
 		purego.RegisterFunc(&la.canEvaluate, send)
 		purego.RegisterFunc(&la.evaluate, send)
 		purego.RegisterFunc(&la.code, send)
@@ -56,16 +48,6 @@ func loadLocalAuthentication() bool {
 		la.ok = objc.GetClass("LAContext") != 0
 	})
 	return la.ok
-}
-
-// withPool runs fn in an autorelease pool on one thread: these calls run
-// on goroutines, which have none.
-func withPool(fn func()) {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	pool, _, _ := purego.SyscallN(la.poolPush)
-	defer purego.SyscallN(la.poolPop, pool)
-	fn()
 }
 
 func newContext() objc.ID {

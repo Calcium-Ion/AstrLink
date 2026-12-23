@@ -87,7 +87,7 @@ func (a *App) watchACPPermissions(ctx context.Context) {
 			next := make(map[string]bool, len(pending))
 			for _, p := range pending {
 				next[p.key()] = true
-				if !announced[p.key()] && !a.mainFocused() {
+				if !announced[p.key()] {
 					a.announceACPPermission(ctx, p)
 				}
 			}
@@ -107,6 +107,9 @@ func (a *App) mainFocused() bool {
 }
 
 func (a *App) announceACPPermission(ctx context.Context, p acpPermission) {
+	if a.mainFocused() {
+		return
+	}
 	if err := shell.Notify(ctx, acpPermissionNotification(a.locale(), p)); err != nil && ctx.Err() == nil {
 		log.Printf("astrlink: unable to announce an ACP permission request: %v", err)
 	}

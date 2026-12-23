@@ -5,6 +5,7 @@ import (
 	"math"
 	"runtime"
 
+	"github.com/QuantumNous/astrlink/desktop/internal/bridge"
 	"github.com/QuantumNous/astrlink/desktop/internal/host"
 	"github.com/QuantumNous/astrlink/desktop/internal/shell"
 )
@@ -14,7 +15,8 @@ type desktopSystem struct {
 	// preload is the script the pet's page runs first.
 	preload func(label string) string
 	// closed is told when a toy window closes on its own.
-	closed func(label string)
+	closed   func(label string)
+	detached func(bridge.Caller)
 }
 
 func (desktopSystem) available() bool { return platformAvailable() && shell.CanOverlay() }
@@ -59,7 +61,11 @@ var events = map[string]*host.Event[any]{
 	ScreenEvent:  host.ToysScreen,
 }
 
-func (m desktopWindow) SetIgnoreMouseEvents(ignore bool) { m.w.SetIgnoreMouseEvents(ignore) }
+func (m desktopWindow) ID() uint64 { return m.w.ID }
+
+func (m desktopWindow) SetIgnoreMouseEvents(caller bridge.Caller, ignore bool) {
+	m.w.SetIgnoreMouseEvents(caller, ignore)
+}
 
 func (m desktopWindow) Emit(event string, payload any) {
 	if e := events[event]; e != nil && !m.w.IsDestroyed() {
@@ -85,7 +91,9 @@ func (s desktopSystem) build(label string, _ geometry, frame rect) (window, bool
 		preload = s.preload(label)
 	}
 	b := windowFrame(frame)
-	w := shell.NewWindow(label, petWindowOptions(b, preload))
+	options := petWindowOptions(b, preload)
+	options.OnDetach = s.detached
+	w := shell.NewWindow(label, options)
 	if w == nil {
 		return nil, false
 	}

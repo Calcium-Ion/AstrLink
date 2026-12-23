@@ -24,6 +24,9 @@ func TestOnlyLoginLaunchesWithBothPreferencesEnabledStayHidden(t *testing.T) {
 			if got := startHidden(values, nil, true); got != want {
 				t.Fatalf("login item, %v/%v: %v", autostart, hidden, got)
 			}
+			if got := startHidden(values, []string{"--nsgo-launched-at-login"}, false); got != want {
+				t.Fatalf("second login instance, %v/%v: %v", autostart, hidden, got)
+			}
 			// The login entries of the previous release passed --autostart.
 			if got := startHidden(values, []string{LegacyAutostartArg}, false); got != want {
 				t.Fatalf("legacy entry, %v/%v: %v", autostart, hidden, got)

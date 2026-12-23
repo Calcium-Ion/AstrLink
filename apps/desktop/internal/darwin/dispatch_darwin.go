@@ -2,7 +2,9 @@ package darwin
 
 import (
 	"context"
+	"log"
 	"sync"
+	"time"
 
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
@@ -42,15 +44,11 @@ func LiveWindow(object uintptr) bool {
 }
 
 func WatchLocks(ctx context.Context, lock func(string)) {
-	Dispatch(func() {
-		if !loaded() || ctx.Err() != nil {
-			return
+	watchLocks(ctx, Dispatch, func() func() {
+		if !loaded() {
+			return nil
 		}
-		OnSessionResignActive(func() {
-			if ctx.Err() == nil {
-				lock("a user switch")
-			}
-		})
+		var removals []func()
 		observe := func(center objc.ID, name, reason string) {
 			block := objc.NewBlock(func(objc.Block, objc.ID) {
 				if ctx.Err() == nil {
@@ -58,26 +56,64 @@ func WatchLocks(ctx context.Context, lock func(string)) {
 				}
 			})
 			token := msgAddObserver(center, sel("addObserverForName:object:queue:usingBlock:"), nsString(name), 0, 0, block)
-			block.Release()
-			if token != 0 {
-				context.AfterFunc(ctx, func() { Dispatch(func() { center.Send(sel("removeObserver:"), token) }) })
+			if token == 0 {
+				block.Release()
+				return
+			}
+			removals = append(removals, func() {
+				center.Send(sel("removeObserver:"), token)
+				block.Release()
+			})
+		}
+		center := workspace().Send(sel("notificationCenter"))
+		observe(center, "NSWorkspaceSessionDidResignActiveNotification", "a user switch")
+		observe(center, "NSWorkspaceWillSleepNotification", "sleep")
+		observe(class("NSDistributedNotificationCenter").Send(sel("defaultCenter")), "com.apple.screenIsLocked", "screen lock")
+		return func() {
+			for _, remove := range removals {
+				remove()
 			}
 		}
-		observe(workspace().Send(sel("notificationCenter")), "NSWorkspaceWillSleepNotification", "sleep")
-		observe(class("NSDistributedNotificationCenter").Send(sel("defaultCenter")), "com.apple.screenIsLocked", "screen lock")
 	})
 }
 
-func OpensLinks(scheme string) bool {
+// The serial main queue orders removal after registration, even if canceled
+// before registration finishes. A forced quit may already have stopped it.
+func watchLocks(ctx context.Context, dispatch func(func()), register func() func()) {
+	var remove func()
+	dispatch(func() {
+		if ctx.Err() == nil {
+			remove = register()
+		}
+	})
+	<-ctx.Done()
+	done := make(chan struct{})
+	dispatch(func() {
+		defer close(done)
+		if remove != nil {
+			remove()
+		}
+	})
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		log.Print("astrlink: timed out removing macOS session observers")
+	}
+}
+
+func OpensLinks(scheme string) (ok bool) {
 	if !loaded() {
 		return false
 	}
-	url := class("NSURL").Send(sel("URLWithString:"), nsString(scheme+"://open"))
-	if url == 0 {
-		return false
-	}
-	app := workspace().Send(sel("URLForApplicationToOpenURL:"), url)
-	return app != 0 && class("NSFileManager").Send(sel("defaultManager")).Send(sel("fileExistsAtPath:"), app.Send(sel("path"))) != 0
+	withPool(func() {
+		url := class("NSURL").Send(sel("URLWithString:"), nsString(scheme+"://open"))
+		if url == 0 {
+			return
+		}
+		app := workspace().Send(sel("URLForApplicationToOpenURL:"), url)
+		ok = app != 0 && class("NSFileManager").Send(sel("defaultManager")).Send(sel("fileExistsAtPath:"), app.Send(sel("path"))) != 0
+	})
+	return ok
 }
 
 func localeString(obj objc.ID) string {
@@ -89,15 +125,17 @@ func localeString(obj objc.ID) string {
 	return text(obj, sel("UTF8String"))
 }
 
-func Locales() ([]string, string) {
+func Locales() (languages []string, identifier string) {
 	if !loaded() {
 		return nil, ""
 	}
-	locale := class("NSLocale")
-	array := locale.Send(sel("preferredLanguages"))
-	var languages []string
-	for i := range uint(array.Send(sel("count"))) {
-		languages = append(languages, localeString(array.Send(sel("objectAtIndex:"), i)))
-	}
-	return languages, localeString(locale.Send(sel("currentLocale")).Send(sel("localeIdentifier")))
+	withPool(func() {
+		locale := class("NSLocale")
+		array := locale.Send(sel("preferredLanguages"))
+		for i := range uint(array.Send(sel("count"))) {
+			languages = append(languages, localeString(array.Send(sel("objectAtIndex:"), i)))
+		}
+		identifier = localeString(locale.Send(sel("currentLocale")).Send(sel("localeIdentifier")))
+	})
+	return languages, identifier
 }

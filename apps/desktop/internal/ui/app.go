@@ -94,7 +94,7 @@ func (a *App) prefs() prefs.Preferences {
 	if store := a.h.PreferencesStore(); store != nil {
 		return store.Values()
 	}
-	return prefs.Preferences{}
+	return prefs.Preferences{Locale: prefs.SystemLocale()}
 }
 
 func (a *App) locale() prefs.Locale { return a.prefs().Locale }
@@ -176,6 +176,8 @@ func (a *App) mainOpened(w *shell.Surface) {
 		}
 		return
 	}
+	// Only foreground launches arm the WebView startup deadline. Keep the
+	// window mounted on load errors so the Go reload watcher can recover it.
 	w.OnReadyToShow(w.Show)
 }
 
@@ -416,12 +418,4 @@ func (a *App) display() currency.Display {
 func (a *App) currencyChanged() {
 	_ = host.DisplayCurrencyChanged.Broadcast(a.display())
 	a.tray.refresh()
-}
-
-// notify shows a system notification; a failure is only logged, so it
-// never holds up what raised it.
-func notify(title, body string) {
-	if err := shell.Notify(shell.Context(), shell.NotificationOptions{Title: title, Body: body}); err != nil {
-		log.Printf("astrlink: unable to show a notification: %v", err)
-	}
 }

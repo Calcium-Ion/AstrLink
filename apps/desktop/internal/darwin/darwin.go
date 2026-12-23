@@ -4,6 +4,7 @@ package darwin
 
 import (
 	"os"
+	"runtime"
 	"sync"
 	"time"
 	"unsafe"
@@ -63,6 +64,25 @@ func loaded() bool {
 	return msgAddObserver != nil
 }
 
+// Locale and URL queries can run before LocalAuthentication is loaded.
+var poolFunctions = sync.OnceValues(func() (func() uintptr, func(uintptr)) {
+	var push func() uintptr
+	var pop func(uintptr)
+	purego.RegisterLibFunc(&push, purego.RTLD_DEFAULT, "objc_autoreleasePoolPush")
+	purego.RegisterLibFunc(&pop, purego.RTLD_DEFAULT, "objc_autoreleasePoolPop")
+	return push, pop
+})
+
+// withPool runs fn in an autorelease pool on one thread: these calls run
+// on goroutines, which have none.
+func withPool(fn func()) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	push, pop := poolFunctions()
+	defer pop(push())
+	fn()
+}
+
 func class(name string) objc.ID { return objc.ID(objc.GetClass(name)) }
 
 func sel(name string) objc.SEL { return objc.RegisterName(name) }
@@ -110,20 +130,6 @@ func ReturnForeground(pid int) bool {
 		return false
 	}
 	return msgActivate(other, sel("activateWithOptions:"), 0)
-}
-
-// OnSessionResignActive calls fn when the user switches to another account
-// (fast user switching), which the screen lock notification does not
-// cover. The observer stays for the life of the app. Main thread only.
-func OnSessionResignActive(fn func()) {
-	if !loaded() {
-		return
-	}
-	center := workspace().Send(sel("notificationCenter"))
-	block := objc.NewBlock(func(objc.Block, objc.ID) { fn() })
-	// No queue: the block runs on the posting thread, the main one.
-	msgAddObserver(center, sel("addObserverForName:object:queue:usingBlock:"),
-		nsString("NSWorkspaceSessionDidResignActiveNotification"), 0, 0, block)
 }
 
 // AnimateFrame moves the NSWindow nsWindow by shiftX points and gives it

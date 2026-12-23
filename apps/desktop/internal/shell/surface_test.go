@@ -14,7 +14,7 @@ import (
 	"github.com/QuantumNous/astrlink/desktop/internal/buildinfo"
 )
 
-const readyMessage = `{"v":1,"kind":"ready","document":"one","label":"spoof"}`
+const readyMessage = `{"v":1,"kind":"ready","document":"one"}`
 
 func testWindow(t *testing.T, m *nsgotest.App, label string) (*Surface, *nsgotest.Surface) {
 	t.Helper()
@@ -165,6 +165,7 @@ func TestDeniedMessageDoesNotCreateEndpoint(t *testing.T) {
 func TestStateEventsAreScopedAndCoalesced(t *testing.T) {
 	m, _, r := testApp(t)
 	s, page := testWindow(t, m, "main")
+	worker(m, func() bool { s.Show(); return true })
 	page.PostMessage("id:desktop-page", readyMessage)
 	r.events = nil
 	m.SetWindowEnvironment("main", func(e *core.Environment) { e.Lifecycle = core.LifecycleInactive; e.Maximized = true })
@@ -279,5 +280,236 @@ func TestWebKitGTKMapsOnlyRequestedWindowsBeforeFirstNavigation(t *testing.T) {
 	page.PostMessage("id:desktop-page", readyMessage)
 	if requested.page == nil || !requested.page.ready {
 		t.Fatal("handshake missed after mapping")
+	}
+}
+
+func htmlClose(t *testing.T, m *nsgotest.App, s *Surface) {
+	t.Helper()
+	ctx := bridge.ContextWithCaller(t.Context(), s.page.caller)
+	if err := worker(m, func() error {
+		_, err := s.app.control(ctx, bridge.WindowControlRequest{Action: bridge.WindowControlClose})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHTMLClosePreservesHeldMainWindowAndCanQuit(t *testing.T) {
+	m, a, _ := testAppOn(t, core.OSWindows)
+	s, page := testWindow(t, m, "main")
+	page.PostMessage("id:desktop-page", readyMessage)
+	edits := s.page
+	hidden := make(chan struct{}, 1)
+	worker(m, func() bool {
+		s.Show()
+		s.OnClosing(func() { s.Hide(); hidden <- struct{}{} })
+		return true
+	})
+	htmlClose(t, m, s)
+	m.WaitUntil(time.Second, func() bool { return len(hidden) == 1 })
+	if worker(m, s.IsVisible) || s.IsDestroyed() || edits.ctx.Err() != nil || a.windows["main"] != s {
+		t.Fatal("hide-to-tray disposed the page holding unsaved edits")
+	}
+	worker(m, func() bool { s.Focus(); s.OnClosing(Quit); return true })
+	if !worker(m, s.IsVisible) || s.page != edits || m.Quits != 0 {
+		t.Fatal("reopening the held window lost its page")
+	}
+	htmlClose(t, m, s)
+	m.WaitUntil(time.Second, func() bool { return m.Quits == 1 })
+	if a.ctx.Err() == nil {
+		t.Fatal("close-to-quit bypassed shutdown")
+	}
+}
+
+func TestHTMLCloseReleasesSecondaryWindowListenersAndAllowsReopen(t *testing.T) {
+	m, a, _ := testAppOn(t, core.OSWindows)
+	for _, label := range []string{"trajectory-inspector-1", "raw-access-approval", "plugin-approval"} {
+		var previous uint64
+		for range 12 {
+			s, page := testWindow(t, m, label)
+			page.PostMessage("id:desktop-page", readyMessage)
+			if s.ID <= previous || s.listeners == a.scope || s.listeners.Disposed() {
+				t.Fatal("stale window or incorrect listener owner")
+			}
+			previous = s.ID
+			closed := make(chan struct{}, 1)
+			worker(m, func() bool { s.OnClosed(func() { closed <- struct{}{} }); return true })
+			htmlClose(t, m, s)
+			m.WaitUntil(time.Second, func() bool { return len(closed) == 1 })
+			if !s.IsDestroyed() || !s.listeners.Disposed() || s.page != nil || len(a.windows) != 0 || len(m.Surfaces()) != 0 || a.scope.Disposed() {
+				t.Fatalf("closing %s retained a surface or its listeners", label)
+			}
+		}
+	}
+}
+
+func TestPermanentCloseBypassesPolicy(t *testing.T) {
+	m, _, _ := testApp(t)
+	s, _ := testWindow(t, m, "main")
+	worker(m, func() bool {
+		s.OnClosing(func() { t.Error("policy ran during disposal") })
+		s.Close()
+		return true
+	})
+	if !s.IsDestroyed() || !s.listeners.Disposed() {
+		t.Fatal("permanent close canceled")
+	}
+}
+
+func TestFocusFollowsKeyWindowAcrossAppAndSystem(t *testing.T) {
+	m, a, r := testApp(t)
+	main, page := testWindow(t, m, "main")
+	if _, ok := any(main.window).(focusWindow); !ok {
+		t.Skip("stock NSGo only reports application activation")
+	}
+	page.PostMessage("id:desktop-page", readyMessage)
+	inspector, ip := testWindow(t, m, "inspector")
+	approval, ap := testWindow(t, m, "approval")
+	ip.PostMessage("id:desktop-page", readyMessage)
+	ap.PostMessage("id:desktop-page", readyMessage)
+	r.events = nil
+	for _, target := range []*Surface{main, inspector, approval, nil, main} {
+		if target == nil {
+			// Simulate another app taking the keyboard.
+			ap.BlurWindow()
+		} else {
+			worker(m, func() bool { target.Focus(); return true })
+			if target == inspector {
+				worker(m, func() bool { approval.ShowInactive(); return true })
+				if !worker(m, approval.IsVisible) {
+					t.Fatal("inactive approval was not mapped")
+				}
+			}
+		}
+		for _, s := range []*Surface{main, inspector, approval} {
+			ctx := bridge.ContextWithCaller(t.Context(), s.page.caller)
+			got := worker(m, func() bool {
+				res, err := a.control(ctx, bridge.WindowControlRequest{Action: bridge.WindowControlIsFocused})
+				return err == nil && res.Bool != nil && *res.Bool
+			})
+			if want := s == target; got != want || worker(m, s.IsFocused) != want || s.state.focused != want {
+				t.Fatalf("%s focus = %v, want %v", s.Label, got, want)
+			}
+		}
+	}
+	var mainFocus []bool
+	for _, e := range r.events {
+		if e.caller == main.page.caller && e.name == bridge.EventWindowFocus {
+			mainFocus = append(mainFocus, e.payload.(bool))
+		}
+	}
+	if len(mainFocus) != 3 || !mainFocus[0] || mainFocus[1] || !mainFocus[2] {
+		t.Fatalf("main window:focus = %v", mainFocus)
+	}
+}
+
+func TestOnlyRouterCanMarkCurrentEndpointReady(t *testing.T) {
+	m, _, r := testApp(t)
+	s, page := testWindow(t, m, "main")
+	for _, malformed := range []string{
+		`{"v":1,"kind":"ready","document":"one","label":"spoof"}`,
+		`{"v":1,"kind":"ready","document":"one","id":"bad"}`,
+		`{"v":1,"kind":"ready","document":"` + strings.Repeat("x", 129) + `"}`,
+	} {
+		page.PostMessage("id:desktop-page", malformed)
+	}
+	if s.page == nil || s.page.ready || len(r.events) != 0 {
+		t.Fatal("an unaccepted handshake triggered presentation")
+	}
+	old := s.page
+	m.Post(s.attach)
+	old.OnReady("one")
+	m.Settle()
+	old.OnReady("one")
+	s.page.OnReady("")
+	m.Settle()
+	if s.page.ready || len(r.events) != 0 {
+		t.Fatal("stale or empty handshake reached the new page")
+	}
+	s.page.OnReady("two")
+	s.page.OnReady("two")
+	m.Settle()
+	if !s.page.ready || len(r.events) != 2 {
+		t.Fatal("router readiness did not publish exactly one initial state")
+	}
+}
+
+func TestStartupDeadlineFollowsEpochAndLeavesLoginHidden(t *testing.T) {
+	m, _, _ := testApp(t)
+	s, _ := testWindow(t, m, "main")
+	hidden, _ := testWindow(t, m, "login-hidden")
+	s.options.ReadyTimeout = time.Second
+	m.Post(func() { s.attach(); hidden.attach() })
+	m.Settle()
+	worker(m, func() bool { s.OnReadyToShow(s.Show); return true })
+	m.Advance(600 * time.Millisecond)
+	if !worker(m, ReloadAll) {
+		t.Fatal("reload unavailable")
+	}
+	m.Post(s.attach)
+	m.Settle()
+	m.Advance(600 * time.Millisecond)
+	if s.shown || s.window.Visible() {
+		t.Fatal("retired epoch's deadline fired")
+	}
+	m.Advance(500 * time.Millisecond)
+	m.WaitUntil(time.Second, s.window.Visible)
+	if s.page.ready || s.stopDeadline != nil {
+		t.Fatal("timeout fabricated a handshake or retained a timer")
+	}
+	m.Post(func() { hidden.webError(errors.New("load error")) })
+	m.Settle()
+	m.Advance(12 * time.Second)
+	if hidden.shown || hidden.window.Visible() || hidden.stopDeadline != nil {
+		t.Fatal("login-hidden window presented itself")
+	}
+}
+
+func TestLoadFailureRevealsForegroundAndPermitsDevReload(t *testing.T) {
+	m, _, _ := testApp(t)
+	s, page := testWindow(t, m, "main")
+	m.Post(func() { s.webError(context.Canceled) })
+	m.Settle()
+	worker(m, func() bool { s.OnReadyToShow(s.Show); return true })
+	if s.shown || s.stopDeadline == nil {
+		t.Fatal("canceled navigation incorrectly revealed the window")
+	}
+	m.Post(func() { s.webError(&core.WebError{Message: "failed to load"}) })
+	m.WaitUntil(time.Second, s.window.Visible)
+	if !worker(m, ReloadAll) {
+		t.Fatal("recovery cannot reload")
+	}
+	page.PostMessage("id:desktop-page", readyMessage)
+	if !s.page.ready || s.loadFailed || s.stopDeadline != nil {
+		t.Fatal("new document could not recover")
+	}
+}
+
+func TestCrashBeforeReadyRevealsWindowAndDetaches(t *testing.T) {
+	m, _, _ := testApp(t)
+	s, page := testWindow(t, m, "main")
+	m.Post(s.attach)
+	m.Settle()
+	old := s.page
+	worker(m, func() bool { s.OnReadyToShow(s.Show); return true })
+	page.EndWebProcess("id:desktop-page")
+	m.WaitUntil(time.Second, s.window.Visible)
+	if s.page != nil || old.ctx.Err() == nil || s.stopDeadline != nil {
+		t.Fatal("crashed page remained active")
+	}
+}
+
+func TestFatalWebViewFailureBeforePresentationStopsForegroundLaunch(t *testing.T) {
+	m, a, _ := testAppOn(t, core.OSWindows)
+	s, _ := testWindow(t, m, "main")
+	m.Post(func() { s.webError(&core.WebError{Err: errors.New("WebView2 could not make the web view")}) })
+	m.Settle()
+	if m.Quits != 0 || s.shown {
+		t.Fatal("no presentation requested yet")
+	}
+	worker(m, func() bool { s.OnReadyToShow(s.Show); return true })
+	m.WaitUntil(time.Second, func() bool { return m.Quits == 1 })
+	if len(m.Notifications) != 1 || a.ctx.Err() == nil {
+		t.Fatal("fatal failure did not notify and shut down")
 	}
 }
