@@ -27,7 +27,7 @@ type method struct {
 	params      []reflect.Type
 	result      reflect.Type
 	hasError    bool
-	largeRead   bool
+	replyBytes  int
 }
 
 var (
@@ -63,13 +63,7 @@ func (r *registry) Bind(services ...any) error {
 			if err != nil {
 				return fmt.Errorf("bridge: %s: %w", key, err)
 			}
-			// Asset requests and the reads with raised Core body limits
-			// (control.BodyLimit) need admission before fetching the body.
-			switch key {
-			case MethodPluginAsset, "Records.GetRequestAuditContent", "Records.GetRequestConversationContent",
-				"Records.GetRequestContextTexts", "Records.GetRequestSession", "AgentTools.RelayDetail":
-				m.largeRead = true
-			}
+			m.replyBytes = serviceReplyBytes(key)
 			if batch[key] != nil {
 				return fmt.Errorf("bridge: duplicate method %s", key)
 			}
@@ -77,6 +71,25 @@ func (r *registry) Bind(services ...any) error {
 		}
 	}
 	return r.register(batch)
+}
+
+// Mirror control.BodyLimit without importing control (which imports bridge).
+// Allow for the escaped document and request IDs and the rest of the header.
+// Plugin assets are strings, so their JSON can be larger than the Core body.
+func serviceReplyBytes(name string) int {
+	const header = 2 << 10
+	switch name {
+	case "Records.GetRequestAuditContent", "Records.GetRequestConversationContent", "Records.GetRequestContextTexts":
+		return 96<<20 + header
+	case "Records.GetRequestSession", "AgentTools.RelayDetail", MethodPluginAsset:
+		return 64<<20 + header
+	default:
+		return 8<<20 + header
+	}
+}
+
+func windowMethod(name string) bool {
+	return name == MethodWindowControl || name == MethodWindowDragRegions
 }
 
 func (r *registry) HandleFunc(name string, fn any) error {
@@ -87,9 +100,11 @@ func (r *registry) HandleFunc(name string, fn any) error {
 	if err != nil {
 		return fmt.Errorf("bridge: %s: %w", name, err)
 	}
-	// Custom handlers have no service body limit. Keep window controls and
-	// void commands responsive even when all transfers are awaiting acks.
-	m.largeRead = m.result != nil && name != MethodWindowControl
+	// Custom handlers have no service body limit. Only the fixed, small
+	// window operations are independent of response admission.
+	if !windowMethod(name) {
+		m.replyBytes = MaxEnvelopeBytes
+	}
 	return r.register(map[string]*method{name: m})
 }
 

@@ -4,7 +4,62 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 )
+
+// Snapshot events need only their latest queued value. toys:screen carries
+// relative movement, so it must stay in the ordered stream.
+var snapshotEvents = [...]string{
+	"toys:pointer", "toys:frames", "toys:feed", "toys:prefs", "toys:idle",
+	EventWindowResized, EventWindowFocus,
+}
+
+// Leave room for the latest snapshot per name plus one in flight. The toy
+// feed can include a full ordinary Core activity response. Other snapshots
+// are small window state updates. Larger encodings share the main pool.
+const (
+	feedAllowance    = 8<<20 + InlineLimitBytes
+	snapshotHeadroom = (len(snapshotEvents)-1)*InlineLimitBytes + 2*feedAllowance
+	maxDocumentBytes = 6 * 128 // every byte in a document ID escaped as \uXXXX
+)
+
+type eventCharge struct {
+	size, protected int
+}
+
+type queuedEvent struct {
+	msg    Envelope
+	charge eventCharge
+}
+
+func (p *page) pinDocumentLocked(document string) {
+	p.document = document
+	doc, _ := encode(document)
+	p.documentBytes = len(doc) - 2 // header already counts the quotes
+	for i := range p.events {
+		e := &p.events[i]
+		old := e.charge
+		e.charge.size -= maxDocumentBytes - p.documentBytes
+		e.charge.protected = min(old.protected, e.charge.size)
+		p.transfers.replaceEvent(old, e.charge)
+	}
+}
+
+// Exchange the old and new charges atomically. A failed replacement keeps
+// the previous snapshot intact, and a smaller one can wake a waiting call.
+func (q *transferQueue) replaceEvent(old, next eventCharge) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	delta := next.size - old.size
+	q.headroom += old.protected - next.protected
+	if delta > 0 && delta > q.availableLocked() {
+		q.headroom -= old.protected - next.protected
+		return false
+	}
+	q.bytes += delta
+	q.advanceLocked()
+	return true
+}
 
 func (r *router) Emit(caller Caller, event string, payload any) error {
 	p := r.current(caller)
@@ -42,37 +97,62 @@ func (r *router) emit(pages []*page, event string, payload any) error {
 	if err != nil {
 		return errInternal
 	}
-	if len(data) > r.options.maxEnvelopeBytes {
+	// Measure the escaped name once for all targets. The payload is already
+	// encoded with the same options, so only the document varies by page.
+	msg := Envelope{Version: ProtocolVersion, Kind: KindEvent, Name: event, Payload: json.RawMessage("0")}
+	header, err := encode(msg)
+	if err != nil {
+		return errInternal
+	}
+	size := len(header) - 1 + len(data)
+	if size > r.options.maxEnvelopeBytes {
 		return errTooLarge
 	}
+	msg.Payload = data
 	var result error
 	for _, p := range pages {
-		if err := p.enqueue(Envelope{Kind: KindEvent, Name: event, Payload: data}); err != nil {
+		if err := p.enqueue(msg, size); err != nil {
 			result = errors.Join(result, err)
 		}
 	}
 	return result
 }
 
-func (p *page) enqueue(msg Envelope) error {
+// Emit can run on the graph goroutine that must process the next ack. Bound
+// the backlog here, returning the same busy error for either queue limit.
+func (p *page) enqueue(msg Envelope, size int) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if err := p.ctx.Err(); err != nil {
 		return err
 	}
-	switch msg.Name {
-	case "toys:pointer", "toys:frames", EventWindowResized:
+	size += p.documentBytes
+	if p.document != "" && size > p.router.options.maxEnvelopeBytes {
+		return errTooLarge
+	}
+	next := queuedEvent{msg: msg, charge: eventCharge{size: size}}
+	if slices.Contains(snapshotEvents[:], msg.Name) {
+		allowance := InlineLimitBytes
+		if msg.Name == "toys:feed" {
+			allowance = feedAllowance
+		}
+		next.charge.protected = min(size, allowance)
 		for i, e := range p.events {
-			if e.Name == msg.Name {
-				p.events[i] = msg
+			if e.msg.Name == msg.Name {
+				if !p.transfers.replaceEvent(e.charge, next.charge) {
+					return errBusy
+				}
+				p.events[i] = next
 				return nil
 			}
 		}
-	}
-	if len(p.events) >= 256 {
+	} else if len(p.events) >= 256 {
 		return errBusy
 	}
-	p.events = append(p.events, msg)
+	if !p.transfers.replaceEvent(eventCharge{}, next.charge) {
+		return errBusy
+	}
+	p.events = append(p.events, next)
 	p.startEventsLocked()
 	return nil
 }
@@ -84,46 +164,39 @@ func (p *page) startEventsLocked() {
 		return
 	}
 	p.draining = true
-	go func() {
-		for {
-			p.mu.Lock()
-			if len(p.events) == 0 || p.ctx.Err() != nil {
-				p.draining = false
-				p.mu.Unlock()
-				return
-			}
-			msg := p.events[0]
-			p.events[0] = Envelope{}
-			p.events = p.events[1:]
-			p.mu.Unlock()
-			if err := p.deliverEvent(msg); err != nil && p.ctx.Err() == nil {
-				p.router.log("bridge: event delivery failed")
-			}
-		}
-	}()
+	go p.drainEvents()
 }
 
-func (p *page) deliverEvent(msg Envelope) error {
-	// emit already encoded the payload with our wire options. Measure the
-	// escaped header with a one-byte placeholder so an event can use the
-	// remaining budget without copying the whole payload while it waits.
-	var slot *reservation
-	if len(msg.Payload) > p.router.options.inlineLimitBytes {
-		header := msg
-		header.Version, header.Document, header.Payload = ProtocolVersion, p.document, json.RawMessage("0")
-		data, err := encode(header)
-		if err != nil {
-			return errInternal
+func (p *page) drainEvents() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	defer func() { p.draining = false }()
+	for len(p.events) > 0 && p.ctx.Err() == nil {
+		// Leave the head replaceable while waiting. Only a slot is
+		// needed here because enqueue already paid for the full wire size.
+		var slot *reservation
+		if p.events[0].charge.size > p.router.options.inlineLimitBytes {
+			slot = p.transfers.reserve(0)
+			p.mu.Unlock()
+			err := slot.wait(p.ctx)
+			p.mu.Lock()
+			if err != nil || p.ctx.Err() != nil {
+				slot.release()
+				return
+			}
 		}
-		size := len(data) - 1 + len(msg.Payload)
-		if size > p.router.options.maxEnvelopeBytes {
-			return errTooLarge
+		msg, charge := p.events[0].msg, p.events[0].charge
+		p.events[0] = queuedEvent{}
+		p.events = p.events[1:]
+		p.mu.Unlock()
+		err := p.deliver(p.ctx, msg, nil, nil)
+		p.transfers.replaceEvent(charge, eventCharge{})
+		if slot != nil {
+			slot.release()
 		}
-		slot = p.transfers.reserve(size)
-		defer slot.release()
-		if err := slot.wait(p.ctx); err != nil {
-			return err
+		if err != nil && p.ctx.Err() == nil {
+			p.router.log("bridge: event delivery failed")
 		}
+		p.mu.Lock()
 	}
-	return p.deliver(p.ctx, msg, nil, slot)
 }

@@ -57,6 +57,36 @@ func TestLargeRoundTrips(t *testing.T) {
 	}
 }
 
+func TestMaximumTypedReply(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := NewRouter().(*router)
+		if err := r.Bind(ordinaryReads{make(chan int, 1)}); err != nil {
+			t.Fatal(err)
+		}
+		ep := attach(t, r, Caller{WindowID: 1})
+		p := r.current(ep.caller)
+		ep.receive(t, r, Envelope{Kind: KindReady})
+		const empty = `{"v":1,"kind":"result","document":"d","id":"1","value":[{"Text":""}]}`
+		ep.receive(t, r, call("1", "ordinaryReads.Typed", fmt.Sprint(MaxEnvelopeBytes-len(empty))))
+		const count = (MaxEnvelopeBytes + ChunkRawBytes - 1) / ChunkRawBytes
+		for i := range count {
+			part := ep.next(t)
+			if part.Kind != KindChunk || part.ID != "1" || part.Index == nil || *part.Index != i ||
+				part.Count != count || part.Size != MaxEnvelopeBytes {
+				t.Fatalf("chunk %d: %s, size %d, code %s", i, part.Kind, part.Size, part.Code)
+			}
+			if i == 0 {
+				synctest.Wait()
+				if p.transfers.bytes != MaxEnvelopeBytes {
+					t.Fatalf("charged %d bytes for a maximum reply", p.transfers.bytes)
+				}
+			}
+			ep.receive(t, r, Envelope{Kind: KindChunkAck, ID: part.ID, Index: part.Index})
+		}
+		assertIdle(t, p)
+	})
+}
+
 func TestBoundedTransfers(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := NewRouter(WithInlineLimitBytes(128), WithChunkRawBytes(96), WithMaxEnvelopeBytes(512))
@@ -124,6 +154,55 @@ func TestBoundedTransfers(t *testing.T) {
 	})
 }
 
+func TestControlsBypassFullBudgetAndRequestTable(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const limit = 1024
+		r := NewRouter(WithInlineLimitBytes(128), WithChunkRawBytes(96), WithMaxEnvelopeBytes(limit)).(*router)
+		header, err := encode(Envelope{Version: ProtocolVersion, Document: "d", ID: "full", Kind: KindResult, Value: json.RawMessage(`""`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		handle(t, r, "large", func() string { return strings.Repeat("a", limit-len(header)) })
+		handle(t, r, "void", func() { t.Error("waiting command ran") })
+		for _, name := range []string{MethodWindowControl, MethodWindowDragRegions} {
+			handle(t, r, name, func() bool { return true })
+		}
+		ep := attach(t, r, Caller{WindowID: 1})
+		p := r.current(ep.caller)
+		q := &p.transfers
+		q.budget = limit
+		ep.receive(t, r, Envelope{Kind: KindReady})
+		ep.receive(t, r, call("full", "large"))
+		first := ep.next(t)
+		if first.Kind != KindChunk || first.Size != limit {
+			t.Fatalf("maximum envelope: %s, %d bytes", first.Kind, first.Size)
+		}
+		for i := range 255 {
+			ep.receive(t, r, call(fmt.Sprint(i), "void"))
+		}
+		synctest.Wait()
+		if q.bytes != limit || len(q.waiting) != 255 || len(ep.out) != 0 {
+			t.Fatalf("not saturated: %d bytes, %d waiting", q.bytes, len(q.waiting))
+		}
+		for _, name := range []string{MethodWindowControl, MethodWindowDragRegions} {
+			ep.receive(t, r, call("window", name))
+			synctest.Wait()
+			if msg := ep.next(t); msg.ID != "window" || string(msg.Value) != "true" {
+				t.Fatalf("%s blocked: %+v", name, msg)
+			}
+		}
+		ep.receive(t, r, Envelope{Kind: KindCancel, ID: "0"})
+		ep.receive(t, r, Envelope{Kind: KindChunkAck, ID: first.ID, Index: first.Index})
+		synctest.Wait()
+		if next := ep.next(t); next.ID != first.ID || next.Index == nil || *next.Index != 1 ||
+			len(q.waiting) != 254 || p.active["0"] != nil || q.bytes != limit {
+			t.Fatal("cancellation or acknowledgement blocked by queue")
+		}
+		r.Detach(ep.caller)
+		assertIdle(t, p)
+	})
+}
+
 // All writers in these tests run in a synctest bubble. Wait for the worker
 // awakened by the last ack (or cancellation) to finish its deferred cleanup.
 func assertIdle(t *testing.T, p *page) {
@@ -131,9 +210,9 @@ func assertIdle(t *testing.T, p *page) {
 	synctest.Wait()
 	q := &p.transfers
 	if len(p.active) != 0 || len(p.outgoing) != 0 || q.active != 0 || q.bytes != 0 ||
-		len(q.waiting) != 0 || p.draining || len(p.events) != 0 {
-		t.Fatalf("page not idle: requests %d, transfers %d/%d, bytes %d, queued %d, draining %v, events %d",
-			len(p.active), len(p.outgoing), q.active, q.bytes, len(q.waiting), p.draining, len(p.events))
+		len(q.waiting) != 0 || q.headroom != snapshotHeadroom || p.draining || len(p.events) != 0 {
+		t.Fatalf("page not idle: requests %d, transfers %d/%d, bytes %d, queued %d, headroom %d, draining %v, events %d",
+			len(p.active), len(p.outgoing), q.active, q.bytes, len(q.waiting), q.headroom, p.draining, len(p.events))
 	}
 }
 
@@ -243,6 +322,24 @@ func TestTransferQueueFairness(t *testing.T) {
 		t.Fatal("last sender not admitted")
 	}
 	last.release()
+}
+
+func TestReplyReservationGrowth(t *testing.T) {
+	q := transferQueue{budget: outgoingBudget, headroom: snapshotHeadroom}
+	reply := q.reserve(serviceReplyBytes("ordinary"))
+	audit := q.reserve(serviceReplyBytes("Records.GetRequestAuditContent"))
+	before := q.bytes
+	if reply.resize(MaxEnvelopeBytes) || q.bytes != before || q.bytes > q.budget {
+		t.Fatal("overcommitted a growing response")
+	}
+	audit.release()
+	if !reply.resize(MaxEnvelopeBytes) || q.bytes != MaxEnvelopeBytes {
+		t.Fatal("a single 128 MiB envelope should fit")
+	}
+	reply.release()
+	if q.active != 0 || q.bytes != 0 {
+		t.Fatal("leaked a resized reservation")
+	}
 }
 
 func TestChunkCannotChangeDocumentOrID(t *testing.T) {
