@@ -410,6 +410,10 @@ func TestLargeReadsReserveBeforeDispatch(t *testing.T) {
 			t.Fatal("reads did not reserve before fetching and shrink to encoded size")
 		}
 		ep.receive(t, r, Envelope{Kind: KindCancel, ID: "2"})
+		synctest.Wait()
+		if len(p.transfers.waiting) != 1 || p.active["2"] != nil || len(started) != 0 {
+			t.Fatal("cancel did not remove the queued call while both replies were stalled")
+		}
 		ep.receive(t, r, call("control", MethodWindowControl))
 		if msg := ep.next(t); msg.ID != "control" || msg.Kind != KindResult {
 			t.Fatal("window control blocked by transfer queue")

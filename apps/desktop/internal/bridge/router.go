@@ -61,7 +61,7 @@ func (r *router) Receive(ep Endpoint, raw string) {
 	switch msg.Kind {
 	case KindCall:
 		p.mu.Lock()
-		req, err := p.beginLocked(msg.ID, false, windowMethod(msg.Method))
+		req, err := p.beginLocked(msg.ID, false, controlMethod(msg.Method))
 		p.mu.Unlock()
 		if err != nil {
 			p.reject(msg.ID, err)

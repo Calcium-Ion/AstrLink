@@ -1,6 +1,7 @@
 package control
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,10 +9,11 @@ import (
 	"net/http"
 	"os"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	desktopbridge "github.com/QuantumNous/astrlink/desktop/internal/bridge"
 )
 
 // API sends the control API commands the frontend forwards to Core: each
@@ -116,10 +118,14 @@ type ServicePage struct {
 	NextCursor *string           `json:"next_cursor"`
 }
 
+// Leave room for the bridge envelope, including escaped document and call IDs.
+const maxServiceListBytes = desktopbridge.MaxEnvelopeBytes - (4 << 10)
+
 // ListServices reads every API provider. Core pages them; the desktop reads
 // all pages so the frontend never pages.
 func (s Services) ListServices(ctx context.Context) (ServicePage, error) {
 	items := []json.RawMessage{}
+	size := len(`{"items":[],"next_cursor":null}`)
 	cursor := ""
 	seen := map[string]bool{}
 	for {
@@ -138,7 +144,17 @@ func (s Services) ListServices(ctx context.Context) (ServicePage, error) {
 		if page.Items == nil {
 			return ServicePage{}, errors.New("service list omitted items")
 		}
-		items = append(items, *page.Items...)
+		for _, item := range *page.Items {
+			if len(items) > 0 {
+				size++ // comma between items, including across page boundaries
+			}
+			// The bridge escapes literal JS line and paragraph separators.
+			size += len(item) + 3*(bytes.Count(item, []byte("\u2028"))+bytes.Count(item, []byte("\u2029")))
+			if size > maxServiceListBytes {
+				return ServicePage{}, errors.New("service list exceeds desktop message size limit")
+			}
+			items = append(items, item)
+		}
 		cursor = ""
 		_ = json.Unmarshal(page.NextCursor, &cursor)
 		if cursor == "" {
@@ -358,33 +374,27 @@ func (s Services) ResetServiceUsage(ctx context.Context, serviceID string) (json
 // cancel it (CancelServiceTest); a test that finished wins over a
 // cancellation that came at the same time.
 func (s Services) TestService(ctx context.Context, serviceID string, input json.RawMessage, testID *string) (json.RawMessage, error) {
-	if testID == nil {
-		return s.testService(ctx, serviceID, input)
-	}
-	if !validTestIDs(serviceID, *testID) {
-		return nil, errors.New(ServiceTestInvalidID)
-	}
-	testCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	cancelled := make(chan struct{})
-	release, err := s.Tests.RegisterServiceTest(s.owner(ctx), serviceID, *testID, sync.OnceFunc(func() {
-		close(cancelled)
-		cancel()
-	}))
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	value, err := s.testService(testCtx, serviceID, input)
-	if err == nil {
-		return value, nil
-	}
-	select {
-	case <-cancelled:
+	if ctx.Err() != nil {
 		return nil, errors.New(ServiceTestCancelled)
-	default:
-		return nil, err
 	}
+	if testID != nil {
+		if !validTestIDs(serviceID, *testID) {
+			return nil, errors.New(ServiceTestInvalidID)
+		}
+		testCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		release, err := s.Tests.RegisterServiceTest(s.owner(ctx), serviceID, *testID, cancel)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		ctx = testCtx
+	}
+	value, err := s.testService(ctx, serviceID, input)
+	if err != nil && ctx.Err() != nil {
+		return nil, errors.New(ServiceTestCancelled)
+	}
+	return value, err
 }
 
 func (s Services) testService(ctx context.Context, serviceID string, input json.RawMessage) (json.RawMessage, error) {

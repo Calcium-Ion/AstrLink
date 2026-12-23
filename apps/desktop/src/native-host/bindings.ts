@@ -1,5 +1,13 @@
 // Typed desktop services. The frozen bridge contract checks these wire names.
-import { call, event } from "./runtime";
+import { call, event, nativeRuntime } from "./runtime";
+
+// The variadic runtime call treats every argument as data. Keep the signal
+// separate from the positional arguments sent to Go.
+const rpc = {
+  async call<T>(method: string, args: unknown[], signal?: AbortSignal) {
+    return nativeRuntime().transport.request<T>(method, args, signal);
+  },
+};
 
 // ---- Types ----
 
@@ -1615,8 +1623,9 @@ export const Services = {
     serviceID: string,
     input: unknown,
     testID: string | null,
+    signal?: AbortSignal,
   ): Promise<unknown> {
-    return call("Services.TestService", serviceID, input, testID);
+    return rpc.call("Services.TestService", [serviceID, input, testID], signal);
   },
   /** UpdateService patches a provider the page read at etag. */
   updateService(
