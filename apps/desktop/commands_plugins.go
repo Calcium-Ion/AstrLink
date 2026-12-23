@@ -8,9 +8,9 @@ import (
 )
 
 // registerPluginCommands binds the plugin page, its confirmation window and
-// the request metadata (src/native-host/commands-plugins.ts). The bridge registers plugin.asset with Plugins.
-func registerPluginCommands(router bridge.Router, h *host.Host, app *ui.App) error {
-	api := &control.API{Caller: h}
+// the request metadata (src/native-host/commands-plugins.ts).
+func registerPluginCommands(router bridge.Router, caller control.Caller, app *ui.App) error {
+	api := &control.API{Caller: caller}
 	return router.Bind(
 		control.Plugins{
 			API:       api,

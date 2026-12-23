@@ -150,12 +150,11 @@ func Relaunch() {
 	a.Post(func() { desktop.RequestRestart(a.scope) })
 }
 
-var launchDir, _ = os.Getwd()
-
-func RelaunchAppImage(file string, args []string) {
+func RelaunchAppImage(file string, args, env []string) {
 	a := Current()
 	cmd := exec.Command(file, args...)
-	cmd.Dir, cmd.Stdout, cmd.Stderr = launchDir, os.Stdout, os.Stderr
+	// AppRun changes to a directory inside the old image's temporary mount.
+	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = "/", env, os.Stdout, os.Stderr
 	a.Post(func() { a.relaunch = cmd; desktop.RequestQuit(a.scope) })
 }
 

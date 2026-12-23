@@ -73,7 +73,9 @@ desktop-verify: desktop-toolchain
 
 # The NSGo desktop host (apps/desktop, a Go module).
 desktop-go-check:
-	@cd apps/desktop && unformatted="$$(gofmt -l .)" && { test -z "$$unformatted" || { echo "gofmt would change:"; echo "$$unformatted"; exit 1; }; }
+	@cd apps/desktop && unformatted="$$(find . \( -path ./.nsgo -o -path ./node_modules \) -prune \
+		-o -type f -name '*.go' -exec gofmt -l {} +)" && \
+		{ test -z "$$unformatted" || { echo "gofmt would change:"; echo "$$unformatted"; exit 1; }; }
 	cd apps/desktop && go vet ./...
 	cd apps/desktop && go test ./...
 

@@ -148,6 +148,7 @@ type Endpoint interface {
 type Router interface {
 	Bind(services ...any) error
 	HandleFunc(method string, fn any) error
+	Methods() []string
 	Attach(ep Endpoint)
 	Receive(ep Endpoint, raw string)
 	Detach(caller Caller)

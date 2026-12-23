@@ -87,7 +87,8 @@ func newAppUpdates(h *host.Host) *updates.Manager {
 				prefs.T(locale, "about."+kind+"Notification", "version", version))
 		},
 		Core:             h.CoreManager(),
-		Updater:          updates.ArchiveUpdater{CurrentVersion: profile.Version, PublicKey: updates.PublicKey(), Target: updates.Target()},
+		Updater:          updates.ArchiveUpdater{},
+		Quit:             shell.Quit,
 		Relaunch:         shell.Relaunch,
 		RelaunchAppImage: shell.RelaunchAppImage,
 		Transport: func(useSystemProxy bool) http.RoundTripper {

@@ -5,6 +5,12 @@ version: 0.1.0-dev.1
 
 single_instance: strict
 
+# Core is a local module. build-sidecar.mjs packages the repository's
+# LICENSE, LICENSING.md and third-party notices under resources/licenses.
+licenses:
+  allow:
+    - github.com/QuantumNous/astrlink/core
+
 url_schemes:
   - astrlink
 

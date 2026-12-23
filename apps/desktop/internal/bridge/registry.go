@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 
@@ -14,8 +15,7 @@ import (
 )
 
 // registry is populated only by the host's explicit Bind and HandleFunc calls.
-// Registration is atomic, including aliases, so a conflict never leaves half
-// a service reachable from a renderer.
+// Registration is atomic, so a conflict never leaves half a service reachable.
 type registry struct {
 	mu      sync.RWMutex
 	methods map[string]*method
@@ -53,6 +53,11 @@ func (r *registry) Bind(services ...any) error {
 			name := v.Type().Method(i).Name
 			fn := v.Method(i)
 			key := t.Name() + "." + name
+			// This transport operation has a single wire name outside the
+			// frozen service API.
+			if name == "PluginAsset" && fn.Type() == assetType {
+				key = MethodPluginAsset
+			}
 			m, err := newMethod(fn)
 			if err != nil {
 				return fmt.Errorf("bridge: %s: %w", key, err)
@@ -61,12 +66,6 @@ func (r *registry) Bind(services ...any) error {
 				return fmt.Errorf("bridge: duplicate method %s", key)
 			}
 			batch[key] = m
-			if name == "PluginAsset" && fn.Type() == assetType {
-				if batch[MethodPluginAsset] != nil {
-					return errors.New("bridge: duplicate plugin asset handler")
-				}
-				batch[MethodPluginAsset] = m
-			}
 		}
 	}
 	return r.register(batch)
@@ -96,6 +95,13 @@ func (r *registry) register(batch map[string]*method) error {
 	}
 	maps.Copy(r.methods, batch)
 	return nil
+}
+
+// Methods returns a sorted snapshot of the registered wire names.
+func (r *registry) Methods() []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return slices.Sorted(maps.Keys(r.methods))
 }
 
 func (r *registry) lookup(name string) *method {

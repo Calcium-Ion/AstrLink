@@ -29,12 +29,7 @@ func TestDesktopContract(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Check the generated client until the typed bindings take its place.
-	clientPath := "../../src/mygo.ts"
-	if _, err := os.Stat(clientPath); errors.Is(err, os.ErrNotExist) {
-		clientPath = "../../src/native-host/bindings.ts"
-	}
-	client := readSource(t, clientPath)
+	client := readSource(t, "../../src/native-host/bindings.ts")
 	services := names(client, `(?m)^export const ([A-Z]\w*)\s*=\s*\{`)
 	methods := names(client, `\bcall\(\s*["']([^"']+)["']`)
 	checkNames(t, "service groups", 30, frozen.Services, services)
@@ -175,6 +170,9 @@ func TestNSGoProject(t *testing.T) {
 	}
 	if cfg.Updates.Channel != project.ChannelNone {
 		t.Errorf("updates.channel = %q, want none", cfg.Updates.Channel)
+	}
+	if !slices.Equal(cfg.Licenses.Allow, []string{"github.com/QuantumNous/astrlink/core"}) || cfg.Licenses.Unknown == "warn" {
+		t.Errorf("unexpected license policy: %+v", cfg.Licenses)
 	}
 }
 

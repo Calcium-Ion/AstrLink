@@ -122,12 +122,12 @@ func FuzzPatch(f *testing.F) {
 	})
 }
 
-// BenchmarkDiff diffs the files of MYGO_DIFF_OLD and MYGO_DIFF_NEW, such
+// BenchmarkDiff diffs the files of ASTRLINK_DIFF_OLD and ASTRLINK_DIFF_NEW, such
 // as two builds of an app.
 func BenchmarkDiff(b *testing.B) {
-	oldName, newName := os.Getenv("MYGO_DIFF_OLD"), os.Getenv("MYGO_DIFF_NEW")
+	oldName, newName := os.Getenv("ASTRLINK_DIFF_OLD"), os.Getenv("ASTRLINK_DIFF_NEW")
 	if oldName == "" || newName == "" {
-		b.Skip("set MYGO_DIFF_OLD and MYGO_DIFF_NEW")
+		b.Skip("set ASTRLINK_DIFF_OLD and ASTRLINK_DIFF_NEW")
 	}
 	old, _ := os.ReadFile(oldName)
 	new, _ := os.ReadFile(newName)

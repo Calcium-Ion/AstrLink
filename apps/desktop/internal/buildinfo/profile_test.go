@@ -34,8 +34,6 @@ func TestProductionProfile(t *testing.T) {
 		t.Fatalf("production profile = %+v, want %+v", got, want)
 	}
 
-	t.Setenv("MYGO_ENV", "development")
-	t.Setenv("MYGO_DEV_URL", "http://localhost:9000")
 	t.Setenv("ASTRLINK_DEV_URL", "http://localhost:9001")
 	devURL = "http://localhost:9002"
 	if got := Current(); got != want {

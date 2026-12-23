@@ -185,9 +185,9 @@ type Config struct {
 	Quit func()
 	// Relaunch starts the installed version.
 	Relaunch func()
-	// RelaunchAppImage quits and starts the AppImage file with args, in
-	// place of Relaunch when the app runs from an AppImage; nil uses a post-exit helper.
-	RelaunchAppImage func(file string, args []string)
+	// RelaunchAppImage restarts the image outside the old mount with a
+	// clean environment. A nil callback uses a post-exit helper.
+	RelaunchAppImage func(file string, args, env []string)
 	// Transport goes through the system proxy, or straight out.
 	Transport func(useSystemProxy bool) http.RoundTripper
 	Now       func() time.Time
@@ -998,11 +998,16 @@ func (m *Manager) Install(ctx context.Context) (UpdateSnapshot, error) {
 		return m.Snapshot(), nil
 	}
 	m.cache.clear()
-	// Core stays stopped: the new version starts its own.
-	archive, _ := p.installer.(*archiveInstaller)
+	m.restart(p.installer)
+	return m.Snapshot(), nil
+}
+
+// Core stays stopped. A detached installer already owns the next launch.
+func (m *Manager) restart(installer Installer) {
+	archive, _ := installer.(*archiveInstaller)
 	switch {
 	case m.appImage != "" && m.cfg.RelaunchAppImage != nil:
-		m.cfg.RelaunchAppImage(m.appImage, os.Args[1:])
+		m.cfg.RelaunchAppImage(m.appImage, os.Args[1:], relaunchEnv(os.Environ()))
 	case m.appImage != "" || archive != nil && archive.detached:
 		if m.cfg.Quit != nil {
 			m.cfg.Quit()
@@ -1012,7 +1017,6 @@ func (m *Manager) Install(ctx context.Context) (UpdateSnapshot, error) {
 	default:
 		m.cfg.Relaunch()
 	}
-	return m.Snapshot(), nil
 }
 
 // ParsePreferences reads the update settings About sends, rejecting

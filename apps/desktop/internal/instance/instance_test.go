@@ -95,9 +95,8 @@ func TestDirectoriesFollowTauriNaming(t *testing.T) {
 
 func TestFromEnvironmentUsesBuildProfile(t *testing.T) {
 	p := buildinfo.Current()
-	for _, mode := range []string{"production", "development"} {
-		t.Setenv("MYGO_ENV", mode)
-		t.Setenv("ASTRLINK_DEV_URL", "http://127.0.0.1:1420")
+	for _, devURL := range []string{"", "http://127.0.0.1:1420"} {
+		t.Setenv("ASTRLINK_DEV_URL", devURL)
 		got := FromEnvironment()
 		if got.Isolated != p.IsIsolated() || got.Identifier() != p.DataDirID || got.LinkScheme() != p.URLScheme || got.Name() != p.ProductName || got.AppGroup() != p.AppGroup || got.DefaultInferencePort() != p.DefaultInferencePort {
 			t.Fatalf("instance %+v disagrees with %+v", got, p)

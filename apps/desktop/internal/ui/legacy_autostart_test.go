@@ -45,7 +45,7 @@ func exists(path string) bool {
 func TestTheShellsLaunchAgentIsRemoved(t *testing.T) {
 	home := t.TempDir()
 	agent := filepath.Join(home, "Library", "LaunchAgents", "AstrLink.plist")
-	// MyGo's own launch agent (macOS 12) is named after the identifier.
+	// The macOS 12 launch agent uses the bundle identifier.
 	own := filepath.Join(home, "Library", "LaunchAgents", "com.astrlink.desktop.plist")
 	write(t, agent, legacyPlist)
 	write(t, own, legacyPlist)
@@ -123,7 +123,7 @@ func TestTheShellsRunEntryIsRemoved(t *testing.T) {
 		t.Fatalf("removed %v, deleted %v, %v", removed, run.deleted, err)
 	}
 	if _, ok := run.values["com.astrlink.desktop"]; !ok {
-		t.Fatal("MyGo's own Run entry was removed")
+		t.Fatal("the identifier-based Run entry was removed")
 	}
 	// A value under the name that does not start the app at login stays.
 	run = &fakeRun{values: map[string]string{"AstrLink": `C:\Tools\astrlink.exe`}}

@@ -177,15 +177,14 @@ type Plugins struct {
 }
 
 // PluginAsset loads approved interface code asynchronously. Version is the
-// renderer's cache key. Core always checks the current plugin and ui.code
-// grant, just as it does for the scheme handler.
+// renderer's cache key. Core checks the current plugin and ui.code grant.
 func (p Plugins) PluginAsset(ctx context.Context, req desktopbridge.PluginAssetRequest) (desktopbridge.PluginAssetResponse, error) {
 	var asset desktopbridge.PluginAssetResponse
 	if p.Owner == nil || p.Owner(ctx) != "main" {
 		return asset, desktopbridge.ErrUnauthorized
 	}
-	key, file, ok := pluginClientFile("/" + req.Key + "/" + req.File)
-	if !ok {
+	key, file := req.Key, req.File
+	if !pluginKeyOK(key) || (file != "client.js" && file != "client.js.map") {
 		return asset, errors.New("invalid plugin asset")
 	}
 	resp, err := p.Caller.Call(ctx, Request{Method: http.MethodGet, Path: pluginsPath + "/" + key + "/" + file})
@@ -734,65 +733,4 @@ func sessionPluginsRequest(sessionID, key string, input json.RawMessage, refresh
 		return Request{}, errors.New("the pause is required")
 	}
 	return Request{Method: http.MethodPut, Path: base + "/" + key, Body: input}, nil
-}
-
-// ---- Plugin interface code ----
-
-// PluginScheme serves a plugin's interface code to the main window
-// (PLUGIN_SCHEME in the frontend): astrlink-plugin://localhost/<key>/client.js,
-// or http://astrlink-plugin.localhost/<key>/client.js on Windows.
-const PluginScheme = "astrlink-plugin"
-
-// pluginClientFile is the key and file a request names: the code and its
-// source map, nothing else.
-func pluginClientFile(path string) (key, file string, ok bool) {
-	key, file, ok = strings.Cut(strings.TrimPrefix(path, "/"), "/")
-	if !ok || (file != "client.js" && file != "client.js.map") {
-		return "", "", false
-	}
-	// Any key Core accepts, as new-api plugin keys with underscores.
-	if !pluginKeyOK(key) {
-		return "", "", false
-	}
-	return key, file, true
-}
-
-// PluginClientHandler serves the plugin interface protocol (plugin platform
-// v2, §6). It reads a plugin's code from Core with the control token: Core
-// serves it only while the plugin is enabled with ui.code granted and its
-// interface is on. Only the main window may load from it; owner names the
-// window a request came from.
-func PluginClientHandler(caller Caller, owner func(ctx context.Context) string) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		if owner(r.Context()) != "main" || r.Method != http.MethodGet {
-			w.Header().Set("Content-Type", "text/plain")
-			w.WriteHeader(http.StatusForbidden)
-			return
-		}
-		key, file, ok := pluginClientFile(r.URL.Path)
-		if !ok {
-			w.Header().Set("Content-Type", "text/plain")
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		response, err := caller.Call(r.Context(), Request{Method: http.MethodGet, Path: pluginsPath + "/" + key + "/" + file})
-		switch {
-		case err != nil:
-			w.Header().Set("Content-Type", "text/plain")
-			w.WriteHeader(http.StatusServiceUnavailable)
-		case !response.OK():
-			w.Header().Set("Content-Type", "text/plain")
-			w.WriteHeader(response.Status)
-		default:
-			kind := "application/json"
-			if file == "client.js" {
-				kind = "text/javascript; charset=utf-8"
-			}
-			w.Header().Set("Content-Type", kind)
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(response.Body)
-		}
-	})
 }

@@ -340,10 +340,9 @@ func (l lookup) fetchLatest(ctx context.Context, endpoint string, retryAfter *in
 	}
 	defer manifest.Body.Close()
 	if manifest.StatusCode == http.StatusNotFound {
-		// The latest release has no update for this platform, as releases
-		// before the first MyGo build do. Builds that only link to the
-		// release still learn its version; the check reports the missing
-		// manifest to a build that would install it.
+		// Older releases may lack a platform manifest. Keep the version
+		// for builds that only link to the release. The install check
+		// reports the missing manifest when needed.
 		return []githubRelease{{TagName: tag}}, nil
 	}
 	if err := githubStatus(manifest, retryAfter, l.now()); err != nil {

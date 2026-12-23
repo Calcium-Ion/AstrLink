@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, statSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { patchedModule, version } from "./stage-nsgo.mjs";
+import { moduleName, patchedModule, version } from "./stage-nsgo.mjs";
 
 export function executable(dir, platform, name) {
   if (platform.startsWith("darwin-"))
@@ -35,16 +35,25 @@ export function verifyDesktop({
     if (!info.isFile() || !info.size || (!win && !(info.mode & 0o111)))
       throw new Error("Invalid application executable: " + file);
   }
-  const build = execFileSync("go", ["version", "-m", binary], {
-    encoding: "utf8",
-  });
-  if (
-    !build.includes("github.com/nsgo-dev/nsgo\t" + version) ||
-    !build.includes("=>\t" + patchedModule(root)) ||
-    build.includes("github.com/egoist/mygo")
-  )
+  const goJSON = (...args) =>
+    JSON.parse(execFileSync("go", args, { cwd: root, encoding: "utf8" }));
+  const build = goJSON("version", "-m", "-json", binary);
+  const nsgo = build.Deps.find((dep) => dep.Path === moduleName);
+  if (nsgo?.Version !== version || nsgo.Replace?.Path !== patchedModule(root))
     throw new Error("Expected a desktop linked against the staged NSGo module");
-  if (profile.embeddedAssets !== build.includes("astrlink_assets"))
+  const pinned = new Map(
+    goJSON("mod", "edit", "-json").Require.map((dep) => [
+      dep.Path,
+      dep.Version,
+    ]),
+  );
+  for (const dep of build.Deps)
+    if (pinned.get(dep.Path) !== dep.Version)
+      throw new Error(
+        "Unexpected desktop dependency: " + dep.Path + "@" + dep.Version,
+      );
+  const tags = build.Settings.find((s) => s.Key === "-tags")?.Value ?? "";
+  if (profile.embeddedAssets !== tags.split(",").includes("astrlink_assets"))
     throw new Error("Incorrect asset build tags");
   for (const name of readdirSync(resources))
     if (/^(linux|windows|darwin)-(arm64|amd64)$/.test(name))

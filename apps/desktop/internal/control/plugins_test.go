@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -346,57 +345,6 @@ func TestAnInstallFromSourceWaitsAndARefusalComesBackWhole(t *testing.T) {
 	}
 }
 
-func TestPluginInterfaceCodeIsServedToTheMainWindowOnly(t *testing.T) {
-	for path, want := range map[string]bool{
-		"/notes/client.js":         true,
-		"/notes/client.js.map":     true,
-		"/ollama_rerank/client.js": true,
-		"/1panel/client.js":        true,
-		"/notes/plugin.js":         false,
-		"/../client.js":            false,
-		"/Notes/client.js":         false,
-		"/notes":                   false,
-	} {
-		if _, _, ok := pluginClientFile(path); ok != want {
-			t.Errorf("%s served = %v", path, ok)
-		}
-	}
-
-	core := newFakeCore(t)
-	core.answer(http.StatusOK, "", `window.__astrlinkPlugins.define("notes", () => {})`)
-	handler := PluginClientHandler(core, windowOf)
-	serve := func(label, method, path string) *httptest.ResponseRecorder {
-		request := httptest.NewRequestWithContext(fromWindow(t.Context(), label), method, "astrlink-plugin://localhost"+path, nil)
-		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, request)
-		return recorder
-	}
-	got := serve("main", http.MethodGet, "/notes/client.js")
-	if got.Code != http.StatusOK || got.Header().Get("Content-Type") != "text/javascript; charset=utf-8" ||
-		!strings.Contains(got.Body.String(), "define") {
-		t.Fatalf("client.js = %d %q %q", got.Code, got.Header().Get("Content-Type"), got.Body.String())
-	}
-	if seen := core.seen(); len(seen) != 1 || seen[0].path != "/control/v1/plugins/notes/client.js" {
-		t.Errorf("Core was asked %+v", seen)
-	}
-	for _, tc := range []struct {
-		label, method, path string
-		status              int
-	}{
-		{PluginApprovalLabel, http.MethodGet, "/notes/client.js", http.StatusForbidden},
-		{"main", http.MethodPost, "/notes/client.js", http.StatusForbidden},
-		{"main", http.MethodGet, "/notes/plugin.js", http.StatusNotFound},
-	} {
-		if got := serve(tc.label, tc.method, tc.path); got.Code != tc.status {
-			t.Errorf("%s %s %s = %d, want %d", tc.label, tc.method, tc.path, got.Code, tc.status)
-		}
-	}
-	core.answer(http.StatusNotFound, "", `{"error":{"code":"not_found"}}`)
-	if got := serve("main", http.MethodGet, "/notes/client.js"); got.Code != http.StatusNotFound {
-		t.Errorf("a plugin Core does not serve = %d", got.Code)
-	}
-}
-
 func TestMetadataCommandsSendTheirRequest(t *testing.T) {
 	core := newFakeCore(t)
 	metadata := Metadata{API: &API{Caller: core}}
@@ -524,7 +472,7 @@ func (e *pluginEndpoint) Send(frame []byte) error {
 	}
 }
 
-func TestPluginAssetAliasAndApprovalOwnership(t *testing.T) {
+func TestPluginAssetAndApprovalOwnership(t *testing.T) {
 	core := newFakeCore(t)
 	core.answer(http.StatusOK, "", "define()")
 	approvals := &PluginApprovals{}
@@ -558,7 +506,7 @@ func TestPluginAssetAliasAndApprovalOwnership(t *testing.T) {
 		pending := invoke("2", "Plugins.PluginApprovalPending")
 		if label == "main" {
 			if asset.Kind != "result" || !strings.Contains(string(asset.Value), "define()") {
-				t.Fatal("alias did not serve main")
+				t.Fatal("plugin.asset did not serve main")
 			}
 			if pending.Kind != "error" || invoke("3", "Plugins.PluginApprovalDecide", id, false, nil).Kind != "error" || approvals.Current() == nil {
 				t.Fatal("main accessed approval state")

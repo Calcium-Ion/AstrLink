@@ -33,7 +33,7 @@ func TestServiceRegistration(t *testing.T) {
 		t.Fatal(err)
 	}
 	asset := r.lookup(MethodPluginAsset)
-	if asset == nil || asset != r.lookup("pluginService.PluginAsset") || r.lookup("pluginService.hidden") != nil || len(r.methods) != 2 {
+	if asset == nil || r.lookup("pluginService.PluginAsset") != nil || r.lookup("pluginService.hidden") != nil || len(r.methods) != 1 {
 		t.Fatal("unexpected method exposure")
 	}
 	for _, svc := range []any{nil, (*pluginService)(nil), 42, struct{}{}, pluginService{}, otherPluginService{}} {
@@ -46,7 +46,7 @@ func TestServiceRegistration(t *testing.T) {
 			t.Errorf("accepted %T", fn)
 		}
 	}
-	if err := r.HandleFunc(MethodPluginAsset, func() {}); err == nil || len(r.methods) != 2 {
+	if err := r.HandleFunc(MethodPluginAsset, func() {}); err == nil || len(r.methods) != 1 {
 		t.Fatal("conflict overwrote or partially registered a service")
 	}
 }

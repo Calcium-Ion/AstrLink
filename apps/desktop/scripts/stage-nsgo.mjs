@@ -19,7 +19,7 @@ import { projectConfig } from "./desktop-profile.mjs";
 
 export const desktop = fileURLToPath(new URL("../", import.meta.url));
 export const version = "v0.7.0";
-const moduleName = "github.com/nsgo-dev/nsgo";
+export const moduleName = "github.com/nsgo-dev/nsgo";
 const goEnv = { ...process.env, GOWORK: "off" };
 export function moduleSource(root = desktop) {
   const info = JSON.parse(
@@ -145,16 +145,15 @@ export function stageModule(
   }
 }
 
-// Resolve platform-only NSGo dependencies (notably the QR decoder on
-// Windows and Linux) before the CLI runs its read-only license scan.
-// Only the disposable module may acquire additional requirements.
+// Check platform-only dependencies before the CLI's license scan. Staging
+// must not hide a missing requirement in the checked-in module.
 export function resolveTarget(work, platform, profile) {
   const [GOOS, GOARCH] = platform.split("-");
   execFileSync(
     "go",
     [
       "list",
-      "-mod=mod",
+      "-mod=readonly",
       "-deps",
       ...(profile.embeddedAssets ? ["-tags=astrlink_assets"] : []),
       ".",

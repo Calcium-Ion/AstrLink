@@ -890,10 +890,8 @@ func TestTheCacheKeepsOnlyTheCurrentDownload(t *testing.T) {
 	}
 }
 
-// A latest release without this platform's update manifest, as the releases
-// before the first MyGo build are, still names the newest version to builds
-// that only link to it; a build that installs updates reports the missing
-// manifest.
+// Builds that only link to the latest release still report its version.
+// Builds that install updates report a missing platform manifest.
 func TestALatestReleaseWithoutAManifestStillNamesItsVersion(t *testing.T) {
 	for _, development := range []bool{true, false} {
 		h := newHarness(t, "1.0.0", func(c *Config) { c.Development = development })
