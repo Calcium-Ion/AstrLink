@@ -18,6 +18,8 @@ import {
   buildFrontend,
   startDevServer,
   devBuilder,
+  createWatchFilter,
+  matchesDevWatch,
   launch,
   stop,
 } from "./nsgo.mjs";
@@ -288,4 +290,51 @@ it("normalizes the Linux host and retains only fresh resources", () => {
   writeFileSync(path.join(payload, "AstrLink"), "app");
   normalize(work, dir, "linux-amd64", desktopProfile(false, {}));
   expect(existsSync(path.join(dir, "astrlink"))).toBe(true);
+});
+
+it("ignores unchanged APFS clone events and triggers only on real edits or deletions", () => {
+  const repo = fixture();
+  const root = path.join(repo, "apps/desktop");
+  const locales = path.join(root, "src/i18n/locales");
+  const coreDir = path.join(repo, "core/internal");
+  mkdirSync(locales, { recursive: true });
+  mkdirSync(coreDir, { recursive: true });
+  const en = path.join(locales, "en.json");
+  const goFile = path.join(coreDir, "server.go");
+  writeFileSync(en, '{"a":1}');
+  writeFileSync(goFile, "package internal\n");
+
+  const hasChanged = createWatchFilter(root, [
+    "src/i18n/locales",
+    "../../core",
+  ]);
+  // Spurious clonefile FSEvent with unchanged stat must not retrigger dev rebuilds.
+  expect(hasChanged("src/i18n/locales", "en.json")).toBeNull();
+  expect(hasChanged("../../core", "internal/server.go")).toBeNull();
+  expect(hasChanged("src/i18n/locales", "")).toBeNull();
+
+  // Ignored noise inside core must never trigger rebuilds.
+  expect(matchesDevWatch("../../core", ".git/index")).toBe(false);
+  expect(matchesDevWatch("../../core", "bin/astrlink-core")).toBe(false);
+  expect(matchesDevWatch("src/i18n/locales", ".DS_Store")).toBe(false);
+
+  // Real edit, creation, deletion and coalesced empty-name rescan trigger once.
+  writeFileSync(en, '{"a":1,"b":2}');
+  expect(hasChanged("src/i18n/locales", "en.json")).toBe("en.json");
+  expect(hasChanged("src/i18n/locales", "en.json")).toBeNull();
+
+  const added = path.join(coreDir, "extra.go");
+  writeFileSync(added, "package internal\n");
+  expect(hasChanged("../../core", null)).toBe(
+    path.join("internal", "extra.go"),
+  );
+  expect(hasChanged("../../core", null)).toBeNull();
+
+  rmSync(added);
+  expect(hasChanged("../../core", path.join("internal", "extra.go"))).toBe(
+    path.join("internal", "extra.go"),
+  );
+  expect(
+    hasChanged("../../core", path.join("internal", "extra.go")),
+  ).toBeNull();
 });

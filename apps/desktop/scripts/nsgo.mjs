@@ -189,6 +189,99 @@ export async function stop(
 }
 
 const sidecarRoots = ["../../core", "../../convo"];
+const watchRoots = [
+  ".",
+  "internal",
+  "src/i18n/locales",
+  ...sidecarRoots,
+  "patches",
+];
+
+function ignoredWatchPath(name) {
+  return /(?:^|[/\\])(?:\.[^/\\]+|node_modules|bin|dist|dist-web)(?:$|[/\\])/.test(
+    name,
+  );
+}
+
+export function matchesDevWatch(sub, name) {
+  if (!name || ignoredWatchPath(name)) return false;
+  if (sidecarRoots.includes(sub)) {
+    return /\.(?:go|mod|sum|s|m|h|json|js|mjs|cjs|ts|md|txt|sql|yaml|yml)$/.test(
+      name,
+    );
+  }
+  return (
+    /\.(?:go|mod|sum|s|m|h|patch)$/.test(name) ||
+    name === "nsgo.yaml" ||
+    (sub === "src/i18n/locales" && name.endsWith(".json")) ||
+    (sub === "internal" && /^(ui[/\\]icons|agents[/\\]bundle)/.test(name))
+  );
+}
+
+function statSignature(file) {
+  const info = lstatSync(file, { throwIfNoEntry: false });
+  if (!info) return null;
+  if (info.isDirectory()) return "dir";
+  return `${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
+}
+
+// macOS APFS clonefile (used by fs.cpSync during NSGo staging) emits FSEvents
+// "change" notifications on source files without altering their contents or
+// metadata. Track inode/size/mtime/ctime so only real edits trigger restarts.
+export function createWatchFilter(root, subs = watchRoots) {
+  const snapshots = new Map();
+  const scanSub = (sub, recordChanges) => {
+    const folder = path.resolve(root, sub);
+    const seen = new Set();
+    let changed = null;
+    if (existsSync(folder)) {
+      const recursive = sub !== ".";
+      const visit = (dir, prefix) => {
+        for (const entry of readdirSync(dir, { withFileTypes: true })) {
+          const rel = prefix ? path.join(prefix, entry.name) : entry.name;
+          if (ignoredWatchPath(rel)) continue;
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) {
+            if (recursive) visit(full, rel);
+            continue;
+          }
+          if (!matchesDevWatch(sub, rel)) continue;
+          seen.add(full);
+          const sig = statSignature(full);
+          if (sig && sig !== "dir" && snapshots.get(full) !== sig) {
+            snapshots.set(full, sig);
+            if (recordChanges) changed ??= rel;
+          }
+        }
+      };
+      visit(folder, "");
+    }
+    if (recordChanges) {
+      const prefix = folder + path.sep;
+      for (const key of snapshots.keys()) {
+        if (key.startsWith(prefix) && !seen.has(key)) {
+          snapshots.delete(key);
+          changed ??= path.relative(folder, key);
+        }
+      }
+    }
+    return changed;
+  };
+  for (const sub of subs) scanSub(sub, false);
+
+  return (sub, name) => {
+    if (!name) return scanSub(sub, true);
+    if (!matchesDevWatch(sub, name)) return null;
+    const full = path.resolve(root, sub, name);
+    const sig = statSignature(full);
+    if (sig === "dir") return null;
+    const prev = snapshots.get(full) ?? null;
+    if (sig === prev) return null;
+    if (sig === null) snapshots.delete(full);
+    else snapshots.set(full, sig);
+    return name;
+  };
+}
 
 // The full sidecar:build also stages runtimes and builds Rust workers.
 // For Go edits repeat just its two Go builds into the resources NSGo copies.
@@ -217,18 +310,9 @@ export function devBuilder(
     changed(sub, name) {
       // Include go:embed inputs. Remember these across debounced desktop
       // changes and during shutdown of the previous process.
-      if (sidecarRoots.includes(sub)) {
-        sidecarsDirty = true;
-        return true;
-      }
-      return (
-        !!name &&
-        (/\.(?:go|mod|sum|s|m|h|patch)$/.test(name) ||
-          name === "nsgo.yaml" ||
-          sub === "src/i18n/locales" ||
-          (sub === "internal" &&
-            /^(ui[/\\]icons|agents[/\\]bundle)/.test(name)))
-      );
+      if (!matchesDevWatch(sub, name)) return false;
+      if (sidecarRoots.includes(sub)) sidecarsDirty = true;
+      return true;
     },
     async build() {
       if (sidecarsDirty) {
@@ -323,18 +407,14 @@ async function develop(options) {
   let timer;
   try {
     await waitForGeneration(web, shutdown.signal);
-    for (const sub of [
-      ".",
-      "internal",
-      "src/i18n/locales",
-      ...sidecarRoots,
-      "patches",
-    ]) {
+    const hasChanged = createWatchFilter(root, watchRoots);
+    for (const sub of watchRoots) {
       const folder = path.join(root, sub);
       if (!existsSync(folder)) continue;
       watchers.push(
         watch(folder, { recursive: sub !== "." }, (_, name) => {
-          if (!builder.changed(sub, name)) return;
+          const changed = hasChanged(sub, name);
+          if (!changed || !builder.changed(sub, changed)) return;
           clearTimeout(timer);
           timer = setTimeout(restart, 250);
         }),
