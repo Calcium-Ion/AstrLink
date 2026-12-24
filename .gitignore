@@ -11,6 +11,12 @@
 
 # Go
 core/bin/
+/core/astrlink-core
+/core/astrlink-core.exe
+/core/astrlink-cli
+/core/astrlink-cli.exe
+/core/astrlink-acp
+/core/astrlink-acp.exe
 core/coverage.out
 
 # Desktop frontend
