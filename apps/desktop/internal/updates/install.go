@@ -5,11 +5,55 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/astrlink/desktop/internal/updatearchive"
 )
+
+// CleanLegacyLeftovers removes .<entry>.old-<pid> entries left beside the
+// executable when a previous MyGo Windows or Linux in-place update swapped in
+// this release while the old executable was still running.
+func CleanLegacyLeftovers() {
+	if runtime.GOOS == "darwin" {
+		return
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	cleanLegacyLeftoversIn(filepath.Dir(exe))
+}
+
+func cleanLegacyLeftoversIn(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if isLegacyUpdateLeftover(entry.Name()) {
+			_ = os.RemoveAll(filepath.Join(dir, entry.Name()))
+		}
+	}
+}
+
+func isLegacyUpdateLeftover(name string) bool {
+	if !strings.HasPrefix(name, ".") {
+		return false
+	}
+	idx := strings.LastIndex(name, ".old-")
+	if idx <= 1 {
+		return false
+	}
+	pid := name[idx+len(".old-"):]
+	if pid == "" {
+		return false
+	}
+	_, err := strconv.Atoi(pid)
+	return err == nil && pid[0] >= '0' && pid[0] <= '9'
+}
 
 // NSGo's init may already have consumed --nsgo-launched-at-login. On Linux
 // re-exec the launcher with the kernel's argv, including empty arguments.

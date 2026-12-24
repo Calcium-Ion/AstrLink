@@ -14,6 +14,36 @@ import (
 	"github.com/QuantumNous/astrlink/desktop/internal/updatearchive"
 )
 
+func TestCleanLegacyLeftoversRemovesOnlyMyGoSwapEntries(t *testing.T) {
+	dir := t.TempDir()
+	for _, file := range []string{
+		".AstrLink.exe.old-4212",
+		".astrlink.old-99",
+		"AstrLink.exe",
+		".mygo-files",
+		".AstrLink.exe.old-backup",
+		"notes.old-12",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(dir, ".bin.old-777", "nested"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cleanLegacyLeftoversIn(dir)
+	for _, removed := range []string{".AstrLink.exe.old-4212", ".astrlink.old-99", ".bin.old-777"} {
+		if _, err := os.Stat(filepath.Join(dir, removed)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s was not removed (err=%v)", removed, err)
+		}
+	}
+	for _, kept := range []string{"AstrLink.exe", ".mygo-files", ".AstrLink.exe.old-backup", "notes.old-12"} {
+		if _, err := os.Stat(filepath.Join(dir, kept)); err != nil {
+			t.Errorf("%s should have been kept: %v", kept, err)
+		}
+	}
+}
+
 func TestLauncherArgsPreserveLoginBeforeNSGoFiltering(t *testing.T) {
 	const launcher = "/opt/astrlink/astrlink-launch"
 	const marker = "--nsgo-launched-at-login"

@@ -80,12 +80,19 @@ export function discoverWebKit(list) {
 }
 
 // Release WebKit builds ignore WEBKIT_EXEC_PATH. Replace its compiled path
-// without shifting ELF offsets. AppRun enters the mounted usr directory.
+// with a short relative prefix outside /lib so BubblewrapLauncher's
+// --ro-bind-try PKGLIBEXECDIR PKGLIBEXECDIR creates a top-level mountpoint on
+// the writable newroot tmpfs instead of inside read-only /lib, and AppRun's
+// symlink inside $APPDIR/usr still resolves the bundled helpers.
+export const relocatedHelperPrefix = "./w/";
+
 export function relocateHelpers(bytes, directory) {
-  const before = Buffer.from(directory),
-    after = Buffer.from("././/" + directory.slice(5));
-  if (!directory.startsWith("/usr/") || before.length !== after.length)
+  const before = Buffer.from(directory);
+  const rest = directory.slice(5);
+  const pad = before.length - relocatedHelperPrefix.length - rest.length;
+  if (!directory.startsWith("/usr/") || pad < 0)
     throw new Error("Invalid WebKit helper prefix");
+  const after = Buffer.from(relocatedHelperPrefix + "/".repeat(pad) + rest);
   let count = 0;
   for (
     let pos = bytes.indexOf(before);
@@ -218,6 +225,9 @@ export async function buildAppImage(root = desktop) {
     recursive: true,
   });
   execFileSync("glib-compile-schemas", [path.join(share, "glib-2.0/schemas")]);
+  // Map ./w/lib/... inside $APPDIR/usr to $APPDIR/usr/lib/... so WebKit's
+  // relocated PKGLIBEXECDIR resolves both outside and inside bwrap's sandbox.
+  symlinkSync(".", path.join(appDir, "usr/w"));
   addApp(appDir, archive, root);
   writeFileSync(
     path.join(appDir, "webkit-helpers.json"),

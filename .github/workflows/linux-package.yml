@@ -190,7 +190,15 @@ jobs:
       - name: Install and verify on Debian 12
         run: |
           mkdir -p "$RUNNER_TEMP/astrlink-smoke" "$RUNNER_TEMP/astrlink-archive-smoke"
+          # WebKitGTK 6.0 runs bwrap inside the smoke container; run as a
+          # regular user so bwrap creates a user+net namespace cleanly without
+          # disabling WebKit's sandbox.
           docker run --rm \
+            --cap-add SYS_ADMIN \
+            --cap-add NET_ADMIN \
+            --security-opt seccomp=unconfined \
+            --security-opt apparmor=unconfined \
+            --security-opt systempaths=unconfined \
             --volume "$GITHUB_WORKSPACE:/workspace:ro" \
             --volume "$RUNNER_TEMP/astrlink-archive-scan:/archive:ro" \
             --volume "$RUNNER_TEMP/check-runtime.py:/check-runtime.py:ro" \
@@ -204,13 +212,15 @@ jobs:
               apt-get install -y --no-install-recommends python3 binutils ca-certificates \
                 xvfb xauth dbus-x11 libgl1-mesa-dri \
                 /workspace/apps/desktop/build/linux-amd64/*.deb
+              useradd -m -s /bin/bash smoke
+              chown -R smoke:smoke /smoke /archive-smoke
               python3 /workspace/apps/desktop/scripts/verify-unix-package.py \
                 --platform linux --arch x86_64 --root /opt/astrlink --logs /smoke
               # The archive install.sh installs holds the same app.
               python3 /workspace/apps/desktop/scripts/verify-unix-package.py \
                 --platform linux --arch x86_64 --root /archive --logs /archive-smoke
-              python3 /check-runtime.py --installed /opt/astrlink --logs /smoke
-              python3 /check-runtime.py --installed /archive --logs /archive-smoke
+              su -s /bin/bash smoke -c "python3 /check-runtime.py --installed /opt/astrlink --logs /smoke"
+              su -s /bin/bash smoke -c "python3 /check-runtime.py --installed /archive --logs /archive-smoke"
             '
       # Without the Debian package, so WebKitGTK comes from the image; the
       # libraries every desktop has, which linuxdeploy leaves out, come from
@@ -219,6 +229,11 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/astrlink-appimage-smoke"
           docker run --rm \
+            --cap-add SYS_ADMIN \
+            --cap-add NET_ADMIN \
+            --security-opt seccomp=unconfined \
+            --security-opt apparmor=unconfined \
+            --security-opt systempaths=unconfined \
             --volume "$GITHUB_WORKSPACE:/workspace:ro" \
             --volume "$RUNNER_TEMP/astrlink-appimage:/appimage:ro" \
             --volume "$RUNNER_TEMP/check-runtime.py:/check-runtime.py:ro" \
@@ -229,14 +244,16 @@ jobs:
             debian:12-slim bash -euc '
               apt-get update
               apt-get install -y --no-install-recommends python3 binutils ca-certificates \
-                xvfb xauth dbus-x11 bubblewrap xdg-dbus-proxy libgl1-mesa-dri libegl1 libfontconfig1 libfribidi0 libgbm1 libharfbuzz0b \
+                xvfb xauth dbus-x11 bubblewrap xdg-dbus-proxy libasound2 libgl1-mesa-dri libegl1 libgles2 libfontconfig1 libfribidi0 libgbm1 libharfbuzz0b \
                 libwayland-client0 libx11-6 libxext6 libxrender1 libxrandr2 libxfixes3 libxcb1 libxau6 libxdmcp6 libgl1 libdrm2 libdbus-1-3 libxkbcommon0
+              useradd -m -s /bin/bash smoke
+              chown -R smoke:smoke /smoke
               images=(/appimage/*.AppImage)
               python3 /workspace/apps/desktop/scripts/verify-unix-package.py \
                 --platform linux --arch x86_64 \
                 --root /appimage/squashfs-root/usr/lib/astrlink --logs /smoke/app
-              python3 /check-runtime.py \
-                --appimage "${images[0]}" --appdir /appimage/squashfs-root --logs /smoke
+              chown -R smoke:smoke /smoke
+              su -s /bin/bash smoke -c "python3 /check-runtime.py --appimage \"${images[0]}\" --appdir /appimage/squashfs-root --logs /smoke"
             '
       - name: Stage and verify release files
         if: inputs.release_tag != ''

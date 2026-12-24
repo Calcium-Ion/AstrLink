@@ -43,6 +43,7 @@ func registerReleaseCommands(router bridge.Router, h *host.Host) error {
 	h.OnPrivacyReleasesRead(models.Recheck)
 	release := updates.NewRelease(models)
 	h.OnStarted(func() {
+		go updates.CleanLegacyLeftovers()
 		app := newAppUpdates(h)
 		updates.Attach(release, app)
 		go app.Run(shell.Context())
