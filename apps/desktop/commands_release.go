@@ -55,23 +55,24 @@ func registerReleaseCommands(router bridge.Router, h *host.Host) error {
 // newAppUpdates builds the app updater once the host has its preferences
 // and Core.
 func newAppUpdates(h *host.Host) *updates.Manager {
-	profile := buildinfo.Current()
 	cache, err := shell.CacheDir()
 	if err != nil {
 		log.Printf("astrlink: unable to resolve the cache directory: %v", err)
 	}
+	return updates.NewManager(appUpdateConfig(h, buildinfo.Current(), cache, updates.PublicKey()))
+}
+
+func appUpdateConfig(h *host.Host, profile buildinfo.Profile, cache, publicKey string) updates.Config {
 	store := h.PreferencesStore()
-	return updates.NewManager(updates.Config{
+	cfg := updates.Config{
 		CurrentVersion:   profile.Version,
 		Platform:         host.PlatformName(),
 		Arch:             updates.Arch(),
 		Target:           updates.Target(),
-		Development:      !profile.UpdatesEnabled,
+		Development:      profile.Development,
 		InstallSupported: updates.InstallSupported(),
-		PublicKey:        updates.PublicKey(),
+		PublicKey:        publicKey,
 		CacheDir:         filepath.Join(cache, "updates"),
-		Preferences:      store.Values,
-		SaveUpdates:      store.ReplaceUpdates,
 		Publish: func(snapshot updates.UpdateSnapshot) {
 			if main := h.MainWindow(); main != nil {
 				if err := host.AppUpdateStatus.Emit(main, snapshot); err != nil {
@@ -80,7 +81,7 @@ func newAppUpdates(h *host.Host) *updates.Manager {
 			}
 		},
 		Announce: func(kind, version string) {
-			if mainWindowAttended(h) {
+			if mainWindowAttended(h) || store == nil {
 				return
 			}
 			locale := store.Values().Locale
@@ -99,7 +100,12 @@ func newAppUpdates(h *host.Host) *updates.Manager {
 			}
 			return transport
 		},
-	})
+	}
+	if store != nil {
+		cfg.Preferences = store.Values
+		cfg.SaveUpdates = store.ReplaceUpdates
+	}
+	return cfg
 }
 
 func coreReady(h *host.Host) bool {

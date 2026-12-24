@@ -17,8 +17,10 @@ import (
 	"github.com/QuantumNous/astrlink/desktop/internal/buildinfo"
 	"github.com/QuantumNous/astrlink/desktop/internal/control"
 	"github.com/QuantumNous/astrlink/desktop/internal/host"
+	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
 	"github.com/QuantumNous/astrlink/desktop/internal/shell"
 	"github.com/QuantumNous/astrlink/desktop/internal/ui"
+	"github.com/QuantumNous/astrlink/desktop/internal/updates"
 )
 
 // Register on the NSGo graph without starting Core or loading preferences.
@@ -138,5 +140,52 @@ func TestRegisteredPluginAsset(t *testing.T) {
 	}
 	if n := caller.calls.Load(); n != 1 {
 		t.Fatalf("got %d Core calls, want only the main window request", n)
+	}
+}
+
+func TestAppUpdateConfigDistinguishesUnconfiguredReleaseFromDev(t *testing.T) {
+	dir := t.TempDir()
+	store := prefs.LoadWithFallbackLocale(dir, dir, prefs.DefaultInferencePort, prefs.LocaleEn)
+	h := host.New()
+	key := "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="
+
+	for _, tc := range []struct {
+		name           string
+		profile        buildinfo.Profile
+		publicKey      string
+		wantDev        bool
+		wantConfigured bool
+	}{
+		{
+			name:           "self-built production without updater key",
+			profile:        buildinfo.Profile{Version: "0.3.24", Development: false, UpdatesEnabled: false},
+			publicKey:      "",
+			wantDev:        false,
+			wantConfigured: false,
+		},
+		{
+			name:           "signed production release",
+			profile:        buildinfo.Profile{Version: "0.3.24", Development: false, UpdatesEnabled: true},
+			publicKey:      key,
+			wantDev:        false,
+			wantConfigured: true,
+		},
+		{
+			name:           "development build",
+			profile:        buildinfo.Profile{Version: "0.1.0-dev.1", Development: true, UpdatesEnabled: false},
+			publicKey:      "",
+			wantDev:        true,
+			wantConfigured: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := appUpdateConfig(h, tc.profile, dir, tc.publicKey)
+			cfg.Preferences = store.Values
+			cfg.SaveUpdates = store.ReplaceUpdates
+			snap := updates.NewManager(cfg).Snapshot()
+			if snap.Development != tc.wantDev || snap.Configured != tc.wantConfigured {
+				t.Fatalf("Development=%v Configured=%v, want %v %v", snap.Development, snap.Configured, tc.wantDev, tc.wantConfigured)
+			}
+		})
 	}
 }

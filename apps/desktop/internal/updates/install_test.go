@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -202,6 +203,95 @@ function Move-Item($LiteralPath, $Destination) {
 			} else {
 				check("installed/bin/worker", "old")
 				check("started", "yes")
+			}
+		})
+	}
+}
+
+func TestMacOSReplaceBundleReusesDockTileAndOmitsEmptyArgs(t *testing.T) {
+	source, err := os.ReadFile("install_darwin.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, script, ok := strings.Cut(string(source), "const replaceBundle = `")
+	if !ok {
+		t.Fatal("missing macOS replaceBundle script")
+	}
+	script, _, _ = strings.Cut(script, "`")
+	if strings.Contains(script, "/usr/bin/open -n") {
+		t.Fatal("replaceBundle must not pass -n to open after the previous process exited")
+	}
+	if !strings.Contains(script, `/usr/bin/open "$target" --args "$@"`) || !strings.Contains(script, `/usr/bin/open "$target"`) {
+		t.Fatalf("unexpected open invocation in replaceBundle:\n%s", script)
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	// Run the script logic with a stub open command and a dead PID to verify
+	// both argument handling and rollback behavior.
+	for _, tc := range []struct {
+		name     string
+		args     []string
+		failOpen bool
+		wantVer  string
+		wantLog  string
+	}{
+		{name: "no args", wantVer: "new", wantLog: "TARGET\n"},
+		{name: "with args", args: []string{"--flag", "a b"}, wantVer: "new", wantLog: "TARGET|--args|--flag|a b\n"},
+		{name: "rollback on open failure", failOpen: true, wantVer: "old", wantLog: "TARGET\nTARGET\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			target := filepath.Join(root, "AstrLink.app")
+			work := filepath.Join(root, ".astrlink-update-test")
+			staged := filepath.Join(work, "payload", "AstrLink.app")
+			for dir, ver := range map[string]string{target: "old", staged: "new"} {
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "ver"), []byte(ver), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			openLog := filepath.Join(root, "open.log")
+			stubOpen := filepath.Join(root, "fake-open")
+			stub := "#!/bin/sh\n" +
+				"IFS='|'; printf '%s\\n' \"$*\" >> \"$STUB_OPEN_LOG\"\n" +
+				"if [ -n \"$STUB_FAIL_ONCE\" ] && [ ! -f \"$STUB_FAIL_ONCE\" ]; then : > \"$STUB_FAIL_ONCE\"; exit 1; fi\n" +
+				"exit 0\n"
+			if err := os.WriteFile(stubOpen, []byte(stub), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			patched := strings.ReplaceAll(script, "/usr/bin/open", `"`+stubOpen+`"`)
+			// Use a process that has already exited so kill -0 returns at once.
+			dead := exec.Command("/bin/sh", "-c", "exit 0")
+			if err := dead.Run(); err != nil {
+				t.Fatal(err)
+			}
+			shArgs := append([]string{"-c", patched, "astrlink-update", strconv.Itoa(dead.Process.Pid), target, staged, work}, tc.args...)
+			cmd := exec.Command("/bin/sh", shArgs...)
+			cmd.Env = append(os.Environ(), "STUB_OPEN_LOG="+openLog)
+			if tc.failOpen {
+				cmd.Env = append(cmd.Env, "STUB_FAIL_ONCE="+filepath.Join(root, "failed-once"))
+			}
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("replaceBundle failed: %v\n%s", err, out)
+			}
+			gotVer, err := os.ReadFile(filepath.Join(target, "ver"))
+			if err != nil || string(gotVer) != tc.wantVer {
+				t.Fatalf("installed version = %q (%v), want %q", gotVer, err, tc.wantVer)
+			}
+			gotLog, err := os.ReadFile(openLog)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantLog := strings.ReplaceAll(tc.wantLog, "TARGET", target)
+			if string(gotLog) != wantLog {
+				t.Fatalf("open calls = %q, want %q", gotLog, wantLog)
+			}
+			_, workErr := os.Stat(work)
+			if !tc.failOpen && !errors.Is(workErr, os.ErrNotExist) {
+				t.Fatalf("work dir was not cleaned up on success: %v", workErr)
 			}
 		})
 	}
