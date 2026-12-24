@@ -137,7 +137,15 @@ func (a *App) removeLegacyAutostart() {
 	if err != nil {
 		return
 	}
-	legacy := legacyAutostart{goos: runtime.GOOS, home: home, name: a.h.Instance().Name(), run: systemLegacyRunEntries()}
+	legacy := legacyAutostart{
+		goos:       runtime.GOOS,
+		home:       home,
+		name:       a.h.Instance().Name(),
+		identifier: buildinfo.Current().NativeID,
+		xdgConfig:  os.Getenv("XDG_CONFIG_HOME"),
+		removeMyGo: !a.prefs().Autostart,
+		run:        systemLegacyRunEntries(),
+	}
 	removed, err := legacy.Remove()
 	for _, entry := range removed {
 		log.Printf("astrlink: removed the login entry of the previous release: %s", entry)

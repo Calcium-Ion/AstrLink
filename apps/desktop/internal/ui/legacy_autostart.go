@@ -26,6 +26,11 @@ type legacyAutostart struct {
 	goos string
 	home string
 	name string
+	// identifier and removeMyGo clean up a stale MyGo --mygo-opened-at-login
+	// entry under the bundle ID when autostart is disabled in preferences.
+	identifier string
+	xdgConfig  string
+	removeMyGo bool
 	// run removes the Windows Run entry; nil elsewhere.
 	run legacyRunEntries
 }
@@ -50,62 +55,89 @@ func (l legacyAutostart) files() []string {
 	return nil
 }
 
+func (l legacyAutostart) myGoFiles() []string {
+	if !l.removeMyGo || l.identifier == "" || strings.ContainsAny(l.identifier, "/\\") {
+		return nil
+	}
+	switch l.goos {
+	case "darwin":
+		return []string{filepath.Join(l.home, "Library", "LaunchAgents", l.identifier+".plist")}
+	case "linux", "freebsd", "openbsd", "netbsd":
+		config := l.xdgConfig
+		if !filepath.IsAbs(config) {
+			config = filepath.Join(l.home, ".config")
+		}
+		return []string{filepath.Join(config, "autostart", l.identifier+".desktop")}
+	}
+	return nil
+}
+
 // isLegacyEntry reports whether an entry file is the shell's: it starts
-// the app with the autostart argument.
-func isLegacyEntry(goos string, data []byte) bool {
+// the app with arg.
+func isLegacyEntry(goos string, data []byte, arg string) bool {
 	text := string(data)
 	if goos == "darwin" {
-		return strings.Contains(text, "<string>"+LegacyAutostartArg+"</string>")
+		return strings.Contains(text, "<string>"+arg+"</string>")
 	}
 	for line := range strings.Lines(text) {
 		line = strings.TrimSpace(line)
-		if exec, ok := strings.CutPrefix(line, "Exec="); ok && isLegacyCommand(exec) {
+		if exec, ok := strings.CutPrefix(line, "Exec="); ok && isLegacyCommand(exec, arg) {
 			return true
 		}
 	}
 	return false
 }
 
-// isLegacyCommand reports whether a login command line passes the
-// autostart argument.
-func isLegacyCommand(command string) bool {
-	return strings.HasSuffix(strings.TrimSpace(command), " "+LegacyAutostartArg)
+// isLegacyCommand reports whether a login command line passes arg.
+func isLegacyCommand(command, arg string) bool {
+	return strings.HasSuffix(strings.TrimSpace(command), " "+arg)
 }
 
 // Remove deletes the shell's entries and reports those it removed.
 func (l legacyAutostart) Remove() ([]string, error) {
 	var removed []string
 	var errs []error
-	for _, path := range l.files() {
-		data, err := os.ReadFile(path)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
+	removeFiles := func(paths []string, arg string) {
+		for _, path := range paths {
+			data, err := os.ReadFile(path)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			if !isLegacyEntry(l.goos, data, arg) {
+				continue
+			}
+			if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				errs = append(errs, err)
+				continue
+			}
+			removed = append(removed, path)
 		}
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		if !isLegacyEntry(l.goos, data) {
-			continue
-		}
-		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			errs = append(errs, err)
-			continue
-		}
-		removed = append(removed, path)
 	}
-	if l.run != nil {
-		command, ok, err := l.run.Value(l.name)
+	removeFiles(l.files(), LegacyAutostartArg)
+	removeFiles(l.myGoFiles(), legacyLoginArg)
+	removeRun := func(name, arg string) {
+		if l.run == nil || name == "" {
+			return
+		}
+		command, ok, err := l.run.Value(name)
 		switch {
 		case err != nil:
 			errs = append(errs, err)
-		case ok && isLegacyCommand(command):
-			if err := l.run.Delete(l.name); err != nil {
+		case ok && isLegacyCommand(command, arg):
+			if err := l.run.Delete(name); err != nil {
 				errs = append(errs, err)
 			} else {
-				removed = append(removed, `HKCU\`+legacyRunKey+`\`+l.name)
+				removed = append(removed, `HKCU\`+legacyRunKey+`\`+name)
 			}
 		}
+	}
+	removeRun(l.name, LegacyAutostartArg)
+	if l.removeMyGo {
+		removeRun(l.identifier, legacyLoginArg)
 	}
 	return removed, errors.Join(errs...)
 }

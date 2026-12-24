@@ -33,7 +33,7 @@ it("relocates only the WebKit helper prefix discovered in the package", () => {
   const original = data.length;
   expect(relocateHelpers(data, dir)).toBe(2);
   expect(data.length).toBe(original);
-  expect(data.toString()).toContain("/usr/other\0././/lib/");
+  expect(data.toString()).toContain("/usr/other\0./w//lib/");
   expect(() => relocateHelpers(data, dir)).toThrow("helper");
   expect(() => discoverWebKit(dir + "/WebKitWebProcess")).toThrow("WebKit");
 });

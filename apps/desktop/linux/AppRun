@@ -26,7 +26,10 @@ if [ -n "$image" ]; then
     # WebKit's compiled helper prefix is relative to this directory.
     cd "$image"
     if [ "$version" -lt 1400 ] || ! printf '%s\n' "$libs" | grep -q 'libwebkitgtk-6\.0\.so\.4 '; then
-        export LD_LIBRARY_PATH="$image/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+        # Including $image in LD_LIBRARY_PATH lets WebKit's bwrap sandbox bind
+        # $APPDIR/usr so bwrap keeps cwd=$APPDIR/usr and resolves ./w/... inside
+        # the sandbox without disabling sandboxing.
+        export LD_LIBRARY_PATH="$image/lib:$image${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
         export XDG_DATA_DIRS="$image/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
         version=0
     fi

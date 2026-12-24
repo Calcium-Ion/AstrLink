@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
@@ -133,6 +134,58 @@ func TestTheShellsRunEntryIsRemoved(t *testing.T) {
 	failing := &fakeRun{fail: errors.New("access denied")}
 	if _, err := (legacyAutostart{goos: "windows", name: "AstrLink", run: failing}).Remove(); err == nil {
 		t.Fatal("a registry failure was not reported")
+	}
+}
+
+func TestMyGoLoginEntryIsRemovedWhenAutostartDisabled(t *testing.T) {
+	home := t.TempDir()
+	mygoPlist := strings.ReplaceAll(legacyPlist, "--autostart", "--mygo-opened-at-login")
+	nsgoPlist := strings.ReplaceAll(legacyPlist, "--autostart", "--nsgo-launched-at-login")
+	darwinEntry := filepath.Join(home, "Library", "LaunchAgents", "com.astrlink.desktop.plist")
+	write(t, darwinEntry, mygoPlist)
+
+	// Kept when removeMyGo is false (autostart enabled; NSGo overwrites it).
+	if removed, err := (legacyAutostart{goos: "darwin", home: home, name: "AstrLink", identifier: "com.astrlink.desktop"}).Remove(); err != nil || len(removed) != 0 {
+		t.Fatalf("darwin keep: removed %v, %v", removed, err)
+	}
+	if !exists(darwinEntry) {
+		t.Fatal("removed MyGo plist while removeMyGo was false")
+	}
+
+	// Removed when autostart is disabled.
+	if removed, err := (legacyAutostart{goos: "darwin", home: home, name: "AstrLink", identifier: "com.astrlink.desktop", removeMyGo: true}).Remove(); err != nil || !slices.Equal(removed, []string{darwinEntry}) {
+		t.Fatalf("darwin remove: removed %v, %v", removed, err)
+	}
+	if exists(darwinEntry) {
+		t.Fatal("stale MyGo plist remained")
+	}
+
+	// NSGo's own entry under the same identifier must never be touched.
+	write(t, darwinEntry, nsgoPlist)
+	if removed, err := (legacyAutostart{goos: "darwin", home: home, name: "AstrLink", identifier: "com.astrlink.desktop", removeMyGo: true}).Remove(); err != nil || len(removed) != 0 || !exists(darwinEntry) {
+		t.Fatalf("darwin nsgo preserved: removed %v, %v, exists=%v", removed, err, exists(darwinEntry))
+	}
+
+	// Linux honors XDG_CONFIG_HOME and removes only --mygo-opened-at-login.
+	xdg := filepath.Join(home, "xdg")
+	linuxEntry := filepath.Join(xdg, "autostart", "com.astrlink.desktop.desktop")
+	write(t, linuxEntry, "[Desktop Entry]\nType=Application\nName=AstrLink\nExec=\"/opt/astrlink/astrlink\" --mygo-opened-at-login\n")
+	if removed, err := (legacyAutostart{goos: "linux", home: home, name: "AstrLink", identifier: "com.astrlink.desktop", xdgConfig: xdg, removeMyGo: true}).Remove(); err != nil || !slices.Equal(removed, []string{linuxEntry}) || exists(linuxEntry) {
+		t.Fatalf("linux remove: removed %v, %v", removed, err)
+	}
+
+	// Windows removes stale Run entry for --mygo-opened-at-login, never NSGo's.
+	run := &fakeRun{values: map[string]string{
+		"com.astrlink.desktop": `"C:\Users\test\AppData\Local\Programs\AstrLink\AstrLink.exe" --mygo-opened-at-login`,
+	}}
+	if removed, err := (legacyAutostart{goos: "windows", home: home, name: "AstrLink", identifier: "com.astrlink.desktop", removeMyGo: true, run: run}).Remove(); err != nil || len(removed) != 1 || !slices.Equal(run.deleted, []string{"com.astrlink.desktop"}) {
+		t.Fatalf("windows remove: removed %v, deleted %v, %v", removed, run.deleted, err)
+	}
+	nsgoRun := &fakeRun{values: map[string]string{
+		"com.astrlink.desktop": `"C:\Users\test\AppData\Local\Programs\AstrLink\AstrLink.exe" --nsgo-launched-at-login`,
+	}}
+	if removed, err := (legacyAutostart{goos: "windows", home: home, name: "AstrLink", identifier: "com.astrlink.desktop", removeMyGo: true, run: nsgoRun}).Remove(); err != nil || len(removed) != 0 || len(nsgoRun.deleted) != 0 {
+		t.Fatalf("windows nsgo preserved: removed %v, deleted %v, %v", removed, nsgoRun.deleted, err)
 	}
 }
 
