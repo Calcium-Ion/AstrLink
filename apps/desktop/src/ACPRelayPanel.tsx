@@ -38,6 +38,7 @@ import {
   Activity,
   BadgeAlert,
   Bot,
+  LockKeyhole,
   Terminal,
   ChevronRight,
   Settings,
@@ -47,6 +48,55 @@ import {
 export type ACPRelayView = "setup" | "activity" | "roles" | "changes";
 
 const editorRefresh = 10_000;
+
+function RoleEditButton({
+  until,
+  busy,
+  onAction,
+}: {
+  until?: string;
+  busy: boolean;
+  onAction: (action: RelayAction) => void;
+}) {
+  const t = useT();
+  const deadline = until ? Date.parse(until) : 0;
+  const [now, setNow] = useState(Date.now);
+  const unlocked = deadline > now;
+  useEffect(() => {
+    if (!unlocked) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [unlocked]);
+  const remaining = Math.ceil((deadline - now) / 1000);
+  const time = [Math.floor(remaining / 60), remaining % 60]
+    .map((part) => String(part).padStart(2, "0"))
+    .join(":");
+  const label = t(unlocked ? "acpRelay.roles.lock" : "acpRelay.roles.unlock");
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant="outline"
+      disabled={busy}
+      title={unlocked ? label : t("acpRelay.roles.unlockHint")}
+      onClick={() =>
+        onAction({ action: unlocked ? "lockRoleEdits" : "unlockRoleEdits" })
+      }
+    >
+      {unlocked ? (
+        <StatusBadge tone="pending" className="tabular-nums">
+          {time}
+        </StatusBadge>
+      ) : (
+        <LockKeyhole aria-hidden="true" />
+      )}
+      <span className="@max-[730px]:sr-only">
+        {unlocked && " "}
+        {label}
+      </span>
+    </Button>
+  );
+}
 
 function PermissionBanner({
   pending,
@@ -163,6 +213,9 @@ export function ACPRelayPanel({
   // unmount the user's editor or switch tabs under them.
   const total = status?.activity?.total ?? status?.turns.length ?? 0;
   const changeCount = pendingChanges(status).length;
+  const changesLabel = t(
+    view === "changes" ? "acpRelay.roles.tasks" : "acpRelay.roles.changes",
+  );
   const initialView =
     status &&
     (changeCount && !pendingPermissions(status.turns).length
@@ -252,20 +305,32 @@ export function ACPRelayPanel({
 
   async function save(action: RelayAction) {
     const epoch = ++generation.current;
+    const approving =
+      action.action === "approveChange" ||
+      action.action === "approveAllChanges";
+    function applyStatus(next: RelayStatus) {
+      if (epoch !== generation.current) return;
+      generation.current++;
+      setStatus(next);
+      setPollError("");
+    }
     setBusy(true);
     setError("");
     try {
-      const next = await changeRelay(action);
-      if (epoch === generation.current) {
-        generation.current++;
-        setStatus(next);
-        setPollError("");
-        if (action.action === "approveChange" && !isWebEdition) {
-          void refreshTools();
-          void refreshEditors();
-        }
+      applyStatus(await changeRelay(action));
+    } catch (cause) {
+      // Earlier approvals may have succeeded before a later item failed.
+      if (approving && epoch === generation.current) {
+        void getRelayStatus().then(applyStatus, () => {
+          // Preserve the approval error. The regular poll will retry.
+        });
       }
+      throw cause;
     } finally {
+      if (approving && !isWebEdition) {
+        void refreshTools();
+        void refreshEditors();
+      }
       setBusy(false);
     }
   }
@@ -310,7 +375,8 @@ export function ACPRelayPanel({
             </HelpPopover>
             <TabsList
               aria-label={t("acpRelay.views.label")}
-              className="ml-2"
+              className="ml-2 @max-[600px]:ml-0 @max-[600px]:[&_svg]:hidden"
+              scrollable
               variant="line"
             >
               <TabsTrigger value="activity">
@@ -335,22 +401,27 @@ export function ACPRelayPanel({
         }
         actions={
           <>
+            {!isWebEdition && view === "roles" && (
+              <RoleEditButton
+                key={status?.roleEditUnlockedUntil}
+                until={status?.roleEditUnlockedUntil}
+                busy={busy || !status}
+                onAction={change}
+              />
+            )}
             {!isWebEdition &&
               (view === "changes" || !!status?.changes?.length) && (
                 <Button
                   type="button"
                   size="sm"
+                  title={changesLabel}
                   variant={changeCount ? "outline" : "ghost"}
                   onClick={() =>
                     view === "changes" ? openActivity(null) : setView("changes")
                   }
                 >
                   <Terminal />
-                  {t(
-                    view === "changes"
-                      ? "acpRelay.roles.tasks"
-                      : "acpRelay.roles.changes",
-                  )}
+                  <span className="@max-[600px]:sr-only">{changesLabel}</span>
                   {changeCount > 0 && (
                     <StatusBadge tone="pending">{changeCount}</StatusBadge>
                   )}

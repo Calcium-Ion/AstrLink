@@ -90,6 +90,7 @@ func TestAntigravityPortableDelegate(t *testing.T) {
 }
 
 func TestSharedPortableDelegate(t *testing.T) {
+	t.Setenv("CODEX_HOME", "")
 	home := t.TempDir()
 	path, err := InstallWithPolicy(home, Delegate, "codex", "team", "caller")
 	if err != nil {

@@ -38,7 +38,7 @@ func parseConfig(args []string, input io.Reader, log io.Writer) (*configRequest,
 	f.BoolVar(&q.Plan, "plan", false, "prepare a change without writing")
 	f.StringVar(&q.Revision, "if-revision", "", "expected revision")
 	from := f.Bool("from-stdin", false, "JSON patch on stdin")
-	for _, key := range []string{"model", "effort", "name", "mode", "when", "instructions", "approval", "caller", "executor", "as", "routes"} {
+	for _, key := range []string{"model", "effort", "name", "mode", "when", "instructions", "approval", "caller", "executor", "as", "routes", "members"} {
 		f.Func(key, "", func(value string) error {
 			field := key
 			if key == "when" {
@@ -48,7 +48,7 @@ func parseConfig(args []string, input io.Reader, log io.Writer) (*configRequest,
 				return fmt.Errorf("duplicate option %s", key)
 			}
 			var v any = value
-			if key == "routes" {
+			if key == "routes" || key == "members" {
 				v = []string{}
 				if value != "" {
 					v = strings.Split(value, ",")
@@ -90,7 +90,7 @@ func (q *configRequest) validate() error {
 		}
 	case "role/create", "role/update":
 		write = true
-		fields = "name whenToUse instructions executor model effort mode approval"
+		fields = "name whenToUse instructions executor model effort mode approval members"
 		if len(q.Patch) == 0 {
 			return errors.New("missing role fields")
 		}
@@ -120,14 +120,20 @@ func (q *configRequest) validate() error {
 		if !slices.Contains(strings.Fields(fields), key) || len(raw) == 0 {
 			return fmt.Errorf("unsupported field %q", key)
 		}
-		if key == "routes" || key == "args" || key == "projects" {
+		if key == "routes" || key == "args" || key == "projects" || key == "members" {
 			var vals []string
 			if raw[0] != '[' || json.Unmarshal(raw, &vals) != nil {
 				return fmt.Errorf("%s must be an array of strings", key)
 			}
+			if key == "members" && (len(vals) < 2 || len(vals) > 8 || !validIDs(vals)) {
+				return errors.New("members must contain 2 to 8 distinct role IDs")
+			}
 		} else if raw[0] != '"' {
 			return fmt.Errorf("%s must be a string", key)
 		}
+	}
+	if q.Resource == "role" && q.Patch["approval"] != nil && q.field("approval") != "" {
+		return validateRoleApproval(q.field("approval"))
 	}
 	return nil
 }

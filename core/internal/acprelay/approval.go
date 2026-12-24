@@ -23,7 +23,7 @@ type reviewNotice struct {
 	Expires time.Time  `json:"expires"`
 }
 
-// Only an unambiguous one-time option can be chosen by a caller.
+// Caller and automatic decisions can only select an unambiguous one-time option.
 func (p *pendingPermission) option(choice string) string {
 	if choice != "allow" && choice != "deny" {
 		return ""
@@ -42,6 +42,10 @@ func (p *pendingPermission) option(choice string) string {
 		}
 	}
 	return id
+}
+
+func (p *pendingPermission) selection(option string) message {
+	return rpcResult(p.request, map[string]any{"outcome": map[string]string{"outcome": "selected", "optionId": option}})
 }
 
 func (c *connection) registerPermission(p *pendingPermission, tool reviewTool) *message {

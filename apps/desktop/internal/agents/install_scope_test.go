@@ -34,6 +34,8 @@ func TestInstallsOnlySelectedToolsAndStartupPreservesScope(t *testing.T) {
 		{debugOnly, []AgentToolID{ToolPi}},
 		{allSkills, []AgentToolID{ToolClaude, ToolPi}},
 		{allSkills, []AgentToolID{ToolDsh}},
+		{allSkills, []AgentToolID{ToolCodex}},
+		{[]AgentSkillID{SkillACPDelegate}, []AgentToolID{ToolCodex}},
 		{placeholderOnly, []AgentToolID{ToolClaude, ToolCodex}},
 	} {
 		home := t.TempDir()

@@ -22,6 +22,7 @@ import {
   DialogContent,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Trace,
@@ -47,6 +48,7 @@ import { StatusDot } from "@/components/StatusDot";
 import {
   ArrowLeft,
   ArrowRight,
+  Boxes,
   ChevronRight,
   CircleCheck,
   LoaderCircle,
@@ -450,6 +452,66 @@ function LinkedCall({ id }: { id: string }) {
   );
 }
 
+function GroupSwitcher({
+  current,
+  turns,
+  shown,
+  onSelect,
+}: {
+  current: RelayTurn;
+  turns: RelayTurn[];
+  shown: RelayTurn[];
+  onSelect: (id: string) => void;
+}) {
+  const t = useT();
+  const runId = current.role?.groupRunId;
+  if (!runId) return null;
+  // History pages can overlap the live poll. Prefer the latest state per turn.
+  const byId = new Map<string, RelayTurn>();
+  for (const turn of [...shown, ...turns]) {
+    if (turn.role?.groupRunId === runId) byId.set(turn.id, turn);
+  }
+  if (byId.size < 2) return null;
+  const name = (turn: RelayTurn) => turn.role?.name || turn.agentName;
+  const siblings = [...byId.values()].sort(
+    (a, b) =>
+      Date.parse(a.started) - Date.parse(b.started) ||
+      name(a).localeCompare(name(b)) ||
+      a.id.localeCompare(b.id),
+  );
+  const groupName = current.role?.groupName || t("acpRelay.roles.group");
+  return (
+    <div
+      role="group"
+      aria-label={groupName}
+      data-slot="acp-group-switcher"
+      className="flex min-w-0 flex-wrap items-center gap-1.5"
+    >
+      <span className="flex min-w-0 max-w-full items-center gap-1 text-xs font-medium text-text-secondary">
+        <Boxes aria-hidden="true" className="size-3.5 shrink-0" />
+        <span className="truncate" title={groupName}>
+          {groupName}
+        </span>
+      </span>
+      {siblings.map((turn) => (
+        <Button
+          key={turn.id}
+          type="button"
+          size="xs"
+          className="max-w-full"
+          variant={turn.id === current.id ? "secondary" : "outline"}
+          aria-current={turn.id === current.id ? "true" : undefined}
+          title={name(turn) + " · " + turnState(turn, t)}
+          onClick={() => onSelect(turn.id)}
+        >
+          <StatusDot tone={stateTones[turn.state]} />
+          <span className="truncate">{name(turn)}</span>
+        </Button>
+      ))}
+    </div>
+  );
+}
+
 function TurnDetail({
   status,
   turn,
@@ -458,6 +520,7 @@ function TurnDetail({
   showList,
   onBack,
   onRole,
+  groupSwitcher,
   loaded,
 }: {
   status: RelayStatus | null;
@@ -467,6 +530,7 @@ function TurnDetail({
   showList: boolean;
   onBack?: () => void;
   onRole?: (id: string) => void;
+  groupSwitcher?: ReactNode;
   loaded?: RelayCallDetail;
 }) {
   const t = useT();
@@ -539,6 +603,7 @@ function TurnDetail({
         </p>
       </PanelHeader>
       <PanelBody className="grid grid-cols-1 content-start gap-5">
+        {groupSwitcher}
         {permission && onAction && (
           <FormMessage
             asChild
@@ -716,7 +781,16 @@ export function ACPRelayActivity({
         />
       </Panel>
     );
-  const chosen = shown.find((turn) => turn.id === selected);
+  // A sibling may be live but outside this page or its current filter.
+  const chosen =
+    shown.find((turn) => turn.id === selected) ??
+    turns.find(
+      (turn) =>
+        turn.id === selected &&
+        turn.role?.groupRunId &&
+        shown.some((row) => row.role?.groupRunId === turn.role?.groupRunId),
+    );
+
   const pending = pendingPermissions(shown)[0];
   const current = chosen ?? pending ?? shown[0];
   // Narrow windows show one pane. Open an actionable request on entry
@@ -775,6 +849,8 @@ export function ACPRelayActivity({
                 <ul>
                   {group.turns.map((turn) => {
                     const chosen = turn.id === current?.id;
+                    const route = `${callSource(turn)} → ${callTarget(turn)}`;
+                    const context = `${directoryName(turn.directory)} · ${clock(turn.started)}`;
                     return (
                       <TurnRow
                         key={turn.id}
@@ -789,8 +865,29 @@ export function ACPRelayActivity({
                           >
                             {turn.task || "—"}
                           </span>
-                          <span className="block truncate text-xs text-text-secondary">
-                            {`${callSource(turn)} → ${callTarget(turn)} · ${directoryName(turn.directory)} · ${clock(turn.started)}`}
+                          <span className="flex min-w-0 items-center gap-1 text-xs text-text-secondary">
+                            {turn.role?.groupName && (
+                              <Badge
+                                variant="secondary"
+                                className="max-w-[42%]"
+                                title={turn.role.groupName}
+                              >
+                                <Boxes
+                                  aria-hidden="true"
+                                  className="shrink-0"
+                                />
+                                <span className="truncate">
+                                  {turn.role.groupName}
+                                </span>
+                              </Badge>
+                            )}
+                            <span
+                              className="truncate"
+                              title={route + " · " + context}
+                            >
+                              {turn.role?.groupName ? callTarget(turn) : route}{" "}
+                              · {context}
+                            </span>
                           </span>
                         </span>
                         {turn.state !== "permission" && (
@@ -846,6 +943,16 @@ export function ACPRelayActivity({
           key={current.id}
           status={status}
           turn={current}
+          groupSwitcher={
+            current.role?.groupRunId && (
+              <GroupSwitcher
+                current={current}
+                turns={turns}
+                shown={shown}
+                onSelect={onSelect}
+              />
+            )
+          }
           onRole={onRole}
           busy={busy}
           onAction={onAction}

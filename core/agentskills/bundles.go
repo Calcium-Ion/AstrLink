@@ -7,8 +7,10 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -106,6 +108,13 @@ func InstallWithPolicy(home, name, tool, profile, policy string) (string, error)
 	if !os.IsNotExist(statErr) && (statErr != nil || name != Delegate || !info.IsDir()) {
 		return "", fmt.Errorf("skill already exists or is inaccessible: %s", target)
 	}
+	var instructions string
+	if name == Delegate && tool == "codex" {
+		instructions = codexAgentsPath(home)
+		if err := PreflightCodexInstructions(instructions); err != nil {
+			return "", err
+		}
+	}
 	if err := os.MkdirAll(parent, 0700); err != nil {
 		return "", err
 	}
@@ -142,14 +151,116 @@ func InstallWithPolicy(home, name, tool, profile, policy string) (string, error)
 	if err != nil {
 		return "", err
 	}
-	if statErr == nil {
-		if err := reuseDelegate(target, stage, policy); err != nil {
-			return "", err
+	var installHint func() error
+	if instructions != "" {
+		installHint = func() error {
+			return installCodexDelegateHint(instructions, installName, profile)
 		}
-		return target, nil
 	}
-	if err = os.Rename(stage, target); err != nil {
+	if err := publishSkill(stage, target, policy, statErr != nil, installHint); err != nil {
 		return "", err
 	}
 	return target, nil
+}
+
+// publishSkill commits the staged skill and its optional Codex hint together.
+// A shared install can only change SKILL.md, and only for an explicit policy.
+func publishSkill(stage, target, policy string, fresh bool, installHint func() error) error {
+	var original, replacement []byte
+	var staged map[string]string
+	path := filepath.Join(target, "SKILL.md")
+	if fresh {
+		if installHint != nil {
+			var err error
+			staged, err = portableDelegateContents(stage)
+			if err != nil {
+				return err
+			}
+		}
+		if err := os.Rename(stage, target); err != nil {
+			return err
+		}
+	} else {
+		if installHint != nil && policy != "" {
+			var err error
+			original, err = readDelegateFile(path)
+			if err != nil {
+				return err
+			}
+			replacement, err = os.ReadFile(filepath.Join(stage, "SKILL.md"))
+			if err != nil {
+				return err
+			}
+		}
+		if err := reuseDelegate(target, stage, policy); err != nil {
+			return err
+		}
+	}
+	if installHint == nil {
+		return nil
+	}
+	err := installHint()
+	if err == nil {
+		return nil
+	}
+	if fresh {
+		return errors.Join(err, removePublishedDelegate(target, staged))
+	}
+	if bytes.Equal(original, replacement) {
+		return err
+	}
+	// Restore through the same staging directory, preserving concurrent edits.
+	current, readErr := readDelegateFile(path)
+	if readErr != nil {
+		return errors.Join(err, readErr)
+	}
+	if !bytes.Equal(current, replacement) {
+		return errors.Join(err, fmt.Errorf("delegation skill changed during rollback: %s", path))
+	}
+	backup := filepath.Join(stage, "original")
+	if writeErr := os.WriteFile(backup, original, 0600); writeErr != nil {
+		return errors.Join(err, writeErr)
+	}
+	return errors.Join(err, os.Rename(backup, path))
+}
+
+// Only the two regular files published from the private stage belong to us.
+func portableDelegateContents(dir string) (map[string]string, error) {
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() {
+		return nil, fmt.Errorf("expected a delegation skill directory at %s", dir)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	if len(entries) != 2 {
+		return nil, fmt.Errorf("unexpected delegation skill files at %s", dir)
+	}
+	files := make(map[string]string, 2)
+	for _, name := range []string{"SKILL.md", "manifest.json"} {
+		data, err := readDelegateFile(filepath.Join(dir, name))
+		if err != nil {
+			return nil, err
+		}
+		files[name] = string(data)
+	}
+	return files, nil
+}
+
+func removePublishedDelegate(target string, staged map[string]string) error {
+	current, err := portableDelegateContents(target)
+	if err != nil {
+		return err
+	}
+	if !maps.Equal(current, staged) {
+		return fmt.Errorf("delegation skill changed during rollback: %s", target)
+	}
+	// Never recursively remove entries added after the check.
+	for name := range staged {
+		if err := os.Remove(filepath.Join(target, name)); err != nil {
+			return err
+		}
+	}
+	return os.Remove(target)
 }

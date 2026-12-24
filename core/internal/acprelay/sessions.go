@@ -145,6 +145,9 @@ func (h *Hub) serveClient(socket *socketStream, a Access, hash string) {
 		}
 		return
 	}
+	if req.Mode == "run" && req.Approval == "manual" {
+		req.Approval = ""
+	}
 	if req.Mode != a.Mode || req.Project != a.Project || req.Agent != target || (req.Approval != "" && (req.Approval != "caller" || !a.Review)) {
 		fail("credential does not allow this project, agent or review mode")
 		return

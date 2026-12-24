@@ -4,6 +4,7 @@ import type {
   RelayStatus,
   RelayAction,
   RelayRole,
+  RelaySelectOption,
   RoleRun,
   ConfigChange,
 } from "./acp-relay-model";
@@ -12,6 +13,8 @@ import { changeDiff } from "./ACPEditorDialog";
 import { HelpDisclosure } from "@/components/HelpDisclosure";
 import { FileDiff } from "@/components/FileDiff";
 import { useT } from "./i18n";
+import { SegmentedControl } from "@/components/SegmentedControl";
+import { Checkbox } from "@/components/ui/checkbox";
 import { SplitWorkspace } from "@/components/SplitWorkspace";
 import { Panel, PanelBody, PanelHeader, PanelFooter } from "@/components/Panel";
 import { Badge } from "@/components/ui/badge";
@@ -43,6 +46,7 @@ import { FormMessage } from "@/components/FormMessage";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { cn } from "@/lib/utils";
 import {
+  Boxes,
   Plus,
   ChevronRight,
   ArrowLeft,
@@ -59,20 +63,30 @@ const row =
   "flex h-auto w-full items-center justify-start rounded-none border-b px-3 py-3 text-left font-normal whitespace-normal last:border-b-0 aria-[current=true]:bg-accent";
 const pair = "grid grid-cols-1 items-end gap-3 @[430px]/editor:grid-cols-2";
 const cell = "whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-xs";
-const start = (executor: string): RelayRole => ({
-  id: "role-" + Date.now().toString(36),
-  name: "",
-  whenToUse: "",
-  instructions: "",
+const groupSettings = {
+  executor: "",
   model: "",
   effort: "",
   mode: "",
   approval: "manual",
+  allowTuning: false,
+} as const;
+const start = (executor: string): RelayRole => ({
+  ...groupSettings,
+  id: "role-" + Date.now().toString(36),
+  name: "",
+  whenToUse: "",
+  instructions: "",
   executor,
   enabled: true,
-  allowTuning: false,
   revision: "",
 });
+
+function approvalLabel(value: RelayRole["approval"]) {
+  return value === "auto"
+    ? "acpRelay.roles.approvalAuto"
+    : "acpRelay.roles." + value;
+}
 
 function Pick({
   label,
@@ -83,7 +97,7 @@ function Pick({
 }: {
   label: string;
   value: string;
-  choices: [string, string][];
+  choices: [string, string, RelaySelectOption?][];
   onChange: (v: string) => void;
   disabled?: boolean;
 }) {
@@ -91,12 +105,31 @@ function Pick({
     <Field group label={label}>
       <Select value={value} onValueChange={onChange} disabled={disabled}>
         <SelectTrigger aria-label={label} className="w-full min-w-0">
-          <SelectValue />
+          <SelectValue>
+            <span className="truncate">
+              {choices.find(([id]) => id === value)?.[1]}
+            </span>
+          </SelectValue>
         </SelectTrigger>
         <SelectContent>
-          {choices.map(([id, name]) => (
-            <SelectItem key={id} value={id}>
-              {name}
+          {choices.map(([id, name, option]) => (
+            <SelectItem key={id} value={id} textValue={name}>
+              <span className="grid min-w-0 max-w-[min(26rem,75vw)] gap-0.5 [overflow-wrap:anywhere]">
+                <span>
+                  {name}
+                  {option &&
+                    name.toLowerCase() !== option.value.toLowerCase() && (
+                      <span className="ml-2 text-xs text-muted-foreground">
+                        {option.value}
+                      </span>
+                    )}
+                </span>
+                {option?.description && (
+                  <span className="text-xs text-muted-foreground">
+                    {option.description}
+                  </span>
+                )}
+              </span>
             </SelectItem>
           ))}
         </SelectContent>
@@ -108,17 +141,26 @@ function Setting({
   label,
   value,
   options,
+  richOptions,
   onChange,
 }: {
   label: string;
   value: string;
   options?: string[];
+  richOptions?: RelaySelectOption[];
   onChange: (v: string) => void;
 }) {
   const t = useT();
   const id = useId();
   const inherit = t("acpRelay.roles.inherit");
-  if (!options?.length || (value && !options.includes(value)))
+  // Preserve the legacy order and take the first descriptor for each ID.
+  const merged = new Map<string, RelaySelectOption | undefined>();
+  for (const id of options ?? []) if (id) merged.set(id, undefined);
+  for (const option of richOptions ?? []) {
+    if (option.value && !merged.get(option.value))
+      merged.set(option.value, option);
+  }
+  if (!merged.size || (value && !merged.has(value)))
     return (
       <Field label={label} htmlFor={id}>
         <Input
@@ -136,7 +178,14 @@ function Setting({
       value={value ? "id:" + value : "inherit"}
       choices={[
         ["inherit", inherit],
-        ...options.map((v): [string, string] => ["id:" + v, v]),
+        ...Array.from(
+          merged,
+          ([id, option]): [string, string, RelaySelectOption?] => [
+            "id:" + id,
+            option?.name || id,
+            option,
+          ],
+        ),
       ]}
       onChange={(v) => onChange(v === "inherit" ? "" : v.slice(3))}
     />
@@ -161,15 +210,38 @@ export function ACPRoles({
   const [selected, select] = useState("");
   const [draft, edit] = useState<RelayRole | null>(null);
   const [narrow, show] = useState(false);
-  const [confirm, setConfirm] = useState<"delete" | "discard" | null>(null);
-  const [destination, setDestination] = useState<RelayRole>();
+  const [confirm, setConfirm] = useState<
+    | { kind: "delete"; role: RelayRole }
+    | { kind: "discard"; destination?: RelayRole }
+    | null
+  >(null);
   const [error, setError] = useState("");
   const agents = status?.agents ?? [];
   const roles = status?.roles ?? [];
-  const current = roles.find((role) => role.id === selected) ?? roles[0];
+  const singleRoles = roles.filter((role) => !role.members?.length);
+  const defaultExecutor =
+    (agents.find((a) => a.enabled && a.available) ?? agents[0])?.id ?? "";
+  const roleNames = new Map(singleRoles.map((role) => [role.id, role.name]));
+  const current =
+    confirm?.kind === "delete"
+      ? confirm.role
+      : (roles.find((role) => role.id === selected) ?? roles[0]);
   const item = draft ?? current;
+  // An empty member list is valid while editing, even for a saved group.
+  const isGroup = draft
+    ? draft.members !== undefined
+    : !!current?.members?.length;
+  const members = item?.members ?? [];
+  const missingMembers = members.filter((id) => !roleNames.has(id));
   const executor = agents.find((a) => a.id === item?.executor);
   const caps = executor && status?.sessionOptions?.[executor.id];
+  const modelMatchesProbe =
+    !!caps &&
+    (item?.model ? caps.current.model === item.model : !caps.requestedModel);
+  const probedCaps = modelMatchesProbe ? caps : undefined;
+  const modeDescription = probedCaps?.modeOptions?.find(
+    (option) => option.value === (item?.mode || probedCaps.current.mode),
+  )?.description;
   const probing =
     executor?.probe?.state === "checking" ||
     executor?.probe?.state === "preparing";
@@ -178,8 +250,7 @@ export function ACPRoles({
     roles.find((r) => r.id === draft.id)?.revision !== draft.revision;
   function choose(role?: RelayRole) {
     if (draft) {
-      setDestination(role);
-      setConfirm("discard");
+      setConfirm({ kind: "discard", destination: role });
       return;
     }
     openRole(role);
@@ -194,17 +265,16 @@ export function ACPRoles({
     setError("");
     show(true);
     if (role) select(role.id);
-    else
-      edit(
-        start(
-          (agents.find((a) => a.enabled && a.available) ?? agents[0])?.id ?? "",
-        ),
-      );
+    else {
+      const next = start(defaultExecutor);
+      if (!agents.length) next.members = [];
+      edit(next);
+    }
   }
   function change(patch: Partial<RelayRole>) {
     if (busy) return;
     setError("");
-    edit({ ...item, ...patch });
+    edit({ ...item, members: isGroup ? members : undefined, ...patch });
   }
   function reset() {
     edit(null);
@@ -227,10 +297,100 @@ export function ACPRoles({
   const canSave =
     !!draft &&
     !conflict &&
-    !!executor &&
+    (isGroup
+      ? members.length >= 2 &&
+        members.length <= 8 &&
+        missingMembers.length === 0
+      : !!executor) &&
     !!draft.name.trim() &&
     !!draft.whenToUse.trim() &&
     /^[a-z0-9][a-z0-9_-]{0,63}$/.test(draft.id);
+  function roleInfo(role: RelayRole) {
+    const summary = role.members?.length
+      ? t("acpRelay.roles.groupSummary", {
+          count: role.members.length,
+          names: role.members.map((id) => roleNames.get(id) ?? id).join(" + "),
+        })
+      : `${role.executor} · ${role.model || t("acpRelay.roles.inherit")} ${role.effort}`.trim();
+    return (
+      <>
+        {role.members?.length ? (
+          <Boxes aria-hidden="true" className="size-5 text-text-secondary" />
+        ) : (
+          <ClientMark
+            client={
+              agents.find((a) => a.id === role.executor)?.clientId ??
+              role.executor
+            }
+            size={20}
+          />
+        )}
+        <span className="grid min-w-0 flex-1 gap-0.5">
+          <span className="truncate text-sm font-medium" title={role.name}>
+            {role.name}
+          </span>
+          <span
+            className="truncate text-xs font-normal text-text-secondary"
+            title={summary}
+          >
+            {summary}
+          </span>
+        </span>
+        {(!role.enabled || !role.available) && (
+          <StatusBadge tone="pending">
+            {t(
+              role.enabled
+                ? "acpRelay.roles.offline"
+                : "acpRelay.roles.disabled",
+            )}
+          </StatusBadge>
+        )}
+      </>
+    );
+  }
+  function memberRow(id: string, role?: RelayRole) {
+    const checked = members.includes(id);
+    const disabled = busy || (!checked && members.length >= 8);
+    return (
+      <DataRow asChild key={id} className="gap-2 px-3 py-1.5">
+        <Label
+          className={cn(
+            "leading-normal",
+            !disabled && "cursor-pointer hover:bg-accent",
+          )}
+        >
+          <Checkbox
+            aria-label={role?.name ?? id}
+            checked={checked}
+            disabled={disabled}
+            onCheckedChange={(next) =>
+              change({
+                members:
+                  next === true
+                    ? [...members, id]
+                    : members.filter((member) => member !== id),
+              })
+            }
+          />
+          {role ? (
+            roleInfo(role)
+          ) : (
+            <>
+              <span className="min-w-0 flex-1 truncate font-mono" title={id}>
+                {id}
+              </span>
+              <StatusBadge tone="negative">
+                {t("acpRelay.roles.missingMember")}
+              </StatusBadge>
+            </>
+          )}
+          {role?.approval === "auto" && (
+            <StatusBadge tone="pending">{t(approvalLabel("auto"))}</StatusBadge>
+          )}
+        </Label>
+      </DataRow>
+    );
+  }
   const routeChecks = executor?.probe;
   const add = (
     <Button
@@ -238,7 +398,7 @@ export function ACPRoles({
       size="sm"
       variant="outline"
       onClick={() => choose()}
-      disabled={busy || agents.length === 0}
+      disabled={busy || (agents.length === 0 && singleRoles.length < 2)}
     >
       <Plus />
       {t("acpRelay.roles.new")}
@@ -264,38 +424,16 @@ export function ACPRoles({
                 aria-current={role.id === item?.id ? "true" : undefined}
                 onClick={() => choose(role)}
               >
-                <ClientMark
-                  client={
-                    agents.find((a) => a.id === role.executor)?.clientId ??
-                    role.executor
-                  }
-                  size={20}
-                />
-                <span className="grid min-w-0 flex-1 gap-1">
-                  <span className="truncate text-sm font-medium">
-                    {role.name}
-                  </span>
-                  <span className="truncate text-xs text-text-secondary">
-                    {role.executor} ·{" "}
-                    {role.model || t("acpRelay.roles.inherit")} {role.effort}
-                  </span>
-                </span>
-                {!role.available ? (
-                  <StatusBadge tone="pending">
-                    {t(
-                      role.enabled
-                        ? "acpRelay.roles.offline"
-                        : "acpRelay.roles.disabled",
-                    )}
-                  </StatusBadge>
-                ) : (
-                  <ChevronRight />
-                )}
+                {roleInfo(role)}
+                {role.available && <ChevronRight />}
               </Button>
             </DataRow>
           ))}
           {!roles.length && (
             <div className="grid gap-3 p-4 text-sm text-text-secondary">
+              {!item && error && (
+                <FormMessage tone="error">{error}</FormMessage>
+              )}
               {t("acpRelay.roles.empty")}
               {!agents.length && (
                 <Button variant="outline" size="sm" onClick={onSetup}>
@@ -357,6 +495,30 @@ export function ACPRoles({
               key={item.revision || "new"}
               className="flex flex-col gap-3 py-3"
             >
+              {!item.revision && (
+                <div>
+                  <SegmentedControl
+                    label={t("acpRelay.roles.type")}
+                    value={isGroup ? "group" : "single"}
+                    disabled={busy}
+                    options={[
+                      { value: "single", label: t("acpRelay.roles.single") },
+                      {
+                        value: "group",
+                        label: t("acpRelay.roles.group"),
+                        icon: <Boxes />,
+                      },
+                    ]}
+                    onValueChange={(type) =>
+                      change(
+                        type === "group"
+                          ? { ...groupSettings, members: [] }
+                          : { executor: defaultExecutor, members: undefined },
+                      )
+                    }
+                  />
+                </div>
+              )}
               <div className={pair}>
                 <Field label={t("acpRelay.roles.name")} htmlFor="role-name">
                   <Input
@@ -388,106 +550,152 @@ export function ACPRoles({
                   onChange={(e) => change({ whenToUse: e.target.value })}
                 />
               </Field>
-              <div className={pair}>
-                <Pick
-                  label={t("acpRelay.roles.executor")}
-                  value={item.executor}
-                  disabled={busy}
-                  choices={agents.map((a) => [a.id, a.name + " · " + a.id])}
-                  onChange={(executor) =>
-                    change({ executor, model: "", effort: "", mode: "" })
-                  }
-                />
-                <Button
-                  size="sm"
-                  variant="outline"
-                  title={t("acpRelay.roles.probeHint")}
-                  disabled={
-                    busy || probing || !executor?.enabled || !executor.available
-                  }
-                  onClick={() =>
-                    void submit({
-                      action: "probeOptions",
-                      agent: item.executor,
-                      model: item.model,
-                    })
+              {isGroup ? (
+                <Field
+                  group
+                  label={
+                    t("acpRelay.roles.members") +
+                    " · " +
+                    t("acpRelay.roles.memberCount", { count: members.length })
                   }
                 >
-                  {t(
-                    probing ? "acpRelay.roles.probing" : "acpRelay.roles.probe",
+                  {singleRoles.length < 2 && (
+                    <FormMessage>{t("acpRelay.roles.needMembers")}</FormMessage>
                   )}
-                </Button>
-              </div>
-              {!executor?.enabled || !executor.available ? (
-                <FormMessage tone="warning">
-                  {t("acpRelay.roles.unavailable")}
-                </FormMessage>
-              ) : routeChecks?.state === "failed" ? (
-                <FormMessage tone="error">{routeChecks.detail}</FormMessage>
-              ) : null}
-              <div className={pair}>
-                <Setting
-                  label={t("acpRelay.roles.model")}
-                  value={item.model}
-                  options={caps?.models}
-                  onChange={(model) => change({ model, effort: "" })}
-                />
-                <Setting
-                  label={t("acpRelay.roles.effort")}
-                  value={item.effort}
-                  options={
-                    !item.model || caps?.current.model === item.model
-                      ? caps?.efforts
-                      : undefined
-                  }
-                  onChange={(effort) => change({ effort })}
-                />
-              </div>
-              <div className={pair}>
-                <Setting
-                  label={t("acpRelay.roles.mode")}
-                  value={item.mode}
-                  options={
-                    !item.model || caps?.current.model === item.model
-                      ? caps?.modes
-                      : undefined
-                  }
-                  onChange={(mode) => change({ mode })}
-                />
-                <Pick
-                  label={t("acpRelay.roles.approval")}
-                  value={item.approval}
-                  choices={[
-                    ["manual", t("acpRelay.roles.manual")],
-                    ["caller", t("acpRelay.roles.caller")],
-                  ]}
-                  onChange={(v) =>
-                    change({ approval: v === "caller" ? "caller" : "manual" })
-                  }
-                />
-              </div>
-              <p className={sub}>{t("acpRelay.roles.check")}</p>
+                  {(singleRoles.length > 0 || missingMembers.length > 0) && (
+                    <Panel
+                      className="max-h-56 overflow-y-auto"
+                      data-slot="acp-group-members"
+                    >
+                      {missingMembers.map((id) => memberRow(id))}
+                      {singleRoles.map((role) => memberRow(role.id, role))}
+                    </Panel>
+                  )}
+                </Field>
+              ) : (
+                <>
+                  <div className={pair}>
+                    <Pick
+                      label={t("acpRelay.roles.executor")}
+                      value={item.executor}
+                      disabled={busy}
+                      choices={agents.map((a) => [a.id, a.name + " · " + a.id])}
+                      onChange={(executor) =>
+                        change({ executor, model: "", effort: "", mode: "" })
+                      }
+                    />
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      title={t("acpRelay.roles.probeHint")}
+                      disabled={
+                        busy ||
+                        probing ||
+                        !executor?.enabled ||
+                        !executor.available
+                      }
+                      onClick={() =>
+                        void submit({
+                          action: "probeOptions",
+                          agent: item.executor,
+                          model: item.model,
+                        })
+                      }
+                    >
+                      {t(
+                        probing
+                          ? "acpRelay.roles.probing"
+                          : "acpRelay.roles.probe",
+                      )}
+                    </Button>
+                  </div>
+                  {!executor?.enabled || !executor.available ? (
+                    <FormMessage tone="warning">
+                      {t("acpRelay.roles.unavailable")}
+                    </FormMessage>
+                  ) : routeChecks?.state === "failed" ? (
+                    <FormMessage tone="error">{routeChecks.detail}</FormMessage>
+                  ) : null}
+                  <div className={pair}>
+                    <Setting
+                      label={t("acpRelay.roles.model")}
+                      value={item.model}
+                      options={caps?.models}
+                      richOptions={caps?.modelOptions}
+                      onChange={(model) => change({ model, effort: "" })}
+                    />
+                    <Setting
+                      label={t("acpRelay.roles.effort")}
+                      value={item.effort}
+                      options={probedCaps?.efforts}
+                      richOptions={probedCaps?.effortOptions}
+                      onChange={(effort) => change({ effort })}
+                    />
+                  </div>
+                  <div className={pair}>
+                    <Setting
+                      label={t("acpRelay.roles.mode")}
+                      value={item.mode}
+                      options={probedCaps?.modes}
+                      richOptions={probedCaps?.modeOptions}
+                      onChange={(mode) => change({ mode })}
+                    />
+                    <Pick
+                      label={t("acpRelay.roles.approval")}
+                      value={item.approval}
+                      choices={[
+                        ["manual", t(approvalLabel("manual"))],
+                        ["caller", t(approvalLabel("caller"))],
+                        ["auto", t(approvalLabel("auto"))],
+                      ]}
+                      onChange={(v) =>
+                        change({
+                          approval:
+                            v === "caller" || v === "auto" ? v : "manual",
+                        })
+                      }
+                    />
+                  </div>
+                  <p className={sub}>
+                    {modeDescription && (
+                      <span className="block [overflow-wrap:anywhere]">
+                        {modeDescription}
+                      </span>
+                    )}
+                    {t("acpRelay.roles.check")}
+                  </p>
+                </>
+              )}
               <Field
-                label={t("acpRelay.roles.instructions")}
+                label={t(
+                  isGroup
+                    ? "acpRelay.roles.groupInstructions"
+                    : "acpRelay.roles.instructions",
+                )}
                 htmlFor="role-instructions"
               >
                 <Textarea
                   id="role-instructions"
                   rows={3}
                   className="min-h-16"
+                  placeholder={
+                    isGroup ? t("acpRelay.roles.groupPlaceholder") : undefined
+                  }
                   value={item.instructions}
                   disabled={busy}
                   onChange={(e) => change({ instructions: e.target.value })}
                 />
               </Field>
-              <Label className="flex items-center justify-between gap-2 text-xs">
-                <span>{t("acpRelay.roles.tuning")}</span>
-                <Switch
-                  checked={item.allowTuning}
-                  disabled={busy}
-                  onCheckedChange={(allowTuning) => change({ allowTuning })}
-                />
-              </Label>
+              {!isGroup && (
+                <Label className="flex items-center justify-between gap-2 text-xs">
+                  <span>{t("acpRelay.roles.tuning")}</span>
+                  <Switch
+                    checked={item.allowTuning}
+                    disabled={busy}
+                    onCheckedChange={(allowTuning) => change({ allowTuning })}
+                  />
+                </Label>
+              )}
             </PanelBody>
             {(conflict || error) && (
               <FormMessage tone="error">
@@ -530,7 +738,7 @@ export function ACPRoles({
                   variant="ghost"
                   className="text-danger-foreground"
                   disabled={!!draft || busy}
-                  onClick={() => setConfirm("delete")}
+                  onClick={() => setConfirm({ kind: "delete", role: item })}
                 >
                   {t("common.delete")}
                 </Button>
@@ -539,30 +747,44 @@ export function ACPRoles({
             <ConfirmDialog
               open={!!confirm}
               title={t(
-                confirm === "delete"
+                confirm?.kind === "delete"
                   ? "acpRelay.roles.delete"
                   : "acpRelay.roles.discard",
               )}
               description={
-                confirm === "delete" ? item.name : t("acpRelay.roles.unsaved")
+                confirm?.kind === "delete"
+                  ? confirm.role.name
+                  : t("acpRelay.roles.unsaved")
               }
               confirmLabel={t(
-                confirm === "delete" ? "common.delete" : "acpRelay.roles.drop",
+                confirm?.kind === "delete"
+                  ? "common.delete"
+                  : "acpRelay.roles.drop",
               )}
               disabled={busy}
               destructive
               onCancel={() => setConfirm(null)}
               onConfirm={() => {
-                if (confirm === "delete")
-                  void submit({
-                    action: "deleteRole",
-                    role: rolePayload(item),
-                    revision: item.revision,
-                  });
-                else {
+                if (!confirm) return;
+                if (confirm.kind === "discard") {
                   reset();
-                  openRole(destination);
+                  openRole(confirm.destination);
+                  return;
                 }
+                const { role } = confirm;
+                if (
+                  roles.find((r) => r.id === role.id)?.revision !==
+                  role.revision
+                ) {
+                  setConfirm(null);
+                  setError(t("acpRelay.roles.staleDraft"));
+                  return;
+                }
+                void submit({
+                  action: "deleteRole",
+                  role: rolePayload(role),
+                  revision: role.revision,
+                });
               }}
             />
           </>
@@ -578,16 +800,25 @@ export function ACPRoles({
 function rolePayload(role: RelayRole) {
   const next = { ...role };
   delete next.available;
+  if (role.members?.length) return { ...next, ...groupSettings };
+  delete next.members;
   return next;
 }
 
-function Value({ value }: { value: unknown }) {
+function Value({ field, value }: { field: string; value: unknown }) {
   const t = useT();
   let text: string;
   if (value === undefined || value === null) text = "—";
+  else if (
+    field === "approval" &&
+    (value === "manual" || value === "caller" || value === "auto")
+  )
+    text = t(approvalLabel(value));
   else if (typeof value === "boolean")
     text = t(value ? "acpRelay.roles.enabled" : "acpRelay.roles.disabled");
   else if (typeof value === "string") text = value || '""';
+  else if (field === "members" && Array.isArray(value))
+    text = value.join(", ") || "—";
   else text = JSON.stringify(value);
   return (
     <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">{text}</span>
@@ -597,6 +828,7 @@ function Value({ value }: { value: unknown }) {
 function changeLabel(field: string, resource: ConfigChange["resource"]) {
   const labels: Record<string, string> = {
     caller: "roles.delegateAccess",
+    members: "roles.members",
     executor: resource === "role" ? "roles.executor" : "roles.runAccess",
     skillId: "roles.skill",
     projects: "roles.projects",
@@ -650,6 +882,61 @@ function useEditorPreview(entry?: ConfigChange) {
   return { editor, preview } as const;
 }
 
+function hasAutoApproval(change: ConfigChange) {
+  return change.autoApproval || change.after?.approval === "auto";
+}
+
+function ApproveAllButton({
+  pendingItems,
+  busy,
+  onApprove,
+}: {
+  pendingItems: ConfigChange[];
+  busy: boolean;
+  onApprove: () => void;
+}) {
+  const t = useT();
+  const [confirmAll, setConfirmAll] = useState(false);
+  const includesAccess = pendingItems.some((v) => v.resource === "access");
+  const includesAuto = pendingItems.some(hasAutoApproval);
+  const approveAll = t("acpRelay.roles.approveAll", {
+    count: pendingItems.length,
+  });
+  return (
+    <>
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={busy}
+        onClick={() => {
+          if (includesAccess || includesAuto) setConfirmAll(true);
+          else onApprove();
+        }}
+      >
+        {approveAll}
+      </Button>
+      <ConfirmDialog
+        open={confirmAll}
+        title={approveAll}
+        tone="warning"
+        description={
+          <>
+            {includesAccess && <p>{t("acpRelay.roles.batchAccess")}</p>}
+            {includesAuto && <p>{t("acpRelay.roles.batchAuto")}</p>}
+          </>
+        }
+        confirmLabel={approveAll}
+        disabled={busy}
+        onCancel={() => setConfirmAll(false)}
+        onConfirm={() => {
+          setConfirmAll(false);
+          onApprove();
+        }}
+      />
+    </>
+  );
+}
+
 export function ACPConfigChanges({
   changes,
   busy,
@@ -660,19 +947,34 @@ export function ACPConfigChanges({
   onAction: (a: RelayAction) => void;
 }) {
   const t = useT();
-  const [selected, select] = useState("");
+  // Only the initial empty selection may follow the first pending proposal.
+  // null means the reviewed proposal disappeared and requires a fresh click.
+  const [selected, select] = useState<string | null>("");
   const [narrow, show] = useState(false);
+  const pendingItems = changes.filter((v) => v.status === "pending_approval");
+  // Editor writes require an individual review of the host-generated diff.
+  const approvableItems = pendingItems.filter(
+    (v) => !(v.resource === "access" && v.operation === "editor"),
+  );
+  const changeIds = approvableItems.map((v) => v.changeId);
   const entry =
-    changes.find((v) => v.changeId === selected) ??
-    changes.find((v) => v.status === "pending_approval") ??
-    changes[0];
+    selected === ""
+      ? (pendingItems[0] ?? changes[0])
+      : changes.find((v) => v.changeId === selected);
+  const entryId = entry?.changeId;
+  useEffect(() => {
+    if (selected === "" && entryId) select(entryId);
+    else if (selected && !entryId) select(null);
+  }, [entryId, selected]);
   const { editor, preview } = useEditorPreview(entry);
-  if (!entry) return <FormMessage>{t("acpRelay.roles.noChanges")}</FormMessage>;
-  const pending = entry.status === "pending_approval";
+  if (!entry && selected === "")
+    return <FormMessage>{t("acpRelay.roles.noChanges")}</FormMessage>;
+  const pending = entry?.status === "pending_approval";
+  const canApproveAll = !!entry && approvableItems.length > 1;
   const fields = Array.from(
     new Set([
-      ...Object.keys(entry.before ?? {}),
-      ...Object.keys(entry.after ?? {}),
+      ...Object.keys(entry?.before ?? {}),
+      ...Object.keys(entry?.after ?? {}),
     ]),
   );
   function badge(v: ConfigChange) {
@@ -695,13 +997,31 @@ export function ACPConfigChanges({
   return (
     <SplitWorkspace className={split} data-slot="acp-changes">
       <Panel className={cn(shell, narrow && "@max-[720px]:hidden")}>
-        <PanelHeader size="sm">
+        <PanelHeader
+          size="sm"
+          actions={
+            canApproveAll && (
+              <ApproveAllButton
+                // A poll that changes the batch invalidates the open confirmation.
+                key={JSON.stringify(changeIds)}
+                pendingItems={approvableItems}
+                busy={busy}
+                onApprove={() =>
+                  onAction({ action: "approveAllChanges", changeIds })
+                }
+              />
+            )
+          }
+        >
           <h2 className={title}>
-            <Terminal className="size-4" />
-            {t("acpRelay.roles.changes")}
+            {!canApproveAll && <Terminal className="size-4" />}
+            <span className="truncate">{t("acpRelay.roles.changes")}</span>
           </h2>
         </PanelHeader>
         <PanelBody className="p-0">
+          {!changes.length && (
+            <FormMessage>{t("acpRelay.roles.noChanges")}</FormMessage>
+          )}
           {changes.map((v) => (
             <DataRow asChild key={v.changeId}>
               <Button
@@ -728,7 +1048,7 @@ export function ACPConfigChanges({
         </PanelBody>
       </Panel>
       <Panel className={cn(shell, !narrow && "@max-[720px]:hidden")}>
-        <PanelHeader size="sm" actions={badge(entry)}>
+        <PanelHeader size="sm" actions={entry && badge(entry)}>
           <div className={title}>
             <Button
               size="icon-xs"
@@ -740,89 +1060,108 @@ export function ACPConfigChanges({
               <ArrowLeft />
             </Button>
             <h2 className="truncate">
-              {entry.client} · {entry.target}
+              {entry
+                ? `${entry.client} · ${entry.target}`
+                : t("acpRelay.roles.changes")}
             </h2>
           </div>
         </PanelHeader>
-        <PanelBody
-          key={entry.changeId}
-          className="grid grid-cols-1 content-start gap-3"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <code className="text-xs break-all">
-              astrlink-acp {entry.resource} {entry.operation} {entry.target}
-            </code>
-            <span className={sub}>
-              {new Date(entry.created).toLocaleString()}
-            </span>
-          </div>
-          {entry.error && <FormMessage tone="error">{entry.error}</FormMessage>}
-          {pending && (
+        {!entry ? (
+          <PanelBody>
             <FormMessage tone="warning">
-              {t(
-                entry.operation === "editor"
-                  ? "acpRelay.roles.editorWarning"
-                  : entry.resource === "access" &&
-                      entry.after?.executor === false &&
-                      entry.before?.executor === true
-                    ? "acpRelay.roles.pauseWarning"
-                    : "acpRelay.roles.changeWarning",
-              )}
+              {t("acpRelay.roles.changeUnavailable")}
             </FormMessage>
-          )}
-          <Panel>
-            <Table className="table-fixed text-xs">
-              <TableHeader className="bg-muted/40">
-                <TableRow>
-                  {["param", "before", "after"].map((k) => (
-                    <TableHead key={k} className="whitespace-normal">
-                      {t("acpRelay.roles." + k)}
-                    </TableHead>
-                  ))}
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {fields.map((k) => (
-                  <TableRow key={k}>
-                    <TableCell className={cell}>
-                      {changeLabel(k, entry.resource)
-                        ? t(changeLabel(k, entry.resource))
-                        : k}
-                    </TableCell>
-                    <TableCell className={cell}>
-                      <Value value={entry.before?.[k]} />
-                    </TableCell>
-                    <TableCell className={cn(cell, "font-medium text-primary")}>
-                      <Value value={entry.after?.[k]} />
-                    </TableCell>
+          </PanelBody>
+        ) : (
+          <PanelBody
+            key={entry.changeId}
+            className="grid grid-cols-1 content-start gap-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <code className="text-xs break-all">
+                astrlink-acp {entry.resource} {entry.operation} {entry.target}
+              </code>
+              <span className={sub}>
+                {new Date(entry.created).toLocaleString()}
+              </span>
+            </div>
+            {entry.error && (
+              <FormMessage tone="error">{entry.error}</FormMessage>
+            )}
+            {pending && (
+              <FormMessage tone="warning">
+                {hasAutoApproval(entry) && (
+                  <strong className="block">
+                    {t("acpRelay.roles.autoWarning")}
+                  </strong>
+                )}
+                {t(
+                  entry.operation === "editor"
+                    ? "acpRelay.roles.editorWarning"
+                    : entry.resource === "access" &&
+                        entry.after?.executor === false &&
+                        entry.before?.executor === true
+                      ? "acpRelay.roles.pauseWarning"
+                      : "acpRelay.roles.changeWarning",
+                )}
+              </FormMessage>
+            )}
+            <Panel>
+              <Table className="table-fixed text-xs">
+                <TableHeader className="bg-muted/40">
+                  <TableRow>
+                    {["param", "before", "after"].map((k) => (
+                      <TableHead key={k} className="whitespace-normal">
+                        {t("acpRelay.roles." + k)}
+                      </TableHead>
+                    ))}
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </Panel>
-          {editor &&
-            (preview?.change ? (
-              <FileDiff
-                path={preview.change.path}
-                lines={changeDiff(editor, preview.change)}
-              />
-            ) : preview?.error ? (
-              <FormMessage tone="error">{preview.error}</FormMessage>
-            ) : (
-              <p className={sub}>{t("common.checking")}</p>
-            ))}
-          {!!entry.activeTasks && (
-            <p className={sub}>
-              {t("acpRelay.roles.active", { count: entry.activeTasks })}
-            </p>
-          )}
-          {!!entry.affected?.length && (
-            <p className="text-xs break-words text-text-secondary">
-              {t("acpRelay.roles.affected")} · {entry.affected.join(", ")}
-            </p>
-          )}
-          <p className={cn(sub, "break-all")}>{entry.changeId}</p>
-        </PanelBody>
+                </TableHeader>
+                <TableBody>
+                  {fields.map((k) => (
+                    <TableRow key={k}>
+                      <TableCell className={cell}>
+                        {changeLabel(k, entry.resource)
+                          ? t(changeLabel(k, entry.resource))
+                          : k}
+                      </TableCell>
+                      <TableCell className={cell}>
+                        <Value field={k} value={entry.before?.[k]} />
+                      </TableCell>
+                      <TableCell
+                        className={cn(cell, "font-medium text-primary")}
+                      >
+                        <Value field={k} value={entry.after?.[k]} />
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </Panel>
+            {editor &&
+              (preview?.change ? (
+                <FileDiff
+                  path={preview.change.path}
+                  lines={changeDiff(editor, preview.change)}
+                />
+              ) : preview?.error ? (
+                <FormMessage tone="error">{preview.error}</FormMessage>
+              ) : (
+                <p className={sub}>{t("common.checking")}</p>
+              ))}
+            {!!entry.activeTasks && (
+              <p className={sub}>
+                {t("acpRelay.roles.active", { count: entry.activeTasks })}
+              </p>
+            )}
+            {!!entry.affected?.length && (
+              <p className="text-xs break-words text-text-secondary">
+                {t("acpRelay.roles.affected")} · {entry.affected.join(", ")}
+              </p>
+            )}
+            <p className={cn(sub, "break-all")}>{entry.changeId}</p>
+          </PanelBody>
+        )}
         {pending && (
           <PanelFooter
             className="py-2"
@@ -873,6 +1212,13 @@ export function RoleReceipt({
 }) {
   const t = useT();
   const saved = roles?.find((r) => r.id === run.id);
+  const group = roles?.find((r) => r.id === run.groupId);
+  const groupLabel = run.groupName && (
+    <>
+      <Boxes aria-hidden="true" />
+      <span className="truncate">{run.groupName}</span>
+    </>
+  );
   return (
     <section
       data-slot="acp-role-receipt"
@@ -895,6 +1241,22 @@ export function RoleReceipt({
         ) : (
           <h3 className="break-all text-sm font-semibold">{run.name}</h3>
         )}
+        {groupLabel &&
+          (group && onRole ? (
+            <Button
+              size="xs"
+              variant="outline"
+              className="max-w-full"
+              title={t("acpRelay.roles.openCurrent")}
+              onClick={() => onRole(group.id)}
+            >
+              {groupLabel}
+            </Button>
+          ) : (
+            <Badge variant="secondary" className="max-w-full">
+              {groupLabel}
+            </Badge>
+          ))}
         <span className={sub}>{run.executor}</span>
         <Badge variant="secondary">
           {t("acpRelay.roles." + run.selection)}
@@ -934,7 +1296,7 @@ export function RoleReceipt({
                     <span className="font-medium text-foreground">
                       {candidate.name}
                     </span>
-                    {run.id === candidate.id && (
+                    {(run.groupId ?? run.id) === candidate.id && (
                       <StatusBadge tone="positive">
                         {t("acpRelay.roles.chosen")}
                       </StatusBadge>
@@ -963,7 +1325,7 @@ export function RoleReceipt({
       )}
       {run.approval && (
         <span className={sub}>
-          {t("acpRelay.roles.approval")} · {t("acpRelay.roles." + run.approval)}
+          {t("acpRelay.roles.approval")} · {t(approvalLabel(run.approval))}
         </span>
       )}
       <Panel>

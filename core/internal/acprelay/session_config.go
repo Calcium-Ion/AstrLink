@@ -7,15 +7,55 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
+	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 )
+
+const (
+	maxSelectOptions       = 512
+	optionNameBytes        = 80
+	optionDescriptionBytes = 200
+	sessionOptionsBudget   = 512 << 10
+)
+
+type SelectOption struct {
+	Value       string `json:"value"`
+	Name        string `json:"name,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+func optionText(s string, limit int) string {
+	var b strings.Builder
+	space := false
+	for _, r := range s {
+		if unicode.Is(unicode.Cf, r) {
+			continue
+		}
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
+			space = b.Len() > 0
+			continue
+		}
+		if space {
+			b.WriteByte(' ')
+			space = false
+		}
+		if b.Len()+utf8.RuneLen(r) > limit {
+			break
+		}
+		b.WriteRune(r)
+	}
+	return strings.TrimSpace(b.String())
+}
 
 // ACP v1 select options can be grouped. Ignore other option types, including
 // booleans, instead of rejecting the entire session configuration.
 type configChoice struct {
-	Value   string         `json:"value"`
+	SelectOption
 	Options []configChoice `json:"options"`
 }
 type sessionOption struct {
@@ -25,46 +65,188 @@ type sessionOption struct {
 	CurrentValue json.RawMessage
 	Options      []configChoice
 }
-type sessionConfig struct{ ConfigOptions []sessionOption }
+type sessionModes struct {
+	CurrentModeID  string
+	AvailableModes []struct{ ID, Name, Description string }
+}
+type sessionConfig struct {
+	ConfigOptions []sessionOption
+	Modes         *sessionModes
+	modernMode    bool
+}
 type Capabilities struct {
-	Current SessionSettings `json:"current"`
-	Models  []string        `json:"models"`
-	Efforts []string        `json:"efforts"`
-	Modes   []string        `json:"modes"`
+	RequestedModel string          `json:"requestedModel,omitempty"`
+	Current        SessionSettings `json:"current"`
+	Models         []string        `json:"models"`
+	Efforts        []string        `json:"efforts"`
+	Modes          []string        `json:"modes"`
+	ModelOptions   []SelectOption  `json:"modelOptions,omitempty"`
+	EffortOptions  []SelectOption  `json:"effortOptions,omitempty"`
+	ModeOptions    []SelectOption  `json:"modeOptions,omitempty"`
 }
 
 func (c sessionConfig) get(category string) (string, string, []string) {
+	id, current, options := c.selection(category)
+	return id, current, optionValues(options)
+}
+
+func optionValues(options []SelectOption) []string {
+	values := make([]string, len(options))
+	for i, o := range options {
+		values[i] = o.Value
+	}
+	return values
+}
+
+func (o sessionOption) matches(category string) bool {
+	if o.Type != "select" || o.ID == "" {
+		return false
+	}
+	if o.Category != "" {
+		return o.Category == category
+	}
+	return o.ID == category || category == "thought_level" && (o.ID == "reasoning_effort" || o.ID == "effort")
+}
+
+// Once a select owns the mode, removal must invalidate it. The companion
+// modes list may still describe an older configuration.
+func (c *sessionConfig) replaceOptions(options []sessionOption) {
+	c.ConfigOptions = options
+	c.modernMode = c.modernMode || slices.ContainsFunc(options, func(o sessionOption) bool { return o.matches("mode") })
+}
+
+func (c sessionConfig) selection(category string) (string, string, []SelectOption) {
+	var choices []SelectOption
+	seen := make(map[string]bool)
+	add := func(o SelectOption) {
+		if len(choices) < maxSelectOptions && o.Value != "" && validSetting(o.Value) && !seen[o.Value] {
+			seen[o.Value] = true
+			o.Name = optionText(o.Name, optionNameBytes)
+			o.Description = optionText(o.Description, optionDescriptionBytes)
+			choices = append(choices, o)
+		}
+	}
 	for _, o := range c.ConfigOptions {
-		if o.Type != "select" || o.ID == "" || !(o.Category == category || o.Category == "" && (o.ID == category || category == "thought_level" && (o.ID == "reasoning_effort" || o.ID == "effort"))) {
+		if !o.matches(category) {
 			continue
 		}
 		var current string
 		if json.Unmarshal(o.CurrentValue, &current) != nil || !validSetting(current) {
 			continue
 		}
-		choices := []string{}
-		add := func(s string) {
-			if s != "" && validSetting(s) && len(choices) < 512 {
-				choices = append(choices, s)
+		for _, v := range o.Options {
+			add(v.SelectOption)
+			for _, item := range v.Options {
+				add(item.SelectOption)
 			}
 		}
-		for _, v := range o.Options {
-			add(v.Value)
-			for _, item := range v.Options {
-				add(item.Value)
-			}
+		if category == "mode" && c.Modes != nil {
+			c.Modes.enrich(choices)
 		}
 		return o.ID, current, choices
 	}
-	return "", "", []string{}
+	if category == "mode" && !c.modernMode && c.Modes != nil && validSetting(c.Modes.CurrentModeID) {
+		for _, m := range c.Modes.AvailableModes {
+			add(SelectOption{Value: m.ID, Name: m.Name, Description: m.Description})
+		}
+		return "", c.Modes.CurrentModeID, choices
+	}
+	return "", "", nil
+}
+
+// A companion mode list may describe the select choices, but must not
+// override their identifiers, order, current value or supplied labels.
+func (m *sessionModes) enrich(choices []SelectOption) {
+	byID := make(map[string]SelectOption)
+	for _, mode := range m.AvailableModes {
+		if len(byID) >= maxSelectOptions {
+			break
+		}
+		if mode.ID != "" && validSetting(mode.ID) && byID[mode.ID].Value == "" {
+			byID[mode.ID] = SelectOption{Value: mode.ID, Name: mode.Name, Description: mode.Description}
+		}
+	}
+	for i, o := range choices {
+		fallback := byID[o.Value]
+		if o.Name == "" {
+			choices[i].Name = optionText(fallback.Name, optionNameBytes)
+		}
+		if o.Description == "" {
+			choices[i].Description = optionText(fallback.Description, optionDescriptionBytes)
+		}
+	}
 }
 
 func (c sessionConfig) capabilities() Capabilities {
 	var result Capabilities
-	_, result.Current.Model, result.Models = c.get("model")
-	_, result.Current.Effort, result.Efforts = c.get("thought_level")
-	_, result.Current.Mode, result.Modes = c.get("mode")
+	_, result.Current.Model, result.ModelOptions = c.selection("model")
+	_, result.Current.Effort, result.EffortOptions = c.selection("thought_level")
+	_, result.Current.Mode, result.ModeOptions = c.selection("mode")
+	result.Models = optionValues(result.ModelOptions)
+	result.Efforts = optionValues(result.EffortOptions)
+	result.Modes = optionValues(result.ModeOptions)
 	return result
+}
+
+// Legacy adapters may confirm set_mode via a current_mode_update before
+// returning an empty result. Never infer the reported mode from the request.
+func (d *delegate) setOption(session, id, value string, cfg *sessionConfig) error {
+	method := "session/set_config_option"
+	params := map[string]string{"sessionId": session, "configId": id, "value": value}
+	if id == "" {
+		method = "session/set_mode"
+		params = map[string]string{"sessionId": session, "modeId": value}
+	}
+	var reported string
+	optionsUpdated := false
+	data, err := d.callWithUpdates(method, params, func(raw json.RawMessage) {
+		var p struct {
+			SessionID string
+			Update    struct {
+				SessionUpdate, CurrentModeID string
+				ConfigOptions                []sessionOption
+			}
+		}
+		if json.Unmarshal(raw, &p) != nil || p.SessionID != session {
+			return
+		}
+		switch p.Update.SessionUpdate {
+		case "current_mode_update":
+			reported = p.Update.CurrentModeID
+		case "config_option_update":
+			cfg.replaceOptions(p.Update.ConfigOptions)
+			optionsUpdated = true
+		}
+	})
+	if err != nil {
+		return err
+	}
+	var result struct {
+		sessionConfig
+		CurrentModeID string
+	}
+	if json.Unmarshal(data, &result) != nil {
+		return errors.New("invalid updated session configuration; task not sent")
+	}
+	// A config change replaces the entire select list. Legacy modes are
+	// independent and can also change via notifications during that call.
+	if result.ConfigOptions != nil || id != "" && !optionsUpdated {
+		cfg.replaceOptions(result.ConfigOptions)
+	}
+	if result.Modes != nil {
+		if result.Modes.AvailableModes == nil && cfg.Modes != nil {
+			result.Modes.AvailableModes = cfg.Modes.AvailableModes
+		}
+		cfg.Modes = result.Modes
+	} else if cfg.Modes != nil {
+		if result.CurrentModeID != "" {
+			reported = result.CurrentModeID
+		}
+		if id == "" || reported != "" {
+			cfg.Modes.CurrentModeID = reported
+		}
+	}
+	return nil
 }
 
 func (d *delegate) configure(session string, initial json.RawMessage, want SessionSettings) (Capabilities, error) {
@@ -72,6 +254,7 @@ func (d *delegate) configure(session string, initial json.RawMessage, want Sessi
 	if json.Unmarshal(initial, &cfg) != nil {
 		return Capabilities{}, errors.New("invalid session configuration")
 	}
+	cfg.replaceOptions(cfg.ConfigOptions)
 	// Changing model can replace the mode and thinking level choices. Each
 	// set returns the full new list. Check all requirements again at the end.
 	requirements := []struct{ k, v string }{{"model", want.Model}, {"mode", want.Mode}, {"thought_level", want.Effort}}
@@ -80,7 +263,8 @@ func (d *delegate) configure(session string, initial json.RawMessage, want Sessi
 			continue
 		}
 		id, current, values := cfg.get(q.k)
-		if id == "" {
+		legacyMode := q.k == "mode" && id == "" && !cfg.modernMode && cfg.Modes != nil
+		if id == "" && !legacyMode {
 			return cfg.capabilities(), fmt.Errorf("executor did not report %s; task not sent", q.k)
 		}
 		if current == q.v {
@@ -89,15 +273,9 @@ func (d *delegate) configure(session string, initial json.RawMessage, want Sessi
 		if !slices.Contains(values, q.v) {
 			return cfg.capabilities(), fmt.Errorf("unsupported %s %q; task not sent", q.k, q.v)
 		}
-		data, err := d.call("session/set_config_option", map[string]string{"sessionId": session, "configId": id, "value": q.v})
-		if err != nil {
+		if err := d.setOption(session, id, q.v, &cfg); err != nil {
 			return cfg.capabilities(), err
 		}
-		var next sessionConfig
-		if json.Unmarshal(data, &next) != nil {
-			return Capabilities{}, errors.New("invalid updated session configuration; task not sent")
-		}
-		cfg = next
 		if _, actual, _ := cfg.get(q.k); actual != q.v {
 			return cfg.capabilities(), fmt.Errorf("%s requested %q, reported %q; task not sent", q.k, q.v, actual)
 		}
@@ -157,10 +335,69 @@ func (r *Relay) sessionProbe(parent context.Context, route Route, model string) 
 	}
 	return d.configure(s.SessionID, result, SessionSettings{Model: model})
 }
+
+type optionDetail int
+
+const (
+	plainIDs optionDetail = iota
+	valuesOnly
+	withNames
+	withDescriptions
+)
+
 func (r *Relay) sessionOptions() map[string]Capabilities {
-	out := make(map[string]Capabilities, len(r.options))
-	for k, v := range r.options {
-		out[k] = v
+	return boundedOptions(r.options)
+}
+
+// Bound snapshots and access responses without narrowing runtime validation.
+// Remove descriptions first, then names, then redundant copies of the IDs.
+func boundedOptions(options map[string]Capabilities) map[string]Capabilities {
+	ids := slices.Sorted(maps.Keys(options))
+	out := make(map[string]Capabilities, len(ids))
+	for detail := withDescriptions; detail >= plainIDs; detail-- {
+		clear(out)
+		size := 2 // braces
+		for _, id := range ids {
+			v := options[id]
+			if detail < withDescriptions {
+				v.ModelOptions = compactOptions(v.ModelOptions, detail)
+				v.EffortOptions = compactOptions(v.EffortOptions, detail)
+				v.ModeOptions = compactOptions(v.ModeOptions, detail)
+			}
+			key, _ := json.Marshal(id)
+			data, _ := json.Marshal(v)
+			n := len(key) + 1 + len(data)
+			if len(out) > 0 {
+				n++ // comma
+			}
+			if size+n > sessionOptionsBudget {
+				if detail > plainIDs {
+					break
+				}
+				// Even the plain ID lists can exceed the budget. Omit whole
+				// routes in stable order rather than advertising partial lists.
+				continue
+			}
+			out[id] = v
+			size += n
+		}
+		if len(out) == len(ids) {
+			break
+		}
+	}
+	return out
+}
+
+func compactOptions(options []SelectOption, detail optionDetail) []SelectOption {
+	if detail == plainIDs {
+		return nil
+	}
+	out := slices.Clone(options)
+	for i := range out {
+		out[i].Description = ""
+		if detail == valuesOnly {
+			out[i].Name = ""
+		}
 	}
 	return out
 }
@@ -185,6 +422,7 @@ func (r *Relay) reserveProbe(id, model string) (Route, error) {
 
 func (r *Relay) finishProbe(route Route, model string) (Capabilities, error) {
 	opts, err := r.sessionProbe(r.ctx, route, model)
+	opts.RequestedModel = model
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.probing, route.ID)

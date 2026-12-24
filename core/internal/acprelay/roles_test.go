@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -120,8 +121,12 @@ func TestRoleSelectionOverridesAndReceipt(t *testing.T) {
 		t.Fatalf("role catalog: %+v", catalog)
 	}
 	info := roleJSON[Capabilities](t, r, "access", "probe", "oi", "--model", "large", "--json")
-	if !slices.Contains(info.Efforts, "xhigh") {
+	if !slices.Contains(info.Efforts, "xhigh") || info.RequestedModel != "large" || r.Snapshot().Options["oi"].RequestedModel != "large" {
 		t.Fatal(info)
+	}
+	inherited := roleJSON[Capabilities](t, r, "access", "probe", "oi")
+	if inherited.RequestedModel != "" || inherited.Current.Model != "small" || r.Snapshot().Options["oi"].RequestedModel != "" {
+		t.Fatal("default probe retained an explicit model", inherited)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("probe delivered task")
@@ -403,5 +408,632 @@ func TestRoleSelectionRespectsProjectScope(t *testing.T) {
 	}
 	if out, err = roleCLI(t, r, "", "run", "--role", "review", "--cwd", root, "--", "inside"); err != nil || strings.TrimSpace(out) != "review complete" {
 		t.Fatal(out, err)
+	}
+}
+
+func TestSelectOptionMetadata(t *testing.T) {
+	raw := `{
+		"configOptions":[
+			{"id":"model","type":"select","currentValue":"m","options":[
+				{"group":"group","name":"Group","options":[{"value":"m","name":"  Mod\u202eel\tOne ","description":" fir\u2066st\nline\u0000 "},{"value":" bad"}]},
+				{"value":"m","name":"Ignored"},
+				{"value":"n","name":"` + strings.Repeat("界", 54) + `","description":"` + strings.Repeat("界", 171) + `"}
+			]},
+			{"id":"effort","type":"select","currentValue":"low","options":[{"value":"low","name":"Low","description":"Fast"}]},
+			{"id":"sandbox","category":"mode","type":"select","currentValue":"read","options":[
+				{"value":"read","name":"Read only"},{"value":"write","description":"Can edit"}
+			]}
+		],
+		"modes":{"currentModeId":"write","availableModes":[
+			{"id":"write","name":" Edit ","description":"Ignored"},
+			{"id":"read","name":"Ignored","description":" View files "},
+			{"id":"read","description":"Duplicate"},
+			{"id":"extra","name":"Ignore me"}
+		]}
+	}`
+	var cfg sessionConfig
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	got := cfg.capabilities()
+	if got.Current != (SessionSettings{Model: "m", Effort: "low", Mode: "read"}) || !slices.Equal(got.Models, []string{"m", "n"}) || !slices.Equal(got.Efforts, []string{"low"}) || !slices.Equal(got.Modes, []string{"read", "write"}) {
+		t.Fatalf("changed select values: %+v", got)
+	}
+	if !slices.Equal(got.ModelOptions, []SelectOption{{"m", "Model One", "first line"}, {"n", strings.Repeat("界", 26), strings.Repeat("界", 66)}}) ||
+		!slices.Equal(got.EffortOptions, []SelectOption{{"low", "Low", "Fast"}}) ||
+		!slices.Equal(got.ModeOptions, []SelectOption{{"read", "Read only", "View files"}, {"write", "Edit", "Can edit"}}) {
+		t.Fatalf("unexpected metadata: %+v", got)
+	}
+	empty, err := json.Marshal(sessionConfig{}.capabilities())
+	if err != nil || !strings.Contains(string(empty), `"models":[],"efforts":[],"modes":[]`) || bytes.Contains(empty, []byte("Options")) {
+		t.Fatalf("empty capability fields: %s %v", empty, err)
+	}
+}
+
+func TestLegacyModeConfiguration(t *testing.T) {
+	const modes = `{"currentModeId":"plan","availableModes":[{"id":"plan","name":"Plan"},{"id":"read","name":" Read ","description":"Review\nfiles"}]}`
+	initial := json.RawMessage(`{"modes":` + modes + `}`)
+	want := SessionSettings{Mode: "read"}
+	const update = `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"current_mode_update","currentModeId":"read"}}}` + "\n"
+	const empty = `{"jsonrpc":"2.0","id":1,"result":{}}` + "\n"
+	for _, tc := range []struct {
+		name, replies string
+		ok            bool
+	}{
+		{"result", `{"jsonrpc":"2.0","id":1,"result":{"modes":` + strings.Replace(modes, "plan", "read", 1) + `}}` + "\n", true},
+		{"notification", update + empty, true},
+		{"other-session", strings.Replace(update, `"s"`, `"other"`, 1) + empty, false},
+		{"missing", empty, false},
+		{"mismatch", `{"jsonrpc":"2.0","id":1,"result":{"modes":` + modes + `}}` + "\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var sent bytes.Buffer
+			d := delegate{in: bufio.NewReader(strings.NewReader(tc.replies)), out: json.NewEncoder(&sent)}
+			before, err := d.configure("s", initial, SessionSettings{})
+			if err != nil || before.Current.Mode != "plan" || !slices.Equal(before.Modes, []string{"plan", "read"}) || !slices.Equal(before.ModeOptions, []SelectOption{{"plan", "Plan", ""}, {"read", "Read", "Review files"}}) {
+				t.Fatalf("legacy capabilities: %+v %v", before, err)
+			}
+			if _, err := d.configure("s", initial, SessionSettings{Mode: "unknown"}); err == nil || sent.Len() != 0 {
+				t.Fatal("sent unsupported mode")
+			}
+			got, err := d.configure("s", initial, want)
+			if (err == nil) != tc.ok || (got.Current == want) != tc.ok {
+				t.Fatalf("mode verification: %+v %v", got, err)
+			}
+			var req message
+			var params map[string]string
+			if json.Unmarshal(sent.Bytes(), &req) != nil || req.Method != "session/set_mode" || json.Unmarshal(req.Params, &params) != nil || len(params) != 2 || params["sessionId"] != "s" || params["modeId"] != "read" {
+				t.Fatalf("unexpected RPC: %s", sent.String())
+			}
+		})
+	}
+}
+
+func TestLegacyModesAcrossConfigChanges(t *testing.T) {
+	start := json.RawMessage(`{"configOptions":[{"id":"model","type":"select","currentValue":"a","options":[{"value":"b"}]}]}`)
+	replies := `{"jsonrpc":"2.0","id":1,"result":{"configOptions":[{"id":"model","type":"select","currentValue":"b"},{"id":"effort","type":"select","currentValue":"low","options":[{"value":"high"}]}],"modes":{"currentModeId":"plan","availableModes":[{"id":"read","name":"Read"}]}}}
+{"jsonrpc":"2.0","id":2,"result":{"currentModeId":"read"}}
+{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"model","type":"select","currentValue":"b"},{"id":"effort","type":"select","currentValue":"high"}]}}
+`
+	want := SessionSettings{Model: "b", Mode: "read", Effort: "high"}
+	d := delegate{in: bufio.NewReader(strings.NewReader(replies)), out: json.NewEncoder(io.Discard)}
+	got, err := d.configure("s", start, want)
+	if err != nil || got.Current != want || !slices.Equal(got.ModeOptions, []SelectOption{{"read", "Read", ""}}) {
+		t.Fatalf("legacy mode lost: %+v %v", got, err)
+	}
+	changed := strings.Replace(replies, `{"jsonrpc":"2.0","id":3`, `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"current_mode_update","currentModeId":"plan"}}}
+{"jsonrpc":"2.0","id":3`, 1)
+	d.in.Reset(strings.NewReader(changed))
+	d.next = 0
+	if got, err := d.configure("s", start, want); err == nil || got.Current.Mode != "plan" {
+		t.Fatalf("missed mode change during effort selection: %+v %v", got, err)
+	}
+}
+
+func applyRolePlan(t *testing.T, r *Relay, status string, args ...string) ChangeView {
+	t.Helper()
+	plan := roleJSON[ChangeView](t, r, append(args, "--plan")...)
+	pending := status == "pending_approval"
+	if plan.Status != "planned" || plan.NeedsApproval != pending {
+		t.Fatalf("unexpected plan for %v: %+v", args, plan)
+	}
+	got := roleJSON[ChangeView](t, r, "change", "apply", plan.ID)
+	if got.Status != status || got.NeedsApproval != pending {
+		t.Fatalf("unexpected application for %v: %+v", args, got)
+	}
+	return got
+}
+
+func TestUnlockedRoleLifecycle(t *testing.T) {
+	r, _ := roleRelay(t)
+	if r.Snapshot().RoleEditUnlockedUntil != nil {
+		t.Fatal("unlocked on startup")
+	}
+	for _, seconds := range []int{-1, 901} {
+		if err := r.Apply(Action{Action: "unlockRoleEdits", DurationSeconds: seconds}); err == nil || r.Snapshot().RoleEditUnlockedUntil != nil {
+			t.Fatalf("accepted invalid duration %d", seconds)
+		}
+	}
+	before := time.Now()
+	if err := r.Apply(Action{Action: "unlockRoleEdits"}); err != nil {
+		t.Fatal(err)
+	}
+	until := r.Snapshot().RoleEditUnlockedUntil
+	if until == nil || until.Location() != time.UTC || until.Before(before.Add(15*time.Minute)) || until.After(time.Now().Add(15*time.Minute)) {
+		t.Fatalf("unexpected default unlock: %v", until)
+	}
+	*until = time.Time{}
+	for _, args := range [][]string{
+		{"role", "create", "inspect", "--name", "Inspect", "--when", "inspect", "--executor", "oi"},
+		{"role", "update", "inspect", "--approval", "caller"},
+		{"role", "disable", "inspect"},
+		{"role", "enable", "inspect"},
+		{"role", "delete", "inspect"},
+	} {
+		got := applyRolePlan(t, r, "applied", args...)
+		if !slices.ContainsFunc(r.Snapshot().Changes, func(c ChangeView) bool { return c.ID == got.ID && c.Status == "applied" }) {
+			t.Fatalf("missing applied change: %+v", got)
+		}
+	}
+	if len(r.Snapshot().Roles) != 1 {
+		t.Fatal("role not deleted")
+	}
+	applyRolePlan(t, r, "pending_approval", "access", "set", "oi", "--executor", "off")
+	applyRolePlan(t, r, "pending_approval", "access", "set", "gemini", "--caller", "on")
+	applyRolePlan(t, r, "pending_approval", "access", "editor", "zed", "--routes", "oi")
+	if err := r.Apply(Action{Action: "lockRoleEdits"}); err != nil || r.Snapshot().RoleEditUnlockedUntil != nil {
+		t.Fatal("failed to lock", err)
+	}
+}
+
+func TestUnlockDoesNotGrantAutoApproval(t *testing.T) {
+	r, _ := roleRelay(t)
+	if err := r.Apply(Action{Action: "unlockRoleEdits"}); err != nil {
+		t.Fatal(err)
+	}
+	create := applyRolePlan(t, r, "pending_approval", "role", "create", "inspect", "--name", "Inspect", "--when", "inspect", "--executor", "oi", "--approval", "auto")
+	update := applyRolePlan(t, r, "pending_approval", "role", "update", "review", "--approval", "auto")
+	if !create.AutoApproval || !update.AutoApproval {
+		t.Fatal("unmarked auto grant", create, update)
+	}
+	if err := r.Apply(Action{Action: "approveChange", ChangeID: update.ID}); err != nil {
+		t.Fatal(err)
+	}
+	for _, patch := range [][]string{{"--instructions", "new task"}, {"--mode", "write"}, {"--executor", "antigravity"}, {"--when", "always"}, {"--model", "small"}} {
+		change := applyRolePlan(t, r, "pending_approval", "role", "update", "review", patch[0], patch[1])
+		if !change.AutoApproval {
+			t.Fatalf("unmarked auto edit: %+v", change)
+		}
+	}
+	v := r.Snapshot().Roles[0].Role
+	v.AllowTuning = true
+	if err := r.Apply(Action{Action: "saveRole", Role: &v, Revision: v.Revision}); err != nil {
+		t.Fatal(err)
+	}
+	tune := applyRolePlan(t, r, "applied", "role", "update", "review", "--model", "small", "--effort", "low")
+	disable := applyRolePlan(t, r, "applied", "role", "disable", "review")
+	enable := applyRolePlan(t, r, "pending_approval", "role", "enable", "review")
+	if tune.AutoApproval || disable.AutoApproval || !enable.AutoApproval {
+		t.Fatal("incorrect auto flags", tune, disable, enable)
+	}
+	if v := r.Snapshot().Roles[0]; v.Approval != "auto" || v.Enabled {
+		t.Fatalf("unexpected role state: %+v", v)
+	}
+	if downgrade := applyRolePlan(t, r, "applied", "role", "update", "review", "--approval", "manual"); downgrade.AutoApproval {
+		t.Fatal("downgrade marked as an auto grant", downgrade)
+	}
+	if err := r.Apply(Action{Action: "approveChange", ChangeID: create.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if deleted := applyRolePlan(t, r, "applied", "role", "delete", "inspect"); deleted.AutoApproval {
+		t.Fatal("deletion marked as an auto grant", deleted)
+	}
+}
+
+func TestRoleUnlockRequiredAtPlanAndApply(t *testing.T) {
+	r, _ := roleRelay(t)
+	plan := func(unlocked bool) ChangeView {
+		t.Helper()
+		c := roleJSON[ChangeView](t, r, "role", "disable", "review", "--plan")
+		if c.NeedsApproval == unlocked {
+			t.Fatalf("unexpected approval requirement: %+v", c)
+		}
+		return c
+	}
+	pending := func(c ChangeView) {
+		t.Helper()
+		got := roleJSON[ChangeView](t, r, "change", "apply", c.ID)
+		if !got.NeedsApproval || got.Status != "pending_approval" || !r.Snapshot().Roles[0].Enabled {
+			t.Fatalf("unexpected application: %+v", got)
+		}
+	}
+	pre := plan(false)
+	before := time.Now()
+	if err := r.Apply(Action{Action: "unlockRoleEdits", DurationSeconds: 60}); err != nil {
+		t.Fatal(err)
+	}
+	if until := r.Snapshot().RoleEditUnlockedUntil; until == nil || until.Before(before.Add(time.Minute)) || until.After(time.Now().Add(time.Minute)) {
+		t.Fatalf("unexpected custom unlock: %v", until)
+	}
+	pending(pre)
+	locked := plan(true)
+	old := plan(true)
+	if err := r.Apply(Action{Action: "lockRoleEdits"}); err != nil {
+		t.Fatal(err)
+	}
+	pending(locked)
+	if err := r.Apply(Action{Action: "unlockRoleEdits"}); err != nil {
+		t.Fatal(err)
+	}
+	pending(old)
+	renewed := plan(true)
+	if err := r.Apply(Action{Action: "unlockRoleEdits"}); err != nil {
+		t.Fatal(err)
+	}
+	pending(renewed)
+	expired := plan(true)
+	r.mu.Lock()
+	r.roleEditUnlockedUntil = time.Now().Add(-time.Second)
+	r.mu.Unlock()
+	if r.Snapshot().RoleEditUnlockedUntil != nil {
+		t.Fatal("expired unlock still visible")
+	}
+	pending(expired)
+}
+
+func TestApproveAllChanges(t *testing.T) {
+	r, _ := roleRelay(t)
+	queue := func(args ...string) string {
+		t.Helper()
+		return applyRolePlan(t, r, "pending_approval", args...).ID
+	}
+	late := queue("role", "update", "review", "--name", "Late")
+	first := queue("role", "update", "review", "--name", "First")
+	a := queue("role", "create", "one", "--name", "Same", "--when", "inspect", "--executor", "oi")
+	b := queue("role", "create", "two", "--name", "Same", "--when", "inspect", "--executor", "oi")
+	editor := queue("access", "editor", "zed", "--routes", "oi")
+	caller := queue("access", "set", "gemini", "--caller", "on")
+	executor := queue("access", "set", "antigravity", "--executor", "on")
+	stale := queue("role", "delete", "review")
+	planned := roleJSON[ChangeView](t, r, "role", "disable", "review", "--plan")
+	// Force an order different from submission order and a tie where
+	// the first commit wins the unique name and the second one fails.
+	now := time.Now().UTC()
+	r.mu.Lock()
+	for i, id := range []string{first, late, a, b, editor, caller, executor} {
+		r.changes[id].Created = now.Add(time.Duration(i-7) * time.Second)
+	}
+	r.changes[b].Created = r.changes[a].Created
+	r.changes[stale].expires = now.Add(-time.Second)
+	r.mu.Unlock()
+	for _, ids := range [][]string{nil, {first, stale}, {first, newID()}, {first, first}, {first, planned.ID}, {first, editor}} {
+		err := r.Apply(Action{Action: "approveAllChanges", ChangeIDs: ids})
+		if err == nil || (slices.Contains(ids, editor) && err.Error() != "editor changes must be reviewed and approved individually") {
+			t.Fatalf("invalid batch %v: %v", ids, err)
+		}
+		if got := roleJSON[ChangeView](t, r, "change", "status", first); got.Status != "pending_approval" || r.Snapshot().Roles[0].Name != "Review" {
+			t.Fatalf("partial batch commit: %+v", got)
+		}
+	}
+	if err := r.Apply(Action{Action: "approveAllChanges", ChangeIDs: []string{executor, caller, b, a, late, first}}); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{first: "applied", late: "conflict", min(a, b): "applied", max(a, b): "failed", editor: "pending_approval", caller: "applying", executor: "applied"}
+	view := r.Snapshot()
+	for _, c := range view.Changes {
+		if c.Status != want[c.ID] || (c.Error != "") != (c.Status == "conflict" || c.Status == "failed") {
+			t.Fatalf("unexpected batch result: %+v, want %q", c, want[c.ID])
+		}
+		delete(want, c.ID)
+	}
+	if len(want) != 0 || roleJSON[RoleView](t, r, "role", "show", "review").Name != "First" || roleJSON[ChangeView](t, r, "change", "status", planned.ID).Status != "planned" {
+		t.Fatalf("incomplete or out-of-order batch: %+v, missing %v", view.Changes, want)
+	}
+	if err := r.Apply(Action{Action: "approveAllChanges"}); err == nil || err.Error() != "no pending changes to approve" {
+		t.Fatalf("unexpected empty batch error: %v", err)
+	}
+}
+
+func TestLocalAccessResourceConflicts(t *testing.T) {
+	r, _ := roleRelay(t)
+	caller := func(id string) string {
+		t.Helper()
+		return applyRolePlan(t, r, "pending_approval", "access", "set", id, "--caller", "on").ID
+	}
+	approve := func(id string) {
+		t.Helper()
+		if err := r.Apply(Action{Action: "approveChange", ChangeID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	status := func(id, want string) {
+		t.Helper()
+		got := roleJSON[ChangeView](t, r, "change", "status", id)
+		if got.Status != want || want == "conflict" && got.Error != "another change to this tool or shared skill directory is already applying" {
+			t.Fatalf("want %s, got %+v", want, got)
+		}
+	}
+	previous := caller("gemini")
+	approve(previous)
+	same := caller("gemini")
+	first, second := caller("codex"), caller("pi")
+	next := applyRolePlan(t, r, "pending_approval", "role", "disable", "review")
+	r.mu.Lock()
+	r.changes[first].Created = r.changes[second].Created.Add(-time.Second)
+	r.mu.Unlock()
+	if err := r.Apply(Action{Action: "approveAllChanges", ChangeIDs: []string{second, same, first, next.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	status(previous, "applying")
+	status(same, "conflict")
+	status(first, "applying")
+	status(second, "conflict")
+	status(next.ID, "applied")
+	later := caller("pi")
+	if err := r.Apply(Action{Action: "approveAllChanges", ChangeIDs: []string{later}}); err != nil {
+		t.Fatal(err)
+	}
+	status(later, "conflict")
+	if err := r.Apply(Action{Action: "completeChange", ChangeID: first}); err != nil {
+		t.Fatal(err)
+	}
+	approve(caller("pi"))
+	editor := func() string {
+		return applyRolePlan(t, r, "pending_approval", "access", "editor", "zed", "--routes", "oi").ID
+	}
+	approve(editor())
+	duplicate := editor()
+	if err := r.Apply(Action{Action: "approveChange", ChangeID: duplicate}); err == nil {
+		t.Fatal("approved concurrent editor changes")
+	}
+	status(duplicate, "conflict")
+}
+
+func TestSessionOptionsBudget(t *testing.T) {
+	var choices []configChoice
+	for i := range 520 {
+		choices = append(choices, configChoice{SelectOption: SelectOption{Value: fmt.Sprintf("v%d", i), Name: strings.Repeat("n", 81), Description: strings.Repeat("<", 201)}})
+	}
+	var cfg sessionConfig
+	for _, category := range []string{"model", "thought_level", "mode"} {
+		cfg.ConfigOptions = append(cfg.ConfigOptions, sessionOption{ID: category, Type: "select", CurrentValue: json.RawMessage(`"v0"`), Options: choices})
+	}
+	full := cfg.capabilities()
+	full.RequestedModel = "v0"
+	for _, options := range [][]SelectOption{full.ModelOptions, full.EffortOptions, full.ModeOptions} {
+		if len(options) != 512 || options[511].Value != "v511" || len(options[0].Name) != 80 || len(options[0].Description) != 200 {
+			t.Fatal("incorrect per-category limits")
+		}
+	}
+	r := &Relay{options: map[string]Capabilities{}}
+	check := func() map[string]Capabilities {
+		t.Helper()
+		out := r.sessionOptions()
+		data, err := json.Marshal(out)
+		if err != nil || len(data) > 512<<10 {
+			t.Fatalf("snapshot options size %d: %v", len(data), err)
+		}
+		return out
+	}
+	for _, count := range []int{2, 5, 20} {
+		for i := range count {
+			r.options[fmt.Sprintf("r%03d", i)] = full
+		}
+		out := check()
+		if len(out) != count {
+			t.Fatalf("lost routes at %d: %d", count, len(out))
+		}
+		for _, v := range out {
+			if !slices.Equal(v.Models, full.Models) || !slices.Equal(v.Modes, full.Modes) || !slices.Equal(v.Efforts, full.Efforts) || v.Current != full.Current || v.RequestedModel != "v0" {
+				t.Fatal("lost option IDs")
+			}
+			for _, options := range [][]SelectOption{v.ModelOptions, v.EffortOptions, v.ModeOptions} {
+				if count == 20 {
+					if len(options) != 0 {
+						t.Fatal("expected plain IDs only")
+					}
+				} else if len(options) != 512 || options[0].Description != "" || (options[0].Name != "") != (count == 2) || options[0].Value != "v0" {
+					t.Fatalf("unexpected metadata at %d routes", count)
+				}
+			}
+		}
+	}
+	if full.ModelOptions[0].Description == "" || full.ModeOptions[0].Name == "" {
+		t.Fatal("mutated cached probe")
+	}
+	for i := range 128 {
+		r.options[fmt.Sprintf("r%03d", i)] = Capabilities{Models: []string{strings.Repeat("<", 256)}, Modes: []string{strings.Repeat("&", 256)}, Efforts: []string{strings.Repeat(">", 256)}}
+	}
+	if got := check(); len(got) == 0 || len(got) == 128 {
+		t.Fatal("unbounded plain IDs or all routes lost")
+	}
+}
+
+func TestRemoveRoutePrunesCachedOptions(t *testing.T) {
+	r, _ := roleRelay(t)
+	r.mu.Lock()
+	r.options = map[string]Capabilities{"oi": {}, "antigravity": {}}
+	r.mu.Unlock()
+	if err := r.Apply(Action{Action: "remove", Agent: "antigravity"}); err != nil {
+		t.Fatal(err)
+	}
+	opts := r.Snapshot().Options
+	if _, ok := opts["oi"]; !ok || len(opts) != 1 {
+		t.Fatal("removed wrong cached options", opts)
+	}
+}
+
+func TestModernModeRemovalBlocksLegacyFallback(t *testing.T) {
+	initial := json.RawMessage(`{
+		"configOptions":[
+			{"id":"sandbox","category":"mode","type":"select","currentValue":"plan","options":[{"value":"read"}]},
+			{"id":"effort","type":"select","currentValue":"low","options":[{"value":"high"}]}
+		],
+		"modes":{"currentModeId":"plan","availableModes":[{"id":"plan"}]}
+	}`)
+	const updated = `{"id":"effort","type":"select","currentValue":"high"}`
+	for _, replies := range []string{
+		`{"jsonrpc":"2.0","id":1,"result":{"configOptions":[` + updated + `]}}` + "\n",
+		`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"config_option_update","configOptions":[` + updated + `]}}}
+{"jsonrpc":"2.0","id":1,"result":{}}
+`,
+	} {
+		d := delegate{in: bufio.NewReader(strings.NewReader(replies)), out: json.NewEncoder(io.Discard)}
+		got, err := d.configure("s", initial, SessionSettings{Mode: "plan", Effort: "high"})
+		if err == nil || got.Current.Mode != "" || len(got.Modes) != 0 || got.Current.Effort != "high" {
+			t.Fatalf("stale mode after config replacement: %+v %v", got, err)
+		}
+	}
+}
+
+func TestLegacySetModeConsumesConfigOptionUpdates(t *testing.T) {
+	initial := json.RawMessage(`{
+		"configOptions":[{"id":"model","type":"select","currentValue":"large"},{"id":"effort","type":"select","currentValue":"low"}],
+		"modes":{"currentModeId":"plan","availableModes":[{"id":"read"}]}
+	}`)
+	const changed = `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","type":"select","currentValue":"small"},{"id":"effort","type":"select","currentValue":"high"}]}}}` + "\n"
+	const result = `{"jsonrpc":"2.0","id":1,"result":{"currentModeId":"read"}}` + "\n"
+	want := SessionSettings{Mode: "read", Model: "large", Effort: "low"}
+	for _, tc := range []struct {
+		name, update string
+		ok           bool
+	}{
+		{"same session", changed, false},
+		{"other session", strings.Replace(changed, `"s"`, `"other"`, 1), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := delegate{in: bufio.NewReader(strings.NewReader(tc.update + result)), out: json.NewEncoder(io.Discard)}
+			got, err := d.configure("s", initial, want)
+			if tc.ok {
+				if err != nil || got.Current != want {
+					t.Fatalf("foreign update accepted: %+v %v", got, err)
+				}
+			} else if err == nil || got.Current.Model != "small" || got.Current.Effort != "high" || got.Current.Mode != "read" {
+				t.Fatalf("configuration drift not detected: %+v %v", got, err)
+			}
+		})
+	}
+	// A modern mode introduced by a notification stays authoritative even
+	// if another notification drops it before the RPC returns.
+	modern := strings.Replace(changed, `"configOptions":[`, `"configOptions":[{"id":"mode","type":"select","currentValue":"read"},`, 1)
+	d := delegate{in: bufio.NewReader(strings.NewReader(modern + changed + result)), out: json.NewEncoder(io.Discard)}
+	got, err := d.configure("s", initial, SessionSettings{Mode: "read"})
+	if err == nil || got.Current.Mode != "" {
+		t.Fatalf("stale legacy mode after modern update: %+v %v", got, err)
+	}
+}
+
+func TestDeepSeekHarnessSharedSkillConflict(t *testing.T) {
+	for _, ids := range [][]string{{"deepseek_harness", "codex"}, {"codex", "deepseek_harness"}} {
+		t.Run(ids[0]+" first", func(t *testing.T) {
+			r, _ := roleRelay(t)
+			queue := func(id string) ChangeView {
+				return applyRolePlan(t, r, "pending_approval", "access", "set", id, "--caller", "on")
+			}
+			first, second := queue(ids[0]), queue(ids[1])
+			if err := r.Apply(Action{Action: "approveChange", ChangeID: first.ID}); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.Apply(Action{Action: "approveAllChanges", ChangeIDs: []string{second.ID}}); err != nil {
+				t.Fatal(err)
+			}
+			if got := roleJSON[ChangeView](t, r, "change", "status", second.ID); got.Status != "conflict" || !strings.Contains(got.Error, "shared skill") {
+				t.Fatal(got)
+			}
+			if got := roleJSON[ChangeView](t, r, "change", "status", first.ID); got.Status != "applying" {
+				t.Fatal(got)
+			}
+		})
+	}
+}
+
+func TestLocalApprovalHasOwnExpiry(t *testing.T) {
+	r, _ := roleRelay(t)
+	c := applyRolePlan(t, r, "pending_approval", "access", "set", "gemini", "--caller", "on")
+	r.mu.Lock()
+	r.changes[c.ID].expires = time.Now().Add(time.Second)
+	r.mu.Unlock()
+	start := time.Now()
+	if err := r.Apply(Action{Action: "approveChange", ChangeID: c.ID}); err != nil {
+		t.Fatal(err)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	until := r.changes[c.ID].expires
+	if until.Before(start.Add(2*time.Minute)) || until.After(time.Now().Add(2*time.Minute)) {
+		t.Fatal("wrong applying deadline", until)
+	}
+	r.changes[c.ID].expires = time.Now().Add(-time.Second)
+	r.expireChanges()
+	if r.changes[c.ID] != nil {
+		t.Fatal("orphaned write retained")
+	}
+}
+
+func TestFullSelectRangeAndAccessBudget(t *testing.T) {
+	r, _ := roleRelay(t)
+	var choices []configChoice
+	for i := range 513 {
+		choices = append(choices, configChoice{SelectOption: SelectOption{Value: fmt.Sprintf("m%d", i), Name: strings.Repeat("<", 80), Description: strings.Repeat("&", 200)}})
+	}
+	config := sessionConfig{ConfigOptions: []sessionOption{{ID: "model", Type: "select", CurrentValue: json.RawMessage(`"m0"`), Options: choices}}}
+	initial, err := json.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sent bytes.Buffer
+	d := delegate{out: json.NewEncoder(&sent), in: bufio.NewReader(strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":{"configOptions":[{"id":"model","type":"select","currentValue":"m511"}]}}` + "\n"))}
+	if _, err := d.configure("s", initial, SessionSettings{Model: "m511"}); err != nil || !strings.Contains(sent.String(), `"value":"m511"`) {
+		t.Fatal("option 512 rejected", err)
+	}
+	sent.Reset()
+	if _, err := d.configure("s", initial, SessionSettings{Model: "m512"}); err == nil || sent.Len() != 0 {
+		t.Fatal("option 513 accepted")
+	}
+	full := config.capabilities()
+	r.mu.Lock()
+	r.options = map[string]Capabilities{"oi": full, "antigravity": full}
+	r.mu.Unlock()
+	list := roleJSON[[]accessInfo](t, r, "access", "list")
+	opts := map[string]Capabilities{}
+	for _, item := range list {
+		if item.Options != nil {
+			opts[item.ID] = *item.Options
+		}
+	}
+	data, err := json.Marshal(opts)
+	if err != nil || len(data) > 512<<10 || len(opts) != 2 || len(opts["oi"].Models) != 512 || len(opts["antigravity"].Models) != 512 {
+		t.Fatal("access list option budget", len(data), err)
+	}
+	show := roleJSON[accessInfo](t, r, "access", "show", "oi")
+	data, err = json.Marshal(show.Options)
+	if err != nil || len(data) > 512<<10 || show.Options == nil || len(show.Options.Models) != 512 {
+		t.Fatal("access show option budget", len(data), err)
+	}
+}
+
+func TestSettingsRejectUnicodeFormatCharacters(t *testing.T) {
+	for _, value := range []string{"m\u202e1", "m\u20661", "m\u200b1"} {
+		if validSetting(value) {
+			t.Fatalf("accepted invisible format in %q", value)
+		}
+	}
+	_, err := parseConfig([]string{"role", "update", "panel", "--members", "one", "--plan"}, nil, io.Discard)
+	if err == nil || err.Error() != "members must contain 2 to 8 distinct role IDs" {
+		t.Fatal(err)
+	}
+}
+
+func TestStoredFormatCharacterSettingLoadsButCannotBeSaved(t *testing.T) {
+	r, _ := roleRelay(t)
+	v := roleJSON[RoleView](t, r, "role", "show", "review").Role
+	v.Model = "legacy\u200bmodel"
+	old := Relay{settings: t.TempDir() + "/settings", cipher: r.cipher}
+	raw, err := json.Marshal(map[string]Role{v.ID: v})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := old.cipher.SealACPConfig(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writePrivate(old.settings+".roles", map[string]any{"version": 1, "sealed": sealed}); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.loadRoles(); err != nil || old.roles[v.ID].Model != v.Model {
+		t.Fatal("failed to load legacy role", err)
+	}
+	old.routes = map[string]Route{v.Executor: {ID: v.Executor}}
+	if err := old.saveRole(v, v.Revision, false); err == nil || err.Error() != "invalid role session settings" {
+		t.Fatal("saved legacy format character", err)
+	}
+	v.Model = "clean"
+	if err := old.saveRole(v, v.Revision, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{" leading", "trailing ", "control\x01", strings.Repeat("x", 257)} {
+		if validStoredSetting(bad) {
+			t.Fatalf("weakened existing storage rule: %q", bad)
+		}
 	}
 }

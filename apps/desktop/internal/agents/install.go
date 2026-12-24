@@ -89,7 +89,7 @@ var (
 	// placeholder.
 	placeholderBundle = loadBundle("redaction-placeholders", "0.1.0", false,
 		"SKILL.md", "references/shapes.md", "manifest.json")
-	delegateBundle = loadBundle("acp-delegate", "0.3.0", false, "SKILL.md", "manifest.json")
+	delegateBundle = loadBundle("acp-delegate", "0.3.1", false, "SKILL.md", "manifest.json")
 )
 
 // AgentSkillID names a skill AstrLink installs.
@@ -311,9 +311,10 @@ type hostGuardRecord struct {
 	Version uint32 `json:"version"`
 	// Claude is the Claude Code deny rules; the key predates the allow
 	// rules.
-	Claude      *ClaudeRuleRecord        `json:"claude,omitempty"`
-	ClaudeAllow *ClaudeRuleRecord        `json:"claude_allow,omitempty"`
-	Codex       *codexInstructionsRecord `json:"codex,omitempty"`
+	Claude        *ClaudeRuleRecord        `json:"claude,omitempty"`
+	ClaudeAllow   *ClaudeRuleRecord        `json:"claude_allow,omitempty"`
+	Codex         *codexInstructionsRecord `json:"codex,omitempty"`
+	CodexDelegate *codexInstructionsRecord `json:"codexDelegate,omitempty"`
 	// CodexRules means AstrLink wrote the Codex rules file, so startup does
 	// not re-create it after the user deletes it.
 	CodexRules bool `json:"codex_rules,omitempty"`
@@ -444,6 +445,11 @@ func Install(context *InstallContext, skillIDs []AgentSkillID, tools []AgentTool
 		if !toolDetected(home, tool.ID) {
 			return InstallReceipt{}, fmt.Errorf("selected agent tool %s is no longer detected", tool.ID.debugName())
 		}
+		if tool.ID == ToolCodex && slices.Contains(skillIDs, SkillACPDelegate) {
+			if err := agentskills.PreflightCodexInstructions(codexAgentsPath(home)); err != nil {
+				return InstallReceipt{}, err
+			}
+		}
 	}
 	needsCLI := false
 	for _, id := range skillIDs {
@@ -483,6 +489,13 @@ func Install(context *InstallContext, skillIDs []AgentSkillID, tools []AgentTool
 		}
 	}
 	distributions := RecordedWSL(context.Home)
+	var rollbacks []func() error
+	undo := func(err error) (InstallReceipt, error) {
+		for i := len(rollbacks) - 1; i >= 0; i-- {
+			err = errors.Join(err, rollbacks[i]())
+		}
+		return InstallReceipt{}, err
+	}
 	for _, home := range context.Homes() {
 		var toolIDs []AgentToolID
 		for _, id := range allTools {
@@ -497,15 +510,21 @@ func Install(context *InstallContext, skillIDs []AgentSkillID, tools []AgentTool
 			continue
 		}
 		var homeFiles []string
+		sharedOther := slices.ContainsFunc(toolIDs, func(id AgentToolID) bool {
+			return id != ToolCodex && id.usesSharedSkills()
+		})
 		for _, id := range toolIDs {
 			for _, skill := range skills {
 				policy := ""
 				if skill == SkillACPDelegate {
 					policy = policies[toolSkillDir(home, delegateBundle, id)]
 				}
-				path, err := installTool(home, skill.bundle(), id, policy)
+				path, rollback, err := installTool(home, skill.bundle(), id, policy)
 				if err != nil {
-					return InstallReceipt{}, err
+					return undo(err)
+				}
+				if rollback != nil && !sharedOther {
+					rollbacks = append(rollbacks, rollback)
 				}
 				homeFiles = append(homeFiles, path)
 			}
@@ -517,26 +536,34 @@ func Install(context *InstallContext, skillIDs []AgentSkillID, tools []AgentTool
 			if *tool.PiExtension {
 				path, err := agentskills.InstallPiExtension(home.PiAgentDir(), home.Shown(acpBinaryDest(home.Host)))
 				if err != nil {
-					return InstallReceipt{}, err
+					return undo(err)
 				}
 				homeFiles = append(homeFiles, path)
 			} else if err := removePiWatcher(home); err != nil {
-				return InstallReceipt{}, err
+				return undo(err)
 			}
 		}
 		if needsCLI {
 			guards, err := installHostGuards(context, home, toolIDs)
 			if err != nil {
-				return InstallReceipt{}, err
+				return undo(err)
 			}
 			homeFiles = append(homeFiles, guards...)
+		}
+		if slices.Contains(skills, SkillACPDelegate) && slices.Contains(toolIDs, ToolCodex) {
+			rollbackHint, err := installCodexDelegate(home)
+			if err != nil {
+				return undo(err)
+			}
+			rollbacks = append(rollbacks, rollbackHint)
+			homeFiles = append(homeFiles, codexAgentsPath(home), hostGuardsPath(home.Dir()))
 		}
 		// A distribution keeps its own receipt, so it syncs and uninstalls
 		// like the desktop user's home.
 		if distribution := home.Distribution(); distribution != "" {
 			receipt, err := writeReceipt(home.Dir(), skills, cliBinary, slices.Clone(homeFiles), []string{})
 			if err != nil {
-				return InstallReceipt{}, err
+				return undo(err)
 			}
 			homeFiles = receipt.Files
 			distributions = append(distributions, distribution)
@@ -544,7 +571,11 @@ func Install(context *InstallContext, skillIDs []AgentSkillID, tools []AgentTool
 		files = append(files, homeFiles...)
 	}
 	sort.Strings(distributions)
-	return writeReceipt(context.Home, skills, cliBinary, files, slices.Compact(distributions))
+	receipt, err := writeReceipt(context.Home, skills, cliBinary, files, slices.Compact(distributions))
+	if err != nil {
+		return undo(err)
+	}
+	return receipt, nil
 }
 
 // writeReceipt records what an install wrote, the receipt itself included.
@@ -660,6 +691,11 @@ func SyncInstalledSkills(home Home) error {
 		if isOursSkill(canonical, canonical, bundle) {
 			if err := writeSkillTree(home, bundle, canonical); err != nil {
 				return err
+			}
+			if skill == SkillACPDelegate {
+				if err := syncCodexDelegate(home); err != nil {
+					return err
+				}
 			}
 		}
 		for _, id := range allTools {
@@ -1040,6 +1076,9 @@ func skillStatus(home Home, skill AgentSkillID, id AgentToolID, detected bool) A
 	previewPaths := []string{dir}
 	if skill == SkillACPDelegate {
 		previewPaths = append(previewPaths, acpBinaryDest(home.Host))
+		if id == ToolCodex {
+			previewPaths = append(previewPaths, codexAgentsPath(home), hostGuardsPath(home.Dir()))
+		}
 	}
 	if bundle.needsCLI {
 		previewPaths = append(previewPaths, cliBinaryDest(home.Host))
@@ -1143,18 +1182,20 @@ func writeCanonicalSkill(home Home, bundle *skillBundle) (string, error) {
 	return dest, writeSkillTree(home, bundle, dest)
 }
 
-func installTool(home Home, bundle *skillBundle, id AgentToolID, approval string) (string, error) {
+func installTool(home Home, bundle *skillBundle, id AgentToolID, approval string) (string, func() error, error) {
 	skill := toolSkillDir(home, bundle, id)
 	// Never leave a duplicate Codex copy beside a shared installation.
 	if id.usesSharedSkills() {
 		if err := migrateLegacyCodexSkill(home, bundle); err != nil {
-			return "", err
+			return "", nil, err
 		}
 	}
-	if err := writeSkillTreeWithPolicy(home, bundle, skill, approval); err != nil {
-		return "", err
+	// Snapshot after migration so a legacy install counts as existing.
+	if bundle == delegateBundle && id == ToolCodex {
+		rollback, err := installCodexDelegateTree(home, skill, approval)
+		return skill, rollback, err
 	}
-	return skill, nil
+	return skill, nil, writeSkillTreeWithPolicy(home, bundle, skill, approval)
 }
 
 func uninstallTool(home Home, bundle *skillBundle, id AgentToolID) error {
@@ -1180,6 +1221,14 @@ func writeSkillTree(home Home, bundle *skillBundle, dest string) error {
 }
 
 func writeSkillTreeWithPolicy(home Home, bundle *skillBundle, dest, approval string) error {
+	return writeSkillTreeTracked(home, bundle, dest, approval, nil)
+}
+
+// Record the bytes passed to the writer, so a concurrent edit immediately
+// after a write cannot be mistaken for our own replacement during rollback.
+var writeSkillFile = WriteText
+
+func writeSkillTreeTracked(home Home, bundle *skillBundle, dest, approval string, written map[string]string) error {
 	cli := cliCommand(home)
 	if bundle == delegateBundle {
 		cli = quoteCLI(home.Shown(acpBinaryDest(home.Host)), home.Windows())
@@ -1187,7 +1236,7 @@ func writeSkillTreeWithPolicy(home Home, bundle *skillBundle, dest, approval str
 	info, err := os.Lstat(dest)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return writeSkillFiles(dest, bundle, nil, cli, approval)
+		return writeSkillFiles(dest, bundle, nil, cli, approval, written)
 	case err != nil:
 		return fmt.Errorf("unable to inspect %s: %v", dest, ioError(err))
 	case info.Mode()&fs.ModeSymlink != 0:
@@ -1197,7 +1246,7 @@ func writeSkillTreeWithPolicy(home Home, bundle *skillBundle, dest, approval str
 		if err := RemovePath(dest); err != nil {
 			return err
 		}
-		return writeSkillFiles(dest, bundle, nil, cli, approval)
+		return writeSkillFiles(dest, bundle, nil, cli, approval, written)
 	}
 	managed, ok := readManagedManifest(dest)
 	if !ok || !managed.isOurs(bundle) {
@@ -1206,10 +1255,10 @@ func writeSkillTreeWithPolicy(home Home, bundle *skillBundle, dest, approval str
 	if approval == "" {
 		approval = managed.approval
 	}
-	return writeSkillFiles(dest, bundle, &managed, cli, approval)
+	return writeSkillFiles(dest, bundle, &managed, cli, approval, written)
 }
 
-func writeSkillFiles(dest string, bundle *skillBundle, existing *managedManifest, cli, approval string) error {
+func writeSkillFiles(dest string, bundle *skillBundle, existing *managedManifest, cli, approval string, written map[string]string) error {
 	if err := os.MkdirAll(dest, 0o777); err != nil {
 		return fmt.Errorf("unable to create %s: %v", dest, ioError(err))
 	}
@@ -1238,11 +1287,19 @@ func writeSkillFiles(dest string, bundle *skillBundle, existing *managedManifest
 			}
 		}
 		if overwrite {
-			if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
-				return fmt.Errorf("unable to create %s: %v", filepath.Dir(path), ioError(err))
-			}
-			if err := os.WriteFile(path, []byte(contents), 0o666); err != nil {
-				return fmt.Errorf("unable to write %s: %v", path, ioError(err))
+			if written != nil {
+				prev, existed := written[file.relative]
+				if err := writeSkillFile(path, contents, WriteOptions{Expected: ExpectText(prev, existed)}); err != nil {
+					return err
+				}
+				written[file.relative] = contents
+			} else {
+				if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
+					return fmt.Errorf("unable to create %s: %v", filepath.Dir(path), ioError(err))
+				}
+				if err := os.WriteFile(path, []byte(contents), 0o666); err != nil {
+					return fmt.Errorf("unable to write %s: %v", path, ioError(err))
+				}
 			}
 			nextHashes[file.relative] = desiredHash
 		} else if hasRecorded {
@@ -1252,7 +1309,17 @@ func writeSkillFiles(dest string, bundle *skillBundle, existing *managedManifest
 			nextHashes[file.relative] = recorded
 		}
 	}
-	return writeManifestWithPolicy(dest, bundle, nextHashes, approval)
+	manifest := manifestWithPolicy(bundle, nextHashes, approval)
+	if written != nil {
+		prev, existed := written[managedFilesName]
+		if err := writeSkillFile(managedFilesPath(dest), manifest, WriteOptions{Expected: ExpectText(prev, existed)}); err != nil {
+			return err
+		}
+		written[managedFilesName] = manifest
+	} else if err := writeTextFile(managedFilesPath(dest), manifest); err != nil {
+		return err
+	}
+	return nil
 }
 
 func writeManagedManifest(dest string, bundle *skillBundle, files map[string]string) error {
@@ -1260,6 +1327,10 @@ func writeManagedManifest(dest string, bundle *skillBundle, files map[string]str
 }
 
 func writeManifestWithPolicy(dest string, bundle *skillBundle, files map[string]string, approval string) error {
+	return writeTextFile(managedFilesPath(dest), manifestWithPolicy(bundle, files, approval))
+}
+
+func manifestWithPolicy(bundle *skillBundle, files map[string]string, approval string) string {
 	hashes := map[string]any{}
 	for relative, hash := range files {
 		hashes[relative] = hash
@@ -1273,7 +1344,7 @@ func writeManifestWithPolicy(dest string, bundle *skillBundle, files map[string]
 	if approval != "" && bundle == delegateBundle {
 		manifest["approval"] = approval
 	}
-	return writeTextFile(managedFilesPath(dest), format.EncodePretty(manifest)+"\n")
+	return format.EncodePretty(manifest) + "\n"
 }
 
 func refuseOverwrite(bundle *skillBundle, dest string) error {
@@ -2053,7 +2124,7 @@ func installHostGuards(context *InstallContext, home Home, toolIDs []AgentToolID
 			return nil, err
 		}
 		block := codexGuardBlock(home, context.DataDirectories, context.RawKeyPins)
-		if err := writeText(path, MergeCodexAgentsGuard(existing, block)); err != nil {
+		if err := writeCodexInstructions(path, existing, MergeCodexAgentsGuard(existing, block)); err != nil {
 			return nil, err
 		}
 		files = append(files, path)
@@ -2122,22 +2193,8 @@ func uninstallHostGuards(home Home) error {
 			}
 		}
 	}
-	// The markers identify the section even if the record was lost.
-	agentsPath := codexAgentsPath(home)
-	raw, ok, err = ReadOptional(agentsPath)
-	if err != nil {
+	if err := removeCodexInstructions(home, record, true); err != nil {
 		return err
-	}
-	if _, _, found := codexGuardRange(raw); ok && found {
-		next := RemoveCodexAgentsGuard(raw)
-		created := record.Codex != nil && record.Codex.CreatedFile
-		if strings.TrimSpace(next) == "" && created {
-			if err := RemovePath(agentsPath); err != nil {
-				return err
-			}
-		} else if err := writeText(agentsPath, next); err != nil {
-			return err
-		}
 	}
 	// The marker identifies the rules file even if the record was lost.
 	rulesPath := codexRulesPath(home)
@@ -2223,7 +2280,7 @@ func SyncInstalledHostGuards(home Home, dataDirectories, rawKeyPins []string) er
 		if start, end, found := codexGuardRange(existing); ok && found {
 			block := codexGuardBlock(home, dataDirectories, rawKeyPins)
 			if existing[start:end] != block {
-				if err := writeText(path, MergeCodexAgentsGuard(&existing, block)); err != nil {
+				if err := writeCodexInstructions(path, &existing, MergeCodexAgentsGuard(&existing, block)); err != nil {
 					return err
 				}
 			}
