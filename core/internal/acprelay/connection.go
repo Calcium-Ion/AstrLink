@@ -134,19 +134,7 @@ func (c *connection) stream(ctx context.Context, input *bufio.Reader, socket net
 	_ = socket.SetDeadline(time.Time{})
 	client, agent := frames(ctx, input), frames(ctx, bufio.NewReader(stdout))
 	deliver := c.hook.bindDim(ctx, stdin, agent, func(f frame) error {
-		if c.remote != nil && !c.remote.acceptAgent(c, f.m) {
-			return io.ErrUnexpectedEOF
-		}
-		if c.hello.Mode == "run" && f.m.Method == "_relay/permission" {
-			// Only Core can issue a caller review ticket.
-			return nil
-		}
-		_ = socket.SetWriteDeadline(time.Now().Add(30 * time.Second))
-		if notice := c.fromAgent(f.m); notice != nil {
-			return json.NewEncoder(socket).Encode(notice)
-		}
-		_, err := socket.Write(f.raw)
-		return err
+		return c.deliver(ctx, socket, stdin, f)
 	})
 	var reviewClock <-chan time.Time
 	if c.remote != nil {
@@ -237,13 +225,35 @@ func (c *connection) stream(ctx context.Context, input *bufio.Reader, socket net
 			if p == nil || c.permissions[string(p.request)] != p || p.turn != d.turn {
 				continue
 			}
-			answer := rpcResult(p.request, map[string]any{"outcome": map[string]string{"outcome": "selected", "optionId": d.option}})
-			if err := json.NewEncoder(stdin).Encode(answer); err != nil {
+			if err := json.NewEncoder(stdin).Encode(p.selection(d.option)); err != nil {
 				return
 			}
 			c.clearPermission(string(p.request))
 		}
 	}
+}
+
+func (c *connection) deliver(ctx context.Context, socket net.Conn, stdin io.Writer, f frame) error {
+	if c.remote != nil && !c.remote.acceptAgent(c, f.m) {
+		return io.ErrUnexpectedEOF
+	}
+	if c.hello.Mode == "run" && f.m.Method == "_relay/permission" {
+		// Only Core can issue a caller review ticket.
+		return nil
+	}
+	_ = socket.SetWriteDeadline(time.Now().Add(30 * time.Second))
+	if replacement := c.fromAgent(f.m); replacement != nil {
+		if replacement.Method == "" {
+			// Respond here: this loop also consumes the desktop action queue.
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return json.NewEncoder(stdin).Encode(replacement)
+		}
+		return json.NewEncoder(socket).Encode(replacement)
+	}
+	_, err := socket.Write(f.raw)
+	return err
 }
 
 type textBlock struct {
@@ -370,7 +380,8 @@ func (c *connection) recordUpdate(params json.RawMessage) {
 	}
 }
 
-// Delegated calls get a relay notice in place of the agent's permission RPC.
+// Replace delegated permission requests with a notice to the caller or an
+// immediate RPC response to the agent.
 // Editor requests pass through unchanged.
 func (c *connection) fromAgent(m message) *message {
 	id := string(m.ID)
@@ -398,6 +409,12 @@ func (c *connection) fromAgent(m message) *message {
 					display.ID = newID()
 				}
 				request := &pendingPermission{turn: t, request: m.ID, display: display}
+				if c.hello.Mode == "run" && c.hello.Approval == "auto" {
+					if opt := request.option("allow"); opt != "" {
+						answer := request.selection(opt)
+						return &answer
+					}
+				}
 				c.permissions[id] = request
 				return c.registerPermission(request, p.ToolCall)
 			}

@@ -13,20 +13,28 @@ export interface RelayRole extends RoleSettings {
   whenToUse: string;
   instructions: string;
   enabled: boolean;
-  approval: "manual" | "caller";
+  approval: "manual" | "caller" | "auto";
   allowTuning: boolean;
   revision: string;
   available?: boolean;
+}
+export interface RelaySelectOption {
+  value: string;
+  name?: string;
+  description?: string;
 }
 export interface RelayOptions {
   current: RoleSettings;
   models: string[];
   efforts: string[];
   modes: string[];
+  modelOptions?: RelaySelectOption[];
+  effortOptions?: RelaySelectOption[];
+  modeOptions?: RelaySelectOption[];
 }
 export interface RoleRun {
   candidates?: Pick<RelayRole, "id" | "name" | "revision">[];
-  approval?: "manual" | "caller";
+  approval?: "manual" | "caller" | "auto";
   id: string;
   name: string;
   revision: string;
@@ -55,6 +63,7 @@ export interface ConfigChange {
   created: string;
   revision?: string;
   needsApproval: boolean;
+  autoApproval?: boolean;
   before?: Record<string, unknown>;
   after?: Record<string, unknown>;
   affected?: string[];
@@ -139,6 +148,7 @@ export function candidateStatus(c: RelayCandidate) {
 
 export interface RelayStatus {
   roles?: RelayRole[];
+  roleEditUnlockedUntil?: string;
   changes?: ConfigChange[];
   sessionOptions?: Record<string, RelayOptions>;
   instance: "dev" | "default" | "server";
@@ -179,6 +189,9 @@ export type RelayAction =
     }
   | { action: "probeOptions"; agent: string; model: string }
   | { action: "approveChange" | "rejectChange"; changeId: string }
+  | { action: "unlockRoleEdits" }
+  | { action: "lockRoleEdits" }
+  | { action: "approveAllChanges"; changeIds: string[] }
   | { action: "clearHistory" }
   | { action: "addLocal"; agent: string }
   | { action: "rescan" }

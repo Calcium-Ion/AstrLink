@@ -24,6 +24,9 @@ type DesktopStore interface {
 }
 
 type Relay struct {
+	roleEditUnlockedUntil time.Time
+	roleEditUnlockGen     uint64
+
 	adapters    *adapterStore
 	candidates  []Candidate
 	scanned     time.Time
@@ -55,6 +58,8 @@ type Relay struct {
 }
 
 type Snapshot struct {
+	RoleEditUnlockedUntil *time.Time `json:"roleEditUnlockedUntil,omitempty"`
+
 	Roles      []RoleView              `json:"roles"`
 	Changes    []ChangeView            `json:"changes,omitempty"`
 	Options    map[string]Capabilities `json:"sessionOptions,omitempty"`
@@ -119,7 +124,10 @@ type turn struct {
 }
 
 type Action struct {
+	DurationSeconds int `json:"durationSeconds,omitempty"`
+
 	Role       *Role       `json:"role,omitempty"`
+	ChangeIDs  []string    `json:"changeIds,omitempty"`
 	ChangeID   string      `json:"changeId,omitempty"`
 	Failure    string      `json:"failure,omitempty"`
 	Model      string      `json:"model,omitempty"`
@@ -261,7 +269,8 @@ func (r *Relay) connect(socket net.Conn) {
 		_ = out.Encode(response)
 		return
 	}
-	if h.Approval != "" && (h.Mode != "run" || h.Approval != "caller") {
+	// Validate the wire value before startRole. Only a saved role can grant auto.
+	if h.Approval != "" && (h.Mode != "run" || h.Approval != "caller" && h.Approval != "manual") {
 		_ = out.Encode(reply{Error: "invalid approval mode"})
 		return
 	}
@@ -274,6 +283,8 @@ func (r *Relay) connect(socket net.Conn) {
 			_ = out.Encode(reply{Error: err.Error()})
 			return
 		}
+	} else if h.Approval == "manual" {
+		h.Approval = ""
 	}
 	if h.Mode != "stdio" && h.Mode != "run" || !routeID.MatchString(h.Agent) {
 		_ = out.Encode(reply{Error: "unknown ACP agent or mode"})
@@ -355,7 +366,12 @@ func (r *Relay) Snapshot() Snapshot {
 		r.scanned = time.Now()
 	}
 	agents := r.catalog()
-	return Snapshot{Roles: r.roleViews(agents, true), Changes: r.changeViews(), Options: r.sessionOptions(), Instance: r.instance, Agents: agents, Turns: r.turnsLocked(), Activity: r.history.stats, Candidates: r.candidates}
+	view := Snapshot{Roles: r.roleViews(agents, true), Changes: r.changeViews(), Options: r.sessionOptions(), Instance: r.instance, Agents: agents, Turns: r.turnsLocked(), Activity: r.history.stats, Candidates: r.candidates}
+	if r.roleEditUnlockedUntil.After(time.Now()) {
+		until := r.roleEditUnlockedUntil.UTC()
+		view.RoleEditUnlockedUntil = &until
+	}
+	return view
 }
 
 func (r *Relay) turns() []Turn {
@@ -396,6 +412,22 @@ func (r *Relay) Apply(a Action) error {
 		return errors.New("ACP Link is stopping")
 	}
 	switch a.Action {
+	case "unlockRoleEdits":
+		if a.DurationSeconds < 0 || a.DurationSeconds > 900 {
+			return errors.New("role edit unlock duration must be between 0 and 900 seconds")
+		}
+		if a.DurationSeconds == 0 {
+			a.DurationSeconds = 900
+		}
+		r.roleEditUnlockGen++
+		r.roleEditUnlockedUntil = time.Now().UTC().Add(time.Duration(a.DurationSeconds) * time.Second)
+		return nil
+	case "lockRoleEdits":
+		r.roleEditUnlockGen++
+		r.roleEditUnlockedUntil = time.Time{}
+		return nil
+	case "approveAllChanges":
+		return r.approveAllChanges(a.ChangeIDs)
 	case "saveRole", "deleteRole":
 		return r.changeRole(a)
 	case "approveChange", "rejectChange", "completeChange":

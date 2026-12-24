@@ -14,9 +14,14 @@ func RemoveDelegate(context *InstallContext, id AgentToolID) error {
 		return errors.New("unknown delegation client")
 	}
 	defer LockHostFiles()()
-	dir := toolSkillDir(context.local(), delegateBundle, id)
+	home := context.local()
+	dir := toolSkillDir(home, delegateBundle, id)
+	shared := id == ToolCodex || id.usesSharedSkills()
 	info, err := os.Lstat(dir)
 	if os.IsNotExist(err) {
+		if shared {
+			return removeCodexDelegate(home)
+		}
 		return nil
 	}
 	if err != nil || !info.IsDir() {
@@ -37,6 +42,27 @@ func RemoveDelegate(context *InstallContext, id AgentToolID) error {
 		if err != nil || m.hashes[f.relative] != sha256Hex(data) {
 			return refuseOverwrite(delegateBundle, dir)
 		}
+	}
+	// Validate ownership before touching the hint. Move the shared skill
+	// aside first so a failed hint edit can restore it intact.
+	if shared {
+		// A writable parent allows a rename even when the skill directory
+		// itself is read-only. Check that its contents can be removed first.
+		probe, err := os.CreateTemp(dir, ".remove-*")
+		if err != nil {
+			return err
+		}
+		if err := errors.Join(probe.Close(), os.Remove(probe.Name())); err != nil {
+			return err
+		}
+		staged := TemporarySibling(filepath.Dir(dir), filepath.Base(dir))
+		if err := os.Rename(dir, staged); err != nil {
+			return err
+		}
+		if err := removeCodexDelegate(home); err != nil {
+			return errors.Join(err, os.Rename(staged, dir))
+		}
+		dir = staged
 	}
 	for _, f := range delegateBundle.files {
 		if err := os.Remove(filepath.Join(dir, f.relative)); err != nil {

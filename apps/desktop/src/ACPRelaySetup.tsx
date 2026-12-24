@@ -28,7 +28,6 @@ import {
   type ApprovalPolicy,
   type AgentInstallStatus,
   type AgentToolStatus,
-  type AgentToolTarget,
 } from "./agent-install-model";
 import {
   catalogClientName,
@@ -378,19 +377,6 @@ function editorLine(
     missing,
     stale,
   };
-}
-
-/** Tools that share one skill directory install together. */
-function installTargets(tool: AgentToolStatus, tools: AgentToolStatus[]) {
-  const group = sharedSkillTools.includes(tool.id)
-    ? tools.filter(
-        (item) =>
-          item.detected &&
-          item.wsl === tool.wsl &&
-          sharedSkillTools.includes(item.id),
-      )
-    : [tool];
-  return group.map(({ id, wsl }): AgentToolTarget => ({ id, wsl }));
 }
 
 function delegateInstalled(tool: AgentToolStatus) {
@@ -902,15 +888,7 @@ export function ACPRelaySetup({
             ...(changeWatch && currentSkill?.pi_extension_path
               ? [currentSkill.pi_extension_path]
               : []),
-            ...tools.tools
-              .filter((tool) =>
-                installTargets(install, tools.tools).some(
-                  (target) => target.id === tool.id && target.wsl === tool.wsl,
-                ),
-              )
-              .flatMap((tool) => tool.skills)
-              .filter((skill) => skill.id === "acp-delegate")
-              .flatMap((skill) => skill.preview_paths),
+            ...(currentSkill?.preview_paths ?? []),
           ]),
         ]
       : [];
@@ -921,11 +899,16 @@ export function ACPRelaySetup({
     try {
       await installAgentDebug(
         ["acp-delegate"],
-        installTargets(install, tools.tools).map((target) => ({
-          ...target,
-          approval: policy,
-          ...(target.id === "pi" && changeWatch ? { pi_extension: watch } : {}),
-        })),
+        [
+          {
+            id: install.id,
+            wsl: install.wsl,
+            approval: policy,
+            ...(install.id === "pi" && changeWatch
+              ? { pi_extension: watch }
+              : {}),
+          },
+        ],
       );
       notify.success(
         t("acpRelay.delegate.done", { tool: toolName(install, t) }),

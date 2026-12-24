@@ -1,21 +1,22 @@
 ---
 name: acp-delegate
 description: >
-  Delegate coding tasks through ACP Link, including requests prefixed with
-  "acpl" (e.g. "acpl 让 Claude 审核改动"). Follow progress, review one-time tool
-  requests when authorized, and report the result. Manage ACP Link roles,
-  models, thinking levels and caller or executor access when explicitly
-  requested. Skip delegation through Paseo and questions about the ACP protocol
-  itself.
+  "acpl" is shorthand for ACP Link. Use it to delegate coding tasks such as
+  "acpl 让 Claude 审核改动". Follow progress, review authorized one-time tool
+  requests and report results. Inspect or manage ACP Link roles, models,
+  thinking levels, session modes and caller or executor access (e.g.
+  "帮我看看我的 acpl 角色" or "acpl 设置角色"). Skip delegation through Paseo
+  and generic questions about the ACP protocol.
 ---
 
-# Delegate a coding task
+# Delegate tasks and manage ACP Link
 
-A leading `acpl` (case-insensitive) selects ACP Link for this delegation. Leave
-the prefix out of the task you send to the agent. If the user selects `paseo` or
-another service, use that service's skill instead. If several services can
-handle the task and the choice is unclear, ask which to use before starting.
-Never silently switch services.
+`acpl` (case-insensitive) means ACP Link, both as a task prefix and in requests
+to view or configure roles or access. For role and access requests, see “Manage
+configuration”. When delegating, leave the prefix out of the task you send to
+the agent. If the user selects `paseo` or another service, use that service's
+skill instead. If several services can handle the task and the choice is
+unclear, ask which to use before starting. Never silently switch services.
 
 The target uses its own login and tools. Keep the same launcher, instance and
 remote profile for the whole task, including approvals. For a local development
@@ -67,8 +68,11 @@ requests to edit saved settings separately under “Manage configuration”.
    a remote route run
    `{{ACP_CLI}} run WORKER/AGENT --project PROJECT --async --caller CALLER -- 'task'`
    using the project and route from list. Never upload local files implicitly.
-   Add `--approval caller` before `--` only for authorized caller review and
-   only when the role also permits caller review.
+   If the user explicitly requests manual review for this task, pass
+   `--approval desktop` for local delegation or `--approval web` for remote
+   delegation before `--`. This enforces manual review even when the role uses
+   `auto` or `caller`. Otherwise, add `--approval caller` before `--` only for
+   authorized caller review when the role also permits it.
 
 4. Keep the returned `taskId` private. Use it as TASK below. The relay owns the
    running task. Do not launch another copy when a wait ends or fails. For a new
@@ -88,16 +92,23 @@ minutes and do not survive a relay restart.
    `access show ID`. Use `access probe ID --as caller` for the delegation skill.
    A disabled executor only reports installation and availability. To inspect an
    enabled executor's ACP session options without sending a prompt, use
-   `access probe ID --as executor` and optionally `--model ID`. Use advertised
-   IDs. An empty option inherits the CLI setting.
+   `access probe ID --as executor` and optionally `--model ID`. The probe
+   returns raw IDs in `modes`, `models` and `efforts`, with labels and
+   descriptions in `modeOptions`, `modelOptions` and `effortOptions`. Match the
+   user's requested name to the advertised label and use its ID. For example,
+   Codex “Auto review” may map to `agent` and Claude “Auto” to `auto`. Never
+   guess the ID. An empty option inherits the CLI setting.
 2. Preview the exact change with `--plan`, including `--if-revision REV` for
    existing entries. Never include credentials or environment secrets.
    - `role create ID --name NAME --executor ROUTE --when 'suitable tasks'` and
      `role update ID` accept `--instructions`, `--model`, `--effort`, `--mode`
-     and `--approval manual|caller`. The caller uses the description to choose.
-     The executor receives the instructions. For multi-field edits pass one JSON
-     object via `--from-stdin` with only changed fields. Use `whenToUse` for the
-     description. Use `role enable|disable|delete ID` for lifecycle changes.
+     and `--approval manual|caller|auto`. Setting `auto` always requires
+     operator confirmation in ACP Link. It automatically approves single
+     `allow_once` tool requests on that role. The caller uses the description to
+     choose. The executor receives the instructions. For multi-field edits pass
+     one JSON object via `--from-stdin` with only changed fields. Use
+     `whenToUse` for the description. Use `role enable|disable|delete ID` for
+     lifecycle changes.
    - `access set ID --caller on|off` manages the delegation Skill. Check shared
      clients. For a new installation review is manual unless explicitly
      configured via `--approval manual|caller|ask`.
@@ -108,7 +119,9 @@ minutes and do not survive a relay restart.
      `access editor zed|jetbrains --routes ID,ID` replaces this instance's
      editor route selection.
 3. Review the returned diff against the request. Submit the unchanged plan once
-   via `change apply CHANGE_ID`. On `pending_approval` ask the user to review
+   via `change apply CHANGE_ID`. If the status is already `applied` (for
+   example, role editing is unlocked or `allowTuning` applies), report the
+   completed change directly. Only on `pending_approval` ask the user to review
    the diff under CLI changes in ACP Link. Only the operator may approve. Never
    use task permission commands to approve configuration changes.
 4. Use `change status CHANGE_ID` to check the outcome. Only report success on
@@ -118,7 +131,9 @@ minutes and do not survive a relay restart.
 
 ## Approval policy
 
-- `manual` leaves requests with the user in ACP Link.
+- `manual` leaves requests with the user in ACP Link. Enforce an explicit
+  request for manual review with `--approval desktop` (local) or
+  `--approval web` (remote).
 - `caller` delegates one-time review to the calling AI. Respect any request for
   manual review.
 - `ask` uses the user's choice for this task. Ask before starting if the user

@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ACPRelayPanel, type ACPRelayView } from "./ACPRelayPanel";
 import type {
+  ConfigChange,
   RelayCandidate,
   RelayEditorStatus,
   RelayRoute,
@@ -296,6 +297,7 @@ it("installs the delegation skill only for the chosen tool", async () => {
   );
   expect(confirm.querySelector('[role="checkbox"]')).toBeNull();
   await act(async () => buttonIn(confirm, "Install").click());
+  await settleClosedLayer();
   expect(bridge.installAgentDebug).toHaveBeenCalledExactlyOnceWith(
     ["acp-delegate"],
     [{ id: "claude", wsl: null, approval: "caller" }],
@@ -310,6 +312,7 @@ it("persists an explicit ask-per-task choice on the first install", async () => 
   const confirm = document.querySelector<HTMLElement>('[role="alertdialog"]')!;
   await act(async () => buttonIn(confirm, "Ask per task").click());
   await act(async () => buttonIn(confirm, "Install").click());
+  await settleClosedLayer();
   expect(bridge.installAgentDebug).toHaveBeenCalledWith(
     ["acp-delegate"],
     [{ id: "claude", wsl: null, approval: "ask" }],
@@ -322,7 +325,19 @@ function withInstalledSkill(...ids: AgentToolId[]) {
     tools: ids.map((id) => ({
       ...tools.tools[0],
       id,
-      skills: [{ ...tools.tools[0].skills[0], installed: true }],
+      skills: [
+        {
+          ...tools.tools[0].skills[0],
+          installed: true,
+          preview_paths: [
+            "~/.agents/skills/acp-delegate/SKILL.md",
+            ...(id === "codex" ? ["~/.codex/AGENTS.md"] : []),
+          ],
+          ...(id === "pi"
+            ? { pi_extension_path: "~/.pi/agent/extensions/acp.ts" }
+            : {}),
+        },
+      ],
     })),
   });
 }
@@ -887,13 +902,40 @@ it("keeps Pi notification consent specific to Pi when the skill is shared", asyn
   await act(async () =>
     confirm.querySelector<HTMLButtonElement>('[role="checkbox"]')!.click(),
   );
+  const paths = [...confirm.querySelectorAll("details li")].map(
+    (li) => li.textContent,
+  );
+  expect(paths).toContain("~/.agents/skills/acp-delegate/SKILL.md");
+  expect(paths).toContain("~/.pi/agent/extensions/acp.ts");
+  expect(paths).not.toContain("~/.codex/AGENTS.md");
   await act(async () => buttonIn(confirm, "Save").click());
-  expect(bridge.installAgentDebug).toHaveBeenCalledWith(
+  await settleClosedLayer();
+  expect(bridge.installAgentDebug).toHaveBeenCalledExactlyOnceWith(
     ["acp-delegate"],
-    [
-      { id: "codex", wsl: null, approval: "caller" },
-      { id: "pi", wsl: null, approval: "caller", pi_extension: true },
-    ],
+    [{ id: "pi", wsl: null, approval: "caller", pi_extension: true }],
+  );
+});
+
+it("previews Codex instructions when Codex is explicitly selected alongside Pi", async () => {
+  withInstalledSkill("codex", "pi");
+  bridge.installAgentDebug.mockResolvedValue(undefined);
+  await render(true);
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>(
+        'button[aria-label="Delegation settings for Codex"]',
+      )!
+      .click(),
+  );
+  const confirm = document.querySelector<HTMLElement>('[role="alertdialog"]')!;
+  expect(confirm.querySelector("details")?.textContent).toContain(
+    "~/.codex/AGENTS.md",
+  );
+  await act(async () => buttonIn(confirm, "Save").click());
+  await settleClosedLayer();
+  expect(bridge.installAgentDebug).toHaveBeenCalledExactlyOnceWith(
+    ["acp-delegate"],
+    [{ id: "codex", wsl: null, approval: "caller" }],
   );
 });
 
@@ -1056,6 +1098,7 @@ it.each([
     await render(true);
     const part = container.querySelector('[data-slot="acp-changes"]')!;
     expect(part.textContent).toContain("gemini");
+    expect(part.textContent).not.toContain("Approve all");
     expect(part.textContent).toContain("Disabled");
     expect(part.textContent).toContain("Enabled");
     expect(onPendingChange).toHaveBeenLastCalledWith(1);
@@ -1084,7 +1127,7 @@ it("shows a blocked role task with requested and reported settings in task detai
         { id: "review", name: "Regression review", revision: "r1" },
         { id: "former", name: "Former role", revision: "r0" },
       ],
-      approval: "manual",
+      approval: "auto",
       state: "blocked",
       configured: settings,
       requested: { ...settings, effort: "xhigh" },
@@ -1102,12 +1145,16 @@ it("shows a blocked role task with requested and reported settings in task detai
   const receipt = detail().querySelector('[data-slot="acp-role-receipt"]')!;
   for (const label of [
     "Automatic selection",
+    "Tool approval · Auto-approve",
     "Regression risk",
     "Blocked before delivery",
     "xhigh",
     "low",
   ])
     expect(receipt.textContent).toContain(label);
+  expect(receipt.textContent).not.toContain(
+    "Tool approval · Automatic selection",
+  );
   expect(receipt.textContent).toContain("Former role");
   expect(receipt.textContent).not.toContain("Another role");
   await act(async () => buttonIn(receipt, reviewRole.name).click());
@@ -1116,22 +1163,37 @@ it("shows a blocked role task with requested and reported settings in task detai
   );
 });
 
-it("checks editor changes against the host preview and blocks approval on preview error", async () => {
-  const item = {
-    changeId: "edit-zed",
-    resource: "access" as const,
-    operation: "editor",
-    target: "zed",
-    client: "Claude Code",
-    status: "pending_approval" as const,
-    created: new Date().toISOString(),
-    after: { routes: [reviewer.id] },
-    needsApproval: true,
-  };
+const pendingRole: ConfigChange = {
+  changeId: "role-one",
+  resource: "role",
+  operation: "create",
+  target: "review",
+  client: "Codex",
+  status: "pending_approval",
+  created: new Date().toISOString(),
+  after: { approval: "manual" },
+  needsApproval: true,
+};
+
+const pendingEditor: ConfigChange = {
+  changeId: "edit-zed",
+  resource: "access",
+  operation: "editor",
+  target: "zed",
+  client: "Claude Code",
+  status: "pending_approval",
+  created: new Date().toISOString(),
+  after: { routes: [reviewer.id] },
+  needsApproval: true,
+};
+
+it("requires individual preview for editor changes even alongside a pending role", async () => {
   bridge.applyRelayEditor.mockRejectedValue(
     new Error("Editor settings unreadable"),
   );
-  bridge.getRelayStatus.mockResolvedValue(relay({ changes: [item] }));
+  bridge.getRelayStatus.mockResolvedValue(
+    relay({ changes: [pendingEditor, pendingRole] }),
+  );
   await render(true, "changes");
   expect(bridge.applyRelayEditor).toHaveBeenCalledExactlyOnceWith(
     "zed",
@@ -1139,7 +1201,339 @@ it("checks editor changes against the host preview and blocks approval on previe
     false,
   );
   expect(container.textContent).toContain("Editor settings unreadable");
+  expect(container.textContent).not.toContain("Approve all");
   expect(button("Apply this change").disabled).toBe(true);
   expect(button("Reject").disabled).toBe(false);
   expect(bridge.changeRelay).not.toHaveBeenCalled();
+});
+
+function roleSelect(label: string) {
+  return container.querySelector<HTMLButtonElement>(
+    `[data-slot="acp-roles"] [role="combobox"][aria-label="${label}"]`,
+  );
+}
+
+async function selectRoleOption(label: string, name: string) {
+  await act(async () => {
+    roleSelect(label)!.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        bubbles: true,
+        button: 0,
+        pointerType: "mouse",
+      }),
+    );
+  });
+  const options = [
+    ...document.querySelectorAll<HTMLElement>('[role="option"]'),
+  ];
+  const chosen = options.find((option) => option.textContent?.startsWith(name));
+  await act(async () => chosen!.click());
+  await settleClosedLayer();
+  return options.map((option) => option.textContent);
+}
+
+it("keeps rich mode options after a model switch and clears model-specific effort choices", async () => {
+  const status = relay({ roles: [{ ...reviewRole, mode: "agent" }] });
+  bridge.getRelayStatus.mockResolvedValue(status);
+  const description = "Review risky actions before running them.";
+  bridge.changeRelay.mockResolvedValue({
+    ...status,
+    sessionOptions: {
+      [reviewer.id]: {
+        current: { model: "large", effort: "high", mode: "agent" },
+        models: ["large", "small", "legacy"],
+        modelOptions: [{ value: "small", name: "Fast model" }],
+        efforts: ["high"],
+        effortOptions: [{ value: "high", name: "High" }],
+        modes: ["agent", "read-only"],
+        modeOptions: [
+          { value: "agent", name: "Auto review", description },
+          {
+            value: "agent",
+            name: "Duplicate",
+            description: "Wrong description",
+          },
+          {
+            value: "agent-full-access",
+            name: "Full access",
+            description: "Allow all file operations.",
+          },
+        ],
+      },
+    },
+  });
+  await render(true, "roles");
+  await act(async () => button("Load session options").click());
+  const mode = "Session mode / file access";
+  expect(roleSelect(mode)?.textContent).toBe("Auto review");
+  expect(container.textContent).toContain(description);
+  expect(roleSelect("Thinking level")?.textContent).toBe("High");
+  const models = await selectRoleOption("Model", "Fast model");
+  expect(models).toContain("legacy");
+  expect(roleSelect("Model")?.textContent).toBe("Fast model");
+  expect(roleSelect("Thinking level")).toBeNull();
+  expect(roleSelect(mode)?.textContent).toBe("Auto review");
+  expect(container.textContent).not.toContain(description);
+  const modes = await selectRoleOption(mode, "Full access");
+  expect(modes).toContain("read-only");
+  expect(modes).toHaveLength(4);
+  expect(modes.join(" ")).not.toContain("Duplicate");
+  expect(modes).toContainEqual(
+    expect.stringMatching(/Auto review.*agent.*Review risky actions/),
+  );
+  expect(modes).toContainEqual(
+    expect.stringMatching(/Full access.*agent-full-access/),
+  );
+  expect(roleSelect(mode)?.textContent).toBe("Full access");
+  expect(container.textContent).not.toContain("Allow all file operations.");
+  bridge.changeRelay.mockResolvedValueOnce({
+    ...status,
+    sessionOptions: {
+      [reviewer.id]: {
+        current: { model: "small", effort: "low", mode: "agent" },
+        models: ["large", "small"],
+        efforts: ["low"],
+        modes: ["agent", "agent-full-access"],
+        modeOptions: [
+          {
+            value: "agent-full-access",
+            name: "Full access",
+            description: "Full access on the small model.",
+          },
+        ],
+      },
+    },
+  });
+  await act(async () => button("Load session options").click());
+  expect(bridge.changeRelay).toHaveBeenLastCalledWith({
+    action: "probeOptions",
+    agent: reviewer.id,
+    model: "small",
+  });
+  expect(container.textContent).toContain("Full access on the small model.");
+});
+
+it("saves automatic tool approval on a role", async () => {
+  bridge.getRelayStatus.mockResolvedValue(relay({ roles: [reviewRole] }));
+  bridge.changeRelay.mockResolvedValue(
+    relay({ roles: [{ ...reviewRole, approval: "auto" }] }),
+  );
+  await render(true, "roles");
+  await selectRoleOption("Tool approval", "Auto-approve");
+  await act(async () => button("Save").click());
+  expect(bridge.changeRelay).toHaveBeenCalledExactlyOnceWith({
+    action: "saveRole",
+    role: expect.objectContaining({ id: reviewRole.id, approval: "auto" }),
+    revision: reviewRole.revision,
+  });
+});
+
+it("unlocks CLI role edits, counts down, locks on request and expires without a poll", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+  try {
+    const locked = relay();
+    const unlocked = relay({
+      roleEditUnlockedUntil: new Date(Date.now() + 900_000).toISOString(),
+    });
+    bridge.getRelayStatus.mockResolvedValue(locked);
+    bridge.changeRelay
+      .mockResolvedValueOnce(unlocked)
+      .mockResolvedValueOnce(locked)
+      .mockResolvedValueOnce(unlocked);
+    await render(true, "roles");
+    const unlock = "Unlock CLI edits (15m)";
+    const header = container.querySelector('[data-slot="page-header"]')!;
+    const timers = vi.getTimerCount();
+    await act(async () => button(unlock).click());
+    expect(bridge.changeRelay).toHaveBeenLastCalledWith({
+      action: "unlockRoleEdits",
+    });
+    expect(header.textContent).toContain("15:00");
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(header.textContent).toContain("14:59");
+    await act(async () => button("14:59 Lock CLI edits").click());
+    expect(bridge.changeRelay).toHaveBeenLastCalledWith({
+      action: "lockRoleEdits",
+    });
+    expect(vi.getTimerCount()).toBe(timers);
+    await act(async () => button(unlock).click());
+    vi.setSystemTime(Date.now() + 898_000);
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(header.textContent).toContain(unlock);
+    expect(vi.getTimerCount()).toBe(timers);
+    expect(bridge.changeRelay).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+const roleUpdate: ConfigChange = {
+  ...pendingRole,
+  changeId: "role-two",
+  operation: "update",
+  target: "writer",
+  after: { approval: "caller" },
+};
+
+it("approves only pending role edits when an editor preview is also pending", async () => {
+  bridge.getRelayStatus.mockResolvedValue(
+    relay({
+      changes: [
+        pendingRole,
+        pendingEditor,
+        roleUpdate,
+        { ...pendingRole, changeId: "old", status: "applied" },
+      ],
+    }),
+  );
+  bridge.changeRelay.mockResolvedValue(relay({ changes: [pendingEditor] }));
+  bridge.applyRelayEditor.mockRejectedValueOnce(new Error("Preview needed"));
+  await render(true, "changes");
+  expect(onPendingChange).toHaveBeenLastCalledWith(3);
+  await act(async () => button("Approve all (2)").click());
+  expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+  expect(bridge.changeRelay).toHaveBeenCalledExactlyOnceWith({
+    action: "approveAllChanges",
+    changeIds: ["role-one", "role-two"],
+  });
+  expect(onPendingChange).toHaveBeenLastCalledWith(1);
+  expect(container.textContent).toContain("Preview needed");
+  expect(button("Apply this change").disabled).toBe(true);
+  expect(bridge.getAgentDebugStatus).toHaveBeenCalledTimes(2);
+  expect(bridge.getRelayEditors).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  {
+    resource: "access",
+    operation: "set",
+    after: { caller: true },
+    warning: "access changes",
+  },
+  {
+    resource: "role",
+    operation: "update",
+    after: { approval: "auto" },
+    warning: "one-time permission requests",
+  },
+  {
+    resource: "role",
+    operation: "enable",
+    after: { enabled: true },
+    autoApproval: true,
+    warning: "one-time permission requests",
+  },
+] as const)(
+  "requires confirmation for a batch with a sensitive $resource $operation change",
+  async ({ warning, ...sensitive }) => {
+    bridge.getRelayStatus.mockResolvedValue(
+      relay({
+        changes: [
+          {
+            ...pendingRole,
+            changeId: "sensitive",
+            target: "sensitive",
+            ...sensitive,
+          },
+          pendingRole,
+        ],
+      }),
+    );
+    bridge.changeRelay.mockResolvedValue(relay());
+    await render(true, "changes");
+    if (sensitive.operation === "update")
+      expect(container.querySelector("table")?.textContent).toContain(
+        "Auto-approve",
+      );
+    const label = "Approve all (2)";
+    await act(async () => button(label).click());
+    const confirm = () =>
+      document.querySelector<HTMLElement>('[role="alertdialog"]')!;
+    expect(confirm().textContent).toContain(warning);
+    expect(bridge.changeRelay).not.toHaveBeenCalled();
+    await act(async () => buttonIn(confirm(), "Cancel").click());
+    await settleClosedLayer();
+    expect(bridge.changeRelay).not.toHaveBeenCalled();
+    await act(async () => button(label).click());
+    await act(async () => buttonIn(confirm(), label).click());
+    await settleClosedLayer();
+    expect(bridge.changeRelay).toHaveBeenCalledExactlyOnceWith({
+      action: "approveAllChanges",
+      changeIds: ["sensitive", "role-one"],
+    });
+  },
+);
+
+it("dismisses a batch confirmation if polling replaces a pending change", async () => {
+  const batch = (changeId: string) =>
+    relay({
+      changes: [
+        pendingRole,
+        { ...roleUpdate, changeId, after: { approval: "auto" } },
+      ],
+    });
+  vi.useFakeTimers();
+  try {
+    bridge.getRelayStatus
+      .mockResolvedValueOnce(batch("before"))
+      .mockResolvedValue(batch("after"));
+    await render(true, "changes");
+    await act(async () => button("Approve all (2)").click());
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(2000));
+  } finally {
+    vi.useRealTimers();
+  }
+  await settleClosedLayer();
+  expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+  expect(bridge.changeRelay).not.toHaveBeenCalled();
+});
+
+it("refreshes individual results and host state immediately after a partial batch failure", async () => {
+  bridge.getRelayStatus
+    .mockResolvedValueOnce(relay({ changes: [pendingRole, roleUpdate] }))
+    .mockResolvedValue(
+      relay({
+        changes: [
+          { ...pendingRole, status: "applied" },
+          { ...roleUpdate, status: "failed", error: "Role revision changed" },
+        ],
+      }),
+    );
+  bridge.changeRelay.mockRejectedValueOnce(new Error("Some approvals failed"));
+  await render(true, "changes");
+  await act(async () => button("Approve all (2)").click());
+  expect(bridge.getRelayStatus).toHaveBeenCalledTimes(2);
+  expect(bridge.getAgentDebugStatus).toHaveBeenCalledTimes(2);
+  expect(bridge.getRelayEditors).toHaveBeenCalledTimes(2);
+  expect(onPendingChange).toHaveBeenLastCalledWith(0);
+  expect(container.textContent).toContain("Some approvals failed");
+  const changes = container.querySelector('[data-slot="acp-changes"]')!;
+  expect(changes.textContent).toContain("Applied");
+  expect(changes.textContent).toContain("Failed");
+  expect(changes.textContent).not.toContain("Approve all");
+});
+
+it("ignores a delayed status refresh after a failed approval is retried", async () => {
+  const pending = relay({ changes: [pendingRole] });
+  let resolveRefresh!: (status: RelayStatus) => void;
+  bridge.getRelayStatus.mockResolvedValueOnce(pending).mockReturnValueOnce(
+    new Promise<RelayStatus>((resolve) => {
+      resolveRefresh = resolve;
+    }),
+  );
+  bridge.changeRelay
+    .mockRejectedValueOnce(new Error("Approval failed"))
+    .mockResolvedValueOnce(
+      relay({ changes: [{ ...pendingRole, status: "applied" }] }),
+    );
+  await render(true, "changes");
+  await act(async () => button("Apply this change").click());
+  expect(bridge.getRelayStatus).toHaveBeenCalledTimes(2);
+  expect(bridge.getAgentDebugStatus).toHaveBeenCalledTimes(2);
+  expect(bridge.getRelayEditors).toHaveBeenCalledTimes(2);
+  await act(async () => button("Apply this change").click());
+  await act(async () => resolveRefresh(pending));
+  expect(container.textContent).toContain("Applied");
+  expect(onPendingChange).toHaveBeenLastCalledWith(0);
 });

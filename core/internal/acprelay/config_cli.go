@@ -129,6 +129,9 @@ func (q *configRequest) validate() error {
 			return fmt.Errorf("%s must be a string", key)
 		}
 	}
+	if q.Resource == "role" && q.Patch["approval"] != nil {
+		return validateRoleApproval(q.field("approval"))
+	}
 	return nil
 }
 

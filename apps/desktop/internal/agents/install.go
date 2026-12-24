@@ -89,7 +89,7 @@ var (
 	// placeholder.
 	placeholderBundle = loadBundle("redaction-placeholders", "0.1.0", false,
 		"SKILL.md", "references/shapes.md", "manifest.json")
-	delegateBundle = loadBundle("acp-delegate", "0.3.0", false, "SKILL.md", "manifest.json")
+	delegateBundle = loadBundle("acp-delegate", "0.3.1", false, "SKILL.md", "manifest.json")
 )
 
 // AgentSkillID names a skill AstrLink installs.
@@ -311,9 +311,10 @@ type hostGuardRecord struct {
 	Version uint32 `json:"version"`
 	// Claude is the Claude Code deny rules; the key predates the allow
 	// rules.
-	Claude      *ClaudeRuleRecord        `json:"claude,omitempty"`
-	ClaudeAllow *ClaudeRuleRecord        `json:"claude_allow,omitempty"`
-	Codex       *codexInstructionsRecord `json:"codex,omitempty"`
+	Claude        *ClaudeRuleRecord        `json:"claude,omitempty"`
+	ClaudeAllow   *ClaudeRuleRecord        `json:"claude_allow,omitempty"`
+	Codex         *codexInstructionsRecord `json:"codex,omitempty"`
+	CodexDelegate *codexInstructionsRecord `json:"codexDelegate,omitempty"`
 	// CodexRules means AstrLink wrote the Codex rules file, so startup does
 	// not re-create it after the user deletes it.
 	CodexRules bool `json:"codex_rules,omitempty"`
@@ -444,6 +445,11 @@ func Install(context *InstallContext, skillIDs []AgentSkillID, tools []AgentTool
 		if !toolDetected(home, tool.ID) {
 			return InstallReceipt{}, fmt.Errorf("selected agent tool %s is no longer detected", tool.ID.debugName())
 		}
+		if tool.ID == ToolCodex && slices.Contains(skillIDs, SkillACPDelegate) {
+			if err := agentskills.PreflightCodexInstructions(codexAgentsPath(home)); err != nil {
+				return InstallReceipt{}, err
+			}
+		}
 	}
 	needsCLI := false
 	for _, id := range skillIDs {
@@ -530,6 +536,12 @@ func Install(context *InstallContext, skillIDs []AgentSkillID, tools []AgentTool
 				return InstallReceipt{}, err
 			}
 			homeFiles = append(homeFiles, guards...)
+		}
+		if slices.Contains(skills, SkillACPDelegate) && slices.Contains(toolIDs, ToolCodex) {
+			if err := installCodexDelegate(home); err != nil {
+				return InstallReceipt{}, err
+			}
+			homeFiles = append(homeFiles, codexAgentsPath(home), hostGuardsPath(home.Dir()))
 		}
 		// A distribution keeps its own receipt, so it syncs and uninstalls
 		// like the desktop user's home.
@@ -660,6 +672,11 @@ func SyncInstalledSkills(home Home) error {
 		if isOursSkill(canonical, canonical, bundle) {
 			if err := writeSkillTree(home, bundle, canonical); err != nil {
 				return err
+			}
+			if skill == SkillACPDelegate {
+				if err := syncCodexDelegate(home); err != nil {
+					return err
+				}
 			}
 		}
 		for _, id := range allTools {
@@ -1040,6 +1057,9 @@ func skillStatus(home Home, skill AgentSkillID, id AgentToolID, detected bool) A
 	previewPaths := []string{dir}
 	if skill == SkillACPDelegate {
 		previewPaths = append(previewPaths, acpBinaryDest(home.Host))
+		if id == ToolCodex {
+			previewPaths = append(previewPaths, codexAgentsPath(home), hostGuardsPath(home.Dir()))
+		}
 	}
 	if bundle.needsCLI {
 		previewPaths = append(previewPaths, cliBinaryDest(home.Host))
@@ -2053,7 +2073,7 @@ func installHostGuards(context *InstallContext, home Home, toolIDs []AgentToolID
 			return nil, err
 		}
 		block := codexGuardBlock(home, context.DataDirectories, context.RawKeyPins)
-		if err := writeText(path, MergeCodexAgentsGuard(existing, block)); err != nil {
+		if err := writeCodexInstructions(path, existing, MergeCodexAgentsGuard(existing, block)); err != nil {
 			return nil, err
 		}
 		files = append(files, path)
@@ -2122,22 +2142,8 @@ func uninstallHostGuards(home Home) error {
 			}
 		}
 	}
-	// The markers identify the section even if the record was lost.
-	agentsPath := codexAgentsPath(home)
-	raw, ok, err = ReadOptional(agentsPath)
-	if err != nil {
+	if err := removeCodexInstructions(home, record, true); err != nil {
 		return err
-	}
-	if _, _, found := codexGuardRange(raw); ok && found {
-		next := RemoveCodexAgentsGuard(raw)
-		created := record.Codex != nil && record.Codex.CreatedFile
-		if strings.TrimSpace(next) == "" && created {
-			if err := RemovePath(agentsPath); err != nil {
-				return err
-			}
-		} else if err := writeText(agentsPath, next); err != nil {
-			return err
-		}
 	}
 	// The marker identifies the rules file even if the record was lost.
 	rulesPath := codexRulesPath(home)
@@ -2223,7 +2229,7 @@ func SyncInstalledHostGuards(home Home, dataDirectories, rawKeyPins []string) er
 		if start, end, found := codexGuardRange(existing); ok && found {
 			block := codexGuardBlock(home, dataDirectories, rawKeyPins)
 			if existing[start:end] != block {
-				if err := writeText(path, MergeCodexAgentsGuard(&existing, block)); err != nil {
+				if err := writeCodexInstructions(path, &existing, MergeCodexAgentsGuard(&existing, block)); err != nil {
 					return err
 				}
 			}

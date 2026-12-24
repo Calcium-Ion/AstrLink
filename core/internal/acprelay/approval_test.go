@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"slices"
 	"strings"
 	"testing"
@@ -178,6 +179,9 @@ func TestCallerReviewDoesNotGrantPersistentOrAmbiguousOptions(t *testing.T) {
 func TestRejectInvalidCallerFlags(t *testing.T) {
 	for _, args := range [][]string{
 		{"run", "oi", "--approval", "unknown", "--", "task"},
+		{"run", "oi", "--approval", "auto", "--", "task"},
+		{"run", "--role", "review", "--approval", "auto", "--", "task"},
+		{"--remote", "dev", "run", "build/oi", "--project", "project", "--approval", "auto", "--", "task"},
 		{"run", "oi", "--caller", "unknown", "--", "task"},
 		{"stdio", "oi", "--caller", "pi"},
 		{"stdio", "oi", "--approval", "caller"},
@@ -187,5 +191,155 @@ func TestRejectInvalidCallerFlags(t *testing.T) {
 		if err == nil {
 			t.Fatalf("accepted %v", args)
 		}
+	}
+}
+
+func TestAutoApprovalRequiresSavedRole(t *testing.T) {
+	r := fixtureRelay(t)
+	enableAgent(t, r, "oi", true)
+	role := Role{ID: "review", Name: "Review", WhenToUse: "inspect", Executor: "oi", Enabled: true, Approval: "auto"}
+	if err := r.Apply(Action{Action: "saveRole", Role: &role}); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []hello{
+		{Mode: "run", Agent: "oi"},
+		{Mode: "start", Agent: "oi"},
+		{Mode: "start", Role: &RoleRequest{ID: role.ID}},
+	} {
+		h.Approval, h.Directory, h.Task = "auto", t.TempDir(), "inspect"
+		conn, _, _, err := dial(r.path, h)
+		if err == nil {
+			conn.Close()
+			t.Fatalf("accepted client-supplied auto: %+v", h)
+		}
+		if err.Error() != "invalid approval mode" {
+			t.Fatal(err)
+		}
+	}
+	task := roleJSON[taskView](t, r, "run", "--role", role.ID, "--async", "--approval", "caller", "--", "inspect")
+	if task.Role == nil || task.Role.Approval != "auto" {
+		t.Fatalf("role approval missing: %+v", task)
+	}
+	if got := roleJSON[taskView](t, r, "wait", task.ID, "--timeout", "5"); got.Status != "completed" {
+		t.Fatalf("unexpected pause or failure: %+v", got)
+	}
+	got := roleJSON[taskView](t, r, "result", task.ID)
+	if got.Output == nil || *got.Output != "allow-1" || r.Snapshot().Turns[0].Permission != nil {
+		t.Fatalf("unexpected automatic decision: %+v", got)
+	}
+}
+
+func TestAutoApprovalOnlySelectsUnambiguousAllowOnce(t *testing.T) {
+	always := Option{"a", "Always", "allow_always"}
+	once := Option{"b", "Once", "allow_once"}
+	other := Option{"c", "Other", "allow_once"}
+	deny := Option{"d", "Deny", "reject_once"}
+	for _, tc := range []struct {
+		name    string
+		options []Option
+		auto    bool
+	}{
+		{"single", []Option{always, once, deny}, true},
+		{"persistent", []Option{always}, false},
+		{"ambiguous", []Option{once, other, deny}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &Relay{ctx: t.Context()}
+			c := &connection{hello: hello{Mode: "run", Approval: "auto"}, relay: r, actions: make(chan decision, 1), permissions: map[string]*pendingPermission{}}
+			tr := r.addTurn(c, "1", "s", "/work", "review")
+			c.prompts = map[string]*turn{"1": tr}
+			params, _ := json.Marshal(map[string]any{"sessionId": "s", "options": tc.options})
+			m := message{ID: json.RawMessage("2"), Method: "session/request_permission", Params: params}
+			reply := c.fromAgent(m)
+			if reply == nil || len(c.actions) != 0 {
+				t.Fatal("permission leaked or queued on the stream loop")
+			}
+			if tc.auto {
+				var result struct {
+					Outcome struct{ Outcome, OptionID string }
+				}
+				if reply.Method != "" || string(reply.ID) != "2" || json.Unmarshal(reply.Result, &result) != nil || result.Outcome.Outcome != "selected" || result.Outcome.OptionID != once.ID {
+					t.Fatalf("unexpected selection: %+v", reply)
+				}
+				if len(c.permissions) != 0 || len(tr.pending) != 0 {
+					t.Fatal("automatic response registered a pending permission")
+				}
+				return
+			}
+			p := tr.currentPermission()
+			if p == nil || c.permissions["2"] != p || p.ticket != "" || reply.Method != "_relay/permission" || len(reply.Params) != 0 || !slices.Equal(p.display.Options, tc.options) {
+				t.Fatalf("expected desktop-only approval: %+v", p)
+			}
+			if err := r.Apply(Action{Action: "permission", Turn: tr.ID, Permission: p.display.ID, Option: tc.options[0].ID}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestExplicitDesktopOverridesAutoRole(t *testing.T) {
+	cli := localJobs(t)
+	role := Role{ID: "review", Name: "Review", WhenToUse: "inspect", Executor: "oi", Enabled: true, Approval: "auto"}
+	if err := cli.relay.Apply(Action{Action: "saveRole", Role: &role}); err != nil {
+		t.Fatal(err)
+	}
+	task := cli.must("run", "--role", role.ID, "--async", "--approval", "desktop", "--", "inspect")
+	if task.Role == nil || task.Role.Approval != "manual" {
+		t.Fatalf("missing override: %+v", task.Role)
+	}
+	wait := cli.must("wait", task.ID)
+	turn := cli.relay.turns()[0]
+	if wait.Status != "awaiting_user" || wait.Reviewer != "desktop" || turn.Permission == nil || turn.Permission.Caller {
+		t.Fatalf("expected desktop review: %+v", wait)
+	}
+	if err := cli.relay.Apply(Action{Action: "permission", Turn: turn.ID, Permission: turn.Permission.ID, Option: "deny-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := cli.must("wait", task.ID, "--after", wait.Cursor); got.Status != "completed" {
+		t.Fatal(got)
+	}
+	if got := cli.must("result", task.ID); got.Output == nil || *got.Output != "deny-1" {
+		t.Fatal(got)
+	}
+	// Omission must still inherit the saved policy, even after an override.
+	inherited := cli.must("run", "--role", role.ID, "--async", "--", "inspect")
+	if inherited.Role == nil || inherited.Role.Approval != "auto" || cli.must("wait", inherited.ID).Status != "completed" {
+		t.Fatal(inherited)
+	}
+}
+
+func TestExplicitOperatorReviewOnDirectRuns(t *testing.T) {
+	for _, reviewer := range []string{"desktop", "web"} {
+		t.Run(reviewer, func(t *testing.T) {
+			var cli taskCLI
+			if reviewer == "web" {
+				cli = remoteJobs(t, startRemoteFixture(t), "manual", false)
+			} else {
+				cli = localJobs(t)
+			}
+			args := append([]string{"run"}, cli.args...)
+			task := cli.must(append(args, "--async", "--approval", reviewer, "--", "inspect")...)
+			if got := cli.must("wait", task.ID); got.Status != "awaiting_user" || got.Reviewer != reviewer {
+				t.Fatal(got)
+			}
+			cli.must("cancel", task.ID)
+			if got := cli.must("wait", task.ID); got.Status != "cancelled" {
+				t.Fatal(got)
+			}
+		})
+	}
+}
+
+func TestCancelledConnectionDoesNotSendAutoApproval(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	socket, peer := net.Pipe()
+	defer socket.Close()
+	defer peer.Close()
+	c := &connection{hello: hello{Mode: "run", Approval: "auto"}, prompts: map[string]*turn{"1": {session: "s"}}}
+	m := message{ID: json.RawMessage("2"), Method: "session/request_permission", Params: json.RawMessage(`{"sessionId":"s","options":[{"optionId":"once","kind":"allow_once"}]}`)}
+	var stdin bytes.Buffer
+	if err := c.deliver(ctx, socket, &stdin, frame{m: m}); err != context.Canceled || stdin.Len() != 0 {
+		t.Fatalf("cancelled delivery: %v %s", err, stdin.String())
 	}
 }

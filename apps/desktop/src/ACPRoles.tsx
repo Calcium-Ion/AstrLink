@@ -4,6 +4,7 @@ import type {
   RelayStatus,
   RelayAction,
   RelayRole,
+  RelaySelectOption,
   RoleRun,
   ConfigChange,
 } from "./acp-relay-model";
@@ -74,6 +75,12 @@ const start = (executor: string): RelayRole => ({
   revision: "",
 });
 
+function approvalLabel(value: RelayRole["approval"]) {
+  return value === "auto"
+    ? "acpRelay.roles.approvalAuto"
+    : "acpRelay.roles." + value;
+}
+
 function Pick({
   label,
   value,
@@ -83,7 +90,7 @@ function Pick({
 }: {
   label: string;
   value: string;
-  choices: [string, string][];
+  choices: [string, string, RelaySelectOption?][];
   onChange: (v: string) => void;
   disabled?: boolean;
 }) {
@@ -91,12 +98,31 @@ function Pick({
     <Field group label={label}>
       <Select value={value} onValueChange={onChange} disabled={disabled}>
         <SelectTrigger aria-label={label} className="w-full min-w-0">
-          <SelectValue />
+          <SelectValue>
+            <span className="truncate">
+              {choices.find(([id]) => id === value)?.[1]}
+            </span>
+          </SelectValue>
         </SelectTrigger>
         <SelectContent>
-          {choices.map(([id, name]) => (
-            <SelectItem key={id} value={id}>
-              {name}
+          {choices.map(([id, name, option]) => (
+            <SelectItem key={id} value={id} textValue={name}>
+              <span className="grid min-w-0 max-w-[min(26rem,75vw)] gap-0.5 [overflow-wrap:anywhere]">
+                <span>
+                  {name}
+                  {option &&
+                    name.toLowerCase() !== option.value.toLowerCase() && (
+                      <span className="ml-2 text-xs text-muted-foreground">
+                        {option.value}
+                      </span>
+                    )}
+                </span>
+                {option?.description && (
+                  <span className="text-xs text-muted-foreground">
+                    {option.description}
+                  </span>
+                )}
+              </span>
             </SelectItem>
           ))}
         </SelectContent>
@@ -108,17 +134,26 @@ function Setting({
   label,
   value,
   options,
+  richOptions,
   onChange,
 }: {
   label: string;
   value: string;
   options?: string[];
+  richOptions?: RelaySelectOption[];
   onChange: (v: string) => void;
 }) {
   const t = useT();
   const id = useId();
   const inherit = t("acpRelay.roles.inherit");
-  if (!options?.length || (value && !options.includes(value)))
+  // Preserve the legacy order and take the first descriptor for each ID.
+  const merged = new Map<string, RelaySelectOption | undefined>();
+  for (const id of options ?? []) if (id) merged.set(id, undefined);
+  for (const option of richOptions ?? []) {
+    if (option.value && !merged.get(option.value))
+      merged.set(option.value, option);
+  }
+  if (!merged.size || (value && !merged.has(value)))
     return (
       <Field label={label} htmlFor={id}>
         <Input
@@ -136,7 +171,14 @@ function Setting({
       value={value ? "id:" + value : "inherit"}
       choices={[
         ["inherit", inherit],
-        ...options.map((v): [string, string] => ["id:" + v, v]),
+        ...Array.from(
+          merged,
+          ([id, option]): [string, string, RelaySelectOption?] => [
+            "id:" + id,
+            option?.name || id,
+            option,
+          ],
+        ),
       ]}
       onChange={(v) => onChange(v === "inherit" ? "" : v.slice(3))}
     />
@@ -170,6 +212,15 @@ export function ACPRoles({
   const item = draft ?? current;
   const executor = agents.find((a) => a.id === item?.executor);
   const caps = executor && status?.sessionOptions?.[executor.id];
+  const effortCaps =
+    !item?.model || caps?.current.model === item.model ? caps : undefined;
+  const modelMatchesProbe =
+    !item?.model || !caps?.current.model || caps.current.model === item.model;
+  const modeDescription = modelMatchesProbe
+    ? caps?.modeOptions?.find(
+        (option) => option.value === (item?.mode || caps.current.mode),
+      )?.description
+    : undefined;
   const probing =
     executor?.probe?.state === "checking" ||
     executor?.probe?.state === "preparing";
@@ -430,16 +481,14 @@ export function ACPRoles({
                   label={t("acpRelay.roles.model")}
                   value={item.model}
                   options={caps?.models}
+                  richOptions={caps?.modelOptions}
                   onChange={(model) => change({ model, effort: "" })}
                 />
                 <Setting
                   label={t("acpRelay.roles.effort")}
                   value={item.effort}
-                  options={
-                    !item.model || caps?.current.model === item.model
-                      ? caps?.efforts
-                      : undefined
-                  }
+                  options={effortCaps?.efforts}
+                  richOptions={effortCaps?.effortOptions}
                   onChange={(effort) => change({ effort })}
                 />
               </div>
@@ -447,26 +496,33 @@ export function ACPRoles({
                 <Setting
                   label={t("acpRelay.roles.mode")}
                   value={item.mode}
-                  options={
-                    !item.model || caps?.current.model === item.model
-                      ? caps?.modes
-                      : undefined
-                  }
+                  options={caps?.modes}
+                  richOptions={caps?.modeOptions}
                   onChange={(mode) => change({ mode })}
                 />
                 <Pick
                   label={t("acpRelay.roles.approval")}
                   value={item.approval}
                   choices={[
-                    ["manual", t("acpRelay.roles.manual")],
-                    ["caller", t("acpRelay.roles.caller")],
+                    ["manual", t(approvalLabel("manual"))],
+                    ["caller", t(approvalLabel("caller"))],
+                    ["auto", t(approvalLabel("auto"))],
                   ]}
                   onChange={(v) =>
-                    change({ approval: v === "caller" ? "caller" : "manual" })
+                    change({
+                      approval: v === "caller" || v === "auto" ? v : "manual",
+                    })
                   }
                 />
               </div>
-              <p className={sub}>{t("acpRelay.roles.check")}</p>
+              <p className={sub}>
+                {modeDescription && (
+                  <span className="block [overflow-wrap:anywhere]">
+                    {modeDescription}
+                  </span>
+                )}
+                {t("acpRelay.roles.check")}
+              </p>
               <Field
                 label={t("acpRelay.roles.instructions")}
                 htmlFor="role-instructions"
@@ -581,10 +637,15 @@ function rolePayload(role: RelayRole) {
   return next;
 }
 
-function Value({ value }: { value: unknown }) {
+function Value({ field, value }: { field: string; value: unknown }) {
   const t = useT();
   let text: string;
   if (value === undefined || value === null) text = "—";
+  else if (
+    field === "approval" &&
+    (value === "manual" || value === "caller" || value === "auto")
+  )
+    text = t(approvalLabel(value));
   else if (typeof value === "boolean")
     text = t(value ? "acpRelay.roles.enabled" : "acpRelay.roles.disabled");
   else if (typeof value === "string") text = value || '""';
@@ -650,6 +711,59 @@ function useEditorPreview(entry?: ConfigChange) {
   return { editor, preview } as const;
 }
 
+function ApproveAllButton({
+  pendingItems,
+  busy,
+  onApprove,
+}: {
+  pendingItems: ConfigChange[];
+  busy: boolean;
+  onApprove: () => void;
+}) {
+  const t = useT();
+  const [confirmAll, setConfirmAll] = useState(false);
+  const includesAccess = pendingItems.some((v) => v.resource === "access");
+  const includesAuto = pendingItems.some(
+    (v) => v.autoApproval || v.after?.approval === "auto",
+  );
+  const approveAll = t("acpRelay.roles.approveAll", {
+    count: pendingItems.length,
+  });
+  return (
+    <>
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={busy}
+        onClick={() => {
+          if (includesAccess || includesAuto) setConfirmAll(true);
+          else onApprove();
+        }}
+      >
+        {approveAll}
+      </Button>
+      <ConfirmDialog
+        open={confirmAll}
+        title={approveAll}
+        tone="warning"
+        description={
+          <>
+            {includesAccess && <p>{t("acpRelay.roles.batchAccess")}</p>}
+            {includesAuto && <p>{t("acpRelay.roles.batchAuto")}</p>}
+          </>
+        }
+        confirmLabel={approveAll}
+        disabled={busy}
+        onCancel={() => setConfirmAll(false)}
+        onConfirm={() => {
+          setConfirmAll(false);
+          onApprove();
+        }}
+      />
+    </>
+  );
+}
+
 export function ACPConfigChanges({
   changes,
   busy,
@@ -662,9 +776,15 @@ export function ACPConfigChanges({
   const t = useT();
   const [selected, select] = useState("");
   const [narrow, show] = useState(false);
+  const pendingItems = changes.filter((v) => v.status === "pending_approval");
+  // Editor writes require an individual review of the host-generated diff.
+  const approvableItems = pendingItems.filter(
+    (v) => !(v.resource === "access" && v.operation === "editor"),
+  );
+  const changeIds = approvableItems.map((v) => v.changeId);
   const entry =
     changes.find((v) => v.changeId === selected) ??
-    changes.find((v) => v.status === "pending_approval") ??
+    pendingItems[0] ??
     changes[0];
   const { editor, preview } = useEditorPreview(entry);
   if (!entry) return <FormMessage>{t("acpRelay.roles.noChanges")}</FormMessage>;
@@ -695,10 +815,25 @@ export function ACPConfigChanges({
   return (
     <SplitWorkspace className={split} data-slot="acp-changes">
       <Panel className={cn(shell, narrow && "@max-[720px]:hidden")}>
-        <PanelHeader size="sm">
+        <PanelHeader
+          size="sm"
+          actions={
+            approvableItems.length > 1 && (
+              <ApproveAllButton
+                // A poll that changes the batch invalidates the open confirmation.
+                key={JSON.stringify(changeIds)}
+                pendingItems={approvableItems}
+                busy={busy}
+                onApprove={() =>
+                  onAction({ action: "approveAllChanges", changeIds })
+                }
+              />
+            )
+          }
+        >
           <h2 className={title}>
-            <Terminal className="size-4" />
-            {t("acpRelay.roles.changes")}
+            {approvableItems.length <= 1 && <Terminal className="size-4" />}
+            <span className="truncate">{t("acpRelay.roles.changes")}</span>
           </h2>
         </PanelHeader>
         <PanelBody className="p-0">
@@ -790,10 +925,10 @@ export function ACPConfigChanges({
                         : k}
                     </TableCell>
                     <TableCell className={cell}>
-                      <Value value={entry.before?.[k]} />
+                      <Value field={k} value={entry.before?.[k]} />
                     </TableCell>
                     <TableCell className={cn(cell, "font-medium text-primary")}>
-                      <Value value={entry.after?.[k]} />
+                      <Value field={k} value={entry.after?.[k]} />
                     </TableCell>
                   </TableRow>
                 ))}
@@ -963,7 +1098,7 @@ export function RoleReceipt({
       )}
       {run.approval && (
         <span className={sub}>
-          {t("acpRelay.roles.approval")} · {t("acpRelay.roles." + run.approval)}
+          {t("acpRelay.roles.approval")} · {t(approvalLabel(run.approval))}
         </span>
       )}
       <Panel>

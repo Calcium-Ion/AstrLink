@@ -106,6 +106,13 @@ func InstallWithPolicy(home, name, tool, profile, policy string) (string, error)
 	if !os.IsNotExist(statErr) && (statErr != nil || name != Delegate || !info.IsDir()) {
 		return "", fmt.Errorf("skill already exists or is inaccessible: %s", target)
 	}
+	var instructions string
+	if name == Delegate && tool == "codex" {
+		instructions = codexAgentsPath(home)
+		if err := PreflightCodexInstructions(instructions); err != nil {
+			return "", err
+		}
+	}
 	if err := os.MkdirAll(parent, 0700); err != nil {
 		return "", err
 	}
@@ -146,10 +153,13 @@ func InstallWithPolicy(home, name, tool, profile, policy string) (string, error)
 		if err := reuseDelegate(target, stage, policy); err != nil {
 			return "", err
 		}
-		return target, nil
-	}
-	if err = os.Rename(stage, target); err != nil {
+	} else if err = os.Rename(stage, target); err != nil {
 		return "", err
+	}
+	if instructions != "" {
+		if err := installCodexDelegateHint(instructions, installName, profile); err != nil {
+			return "", err
+		}
 	}
 	return target, nil
 }

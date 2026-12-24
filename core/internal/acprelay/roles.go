@@ -78,6 +78,13 @@ func validSetting(s string) bool {
 	return len(s) <= 256 && strings.TrimSpace(s) == s && strings.IndexFunc(s, unicode.IsControl) < 0
 }
 
+func validateRoleApproval(approval string) error {
+	if approval != "manual" && approval != "caller" && approval != "auto" {
+		return errors.New("role approval must be manual, caller or auto")
+	}
+	return nil
+}
+
 func (v Role) validate() error {
 	if !routeID.MatchString(v.ID) || !routeID.MatchString(v.Executor) {
 		return errors.New("invalid role or executor ID")
@@ -91,10 +98,7 @@ func (v Role) validate() error {
 	if !validSetting(v.Model) || !validSetting(v.Effort) || !validSetting(v.Mode) {
 		return errors.New("invalid role session settings")
 	}
-	if v.Approval != "manual" && v.Approval != "caller" {
-		return errors.New("role approval must be manual or caller")
-	}
-	return nil
+	return validateRoleApproval(v.Approval)
 }
 
 func (r *Relay) loadRoles() error {
@@ -243,13 +247,16 @@ func (r *Relay) bindRole(h *hello) error {
 	h.Agent = v.Executor
 	h.boundRoute = route.Revision
 	h.instructions = v.Instructions
-	if v.Approval != "caller" {
-		h.Approval = ""
-	}
 	rr := RoleRun{ID: v.ID, Executor: v.Executor, Name: v.Name, Revision: v.Revision, Selection: q.Selection, Reason: q.Reason, Configured: v.SessionSettings, Requested: v.SessionSettings, State: "starting"}
-	rr.Approval = "manual"
-	if h.Approval == "caller" {
+	switch {
+	case h.Approval == "manual":
+		h.Approval, rr.Approval = "", "manual"
+	case v.Approval == "auto":
+		h.Approval, rr.Approval = "auto", "auto"
+	case v.Approval == "caller" && h.Approval == "caller":
 		rr.Approval = "caller"
+	default:
+		h.Approval, rr.Approval = "", "manual"
 	}
 	if q.Selection == "auto" {
 		for _, other := range r.roleViews(r.catalog(), false) {
@@ -298,6 +305,7 @@ type roleChange struct {
 	route         *RouteDraft
 	routeRevision string
 	local         bool
+	unlockGen     uint64
 	expires       time.Time
 }
 

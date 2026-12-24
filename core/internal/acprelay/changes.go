@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/QuantumNous/astrlink/core/clientcatalog"
 )
 
 // A change handle authorizes querying and submitting exactly one proposal.
@@ -23,6 +25,7 @@ type ChangeView struct {
 	Status        string         `json:"status"`
 	Created       time.Time      `json:"created"`
 	Revision      string         `json:"revision,omitempty"`
+	AutoApproval  bool           `json:"autoApproval,omitempty"`
 	NeedsApproval bool           `json:"needsApproval"`
 	Before        map[string]any `json:"before,omitempty"`
 	After         map[string]any `json:"after,omitempty"`
@@ -65,6 +68,11 @@ func (r *Relay) configuration(q *configRequest, client, directory string) (any, 
 			return nil, errors.New("unknown or expired change")
 		}
 		if q.Operation == "apply" && c.Status == "planned" {
+			// Only the same unlock can authorize both planning and applying.
+			// A later unlock cannot revive a plan or upgrade a pending one.
+			if c.unlockGen != 0 && (c.unlockGen != r.roleEditUnlockGen || !r.roleEditUnlockedUntil.After(time.Now())) {
+				c.NeedsApproval = true
+			}
 			if err := r.fresh(c); err != nil {
 				c.Status = "conflict"
 				c.Error = err.Error()
@@ -131,6 +139,7 @@ func (r *Relay) planRole(c *roleChange, q *configRequest) error {
 	if !exists {
 		next = Role{ID: q.ID, Enabled: true, Approval: "manual"}
 	}
+	tune := false
 	switch q.Operation {
 	case "enable", "disable":
 		next.Enabled = q.Operation == "enable"
@@ -139,7 +148,7 @@ func (r *Relay) planRole(c *roleChange, q *configRequest) error {
 		c.Before["name"] = old.Name
 	default:
 		fields := map[string]*string{"name": &next.Name, "whenToUse": &next.WhenToUse, "instructions": &next.Instructions, "model": &next.Model, "effort": &next.Effort, "mode": &next.Mode, "executor": &next.Executor, "approval": &next.Approval}
-		tune := exists && old.Enabled && old.AllowTuning
+		tune = exists && old.Enabled && old.AllowTuning
 		for key := range q.Patch {
 			v := q.field(key)
 			if key == "name" {
@@ -158,8 +167,13 @@ func (r *Relay) planRole(c *roleChange, q *configRequest) error {
 			c.After["approval"] = next.Approval
 			c.After["enabled"] = true
 		}
-		c.NeedsApproval = !tune
 	}
+	touchesAuto := (q.Operation == "create" || q.Operation == "update" || q.Operation == "enable") && next.Approval == "auto"
+	c.AutoApproval = touchesAuto && !tune
+	if !tune && !touchesAuto && r.roleEditUnlockedUntil.After(time.Now()) {
+		c.unlockGen = r.roleEditUnlockGen
+	}
+	c.NeedsApproval = !tune && c.unlockGen == 0
 	if err := r.checkRole(next, old.Revision, q.Operation == "delete"); err != nil {
 		return err
 	}
@@ -234,6 +248,64 @@ func (r *Relay) operatorChange(a Action) error {
 	}
 	if a.Action != "approveChange" {
 		return errors.New("invalid change action")
+	}
+	return r.approveChange(c)
+}
+
+func (r *Relay) approveAllChanges(ids []string) error {
+	r.expireChanges()
+	if len(ids) == 0 {
+		return errors.New("no pending changes to approve")
+	}
+	// Validate the entire reviewed selection before making any decisions.
+	seen := make(map[string]bool)
+	var pending []*roleChange
+	for _, id := range ids {
+		c := r.changes[id]
+		if seen[id] || c == nil || c.Status != "pending_approval" {
+			return errors.New("pending changes changed; refresh and review again")
+		}
+		if c.Resource == "access" && c.Operation == "editor" {
+			return errors.New("editor changes must be reviewed and approved individually")
+		}
+		seen[id] = true
+		pending = append(pending, c)
+	}
+	slices.SortFunc(pending, func(a, b *roleChange) int {
+		if order := a.Created.Compare(b.Created); order != 0 {
+			return order
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	for _, c := range pending {
+		// Individual failures are recorded on each change for the snapshot.
+		_ = r.approveChange(c)
+	}
+	return nil
+}
+
+func (c *roleChange) localResource() string {
+	if c.Operation == "editor" {
+		return "editor:" + c.Target
+	}
+	if client, ok := clientcatalog.FindSkill(c.Target); ok && client.Skill.Shared {
+		return "shared-skill"
+	}
+	return "caller:" + c.Target
+}
+
+func (r *Relay) approveChange(c *roleChange) error {
+	// Under Relay.mu this includes desktop writes started before the batch
+	// and all earlier approvals in it. Individual approvals share this guard.
+	if c.local {
+		key := c.localResource()
+		for _, other := range r.changes {
+			if other.local && other.Status == "applying" && other.localResource() == key {
+				c.Status = "conflict"
+				c.Error = "another change to this tool or shared skill directory is already applying"
+				return errors.New(c.Error)
+			}
+		}
 	}
 	if err := r.fresh(c); err != nil {
 		c.Status = "conflict"
