@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 
+	"github.com/QuantumNous/astrlink/desktop/internal/bridge"
 	"github.com/QuantumNous/astrlink/desktop/internal/control"
 	"github.com/QuantumNous/astrlink/desktop/internal/keystore"
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
@@ -33,11 +34,15 @@ type Pins interface {
 	Apply(account string, status json.RawMessage, action keystore.PinAction) bool
 }
 
+// ApprovalLabel identifies the only window allowed to decide a raw grant.
+const ApprovalLabel = "raw-access-approval"
+
 // Raw is the operator's raw content: agent requests and grants, the unlock
 // and the raw password.
 type Raw struct {
-	Core Core
-	Pins Pins
+	Owner func(context.Context) string
+	Core  Core
+	Pins  Pins
 	// Changed tells every window that the raw unlock or key may have
 	// changed, so one showing raw parts, such as a pinned inspector, reads
 	// the state again.
@@ -108,6 +113,9 @@ func (r Raw) ListRawAccess(ctx context.Context) (json.RawMessage, error) {
 // the dialog collected, sent once; refusals the dialog recovers from come
 // back as outcomes.
 func (r Raw) DecideRawAccess(ctx context.Context, grantID, decision string, arg *ProofArg) (ProofOutcome, error) {
+	if r.Owner == nil || r.Owner(ctx) != ApprovalLabel {
+		return ProofOutcome{}, bridge.ErrUnauthorized
+	}
 	var p *Proof
 	if arg != nil && decision != "deny" {
 		var refusal *ProofOutcome

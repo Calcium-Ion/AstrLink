@@ -2,7 +2,7 @@
 
 package toys
 
-import "github.com/egoist/mygo"
+import "github.com/QuantumNous/astrlink/desktop/internal/shell"
 
 // Elsewhere there is no pet.
 func platformAvailable() bool { return false }
@@ -11,15 +11,13 @@ const platformMinTop = 0.0
 
 func screenOf(bounds, work rect) screen { return screen{frame: bounds, visible: work, scale: 1} }
 
-func composited() bool { return false }
-
 func dockRect() *rect { return nil }
 
-func styleWindow(*mygo.Window) {}
+func styleWindow(*shell.Surface) {}
 
-func preventActivation(*mygo.Window) {}
+func preventActivation(*shell.Surface) {}
 
-func frontRegardless(*mygo.Window) {}
+func frontRegardless(*shell.Surface) {}
 
 type osProbe struct{}
 

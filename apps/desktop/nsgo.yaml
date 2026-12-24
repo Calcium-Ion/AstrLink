@@ -1,0 +1,33 @@
+name: AstrLink
+id: com.astrlink.desktop
+package: astrlink
+version: 0.1.0-dev.1
+
+single_instance: strict
+
+# Core is a local module. build-sidecar.mjs packages the repository's
+# LICENSE, LICENSING.md and third-party notices under resources/licenses.
+licenses:
+  allow:
+    - github.com/QuantumNous/astrlink/core
+
+url_schemes:
+  - astrlink
+
+icon:
+  png: icons/icon.png
+
+apple:
+  info:
+    LSMinimumSystemVersion: "13.4"
+    NSAppleEventsUsageDescription: >-
+      AstrLink opens a Terminal or iTerm2 window for the API provider
+      you choose.
+
+build:
+  output: build/nsgo
+  open: false
+  installers: false
+
+updates:
+  channel: none

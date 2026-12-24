@@ -1,3 +1,4 @@
+import { SERVICE_TEST_CANCELLED_ERROR } from "../service-test-cancellation";
 import {
   Audit,
   Core,
@@ -12,8 +13,20 @@ import {
   Sync,
   Tokens,
   Usage,
-} from "../mygo";
+} from "./bindings";
+import { nativeRuntime } from "./runtime";
 import type { CommandTable } from "./types";
+
+const serviceTestAborts = new Map<string, AbortController>();
+
+function serviceTestKey(serviceId: string, testId: string) {
+  return `${serviceId}\0${testId}`;
+}
+
+function clearServiceTests() {
+  for (const controller of serviceTestAborts.values()) controller.abort();
+  serviceTestAborts.clear();
+}
 
 // Commands bound in commands_core.go: Core's lifecycle, preferences, links,
 // raw content and the control API commands. Optional arguments the
@@ -51,13 +64,58 @@ export const coreCommands = {
     Services.getServiceResetCredits(a.serviceId),
   reset_service_usage: (a: { serviceId: string }) =>
     Services.resetServiceUsage(a.serviceId),
-  test_service: (a: {
+  test_service: async (a: {
     serviceId: string;
     input: unknown;
     testId?: string | null;
-  }) => Services.testService(a.serviceId, a.input, a.testId ?? null),
-  cancel_service_test: (a: { serviceId: string; testId: string }) =>
-    Services.cancelServiceTest(a.serviceId, a.testId),
+  }) => {
+    if (typeof a.testId !== "string" || !a.testId)
+      return Services.testService(a.serviceId, a.input, a.testId ?? null);
+
+    const key = serviceTestKey(a.serviceId, a.testId);
+    // Go decides whether a duplicate is allowed. Keep the original test
+    // cancellable even if a second call is waiting for admission.
+    const existing = serviceTestAborts.get(key);
+    const controller = existing ?? new AbortController();
+    if (!existing) {
+      if (!serviceTestAborts.size)
+        window.addEventListener("pagehide", clearServiceTests, { once: true });
+      serviceTestAborts.set(key, controller);
+    }
+    try {
+      return await Services.testService(
+        a.serviceId,
+        a.input,
+        a.testId,
+        controller.signal,
+      );
+    } catch (error) {
+      if (controller.signal.aborted) throw SERVICE_TEST_CANCELLED_ERROR;
+      throw error;
+    } finally {
+      if (!existing && serviceTestAborts.get(key) === controller)
+        serviceTestAborts.delete(key);
+    }
+  },
+  cancel_service_test: async (a: { serviceId: string; testId: string }) => {
+    const key = serviceTestKey(a.serviceId, a.testId);
+    const controller = serviceTestAborts.get(key);
+    if (controller) {
+      serviceTestAborts.delete(key);
+      controller.abort();
+    }
+    // Stop aborts all active tests synchronously. Post their call IDs together
+    // before any owner-scoped cancellation RPC can free a running slot.
+    const { transport } = nativeRuntime();
+    await transport.flushCancels();
+    // A pagehide during the flush must not redirect Stop to a new page.
+    transport.assertOpen();
+    const serverCanceled = await Services.cancelServiceTest(
+      a.serviceId,
+      a.testId,
+    );
+    return serverCanceled || !!controller;
+  },
   probe_service_models: (a: { serviceId: string; input: unknown }) =>
     Services.probeServiceModels(a.serviceId, a.input),
   probe_draft_service_models: (a: { input: unknown }) =>

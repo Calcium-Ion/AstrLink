@@ -10,10 +10,12 @@ import (
 
 // The Tauri shell started at login through its own entries, named after
 // the product ("AstrLink", "AstrLink Dev" for the development instance)
-// and passing LegacyAutostartArg. MyGo's login item is named after the
+// and passing LegacyAutostartArg. The previous login item is named after the
 // bundle identifier, so an old entry left behind would start the app a
 // second time, or at all once autostart is turned off. They are removed
 // at startup; only one that passes the argument is the shell's.
+
+const legacyLoginArg = "--mygo-opened-at-login"
 
 // LegacyAutostartArg is the argument the Tauri shell's login entries
 // passed. A launch that has it is a login launch.

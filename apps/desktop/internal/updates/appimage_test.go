@@ -127,13 +127,15 @@ type relaunches struct {
 	mu    sync.Mutex
 	files []string
 	args  [][]string
+	env   []string
 }
 
-func (r *relaunches) record(file string, args []string) {
+func (r *relaunches) record(file string, args, env []string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.files = append(r.files, file)
 	r.args = append(r.args, args)
+	r.env = env
 }
 
 func newAppImageHarness(t *testing.T, r *relaunches) *harness {
@@ -192,6 +194,8 @@ func TestAnAppImageUpdateReplacesTheFileAndStartsIt(t *testing.T) {
 	for _, tc := range []struct{ before, after os.FileMode }{{0o700, 0o755}, {0o775, 0o775}} {
 		t.Run(tc.before.String(), func(t *testing.T) {
 			file := runAsAppImage(t, tc.before)
+			t.Setenv("APPDIR", "/old/mount")
+			t.Setenv("DISPLAY", ":42")
 			link := os.Getenv("APPIMAGE")
 			r := &relaunches{}
 			h := newAppImageHarness(t, r)
@@ -219,8 +223,11 @@ func TestAnAppImageUpdateReplacesTheFileAndStartsIt(t *testing.T) {
 			if !slices.Equal(r.files, []string{file}) || len(r.args) != 1 || !slices.Equal(r.args[0], os.Args[1:]) {
 				t.Fatalf("relaunched %q with %q", r.files, r.args)
 			}
+			if !slices.Contains(r.env, "DISPLAY=:42") || slices.Contains(r.env, "APPDIR=/old/mount") || slices.Contains(r.env, "APPIMAGE="+link) {
+				t.Fatal("AppImage did not receive a clean restart environment")
+			}
 			if h.relaunched != 0 || h.updater.installed != nil {
-				t.Fatal("the AppImage went through MyGo's updater")
+				t.Fatal("the AppImage went through the archive updater")
 			}
 			if want := []string{"stop", "wait 10s"}; h.core.starts != 0 || !slices.Equal(h.core.events, want) {
 				t.Fatalf("core events %q starts %d", h.core.events, h.core.starts)

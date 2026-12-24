@@ -5,6 +5,8 @@ import (
 	"reflect"
 	"runtime"
 	"testing"
+
+	"github.com/QuantumNous/astrlink/desktop/internal/buildinfo"
 )
 
 func TestBothInstancesListTheSameDirectories(t *testing.T) {
@@ -91,34 +93,13 @@ func TestDirectoriesFollowTauriNaming(t *testing.T) {
 	}
 }
 
-// Only the process `mygo dev` starts is the isolated instance; a debug build
-// run on its own is the installed one.
-func TestOnlyMygoDevRunsTheIsolatedInstance(t *testing.T) {
-	for _, c := range []struct {
-		env      map[string]string
-		isolated bool
-	}{
-		{map[string]string{"MYGO_ENV": "development"}, true},
-		{map[string]string{}, false},
-		{map[string]string{"MYGO_ENV": ""}, false},
-		{map[string]string{"MYGO_ENV": "production"}, false},
-		{map[string]string{"MYGO_GENERATE": "src/mygo.ts"}, false},
-		{map[string]string{"MYGO_ENV": "development", "MYGO_GENERATE": "src/mygo.ts"}, true},
-	} {
-		getenv := func(name string) string { return c.env[name] }
-		if got := fromEnvironment(getenv); got.Isolated != c.isolated {
-			t.Errorf("%v: Isolated = %v, want %v", c.env, got.Isolated, c.isolated)
+func TestFromEnvironmentUsesBuildProfile(t *testing.T) {
+	p := buildinfo.Current()
+	for _, devURL := range []string{"", "http://127.0.0.1:1420"} {
+		t.Setenv("ASTRLINK_DEV_URL", devURL)
+		got := FromEnvironment()
+		if got.Isolated != p.IsIsolated() || got.Identifier() != p.DataDirID || got.LinkScheme() != p.URLScheme || got.Name() != p.ProductName || got.AppGroup() != p.AppGroup || got.DefaultInferencePort() != p.DefaultInferencePort {
+			t.Fatalf("instance %+v disagrees with %+v", got, p)
 		}
-	}
-}
-
-func TestFromEnvironmentReadsMygoEnv(t *testing.T) {
-	t.Setenv("MYGO_ENV", "development")
-	if !FromEnvironment().Isolated {
-		t.Fatal("MYGO_ENV=development: want the isolated instance")
-	}
-	t.Setenv("MYGO_ENV", "production")
-	if FromEnvironment().Isolated {
-		t.Fatal("MYGO_ENV=production: want the installed instance")
 	}
 }

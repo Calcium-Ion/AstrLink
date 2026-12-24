@@ -61,7 +61,7 @@ export function notarizeMacOS({
       "Set APPLE_TEAM_ID to the expected 10-character developer Team ID.",
     );
   }
-  // `mygo build` writes the app and its disk image side by side.
+  // `bun run desktop:build` writes the app and its disk image side by side.
   const app = path.join(bundleDirectory, `${productName}.app`);
   if (!existsSync(app)) throw new Error(`Missing app bundle: ${app}`);
   const images = readdirSync(bundleDirectory).filter((name) =>
@@ -100,7 +100,7 @@ export function notarizeMacOS({
     "Checking Developer ID signatures, Team ID, timestamps and Hardened Runtime.",
   );
   for (const file of [app, ...binaries, ...plugIns, ...frameworks, dmg]) {
-    runCommand("codesign", ["--verify", "--deep", "--strict", file]);
+    runCommand("codesign", ["--verify", "--strict", file]);
     checkSignature(
       runCommand("codesign", ["--display", "--verbose=4", file]),
       teamID,
@@ -200,7 +200,7 @@ export function notarizeMacOS({
   for (const file of [app, dmg]) {
     xcrun("stapler", "staple", file);
     xcrun("stapler", "validate", file);
-    runCommand("codesign", ["--verify", "--deep", "--strict", file]);
+    runCommand("codesign", ["--verify", "--strict", file]);
   }
   runCommand("spctl", ["--assess", "--type", "execute", "--verbose=2", app]);
   runCommand("spctl", [

@@ -127,7 +127,7 @@ type UpdateSnapshot struct {
 	RetryAt *string `json:"retry_at"`
 }
 
-// Installer installs an update a check found (a *mygo.Update).
+// Installer installs an update a check found.
 type Installer interface {
 	Install(ctx context.Context, progress func(downloaded, total int64)) error
 }
@@ -135,7 +135,7 @@ type Installer interface {
 // Opener opens a file an update manifest names.
 type Opener func(ctx context.Context, url string) (io.ReadCloser, error)
 
-// Updater hands the app's updater (mygo.Updater) the manifest a check read
+// Updater hands the app's updater the manifest a check read
 // and where the files it names come from.
 type Updater interface {
 	// Check returns the update the manifest offers, nil when it is not
@@ -180,12 +180,14 @@ type Config struct {
 	Announce func(kind, version string)
 	Core     Core
 	Updater  Updater
+	// Quit exits without a second restart when a detached update helper
+	// is already waiting to launch the new app.
+	Quit func()
 	// Relaunch starts the installed version.
 	Relaunch func()
-	// RelaunchAppImage quits and starts the AppImage file with args, in
-	// place of Relaunch when the app runs from an AppImage; nil quits the
-	// app through mygo (relaunchAppImage).
-	RelaunchAppImage func(file string, args []string)
+	// RelaunchAppImage starts the Linux image or installed launcher after
+	// exit with a clean environment, outside any old mount.
+	RelaunchAppImage func(file string, args, env []string)
 	// Transport goes through the system proxy, or straight out.
 	Transport func(useSystemProxy bool) http.RoundTripper
 	Now       func() time.Time
@@ -240,8 +242,17 @@ func NewManager(cfg Config) *Manager {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	if cfg.RelaunchAppImage == nil {
-		cfg.RelaunchAppImage = relaunchAppImage
+	if u, ok := cfg.Updater.(ArchiveUpdater); ok {
+		if u.CurrentVersion == "" {
+			u.CurrentVersion = cfg.CurrentVersion
+		}
+		if u.PublicKey == "" {
+			u.PublicKey = cfg.PublicKey
+		}
+		if u.Target == "" {
+			u.Target = cfg.Target
+		}
+		cfg.Updater = u
 	}
 	m := &Manager{
 		cfg:       cfg,
@@ -743,7 +754,7 @@ func (m *Manager) get(ctx context.Context, client *http.Client, url string) (*ht
 	if err != nil {
 		return nil, err
 	}
-	request.Header.Set("User-Agent", "mygo-updater")
+	request.Header.Set("User-Agent", "desktop-updater")
 	response, err := client.Do(request)
 	if err != nil {
 		return nil, err
@@ -800,7 +811,23 @@ func (m *Manager) downloadLocked(parent context.Context, generation uint64) {
 		m.snapshot.ErrorDetail = nil
 	}))
 	ctx, cancel := m.operationContext(parent, generationCtx)
-	err := m.fetchPackage(ctx, generation, m.httpClient(values.UseSystemProxy, true, downloadTimeout), candidate, p.file)
+	client := m.httpClient(values.UseSystemProxy, true, downloadTimeout)
+	err := m.fetchPackage(ctx, generation, client, candidate, p.file)
+	if err != nil && ctx.Err() == nil && p.file.URL != p.manifest.URL {
+		// A bad or missing delta must not strand automatic downloads.
+		full := packageFile{p.manifest.URL, p.manifest.Size, p.manifest.Signature}
+		if raw, ok := downloadCandidate(full.URL, p.tag, values.Updates.OfficialMirror); ok {
+			err = m.fetchPackage(ctx, generation, client, raw, full)
+			if err == nil {
+				m.mu.Lock()
+				p.file = full
+				if a, ok := p.installer.(*archiveInstaller); ok {
+					a.offer.Deltas = nil
+				}
+				m.mu.Unlock()
+			}
+		}
+	}
 	cancel()
 	if generationCtx.Err() != nil || parent.Err() != nil {
 		m.publish(same(func() {
@@ -946,7 +973,11 @@ func (m *Manager) Install(ctx context.Context) (UpdateSnapshot, error) {
 	if err := m.cfg.Core.WaitForProcessTreeExit(ctx, helperExitTimeout); err != nil {
 		log.Printf("astrlink: installing the update before the gateway fully exited: %v", err)
 	}
-	if err := p.installer.Install(ctx, nil); err != nil {
+	err = p.installer.Install(ctx, nil)
+	if err == nil && m.appImage != "" && m.cfg.RelaunchAppImage == nil {
+		err = restartAfterExit(m.appImage, relaunchArgs(os.Args[1:]))
+	}
+	if err != nil {
 		release()
 		detail := err.Error()
 		if running {
@@ -967,13 +998,36 @@ func (m *Manager) Install(ctx context.Context) (UpdateSnapshot, error) {
 		return m.Snapshot(), nil
 	}
 	m.cache.clear()
-	// Core stays stopped: the new version starts its own.
-	if m.appImage != "" {
-		m.cfg.RelaunchAppImage(m.appImage, os.Args[1:])
-	} else {
+	m.restart(p.installer)
+	return m.Snapshot(), nil
+}
+
+// Core stays stopped. A detached installer already owns the next launch.
+func (m *Manager) restart(installer Installer) {
+	archive, _ := installer.(*archiveInstaller)
+	// NSGo's default restart inherits the desktop's loader paths. Re-enter
+	// the updated launcher with the session paths so it can select GTK anew.
+	file := m.appImage
+	if file == "" && m.cfg.Platform == "linux" {
+		switch {
+		case m.deb:
+			file = debExecutable + "-launch"
+		case archive != nil && !archive.detached && archive.target != "":
+			file = filepath.Join(archive.target, "astrlink-launch")
+		}
+	}
+	switch {
+	case file != "" && m.cfg.RelaunchAppImage != nil:
+		m.cfg.RelaunchAppImage(file, relaunchArgs(os.Args[1:]), relaunchEnv(os.Environ()))
+	case m.appImage != "" || archive != nil && archive.detached:
+		if m.cfg.Quit != nil {
+			m.cfg.Quit()
+		} else {
+			os.Exit(0)
+		}
+	default:
 		m.cfg.Relaunch()
 	}
-	return m.Snapshot(), nil
 }
 
 // ParsePreferences reads the update settings About sends, rejecting

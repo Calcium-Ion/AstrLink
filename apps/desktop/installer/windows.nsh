@@ -1,7 +1,4 @@
-; AstrLink's part of the Windows installer `mygo build` makes
-; (windows.installerInclude in mygo.config.ts). MyGo includes this file after
-; MUI2.nsh and the languages, runs customInit in .onInit and customInstall at
-; the end of the install, silent installs (/S) included.
+; Shared prerequisite, legacy installer and process handling for windows.nsi.
 !include LogicLib.nsh
 !include WordFunc.nsh
 !include FileFunc.nsh
@@ -155,6 +152,36 @@ FunctionEnd
 ; installs silently and, with /R, opens the app with those arguments.
 Var AstrLinkLegacyUpdate
 
+!define WEBVIEW_KEY "Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+
+Function DetectWebView2
+  SetRegView 32
+  ReadRegStr $0 HKLM "${WEBVIEW_KEY}" "pv"
+  ${If} $0 == ""
+  ${OrIf} $0 == "0.0.0.0"
+    ReadRegStr $0 HKCU "${WEBVIEW_KEY}" "pv"
+  ${EndIf}
+  SetRegView lastused
+  ClearErrors
+FunctionEnd
+
+Function EnsureWebView2
+  Call DetectWebView2
+  ${If} $0 == ""
+  ${OrIf} $0 == "0.0.0.0"
+    InitPluginsDir
+    File /oname=$PLUGINSDIR\MicrosoftEdgeWebview2Setup.exe "..\build\staging\MicrosoftEdgeWebview2Setup.exe"
+    ExecWait '"$PLUGINSDIR\MicrosoftEdgeWebview2Setup.exe" /silent /install' $0
+    Call DetectWebView2
+    ${If} $0 == ""
+    ${OrIf} $0 == "0.0.0.0"
+      MessageBox MB_OK|MB_ICONSTOP "WebView2 Evergreen is required. Connect to the internet or install it offline and retry." /SD IDOK
+      SetErrorLevel 1603
+      Quit
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
 !macro customInit
   Push $0
   Push $1
@@ -168,8 +195,6 @@ Var AstrLinkLegacyUpdate
   ClearErrors
   Pop $1
   Pop $0
-  !insertmacro AstrLinkInstallVcRuntime
-  !insertmacro AstrLinkRemoveLegacyInstall
 !macroend
 
 !macro customInstall
@@ -208,14 +233,13 @@ Var AstrLinkLegacyUpdate
 ; ---------------------------------------------------------------------------
 ; Running AstrLink processes
 ;
-; MyGo's CloseApp quits processes whose path starts with $INSTDIR and goes on
-; as soon as they are gone. Core's workers may still be shutting down after
+; Core's workers may still be shutting down after
 ; Core, an exited process can keep its image mapped for a moment, and
 ; security software may still hold a file it scans, so File could find
 ; bin\DirectML.dll or an executable still in use and stop with "Error opening
 ; file for writing".
 ;
-; Before MyGo's section runs, this one waits for the current user's processes
+; Before installing, wait for the current user's processes
 ; whose image is AstrLink.exe or one of Core's helpers in $INSTDIR\bin to
 ; exit, ends those left, and then waits until AstrLink.exe and every file in
 ; $INSTDIR\bin can be written. Images match by file identity, so a junction,
@@ -224,9 +248,7 @@ Var AstrLinkLegacyUpdate
 ; alone. The uninstaller runs the same check before it removes $INSTDIR.
 ; ---------------------------------------------------------------------------
 
-; MyGo names the executable after the app (name in mygo.config.ts).
 !define ASTRLINK_EXE "AstrLink.exe"
-; MyGo's own CloseApp texts.
 !define ASTRLINK_RUNNING "AstrLink is running. Close it to continue?"
 !define ASTRLINK_STUCK "AstrLink is still running. Quit it, then try again."
 
@@ -546,14 +568,7 @@ FunctionEnd
 !insertmacro ASTRLINK_PROCESS_FUNCTIONS ""
 !insertmacro ASTRLINK_PROCESS_FUNCTIONS "un."
 
-; MyGo includes this file ahead of its own section, so this hidden section
-; runs first, before CloseApp and the File commands.
-Section "-AstrLinkProcesses"
-  Call AstrLinkStopProcesses
-SectionEnd
-
-; Runs in MyGo's uninstall section, after CloseApp and before $INSTDIR is
-; removed.
+; Also wait for workers during uninstallation.
 !macro customUnInstall
   Call un.AstrLinkStopProcesses
 !macroend

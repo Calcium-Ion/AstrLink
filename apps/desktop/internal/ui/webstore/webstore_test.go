@@ -2,7 +2,9 @@ package webstore
 
 import (
 	"encoding/binary"
+	"hash/crc32"
 	"maps"
+	"math/bits"
 	"os"
 	"path/filepath"
 	"strings"
@@ -235,12 +237,12 @@ func TestLegacyFindsTheTauriStoresOfEachPlatform(t *testing.T) {
 			return ""
 		}
 		writeFile(t, filepath.Join(data, id, "localstorage", "tauri_localhost_0.localstorage"), fixture(t, "pages.localstorage"))
-		// A newer WebKit's store for the app's origin, and MyGo's own.
+		// A newer WebKit's store for the app's origin, and a lookalike origin.
 		general := filepath.Join(data, id, "storage")
 		writeFile(t, filepath.Join(general, "a", "a", "origin"), webKitOrigin("tauri", "localhost"))
 		writeFile(t, filepath.Join(general, "a", "a", "LocalStorage", "localstorage.sqlite3"), fixture(t, "wal.localstorage"))
 		writeFile(t, filepath.Join(general, "a", "a", "LocalStorage", "localstorage.sqlite3-wal"), fixture(t, "wal.localstorage-wal"))
-		writeFile(t, filepath.Join(general, "b", "b", "origin"), webKitOrigin("mygo", "localhost"))
+		writeFile(t, filepath.Join(general, "b", "b", "origin"), webKitOrigin("mygo", "localhost.evil"))
 		writeFile(t, filepath.Join(general, "b", "b", "LocalStorage", "localstorage.sqlite3"), []byte("not read"))
 
 		items, errs := Legacy("linux", home, env, id)
@@ -332,5 +334,68 @@ func TestSelectKeepsTheDesktopItemsWithinBounds(t *testing.T) {
 	}
 	if total > maxTotal || len(got) != 5 {
 		t.Fatalf("kept %d items, %d bytes", len(got), total)
+	}
+}
+
+func TestMyGoStorageFollowsTauriAndKeepsProfilesSeparate(t *testing.T) {
+	const id = "com.astrlink.desktop"
+	home := t.TempDir()
+	env := func(string) string { return home }
+	for _, goos := range []string{"linux", "darwin"} {
+		base := filepath.Join(home, id)
+		folder, old, newer := "storage", "localstorage", "astrlink"
+		if goos == "darwin" {
+			base = filepath.Join(home, "Library", "WebKit", id, "WebsiteData")
+			folder, old, newer = "Default", "LocalStorage", ""
+		}
+		writeFile(t, filepath.Join(base, old, "tauri_localhost_0.localstorage"), fixture(t, "pages.localstorage"))
+		if newer != "" {
+			base = filepath.Join(home, newer)
+		}
+		dir := filepath.Join(base, folder, "a", "b")
+		writeFile(t, filepath.Join(dir, "origin"), webKitOrigin("mygo", "localhost"))
+		writeFile(t, filepath.Join(dir, "LocalStorage", "localstorage.sqlite3"), fixture(t, "wal.localstorage"))
+		got, errs := Legacy(goos, home, env, id)
+		if len(errs) > 0 || got["astrlink.theme"] != "system" || got["astrlink.onboarding.v1"] == "" {
+			t.Fatalf("%s: wrong precedence or missing keys: %v", goos, errs)
+		}
+		isolated, errs := Legacy(goos, home, env, id+".isolated")
+		if len(errs) > 0 || len(isolated) > 0 {
+			t.Fatalf("crossed profiles on %s", goos)
+		}
+	}
+}
+
+// chromiumLog constructs one LevelDB WriteBatch with Latin-1 keys/values.
+func chromiumLog(origin, key, value string) []byte {
+	batch := binary.LittleEndian.AppendUint64(nil, 1)
+	batch = binary.LittleEndian.AppendUint32(batch, 1)
+	batch = append(batch, 1)
+	for _, s := range []string{"_" + origin + "\x00\x01" + key, "\x01" + value} {
+		batch = binary.AppendUvarint(batch, uint64(len(s)))
+		batch = append(batch, s...)
+	}
+	crc := crc32.Checksum(append([]byte{1}, batch...), castagnoli)
+	record := binary.LittleEndian.AppendUint32(nil, bits.RotateLeft32(crc, 17)+0xa282ead8)
+	record = binary.LittleEndian.AppendUint16(record, uint16(len(batch)))
+	return append(append(record, 1), batch...)
+}
+
+func TestMyGoWindowsProfileAndOrigin(t *testing.T) {
+	home := t.TempDir()
+	env := func(string) string { return home }
+	logFile := func(profile string) string {
+		return filepath.Join(home, profile, "EBWebView", "Default", "Local Storage", "leveldb", "000001.log")
+	}
+	writeFile(t, logFile("com.astrlink.desktop"), chromiumLog("http://tauri.localhost", "astrlink.theme", "light"))
+	for _, origin := range []string{"http://mygo.localhost", "mygo://localhost"} {
+		data := chromiumLog(origin, "astrlink.theme", "dark")
+		data = append(data, chromiumLog(origin, "auth", "unrelated")...)
+		data = append(data, chromiumLog(origin+".evil", "astrlink.foreign", "unrelated")...)
+		writeFile(t, logFile(filepath.Join("AstrLink", "WebView2")), data)
+		got, errs := Legacy("windows", home, env, "com.astrlink.desktop")
+		if len(errs) != 0 || !maps.Equal(got, map[string]string{"astrlink.theme": "dark"}) {
+			t.Fatalf("%s: %v %v", origin, got, errs)
+		}
 	}
 }

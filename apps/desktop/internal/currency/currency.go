@@ -19,8 +19,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/egoist/mygo/netproxy"
-
+	"github.com/QuantumNous/astrlink/desktop/internal/netproxy"
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
 )
 

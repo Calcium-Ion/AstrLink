@@ -61,9 +61,21 @@ classifier-ort-gate:
 classifier-bench:
 	cargo run --locked --offline --bin classifier_bench --manifest-path apps/classifier-worker/Cargo.toml
 
-# The MyGo desktop host (apps/desktop, a Go module).
+.PHONY: desktop-prepare desktop-build desktop-verify
+desktop-prepare: desktop-toolchain
+	cd apps/desktop && $(BUN) run desktop:prepare
+
+desktop-build: desktop-install desktop-toolchain
+	cd apps/desktop && $(BUN) run desktop:build
+
+desktop-verify: desktop-toolchain
+	cd apps/desktop && $(BUN) run desktop:verify
+
+# The NSGo desktop host (apps/desktop, a Go module).
 desktop-go-check:
-	@cd apps/desktop && unformatted="$$(gofmt -l .)" && { test -z "$$unformatted" || { echo "gofmt would change:"; echo "$$unformatted"; exit 1; }; }
+	@cd apps/desktop && unformatted="$$(find . \( -path ./.nsgo -o -path ./node_modules \) -prune \
+		-o -type f -name '*.go' -exec gofmt -l {} +)" && \
+		{ test -z "$$unformatted" || { echo "gofmt would change:"; echo "$$unformatted"; exit 1; }; }
 	cd apps/desktop && go vet ./...
 	cd apps/desktop && go test ./...
 
@@ -81,13 +93,13 @@ desktop-toolchain:
 
 # One-shot local desktop: install JS deps, build Go/Rust sidecars, start an
 # isolated development instance with its own data, port and identity
-# (`mygo dev`). Client configs stay in the user's home; it asks before taking
+# (`bun run desktop:dev`). Client configs stay in the user's home; it asks before taking
 # over a client another AstrLink set up.
 dev: desktop-install desktop-toolchain
 	cd apps/desktop && $(BUN) run desktop:dev
 
 # AstrLink with its usual data and port. Builds the app for this machine once
-# (`mygo build`) and runs it without file watching: neither frontend nor Go
+# (`bun run desktop:start`) and runs it without file watching: neither frontend nor Go
 # changes reload until the next start.
 start: desktop-install desktop-toolchain
 	cd apps/desktop && $(BUN) run desktop:start

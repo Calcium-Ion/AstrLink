@@ -7,12 +7,11 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/egoist/mygo"
-
 	"github.com/QuantumNous/astrlink/desktop/internal/control"
 	"github.com/QuantumNous/astrlink/desktop/internal/core"
 	"github.com/QuantumNous/astrlink/desktop/internal/host"
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
+	"github.com/QuantumNous/astrlink/desktop/internal/shell"
 )
 
 const (
@@ -88,7 +87,7 @@ func (a *App) watchACPPermissions(ctx context.Context) {
 			next := make(map[string]bool, len(pending))
 			for _, p := range pending {
 				next[p.key()] = true
-				if !announced[p.key()] && !a.mainFocused() {
+				if !announced[p.key()] {
 					a.announceACPPermission(ctx, p)
 				}
 			}
@@ -108,13 +107,16 @@ func (a *App) mainFocused() bool {
 }
 
 func (a *App) announceACPPermission(ctx context.Context, p acpPermission) {
-	if err := mygo.NewNotification(acpPermissionNotification(a.locale(), p)).ShowContext(ctx); err != nil && ctx.Err() == nil {
+	if a.mainFocused() {
+		return
+	}
+	if err := shell.Notify(ctx, acpPermissionNotification(a.locale(), p)); err != nil && ctx.Err() == nil {
 		log.Printf("astrlink: unable to announce an ACP permission request: %v", err)
 	}
 }
 
-func acpPermissionNotification(locale prefs.Locale, p acpPermission) mygo.NotificationOptions {
-	options := mygo.NotificationOptions{
+func acpPermissionNotification(locale prefs.Locale, p acpPermission) shell.NotificationOptions {
+	options := shell.NotificationOptions{
 		ID:    acpPermissionPrefix + p.turn,
 		Title: prefs.T(locale, "host.acpPermission.title", "agent", p.agent),
 		Body:  prefs.T(locale, "host.acpPermission.body", "title", p.title, "client", p.client),

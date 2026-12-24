@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/QuantumNous/astrlink/desktop/internal/bridge"
 	"github.com/QuantumNous/astrlink/desktop/internal/control"
 	"github.com/QuantumNous/astrlink/desktop/internal/keystore"
 )
@@ -126,7 +127,7 @@ type rawBridge struct {
 func newRawBridge(t *testing.T) *rawBridge {
 	b := &rawBridge{pins: &fakePins{}}
 	b.core = newFakeCore(t, b.pins)
-	b.raw = Raw{Core: b.core, Pins: b.pins, Changed: func() { b.changes++ }}
+	b.raw = Raw{Owner: bridge.CallerLabel, Core: b.core, Pins: b.pins, Changed: func() { b.changes++ }}
 	return b
 }
 
@@ -141,9 +142,27 @@ func sameJSON(t *testing.T, got []byte, literal string) bool {
 	return reflect.DeepEqual(decoded(t, got), want(t, literal))
 }
 
+func TestDecideRawAccessRequiresApprovalWindowBeforeProofOrCore(t *testing.T) {
+	b, touch := newTouchIDBridge(t)
+	for _, label := range []string{"main", "plugin-approval", "", ApprovalLabel} {
+		ctx := bridge.ContextWithCaller(t.Context(), bridge.Caller{Label: label})
+		if label == ApprovalLabel {
+			b.raw.Owner = nil
+		}
+		for _, decision := range []string{"deny", "until_lock"} {
+			if _, err := b.raw.DecideRawAccess(ctx, grant, decision, &biometricArg); err != bridge.ErrUnauthorized {
+				t.Errorf("caller %q, decision %q: %v", label, decision, err)
+			}
+		}
+	}
+	if len(touch.reasons) != 0 || len(b.core.requests) != 0 || b.core.polls != 0 {
+		t.Fatal("unauthorized decision reached Touch ID or Core")
+	}
+}
+
 func TestDecideRawAccessSendsOneProofAndReadsTheQueueAgain(t *testing.T) {
 	b := newRawBridge(t)
-	ctx := t.Context()
+	ctx := bridge.ContextWithCaller(t.Context(), bridge.Caller{Label: ApprovalLabel})
 	decided := `{"grant_id":"` + grant + `","status":"approved"}`
 	b.core.answer(http.StatusOK, decided)
 	arg := passwordArg("hunter2")

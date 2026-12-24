@@ -1,5 +1,5 @@
 import definitions from "../../../core/clientcatalog/clients.json";
-import type { AgentToolID, ClientID } from "./mygo";
+import type { AgentToolID, ClientID } from "./native-host/bindings";
 
 const names = new Map(definitions.map((client) => [client.id, client.name]));
 export function catalogClientName(id: string) {

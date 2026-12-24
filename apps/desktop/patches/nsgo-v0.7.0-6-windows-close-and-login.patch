@@ -1,0 +1,737 @@
+diff --git a/core/window.go b/core/window.go
+index dc62440..7fff14f 100644
+--- a/core/window.go
++++ b/core/window.go
+@@ -794,6 +794,13 @@ func (w *Window) OnClose(cx *Scope, fn func()) {
+ 	owner.addCleanup(func() { w.closes = slices.DeleteFunc(w.closes, func(o *closeHandler) bool { return o == h }) })
+ }
+ 
++// RequestClose requests the same cancelable close as a native close button.
++func (w *Window) RequestClose() {
++	if w != nil && !w.closed {
++		w.requestClose()
++	}
++}
++
+ // requestClose asks the OnClosing handlers, then asks OnQuitRequest if
+ // this user close would end a desktop app. A refusal keeps the window open.
+ func (w *Window) requestClose() {
+diff --git a/internal/engine/engine.go b/internal/engine/engine.go
+index 8ff7e24..1582e02 100644
+--- a/internal/engine/engine.go
++++ b/internal/engine/engine.go
+@@ -1752,8 +1752,8 @@ type Launch struct {
+ // bytes from all remaining arguments (including "--" and what follows it).
+ // Returning a non-nil error from parseData fails the launch without handing
+ // off to a running instance.
+-func Launched(parseFiles func([]string) []string, parseData func([]string) ([]byte, error)) (Launch, error) {
+-	return parseLaunch(os.Args[1:], parseFiles, parseData, runtime.GOOS == "windows")
++func Launched(parseFiles func([]string) []string, parseData func([]string) ([]byte, error), atLogin bool) (Launch, error) {
++	return parseLaunch(atLogin, os.Args[1:], parseFiles, parseData, runtime.GOOS == "windows")
+ }
+ 
+ // FailLaunch reports a launch-argument parse error to stderr and exits the
+@@ -1764,7 +1764,7 @@ func FailLaunch(err error) {
+ 	os.Exit(1)
+ }
+ 
+-func parseLaunch(args []string, parseFiles func([]string) []string, parseData func([]string) ([]byte, error), preferLinks bool) (Launch, error) {
++func parseLaunch(atLogin bool, args []string, parseFiles func([]string) []string, parseData func([]string) ([]byte, error), preferLinks bool) (Launch, error) {
+ 	launch := Launch{Links: launchLinks(args)}
+ 	// The Windows shell inserts a link into a quoted argument. If the
+ 	// link breaks out of the quotes, it still cannot name files or app
+@@ -1772,8 +1772,14 @@ func parseLaunch(args []string, parseFiles func([]string) []string, parseData fu
+ 	if preferLinks && len(launch.Links) > 0 {
+ 		return launch, nil
+ 	}
+-	if len(args) > 0 && parseData != nil {
+-		data, err := parseData(slices.Clone(args))
++	// The backend consumed the login marker before main. Restore it only
++	// for launch data so a marker-only handoff is not a plain reopen.
++	if (atLogin || len(args) > 0) && parseData != nil {
++		payload := slices.Clone(args)
++		if atLogin {
++			payload = append([]string{"--nsgo-launched-at-login"}, payload...)
++		}
++		data, err := parseData(payload)
+ 		if err != nil {
+ 			return Launch{}, err
+ 		}
+diff --git a/internal/engine/launch_test.go b/internal/engine/launch_test.go
+index 541f445..13448af 100644
+--- a/internal/engine/launch_test.go
++++ b/internal/engine/launch_test.go
+@@ -36,7 +36,7 @@ func TestLaunchSortsFilesFromLinks(t *testing.T) {
+ 	// can pass a path or a file URL, without a separator. Both regular files
+ 	// and folders (such as folders: true entries) reach OnOpenFiles.
+ 	for _, preferLinks := range []bool{false, true} {
+-		got, err := parseLaunch(append([]string{doc, fileURL, dir, folderURL}, otherArgs...), nil, nil, preferLinks)
++		got, err := parseLaunch(false, append([]string{doc, fileURL, dir, folderURL}, otherArgs...), nil, nil, preferLinks)
+ 		if err != nil {
+ 			t.Fatalf("document launch error: %v", err)
+ 		}
+@@ -47,10 +47,10 @@ func TestLaunchSortsFilesFromLinks(t *testing.T) {
+ 
+ 	links := []string{"umapp://connect?endpoint=https%3A%2F%2Fexample.com&key=k", "Umapp:settings", "https://example.com/a"}
+ 	args := append([]string{links[0], doc, folder, "--", spaced, fileURL, folderURL, links[1], "--", links[2]}, otherArgs...)
+-	if got, err := parseLaunch(args, nil, nil, false); err != nil || !slices.Equal(got.Files, []string{doc, folder}) || !slices.Equal(got.Links, links) {
++	if got, err := parseLaunch(false, args, nil, nil, false); err != nil || !slices.Equal(got.Files, []string{doc, folder}) || !slices.Equal(got.Links, links) {
+ 		t.Errorf("launch with separator = (%+v, %v), want only %q and links %q", got, err, []string{doc, folder}, links)
+ 	}
+-	if got, err := parseLaunch([]string{"--", doc, fileURL, folder}, nil, nil, true); err != nil || len(got.Files) != 0 || len(got.Links) != 0 {
++	if got, err := parseLaunch(false, []string{"--", doc, fileURL, folder}, nil, nil, true); err != nil || len(got.Files) != 0 || len(got.Links) != 0 {
+ 		t.Errorf("launch with only arguments after -- = (%+v, %v), want no files or links", got, err)
+ 	}
+ 
+@@ -80,11 +80,11 @@ func TestLaunchFilesCustomParser(t *testing.T) {
+ 		return path
+ 	}
+ 	doc := absolute("scene.flow")
+-	if got, err := parseLaunch(args, nil, nil, false); err != nil || !slices.Equal(got.Files, []string{absolute("editor"), absolute("settings.yaml"), doc}) {
++	if got, err := parseLaunch(false, args, nil, nil, false); err != nil || !slices.Equal(got.Files, []string{absolute("editor"), absolute("settings.yaml"), doc}) {
+ 		t.Errorf("default files = (%q, %v), want %q", got.Files, err, []string{absolute("editor"), absolute("settings.yaml"), doc})
+ 	}
+ 	calls := 0
+-	got, err := parseLaunch(args, func(args []string) []string {
++	got, err := parseLaunch(false, args, func(args []string) []string {
+ 		calls++
+ 		if want := []string{"editor", "-config", "settings.yaml", "scene.flow"}; !slices.Equal(args, want) {
+ 			t.Fatalf("parser arguments = %q, want %q", args, want)
+@@ -95,7 +95,7 @@ func TestLaunchFilesCustomParser(t *testing.T) {
+ 	if err != nil || calls != 1 || !slices.Equal(got.Files, []string{doc}) {
+ 		t.Errorf("custom launch = (%+v, %v) with %d parser calls, want %q with one call", got, err, calls, doc)
+ 	}
+-	got, err = parseLaunch(args, func([]string) []string { return nil }, nil, false)
++	got, err = parseLaunch(false, args, func([]string) []string { return nil }, nil, false)
+ 	if err != nil || len(got.Files) != 0 || len(got.Links) != 0 {
+ 		t.Errorf("disabled launch = (%+v, %v), want no files or links", got, err)
+ 	}
+@@ -105,7 +105,7 @@ func TestLaunchFilesCustomParser(t *testing.T) {
+ 		urlPath = "/" + urlPath
+ 	}
+ 	fileURL := (&url.URL{Scheme: "file", Path: urlPath}).String()
+-	got, err = parseLaunch([]string{"open", fileURL}, func(args []string) []string {
++	got, err = parseLaunch(false, []string{"open", fileURL}, func(args []string) []string {
+ 		if want := []string{"open", doc}; !slices.Equal(args, want) {
+ 			t.Fatalf("parser arguments = %q, want %q", args, want)
+ 		}
+@@ -114,7 +114,7 @@ func TestLaunchFilesCustomParser(t *testing.T) {
+ 	if err != nil || !slices.Equal(got.Files, []string{absolute("settings.yaml"), doc}) {
+ 		t.Errorf("parsed files = (%q, %v), want %q", got.Files, err, []string{absolute("settings.yaml"), doc})
+ 	}
+-	got, err = parseLaunch([]string{"--", "editor"}, func(args []string) []string {
++	got, err = parseLaunch(false, []string{"--", "editor"}, func(args []string) []string {
+ 		t.Fatalf("no file arguments before --, but called parser with %q", args)
+ 		return nil
+ 	}, nil, false)
+@@ -133,7 +133,7 @@ func TestLaunchDataParser(t *testing.T) {
+ 	// 1. Valid payload, preserving "--" and everything after it, coexisting with Files and Links.
+ 	args := []string{"--new-tab", "--working-directory=/tmp/my folder/日本語", doc, "xtty://open", "--", "vim", "file.txt"}
+ 	rawPayload := []byte("tab:/tmp/my folder/日本語")
+-	got, err := parseLaunch(args, nil, func(in []string) ([]byte, error) {
++	got, err := parseLaunch(false, args, nil, func(in []string) ([]byte, error) {
+ 		if !slices.Equal(in, args) {
+ 			t.Fatalf("parseData args = %q, want %q", in, args)
+ 		}
+@@ -158,7 +158,7 @@ func TestLaunchDataParser(t *testing.T) {
+ 
+ 	// 2. Empty non-nil slice and nil slice both produce nil Data.
+ 	for _, ret := range [][]byte{nil, {}} {
+-		got, err := parseLaunch([]string{"--noop"}, nil, func([]string) ([]byte, error) {
++		got, err := parseLaunch(false, []string{"--noop"}, nil, func([]string) ([]byte, error) {
+ 			return ret, nil
+ 		}, false)
+ 		if err != nil || got.Data != nil {
+@@ -167,7 +167,7 @@ func TestLaunchDataParser(t *testing.T) {
+ 	}
+ 
+ 	// 3. No arguments does not invoke parseData.
+-	got, err = parseLaunch(nil, nil, func(in []string) ([]byte, error) {
++	got, err = parseLaunch(false, nil, nil, func(in []string) ([]byte, error) {
+ 		t.Fatalf("empty launch called parseData with %q", in)
+ 		return nil, nil
+ 	}, false)
+@@ -177,7 +177,7 @@ func TestLaunchDataParser(t *testing.T) {
+ 
+ 	// 4. Parse error aborts launch without invoking parseFiles.
+ 	wantErr := errors.New("unknown flag: --bogus")
+-	_, err = parseLaunch([]string{"--bogus", doc}, func(in []string) []string {
++	_, err = parseLaunch(false, []string{"--bogus", doc}, func(in []string) []string {
+ 		t.Fatalf("parseFiles called after parseData error with %q", in)
+ 		return nil
+ 	}, func([]string) ([]byte, error) {
+@@ -206,8 +206,27 @@ func TestLaunchWindowsLinkPrecedence(t *testing.T) {
+ 			t.Fatalf("Windows link launch called the data parser with %q", args)
+ 			return nil, nil
+ 		}
+-		if got, err := parseLaunch(args, parse, parseData, true); err != nil || len(got.Files) != 0 || len(got.Data) != 0 || !slices.Equal(got.Links, []string{link}) {
++		if got, err := parseLaunch(false, args, parse, parseData, true); err != nil || len(got.Files) != 0 || len(got.Data) != 0 || !slices.Equal(got.Links, []string{link}) {
+ 			t.Errorf("Windows link launch = (%+v, %v), want only link %q", got, err, link)
+ 		}
+ 	}
+ }
++
++func TestLoginLaunchHandoff(t *testing.T) {
++	for _, args := range [][]string{nil, {"--app-option"}} {
++		got, err := parseLaunch(true, args, func(in []string) []string {
++			if !slices.Equal(in, args) {
++				t.Fatalf("file parser received login marker: %q", in)
++			}
++			return nil
++		}, func(in []string) ([]byte, error) {
++			if !slices.Equal(in, append([]string{"--nsgo-launched-at-login"}, args...)) {
++				t.Fatalf("missing login marker: %q", in)
++			}
++			return []byte("login"), nil
++		}, true)
++		if err != nil || string(got.Data) != "login" {
++			t.Fatalf("login handed off as reopen: %+v, %v", got, err)
++		}
++	}
++}
+diff --git a/internal/platform/linux/linux.go b/internal/platform/linux/linux.go
+index a7c0f04..2f72955 100644
+--- a/internal/platform/linux/linux.go
++++ b/internal/platform/linux/linux.go
+@@ -529,7 +529,7 @@ func ResolveUpdates(c updates.Config, decide func(driver.UpdateOrigin) driver.Up
+ // Run opens a window showing app and runs GTK's main loop. Call it from
+ // main; it returns when the window closes.
+ func Run(app engine.App, opts Options) {
+-	args, err := engine.Launched(opts.LaunchFiles, opts.LaunchData)
++	args, err := engine.Launched(opts.LaunchFiles, opts.LaunchData, opts.LaunchedAtLogin)
+ 	if err != nil {
+ 		engine.FailLaunch(err)
+ 		return
+diff --git a/internal/platform/macos/macos.go b/internal/platform/macos/macos.go
+index a5f43bb..ef32116 100644
+--- a/internal/platform/macos/macos.go
++++ b/internal/platform/macos/macos.go
+@@ -827,7 +827,7 @@ func register(name string, super objc.Class, protocols []*objc.Protocol, methods
+ // is gone and its storage written, leaving the process to the caller,
+ // as NSH's run_app does.
+ func Run(app engine.App, opts Options) {
+-	args, err := engine.Launched(opts.LaunchFiles, opts.LaunchData)
++	args, err := engine.Launched(opts.LaunchFiles, opts.LaunchData, opts.LaunchedAtLogin)
+ 	if err != nil {
+ 		engine.FailLaunch(err)
+ 		return
+diff --git a/internal/platform/windows/chrome.go b/internal/platform/windows/chrome.go
+index 5bcd144..13061ff 100644
+--- a/internal/platform/windows/chrome.go
++++ b/internal/platform/windows/chrome.go
+@@ -313,6 +313,14 @@ func (w *window) windowCommand(c *driver.WindowCommand) {
+ 			return
+ 		}
+ 	}
++	if c.Action == driver.WindowClose {
++		// A secondary window can veto WM_CLOSE too. Preserve first show
++		// and leave teardown to WindowDestroy after the graph accepts it.
++		if w.hwnd != 0 && !w.destroying && !w.destroyed {
++			postMessageW.Call(w.hwnd, wmClose, 0, 0)
++		}
++		return
++	}
+ 	w.showFirst.command(c.Action)
+ 	switch c.Action {
+ 	case driver.WindowRetireMain:
+@@ -321,6 +329,7 @@ func (w *window) windowCommand(c *driver.WindowCommand) {
+ 		showWindow.Call(w.hwnd, swHide)
+ 		w.updateEnvironment()
+ 	case driver.WindowDestroy:
++		w.cancelPanelFrame()
+ 		if w.testID != 0 {
+ 			delete(w.opts.test.windows, w.testID)
+ 		}
+@@ -354,15 +363,6 @@ func (w *window) windowCommand(c *driver.WindowCommand) {
+ 		w.toggleFullScreen()
+ 	case driver.WindowSetFullScreen:
+ 		w.setFullScreen(c.On, c.DisplayID)
+-	case driver.WindowClose:
+-		w.cancelPanelFrame()
+-		w.destroying = true
+-		w.visible = false
+-		w.endPopupForDestroy()
+-		w.cancelDialogs()
+-		if w.hwnd != 0 {
+-			postMessageW.Call(w.hwnd, wmClose, 0, 0)
+-		}
+ 	case driver.WindowShow:
+ 		w.visible, w.focused = true, false
+ 		if !w.parentVisible() {
+diff --git a/internal/platform/windows/nativewindow_native_test.go b/internal/platform/windows/nativewindow_native_test.go
+index 1e6cdfb..c410d52 100644
+--- a/internal/platform/windows/nativewindow_native_test.go
++++ b/internal/platform/windows/nativewindow_native_test.go
+@@ -81,3 +81,12 @@ func TestNativeWindowHandleOfPlatformMain(t *testing.T) {
+ 		checkNativeHWND(t, own, "the main window")
+ 	})
+ }
++
++func TestWindowCloseDoesNotCommitToDestruction(t *testing.T) {
++	w := &window{visible: true, kind: driver.SurfaceWindow}
++	w.showFirst.arm(false)
++	w.windowCommand(&driver.WindowCommand{Action: driver.WindowClose})
++	if w.destroying || !w.visible || !w.showFirst.pending {
++		t.Fatal("close request destroyed or hid a secondary window before WM_CLOSE")
++	}
++}
+diff --git a/internal/platform/windows/windows.go b/internal/platform/windows/windows.go
+index 076b9ee..ce26148 100644
+--- a/internal/platform/windows/windows.go
++++ b/internal/platform/windows/windows.go
+@@ -825,7 +825,7 @@ func startRun(app engine.App, opts Options) (w *window, end func()) {
+ 	}
+ 	var args launch
+ 	if opts.test == nil {
+-		l, err := engine.Launched(opts.LaunchFiles, opts.LaunchData)
++		l, err := engine.Launched(opts.LaunchFiles, opts.LaunchData, opts.LaunchedAtLogin)
+ 		if err != nil {
+ 			end()
+ 			engine.FailLaunch(err)
+@@ -3201,14 +3201,16 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
+ 	if !w.embedded {
+ 		switch message {
+ 		case wmClose:
+-			if !w.destroying {
++			// Never let DefWindowProc destroy a window on a queued close.
++			// Accepted requests return as an explicit WindowDestroy.
++			if !w.destroying && !w.destroyed && w.engine != nil {
+ 				if w.primary && !w.opts.PlatformMain {
+ 					w.requestQuit()
+ 				} else {
+ 					w.engine.Dispatch(driver.Event{Kind: driver.EventWindowClose})
+ 				}
+-				return 0
+ 			}
++			return 0
+ 		case wmQueryEndSession:
+ 			return 1
+ 		case wmEndSession:
+diff --git a/core/webview.go b/core/webview.go
+index 48e6723..3387295 100644
+--- a/core/webview.go
++++ b/core/webview.go
+@@ -146,6 +146,7 @@ func (e *WebError) Unwrap() error { return e.Err }
+ type webNode struct {
+ 	config                      driver.WebConfig
+ 	sent                        driver.WebConfig
++	created                     *Signal[bool]
+ 	loadStart, load, navigation func(WebNavigation)
+ 	loadError                   func(error)
+ 	openWindow                  func(WebWindowRequest)
+@@ -355,6 +356,10 @@ func (t *Tree) dispatchWeb(n *node, ev driver.Event) {
+ 		}
+ 	}
+ 	switch ev.Kind {
++	case driver.EventWebCreated:
++		if wn.created != nil {
++			wn.created.Set(true)
++		}
+ 	case driver.EventLoadStart:
+ 		// The page that would answer is going.
+ 		t.endEvals(n, ErrWebPageLeft)
+@@ -426,6 +431,7 @@ func (wn *webNode) events() driver.EventMask {
+ 			m |= 1 << k
+ 		}
+ 	}
++	bit(driver.EventWebCreated, wn.created != nil)
+ 	bit(driver.EventLoadStart, wn.loadStart != nil || len(wn.evals) > 0)
+ 	bit(driver.EventLoad, wn.load != nil)
+ 	bit(driver.EventNavigationStateChange, wn.navigation != nil)
+@@ -436,6 +442,28 @@ func (wn *webNode) events() driver.EventMask {
+ 	return m
+ }
+ 
++// OnWebCreated runs fn once when WebKitGTK creates the native widget.
++// Register while mounting the WebView, before its first commit.
++func (r *Ref) OnWebCreated(cx *Scope, fn func()) {
++	if r == nil || cx == nil || fn == nil {
++		return
++	}
++	// The effect runs after the returned WebView has bound its Ref.
++	cx.Effect(func() {
++		if r.n == nil || r.n.deleted || r.n.web == nil {
++			return
++		}
++		wn := r.n.web
++		if wn.created == nil {
++			wn.created = NewSignal(cx, false)
++			r.t.touch(r.n)
++		}
++		if wn.created.Get() {
++			cx.Untrack(fn)
++		}
++	})
++}
++
+ // webCommand sends c to the web view r names.
+ func (r *Ref) webCommand(c driver.WebCommand, value string) {
+ 	if r.n == nil || r.n.deleted || r.n.web == nil {
+diff --git a/internal/driver/events.go b/internal/driver/events.go
+index c65887e..efb65c8 100644
+--- a/internal/driver/events.go
++++ b/internal/driver/events.go
+@@ -153,6 +153,8 @@ const (
+ 	EventFirstFrame
+ 	// EventViewDrag marks an in-window drag source. A native drag interaction reports its source ID, gesture Phase and surface Point. The value never leaves the engine.
+ 	EventViewDrag
++	// EventWebCreated reports that WebKitGTK created the native widget for ID.
++	EventWebCreated
+ 
+ 	// eventMaskEnd is one past the last view-subscribable EventKind; it
+ 	// must stay <= 64 so every maskable kind has its own bit in EventMask.
+diff --git a/internal/driver/kindnames_gen.go b/internal/driver/kindnames_gen.go
+index 9ef20ff..e0785d5 100644
+--- a/internal/driver/kindnames_gen.go
++++ b/internal/driver/kindnames_gen.go
+@@ -216,6 +216,7 @@ var eventKindNames = map[EventKind]string{
+ 	EventWheel:                 "EventWheel",
+ 	EventFirstFrame:            "EventFirstFrame",
+ 	EventViewDrag:              "EventViewDrag",
++	EventWebCreated:            "EventWebCreated",
+ 	EventBack:                  "EventBack",
+ 	EventBackStarted:           "EventBackStarted",
+ 	EventBackCancelled:         "EventBackCancelled",
+diff --git a/internal/driver/webview.go b/internal/driver/webview.go
+index 1e5856c..b5883f8 100644
+--- a/internal/driver/webview.go
++++ b/internal/driver/webview.go
+@@ -569,6 +569,13 @@ func RefusedNavigation(url string) string {
+ 	return "nsgo: the web view may not navigate to " + url + " (the webview capability's hosts or schemes)"
+ }
+ 
++// WebInitFailureEvent tells OnError that the native host cannot load any
++// page. Keep the platform cause (including HRESULTs) available to errors.As.
++func WebInitFailureEvent(id NodeID, url string, cause error) Event {
++	return Event{Kind: EventError, ID: id, Text: cause.Error(), Navigation: &WebNavigation{URL: url},
++		Data: &WebFailure{Err: errors.Join(errors.ErrUnsupported, cause)}}
++}
++
+ // ErrWebProcessGone is WebFailure.Err of the EventError a web view reports when the engine's process rendering its page ended, crashed or was killed, as by the system reclaiming memory (core.ErrWebProcessGone).
+ var ErrWebProcessGone = errors.New("nsgo: the web view's content process ended")
+ 
+diff --git a/internal/platform/linux/login.go b/internal/platform/linux/login.go
+index 0630927..0858380 100644
+--- a/internal/platform/linux/login.go
++++ b/internal/platform/linux/login.go
+@@ -48,16 +48,24 @@ func appLoginEntry(id, name, executable string) (loginEntry, error) {
+ 	return loginEntry{path: filepath.Join(config, "autostart", id+".desktop"), name: name, executable: executable}, nil
+ }
+ 
+-// loginExecutable is the file the session starts: the AppImage itself for an app in one, as its runtime mounts the app at a path of the run's own, else the running executable.
++// loginExecutable starts the outer image or installed runtime launcher when available.
+ func loginExecutable() (string, error) {
+ 	executable, err := os.Executable()
+ 	if err != nil {
+ 		return "", err
+ 	}
++	return loginProgram(executable), nil
++}
++
++func loginProgram(executable string) string {
+ 	if image := appimage.Path(executable); image != "" {
+-		return image, nil
++		return image
++	}
++	launcher := executable + "-launch"
++	if info, err := os.Stat(launcher); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0 {
++		return launcher
+ 	}
+-	return executable, nil
++	return executable
+ }
+ 
+ // desktopExecArg writes one argument of an Exec key as the Desktop Entry Specification reads it: quoted when it holds a reserved character, with ", `, $ and \ escaped inside the quotes, and % doubled, as field codes take it.
+diff --git a/internal/platform/linux/login_test.go b/internal/platform/linux/login_test.go
+index bf62398..d32dd85 100644
+--- a/internal/platform/linux/login_test.go
++++ b/internal/platform/linux/login_test.go
+@@ -131,6 +131,27 @@ func TestAppLoginEntryUsesXDGConfig(t *testing.T) {
+ 	}
+ }
+ 
++func TestLoginProgramPrefersLauncherOutsideImage(t *testing.T) {
++	dir := t.TempDir()
++	exe := filepath.Join(dir, "astrlink")
++	t.Setenv("APPDIR", "")
++	t.Setenv("APPIMAGE", "/home/user/AstrLink.AppImage")
++	if got := loginProgram(exe); got != exe {
++		t.Fatalf("unpackaged executable = %q", got)
++	}
++	if err := os.WriteFile(exe+"-launch", nil, 0755); err != nil {
++		t.Fatal(err)
++	}
++	entry, err := appLoginEntry("dev.astrlink", "AstrLink", loginProgram(exe))
++	if err != nil || !strings.Contains(string(entry.data()), "Exec="+desktopValue(desktopExecArg(exe+"-launch"))+" --nsgo-launched-at-login\n") {
++		t.Fatalf("launcher entry = %q, %v", entry.data(), err)
++	}
++	t.Setenv("APPDIR", dir)
++	if got := loginProgram(exe); got != os.Getenv("APPIMAGE") {
++		t.Fatalf("AppImage executable = %q", got)
++	}
++}
++
+ func TestLoginEntryStartsTheAppImage(t *testing.T) {
+ 	if _, err := os.Stat("/.flatpak-info"); err == nil {
+ 		t.Skip("runs in a Flatpak")
+diff --git a/internal/platform/linux/web.go b/internal/platform/linux/web.go
+index 8513de9..ff22152 100644
+--- a/internal/platform/linux/web.go
++++ b/internal/platform/linux/web.go
+@@ -406,8 +406,7 @@ func (w *window) configureWeb(v *view, c *driver.WebConfig) {
+ 		v.web = &web{config: *c}
+ 		w.keyframeChanged(v)
+ 		if err := openWebKit(); err != nil {
+-			webWarned.Do(func() { logging.Errorf("nsgo: WebView is not available: %v; it shows a placeholder", err) })
+-			w.host(v, &v.web.hosted, webPlaceholder(), false)
++			w.webUnavailable(v, err)
+ 			return
+ 		}
+ 		w.makeWeb(v)
+@@ -489,6 +488,13 @@ func (w *window) webBackground(v *view) {
+ 	webkitWebViewSetBackgroundColor(wv.widget, &bg)
+ }
+ 
++// Every failed view reports the error, even when another view logged it first.
++func (w *window) webUnavailable(v *view, err error) {
++	webWarned.Do(func() { logging.Errorf("nsgo: WebView is not available: %v; it shows a placeholder", err) })
++	w.report(v, driver.WebInitFailureEvent(v.id, v.web.config.Source.Src, err))
++	w.host(v, &v.web.hosted, webPlaceholder(), false)
++}
++
+ // webPlaceholder is what a web view shows without WebKitGTK, as NSH's
+ // does: gray, which reads on light and dark apps alike.
+ func webPlaceholder() uintptr {
+@@ -554,6 +560,10 @@ func (w *window) makeWeb(v *view) {
+ 		}
+ 	}
+ 	wv.widget = gObjectNew(webkitWebViewGetType(), cstr("network-session"), session, uintptr(0))
++	if wv.widget == 0 {
++		w.webUnavailable(v, fmt.Errorf("WebKitGTK could not create the web view"))
++		return
++	}
+ 	wv.content = webkitWebViewGetUserContentManager(wv.widget)
+ 	wv.bridge = newWebBridgeState(randomWebToken)
+ 	wv.page = ""
+@@ -611,6 +621,7 @@ func (w *window) makeWeb(v *view) {
+ 	w.connect(v, scroll, "decelerate", cbWebScrollDecelerate)
+ 	gtkWidgetAddController(wv.widget, scroll)
+ 	wv.scroll = scroll
++	w.report(v, driver.Event{Kind: driver.EventWebCreated, ID: v.id})
+ }
+ 
+ // registerWebSchemes registers the schemes wv's app serves on its page's WebKitWebContext, which every page of the process shares, so a scheme is registered once for every view that serves it.
+diff --git a/internal/platform/windows/web.go b/internal/platform/windows/web.go
+index 1517c27..f18a645 100644
+--- a/internal/platform/windows/web.go
++++ b/internal/platform/windows/web.go
+@@ -96,8 +96,6 @@ type webView struct {
+ 	failed bool
+ 	// inPrivate is set when the controller runs in-private (Incognito, or Proxy without a DataStore).
+ 	inPrivate bool
+-	// proxyErr is non-nil when WebConfig.Proxy is invalid; configure reports OnError instead of connecting directly.
+-	proxyErr error
+ 
+ 	config, applied        driver.WebConfig
+ 	configured, hasApplied bool
+@@ -177,14 +175,13 @@ func (w *window) newWeb(v *view, c *driver.WebConfig) *webView {
+ 	w.webs[wv] = true
+ 	folder, args, inPrivate, err := webViewEnvironmentSpec(w.profileFolder(), c)
+ 	if err != nil {
+-		wv.proxyErr = err
+-		wv.failed = true
++		wv.startFailed(err)
+ 		return wv
+ 	}
+ 	wv.inPrivate = inPrivate
+ 	p, err := w.newPortal()
+ 	if err != nil {
+-		wv.unavailable()
++		wv.startFailed(err)
+ 		return wv
+ 	}
+ 	wv.portal = p
+@@ -210,16 +207,6 @@ func (w *window) profileFolder() string {
+ // where nothing covers it.
+ func (wv *webView) composed() bool { return !wv.failed && !wv.closed && wv.portal != nil }
+ 
+-// unavailable shows the placeholder: there is no web view.
+-func (wv *webView) unavailable() {
+-	wv.failed = true
+-	if wv.portal != nil {
+-		wv.portal.release()
+-		wv.portal = nil
+-	}
+-	wv.w.redrawAll()
+-}
+-
+ func (wv *webView) report(e driver.Event) {
+ 	if wv.v.events.Has(e.Kind) {
+ 		e.ID = wv.v.id
+@@ -235,11 +222,6 @@ func (wv *webView) environmentReady(env *comObject, err error) {
+ 	if wv.closed {
+ 		return
+ 	}
+-	if errors.Is(err, errNoWebView2) {
+-		// Without the runtime the view is the placeholder, as NSH's.
+-		wv.unavailable()
+-		return
+-	}
+ 	if err != nil {
+ 		wv.startFailed(err)
+ 		return
+@@ -302,13 +284,13 @@ func (wv *webView) environmentReady(env *comObject, err error) {
+ // startFailed shows the placeholder for a web view WebView2 could not make, logging why and reporting it to the app as the source's failure, so neither waits for a page that never comes.
+ func (wv *webView) startFailed(err error) {
+ 	logging.Warnf("nsgo: the web view cannot show its page: %v", err)
+-	wv.unavailable()
+-	wv.report(driver.Event{
+-		Kind:       driver.EventError,
+-		Text:       err.Error(),
+-		Data:       &driver.WebFailure{Err: err},
+-		Navigation: &driver.WebNavigation{URL: wv.config.Source.Src},
+-	})
++	wv.failed = true
++	if wv.portal != nil {
++		wv.portal.release()
++		wv.portal = nil
++	}
++	wv.w.redrawAll()
++	wv.report(driver.WebInitFailureEvent(wv.v.id, wv.config.Source.Src, err))
+ }
+ 
+ // controllerReady sets the controller up and applies what waited for it.
+@@ -316,17 +298,17 @@ func (wv *webView) controllerReady(comp *comObject) {
+ 	wv.comp = comp
+ 	wv.controller = comp.query(&iidController)
+ 	if wv.controller == nil || wv.portal == nil {
+-		wv.unavailable()
++		wv.startFailed(errors.New("WebView2 composition controller is unavailable"))
+ 		return
+ 	}
+-	wv.controller.call(controllerGetCoreWebView2, uintptr(unsafe.Pointer(&wv.web)))
+-	if wv.web == nil {
+-		wv.unavailable()
++	if hr := wv.controller.call(controllerGetCoreWebView2, uintptr(unsafe.Pointer(&wv.web))); failed(hr) || wv.web == nil {
++		wv.controller.call(controllerClose)
++		wv.startFailed(hresultError("WebView2 controller has no web view", hr))
+ 		return
+ 	}
+-	if failed(comp.call(compPutRootVisualTarget, wv.portal.inner.ptr())) {
++	if hr := comp.call(compPutRootVisualTarget, wv.portal.inner.ptr()); failed(hr) {
+ 		wv.controller.call(controllerClose)
+-		wv.unavailable()
++		wv.startFailed(hresultError("WebView2 could not attach the composition visual", hr))
+ 		return
+ 	}
+ 	if c3 := wv.controller.query(&iidController3); c3 != nil {
+@@ -342,7 +324,7 @@ func (wv *webView) controllerReady(comp *comObject) {
+ 	}
+ 	if !wv.listenWindowRequests() {
+ 		wv.controller.call(controllerClose)
+-		wv.unavailable()
++		wv.startFailed(errors.New("WebView2 could not register window requests"))
+ 		return
+ 	}
+ 	wv.addScript(webBridge, func(string) bool { return true })
+@@ -968,13 +950,7 @@ func webError(status int32) string {
+ // configure takes c, applying it once the controller exists.
+ func (wv *webView) configure(c *driver.WebConfig) {
+ 	wv.config, wv.configured = *c, true
+-	if wv.proxyErr != nil {
+-		wv.report(driver.Event{
+-			Kind:       driver.EventError,
+-			Text:       wv.proxyErr.Error(),
+-			Data:       &driver.WebFailure{Err: wv.proxyErr},
+-			Navigation: &driver.WebNavigation{URL: c.Source.Src},
+-		})
++	if wv.failed {
+ 		return
+ 	}
+ 	if wv.needsRemake {
+diff --git a/internal/platform/windows/webstart_logic_test.go b/internal/platform/windows/webstart_logic_test.go
+index 3faccee..d033d36 100644
+--- a/internal/platform/windows/webstart_logic_test.go
++++ b/internal/platform/windows/webstart_logic_test.go
+@@ -33,7 +33,7 @@ func TestWebStartFailureReportsTheHRESULT(t *testing.T) {
+ 		t.Errorf("Text = %q; want the HRESULT", e.Text)
+ 	}
+ 	failure, ok := e.Data.(*driver.WebFailure)
+-	if !ok || errHR(failure.Err) != 0x80070490 {
++	if !ok || !errors.Is(failure.Err, errors.ErrUnsupported) || errHR(failure.Err) != 0x80070490 {
+ 		t.Errorf("Data = %#v; want a WebFailure carrying the HRESULT", e.Data)
+ 	}
+ 	if e.Navigation == nil || e.Navigation.URL != "https://example.com/" {
+@@ -41,8 +41,7 @@ func TestWebStartFailureReportsTheHRESULT(t *testing.T) {
+ 	}
+ }
+ 
+-// Without the runtime the view is NSH's placeholder, which is not an error to report.
+-func TestWebWithoutRuntimeShowsThePlaceholderQuietly(t *testing.T) {
++func TestWebWithoutRuntimeReportsPermanentFailure(t *testing.T) {
+ 	var events []driver.Event
+ 	w := &window{webs: map[*webView]bool{}}
+ 	wv := &webView{
+@@ -52,9 +51,14 @@ func TestWebWithoutRuntimeShowsThePlaceholderQuietly(t *testing.T) {
+ 	}
+ 	w.webs[wv] = true
+ 	wv.environmentReady(nil, errNoWebView2)
+-	if !wv.failed || len(events) != 0 {
+-		t.Fatalf("failed = %v, events = %+v; want the placeholder and no error", wv.failed, events)
++	if !wv.failed || len(events) != 1 || events[0].Kind != driver.EventError || events[0].ID != 3 {
++		t.Fatalf("failed = %v, events = %+v; want the placeholder and one error", wv.failed, events)
+ 	}
++	failure, ok := events[0].Data.(*driver.WebFailure)
++	if !ok || !errors.Is(failure.Err, errors.ErrUnsupported) || !errors.Is(failure.Err, errNoWebView2) {
++		t.Fatalf("missing WebView2 cause: %#v", events[0].Data)
++	}
++	events = nil
+ 	wv2 := &webView{
+ 		w:        w,
+ 		v:        &view{id: 4, events: driver.EventMask(1 << driver.EventError)},
+diff --git a/nsgotest/reports.go b/nsgotest/reports.go
+index 874222d..7f25935 100644
+--- a/nsgotest/reports.go
++++ b/nsgotest/reports.go
+@@ -1068,6 +1068,29 @@ func (a *App) Navigate(selector string, nav driver.WebNavigation) {
+ 	}
+ }
+ 
++// CreateWeb reports successful native widget creation before navigation.
++func (s *Surface) CreateWeb(selector string) {
++	a := s.open()
++	a.t.Helper()
++	v := a.FindMounted(selector)
++	if v.Kind != KindWeb || !v.Events.Has(driver.EventWebCreated) {
++		a.t.Fatalf("nsgotest: %q has no web creation listener", selector)
++	}
++	a.dispatch(driver.Event{Kind: driver.EventWebCreated, ID: v.ID})
++}
++
++// FailWebInit reports the same permanent runtime failure as the Windows
++// and Linux backends to a headless surface's mounted WebView.
++func (s *Surface) FailWebInit(selector string, cause error) {
++	a := s.open()
++	a.t.Helper()
++	v := a.FindMounted(selector)
++	if v.Kind != KindWeb || !v.Events.Has(driver.EventError) {
++		a.t.Fatalf("nsgotest: %q has no web error listener", selector)
++	}
++	a.dispatch(driver.WebInitFailureEvent(v.ID, v.Web.Source.Src, cause))
++}
++
+ // EndWebProcess ends the engine's process showing the page of the web view selector matches, as a platform's does when it crashes or the system reclaims its memory: OnError receives a *core.WebError wrapping core.ErrWebProcessGone, pending Evaluates end with it, and the platform loads the page again. Headless, it reports only the error, for the page at the view's Src, its HTML's BaseURL or about:blank, and the page loading again is Navigate's to report. Under -target it needs a test host that can end the process, and skips the test's remaining steps without one.
+ func (a *App) EndWebProcess(selector string) {
+ 	a.t.Helper()
+diff --git a/nsgotest/views.go b/nsgotest/views.go
+index 1d14792..5273a4f 100644
+--- a/nsgotest/views.go
++++ b/nsgotest/views.go
+@@ -97,6 +97,7 @@ const (
+ 	EventLoad                  = driver.EventLoad
+ 	EventFirstFrame            = driver.EventFirstFrame
+ 	EventViewDrag              = driver.EventViewDrag
++	EventWebCreated            = driver.EventWebCreated
+ 	EventError                 = driver.EventError
+ 	EventLoadEnd               = driver.EventLoadEnd
+ 	EventPressOutside          = driver.EventPressOutside

@@ -12,11 +12,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/egoist/mygo"
-
 	"github.com/QuantumNous/astrlink/core/contract"
 	"github.com/QuantumNous/astrlink/desktop/internal/control"
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
+	"github.com/QuantumNous/astrlink/desktop/internal/shell"
 )
 
 func TestExpiringResetCredits(t *testing.T) {
@@ -54,7 +53,7 @@ func TestResetCreditEntersReminderWindowBetweenRefreshes(t *testing.T) {
 		r := resetCreditReminders{
 			services: control.Services{API: &control.API{Caller: fake}},
 			notices:  &notices{},
-			show: func(context.Context, mygo.NotificationOptions) error {
+			show: func(context.Context, shell.NotificationOptions) error {
 				shown++
 				return nil
 			},
@@ -106,12 +105,12 @@ func TestResetCreditRemindersCombineAccountsAndKeepRollingLimit(t *testing.T) {
 		setAvailableResetCredits(t, fake, "svc_team", later, later)
 		setAvailableResetCredits(t, fake, "svc_lab", later, later)
 		setAvailableResetCredits(t, fake, "svc_work", first, first.In(time.FixedZone("UTC+8", 8*60*60)), later)
-		var delivered []mygo.NotificationOptions
+		var delivered []shell.NotificationOptions
 		r := resetCreditReminders{
 			services: control.Services{API: &control.API{Caller: fake}},
 			notices:  &notices{},
 			path:     filepath.Join(t.TempDir(), noticesFile),
-			show: func(_ context.Context, opts mygo.NotificationOptions) error {
+			show: func(_ context.Context, opts shell.NotificationOptions) error {
 				delivered = append(delivered, opts)
 				return nil
 			},
@@ -170,11 +169,11 @@ func TestResetCreditRemindersRetryUndeliveredSummaryWithFreshCounts(t *testing.T
 	expiry := time.Now().Add(24 * time.Hour)
 	setAvailableResetCredits(t, fake, "svc_work", expiry)
 	setAvailableResetCredits(t, fake, "svc_home", expiry)
-	var attempts []mygo.NotificationOptions
+	var attempts []shell.NotificationOptions
 	r := resetCreditReminders{
 		services: control.Services{API: &control.API{Caller: fake}},
 		notices:  &notices{},
-		show: func(_ context.Context, opts mygo.NotificationOptions) error {
+		show: func(_ context.Context, opts shell.NotificationOptions) error {
 			attempts = append(attempts, opts)
 			if len(attempts) == 1 {
 				return errors.New("delivery failed")

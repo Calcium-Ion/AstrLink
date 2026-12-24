@@ -46,7 +46,7 @@ bun run desktop:dev
 `bun run dev`。纯浏览器预览没有桌面原生接口，需要模拟数据；完整功能请通过
 `desktop:dev` 使用。
 
-在 macOS 上，`make dev` 运行 `apps/desktop/.mygo/dev` 中的
+在 macOS 上，`make dev` 运行 `apps/desktop/.nsgo/dev/<平台>` 中的
 `AstrLink Dev.app`，系统身份为
 `com.astrlink.desktop.dev`，通知权限与正式版分开；`make start` 构建并运行
 `apps/desktop/build/<平台>/AstrLink.app`。开发版在 Go 代码改动后重新构建并重启，前端改动由开发服务器重新加载。
@@ -81,6 +81,12 @@ bun run desktop:build
 构建产物位于 `apps/desktop/build/<系统>-<架构>/`，例如
 `build/darwin-arm64/`。应用签名、公证和正式发布需要另行配置。
 
+构建使用 Go 模块固定的 NSGo v0.7.0。运行 `bun run desktop:prepare`
+可检查补丁和配置，运行 `bun run desktop:verify`
+可检查当前平台的构建产物。Windows 打包需要 NSIS
+3。Linux 打包需要 dpkg-deb。Debian 12 上的 WebKitGTK 6.0 配合随包提供的 GTK
+4.14 运行库使用。
+
 ## GitHub Actions 打包
 
 三个平台有独立的打包流程，推送 `main`、在 Actions 页面选择 **Run
@@ -89,7 +95,7 @@ workflow**，或推送版本标签即可运行：
 | 流程            | 产物                                                                         |
 | --------------- | ---------------------------------------------------------------------------- |
 | macOS package   | Apple Silicon 和 Intel 的 `.dmg`、保留执行权限的 `.app.tar.gz`、`SHA256SUMS` |
-| Linux package   | x64 `.deb`、`install.sh` 及其安装的 `.tar.gz`、`SHA256SUMS`                  |
+| Linux package   | x64 `.deb`、AppImage、`install.sh` 及其安装的 `.tar.gz`、`SHA256SUMS`        |
 | Windows package | x64 NSIS `.exe`                                                              |
 
 macOS 和 Linux 的安装包仅在前端检查、Core 测试和包验证通过后上传，下载产物保留 14 天。

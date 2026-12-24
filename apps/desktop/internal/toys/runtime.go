@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/QuantumNous/astrlink/desktop/internal/bridge"
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
 )
 
@@ -25,7 +26,9 @@ const (
 
 // window is a toy window as the runtime moves it and talks to its page.
 type window interface {
-	SetIgnoreMouseEvents(ignore bool)
+	ID() uint64
+	IsDestroyed() bool
+	SetIgnoreMouseEvents(caller bridge.Caller, ignore bool)
 	Emit(event string, payload any)
 	Destroy()
 }
@@ -121,7 +124,8 @@ type Pointer struct {
 }
 
 type hits struct {
-	rects []HitRect
+	caller bridge.Caller
+	rects  []HitRect
 	// hold takes the mouse everywhere: a pet is pressed or held.
 	hold bool
 	// carry: a pet is in your hand, and her window follows the mouse to
@@ -191,7 +195,7 @@ type Runtime struct {
 // and poll.
 func New(ctx context.Context, deps Deps) *Runtime {
 	r := newRuntime(ctx, nil, deps)
-	r.sys = mygoSystem{preload: deps.Preload, closed: r.Closed}
+	r.sys = desktopSystem{preload: deps.Preload, closed: r.Closed, detached: r.detach}
 	return r
 }
 
@@ -366,8 +370,12 @@ func (r *Runtime) reconcile() {
 			return
 		}
 		r.mu.Lock()
-		r.windows[PetLabel] = w
-		r.placed[PetLabel] = frame
+		// WebView initialization can close the panel before build returns.
+		// Check under the same lock as Closed so we can't put it back.
+		if !w.IsDestroyed() {
+			r.windows[PetLabel] = w
+			r.placed[PetLabel] = frame
+		}
 		r.mu.Unlock()
 	case !on && existing != nil:
 		r.Closed(PetLabel)
@@ -388,30 +396,40 @@ func (r *Runtime) Snapshot(label string) Snapshot {
 	return s
 }
 
-// Hit takes which parts of toy window label hover or take clicks; hold
+// detach runs on the graph after the native panel has been made click-through.
+// A poll in progress must not recreate this page's hit state.
+func (r *Runtime) detach(caller bridge.Caller) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if h := r.hits[caller.Label]; h != nil && h.caller == caller {
+		delete(r.hits, caller.Label)
+	}
+}
+
+// Hit takes which parts of the live calling page hover or take clicks; hold
 // keeps the whole window taking the mouse while something is pressed or
 // dragged, and carry (hold if left out) lets a dragged pet take her
 // window to another screen.
-func (r *Runtime) Hit(label string, rects []HitRect, hold bool, carry *bool) {
+func (r *Runtime) Hit(caller bridge.Caller, rects []HitRect, hold bool, carry *bool) {
 	if len(rects) > 64 {
 		rects = rects[:64]
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	h := r.hitsLocked(label)
+	if w := r.windows[caller.Label]; w == nil || w.ID() != caller.WindowID {
+		return
+	}
+	h := r.hits[caller.Label]
+	if h == nil {
+		h = &hits{caller: caller}
+		r.hits[caller.Label] = h
+	} else if h.caller != caller {
+		return
+	}
 	h.rects = append([]HitRect(nil), rects...)
 	h.hold = hold
 	h.carry = hold && (carry == nil || *carry)
 	h.originAt = time.Time{}
-}
-
-func (r *Runtime) hitsLocked(label string) *hits {
-	h, ok := r.hits[label]
-	if !ok {
-		h = &hits{}
-		r.hits[label] = h
-	}
-	return h
 }
 
 func (r *Runtime) wanted() bool { return r.deps.Prefs().On().Any() }
@@ -551,6 +569,7 @@ func (r *Runtime) refreshGeometry() {
 		return
 	}
 	r.mu.Lock()
+	previous := r.geometry
 	r.geometry = &g
 	homes := r.homesLocked()
 	type move struct {
@@ -566,7 +585,7 @@ func (r *Runtime) refreshGeometry() {
 		want := placement(g, home)
 		h := r.hits[label]
 		// Not out of your hand; she goes once you let go.
-		if (h != nil && h.hold) || r.placed[label] == want {
+		if (h != nil && h.hold) || (r.placed[label] == want && screenScale(previous, want) == screenScale(&g, want)) {
 			continue
 		}
 		r.placed[label] = want
@@ -587,7 +606,7 @@ func (r *Runtime) refreshGeometry() {
 func (r *Runtime) carry(label string, w window, cursor point) {
 	r.mu.Lock()
 	h := r.hits[label]
-	if h == nil || !h.carry || r.geometry == nil {
+	if h == nil || !h.carry || r.geometry == nil || r.windows[label] != w {
 		r.mu.Unlock()
 		return
 	}
@@ -634,30 +653,36 @@ func (r *Runtime) trackPointer(at point, down bool) {
 		if w == nil {
 			continue
 		}
-		r.carry(label, w, at)
 		freshFor := 500 * time.Millisecond
 		if down {
+			r.carry(label, w, at)
 			freshFor = 60 * time.Millisecond
 		}
 		now := r.deps.Now()
 		r.mu.Lock()
-		h := r.hitsLocked(label)
+		h := r.hits[label]
+		if h == nil || r.windows[label] != w {
+			r.mu.Unlock()
+			continue
+		}
 		stale := h.origin == nil || h.originAt.IsZero() || now.Sub(h.originAt) >= freshFor
-		r.mu.Unlock()
 		if stale {
-			if origin, unit, ok := r.sys.origin(w); ok {
-				r.mu.Lock()
-				h = r.hitsLocked(label)
-				h.origin, h.unit, h.originAt = &origin, unit, now
+			// A native query waits on the graph. Never hold mu across it.
+			r.mu.Unlock()
+			origin, unit, ok := r.sys.origin(w)
+			r.mu.Lock()
+			if r.hits[label] != h {
 				r.mu.Unlock()
+				continue
+			}
+			if ok {
+				h.origin, h.unit, h.originAt = &origin, unit, now
 			}
 		}
-		r.mu.Lock()
-		h = r.hitsLocked(label)
 		change, report, send := h.track(at, down)
 		r.mu.Unlock()
 		if change != nil {
-			w.SetIgnoreMouseEvents(!*change)
+			w.SetIgnoreMouseEvents(h.caller, !*change)
 		}
 		if send {
 			if report == nil {
@@ -673,6 +698,10 @@ func (r *Runtime) trackPointer(at point, down bool) {
 // change of whether the window takes the mouse, and whether to tell the
 // page where the mouse is (nil once it left).
 func (h *hits) track(at point, down bool) (change *bool, report *Pointer, send bool) {
+	// A renderer may miss pointerup, including outside its window.
+	if !down {
+		h.hold, h.carry = false, false
+	}
 	if h.origin == nil {
 		return nil, nil, false
 	}
@@ -763,4 +792,4 @@ func (r *Runtime) sendFrames(p probe, last map[string]string) {
 
 // Available reports whether this desktop can show the pet, before any
 // runtime starts.
-func Available() bool { return platformAvailable() }
+func Available() bool { return desktopSystem{}.available() }

@@ -20,7 +20,7 @@ env:
   ASTRLINK_CI_SYNTHETIC_MODELS_ONLY: "1"
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
-  # With the key, mygo.config.ts enables updates and the app's updater.
+  # With the key, the NSGo build enables signed archive updates.
   MYGO_UPDATER_PUBLIC_KEY: ${{ vars.MYGO_UPDATER_PUBLIC_KEY }}
   TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
 
@@ -107,7 +107,7 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: bun scripts/release-updates.mjs stamp "$env:RELEASE_TAG"
-      - name: Validate update signing configuration
+      - name: Validate the archive signing key pair
         if: inputs.release_tag != ''
         env:
           MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
@@ -121,13 +121,14 @@ jobs:
         env:
           ASTRLINK_REUSE_WINDOWS_WORKERS: ${{ steps.workers.outputs.cache-hit == 'true' && '1' || '0' }}
         run: bun run sidecar:build
-      - name: Build x64 NSIS installer
-        env:
-          # Releases sign the archive and write update-windows-amd64.json.
-          MYGO_UPDATER_PRIVATE_KEY: ${{ inputs.release_tag != '' && secrets.MYGO_UPDATER_PRIVATE_KEY || '' }}
-        # NSIS is downloaded into the user cache when the runner lacks it.
-        run: bun scripts/mygo.mjs build
-      - name: Inspect, install and smoke test installer
+      - name: Install NSIS 3
+        run: choco install nsis -y --no-progress
+      - name: Authenticate WebView2 and build the NSGo installer
+        shell: powershell
+        run: bun scripts/nsgo.mjs build --staged
+      - name: Verify the staged desktop
+        run: bun scripts/nsgo.mjs verify
+      - name: Inspect, install, upgrade and smoke test installer
         env:
           ASTRLINK_CI_NO_REMOTE_MODELS: "0"
         run: ./scripts/verify-windows-package.ps1
@@ -148,7 +149,7 @@ jobs:
           foreach ($pattern in @("astrlink-setup-*.exe", "*.tar.gz", "install.ps1")) {
             Copy-Item "build/windows-amd64/$pattern" package/ -Force
           }
-          # mygo build writes the checksums of every platform it builds here.
+          # The desktop build writes the checksums of every platform it builds here.
           Copy-Item build/SHA256SUMS package/ -Force
       - name: Stage and verify release files
         if: inputs.release_tag != ''

@@ -1,13 +1,13 @@
 package ui
 
 import (
+	"errors"
 	"log"
-
-	"github.com/egoist/mygo"
 
 	"github.com/QuantumNous/astrlink/desktop/internal/control"
 	"github.com/QuantumNous/astrlink/desktop/internal/host"
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
+	"github.com/QuantumNous/astrlink/desktop/internal/shell"
 )
 
 // A change that grants a plugin more is confirmed only in a small window
@@ -47,22 +47,23 @@ func (p pluginApproval) Open(focus bool) error {
 		}
 		return nil
 	}
-	options := mygo.WindowOptions{
-		Title:           prefs.T(p.a.locale(), "host.window.pluginApproval"),
-		URL:             "/",
-		Width:           pluginApprovalWidth,
-		Height:          pluginApprovalHeight,
-		UseContentSize:  true,
-		MinWidth:        pluginApprovalMinWidth,
-		MinHeight:       pluginApprovalMinHeight,
-		Hidden:          true,
-		AlwaysOnTop:     true,
-		BackgroundColor: windowBackground,
-		Page:            mygo.PageOptions{PreloadScript: p.a.h.PreloadScript(control.PluginApprovalLabel)},
+	options := shell.WindowOptions{
+		Title:       prefs.T(p.a.locale(), "host.window.pluginApproval"),
+		Width:       pluginApprovalWidth,
+		Height:      pluginApprovalHeight,
+		MinWidth:    pluginApprovalMinWidth,
+		MinHeight:   pluginApprovalMinHeight,
+		AlwaysOnTop: true,
+		Preload:     p.a.h.PreloadScript(control.PluginApprovalLabel),
 	}
-	chrome(&options)
-	w := mygo.NewWindow(options)
-	host.Register(w, control.PluginApprovalLabel)
+
+	if announceInactiveApproval(focus, control.PluginApprovalLabel, options.Title) {
+		return nil
+	}
+	w := shell.NewWindow(control.PluginApprovalLabel, options)
+	if w == nil {
+		return errors.New("plugin confirmation window unavailable")
+	}
 	w.OnReadyToShow(func() {
 		if focus {
 			w.Show()

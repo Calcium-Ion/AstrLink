@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/QuantumNous/astrlink/desktop/internal/bridge"
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
 )
 
@@ -27,7 +28,17 @@ type fakeWindow struct {
 	destroyed bool
 }
 
-func (w *fakeWindow) SetIgnoreMouseEvents(ignore bool) {
+var petCaller = bridge.Caller{WindowID: 1, Label: PetLabel, Epoch: 1}
+
+func (w *fakeWindow) ID() uint64 { return petCaller.WindowID }
+
+func (w *fakeWindow) IsDestroyed() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.destroyed
+}
+
+func (w *fakeWindow) SetIgnoreMouseEvents(_ bridge.Caller, ignore bool) {
 	w.mu.Lock()
 	w.ignore = ignore
 	w.mu.Unlock()
@@ -62,12 +73,13 @@ func (w *fakeWindow) take(event string) []any {
 }
 
 type fakeSystem struct {
-	mu       sync.Mutex
-	g        geometry
-	built    []*fakeWindow
-	frames   map[*fakeWindow]rect
-	probe    *fakeProbe
-	noScreen bool
+	mu           sync.Mutex
+	g            geometry
+	built        []*fakeWindow
+	frames       map[*fakeWindow]rect
+	probe        *fakeProbe
+	noScreen     bool
+	closeOnBuild bool
 }
 
 func (s *fakeSystem) available() bool { return true }
@@ -81,7 +93,7 @@ func (s *fakeSystem) geometry() (geometry, bool) {
 func (s *fakeSystem) build(label string, _ geometry, frame rect) (window, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	w := &fakeWindow{label: label, ignore: true}
+	w := &fakeWindow{label: label, ignore: true, destroyed: s.closeOnBuild}
 	s.built = append(s.built, w)
 	s.frames[w] = frame
 	return w, true
@@ -202,12 +214,26 @@ func TestThePetComesOutAndGoesWithHerSwitch(t *testing.T) {
 	}
 }
 
+func TestToyClosedDuringBuildDoesNotBlockReopening(t *testing.T) {
+	f := newFixture(t, true)
+	f.sys.closeOnBuild = true
+	f.r.reconcile()
+	if f.r.window(PetLabel) != nil || len(f.r.placed) != 0 {
+		t.Fatal("registered a toy that closed during WebView initialization")
+	}
+	f.sys.closeOnBuild = false
+	f.r.reconcile()
+	if len(f.sys.built) != 2 || f.r.window(PetLabel) != f.sys.built[1] {
+		t.Fatal("failed WebView prevented a fresh toy from opening")
+	}
+}
+
 func TestTheMouseGoesThroughButWhereThePetTakesClicks(t *testing.T) {
 	f := newFixture(t, true)
 	f.r.reconcile()
 	pet := f.pet()
 	// Her body takes clicks; her bubble only hovers.
-	f.r.Hit(PetLabel, []HitRect{{X: 100, Y: 100, W: 50, H: 80, Click: true}, {X: 300, Y: 100, W: 100, H: 40}}, false, nil)
+	f.r.Hit(petCaller, []HitRect{{X: 100, Y: 100, W: 50, H: 80, Click: true}, {X: 300, Y: 100, W: 100, H: 40}}, false, nil)
 
 	f.r.trackPointer(point{120, 150}, false)
 	if pet.ignore {
@@ -236,7 +262,7 @@ func TestTheMouseGoesThroughButWhereThePetTakesClicks(t *testing.T) {
 		t.Fatal(got)
 	}
 	// Held, all of her window takes the mouse.
-	f.r.Hit(PetLabel, nil, true, new(bool))
+	f.r.Hit(petCaller, nil, true, new(bool))
 	f.r.trackPointer(point{900, 900}, true)
 	if pet.ignore {
 		t.Fatal("a held pet let the mouse through")
@@ -247,7 +273,7 @@ func TestAHeldPetTakesHerWindowToAnotherScreenAndStaysThere(t *testing.T) {
 	f := newFixture(t, true)
 	f.r.reconcile()
 	pet := f.pet()
-	f.r.Hit(PetLabel, nil, true, nil)
+	f.r.Hit(petCaller, nil, true, nil)
 	f.r.trackPointer(point{1000, 500}, true)
 	f.r.trackPointer(point{2100, 300}, true)
 	right := rect{1920, 0, 1280, 719}
@@ -287,6 +313,22 @@ func TestAHeldPetTakesHerWindowToAnotherScreenAndStaysThere(t *testing.T) {
 	g.r.refreshGeometry()
 	if got := g.sys.frameOf(again); got != right {
 		t.Fatal(got)
+	}
+}
+
+func TestPhysicalReleaseEndsHoldAndCarryWithoutRendererReport(t *testing.T) {
+	f := newFixture(t, true)
+	f.r.reconcile()
+	pet := f.pet()
+	f.r.Hit(petCaller, nil, true, nil)
+	f.r.trackPointer(point{500, 400}, true)
+	if pet.ignore {
+		t.Fatal("drag did not take the mouse")
+	}
+	f.r.trackPointer(point{2200, 400}, false)
+	h := f.r.hits[PetLabel]
+	if !pet.ignore || h.hold || h.carry || h.interactive || len(pet.take(ScreenEvent)) != 0 {
+		t.Fatal("missed pointerup left the overlay capturing or carrying the pet")
 	}
 }
 

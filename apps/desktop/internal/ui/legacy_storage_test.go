@@ -67,3 +67,14 @@ func TestTheLegacyStorageScriptFillsOnlyMissingItemsOnce(t *testing.T) {
 		t.Fatalf("second run: %v", got)
 	}
 }
+
+func TestPreviousMarkerDoesNotBlockNewOrigin(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node unavailable")
+	}
+	got := runInPage(t, node, legacyStorageScript(map[string]string{"astrlink.theme": "dark"}), map[string]string{"astrlink.legacy-storage.v1": "1"})
+	if got[legacyStorageFlag] != "1" || got["astrlink.theme"] != "dark" {
+		t.Fatal(got)
+	}
+}

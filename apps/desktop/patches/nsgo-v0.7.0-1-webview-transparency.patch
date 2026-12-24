@@ -1,0 +1,170 @@
+diff --git a/core/webview.go b/core/webview.go
+index 5a4cf2d..20040ef 100644
+--- a/core/webview.go
++++ b/core/webview.go
+@@ -490,6 +490,16 @@ func (r *Ref) Load(src WebSource) {
+ 	r.t.changed = true
+ }
+ 
++// SetWebTransparent allows the underlying surface to show through a page
++// with a transparent background. WKWebView already does this by default.
++func (r *Ref) SetWebTransparent(on bool) {
++	value := "0"
++	if on {
++		value = "1"
++	}
++	r.webCommand(driver.WebSetTransparent, value)
++}
++
+ // Reload loads the web view's page again. On native targets, reloading the page of the app's own source is not held to AccessWebSchemes.
+ func (r *Ref) Reload() { r.webCommand(driver.WebReload, "") }
+ 
+diff --git a/internal/driver/protocol.go b/internal/driver/protocol.go
+index 4e6dd65..61efd32 100644
+--- a/internal/driver/protocol.go
++++ b/internal/driver/protocol.go
+@@ -726,7 +726,7 @@ func validatePayload(m *MountItem, pk payloadKind) error {
+ func validateWebCommandPayload(m *MountItem) error {
+ 	p := m.Payload
+ 	switch m.WebCommand {
+-	case WebReload, WebGoBack, WebGoForward, WebStopLoading, WebPostMessage, WebInjectJavaScript:
++	case WebSetTransparent, WebReload, WebGoBack, WebGoForward, WebStopLoading, WebPostMessage, WebInjectJavaScript:
+ 		if p != nil {
+ 			return fmt.Errorf("%s(%d): unexpected non-nil Payload of type %T", m.Kind, m.WebCommand, p)
+ 		}
+diff --git a/internal/driver/webview.go b/internal/driver/webview.go
+index b76ae58..a3bb95f 100644
+--- a/internal/driver/webview.go
++++ b/internal/driver/webview.go
+@@ -654,6 +654,9 @@ func IntersectHosts(a, b []string) []string {
+ 	return out
+ }
+ 
++// WebSetTransparent sets a WebView's default background alpha.
++const WebSetTransparent WebCommand = 240
++
+ // WebCommand is what ItemWebCommand asks a web view to do.
+ type WebCommand uint8
+ 
+diff --git a/internal/platform/linux/web.go b/internal/platform/linux/web.go
+index e95da0d..8513de9 100644
+--- a/internal/platform/linux/web.go
++++ b/internal/platform/linux/web.go
+@@ -312,6 +312,7 @@ const webNoScroll = "html, body { overflow: hidden !important; }"
+ // Linux backend hosts it. Without WebKitGTK it is a placeholder label and
+ // widget is 0.
+ type web struct {
++	transparent bool
+ 	hosted
+ 	widget        uintptr        // WebKitWebView
+ 	session       uintptr        // the ephemeral network session an Incognito page owns, released with it; 0 for the app's
+@@ -480,7 +481,9 @@ func (w *window) webBackground(v *view) {
+ 		return
+ 	}
+ 	bg := wv.background
+-	if c := v.style.Background; c&0xff == 0xff {
++	if wv.transparent {
++		bg = [4]float32{}
++	} else if c := v.style.Background; c&0xff == 0xff {
+ 		bg = [4]float32{float32(c>>24) / 255, float32(c>>16&0xff) / 255, float32(c>>8&0xff) / 255, 1}
+ 	}
+ 	webkitWebViewSetBackgroundColor(wv.widget, &bg)
+@@ -994,6 +997,9 @@ func (w *window) webCommand(v *view, c driver.WebCommand, value string, data any
+ 	}
+ 	page := v.web.widget
+ 	switch c {
++	case driver.WebSetTransparent:
++		v.web.transparent = value == "1"
++		w.webBackground(v)
+ 	case driver.WebReload:
+ 		w.reloadWeb(v)
+ 	case driver.WebGoBack:
+diff --git a/internal/platform/windows/web.go b/internal/platform/windows/web.go
+index 5a285c1..1517c27 100644
+--- a/internal/platform/windows/web.go
++++ b/internal/platform/windows/web.go
+@@ -72,6 +72,7 @@ var webBridge = driver.WebBridge("function (d) { window.chrome.webview.postMessa
+ 
+ // webView is a web view's portal and, once made, its WebView2 objects.
+ type webView struct {
++	transparent, backgroundSet bool
+ 	// topURL is the URL the top level last started navigating to, whose document request Subresources do not hold.
+ 	topURL string
+ 	w      *window
+@@ -1442,6 +1443,12 @@ func sameDocument(a, b string) bool {
+ 
+ // command does c, or keeps it until the controller exists.
+ func (wv *webView) command(c driver.WebCommand, value string, data any) {
++	if c == driver.WebSetTransparent {
++		// This can arrive before the asynchronous controller creation finishes.
++		wv.transparent = value == "1"
++		wv.paintBackground()
++		return
++	}
+ 	if wv.failed || wv.closed {
+ 		if req, ok := data.(*webSnapshotRequest); ok && c == driver.WebSnapshotPage {
+ 			wv.answer(driver.CaptureResult(req.count, nil, errors.New("windows: the web view has no page")))
+@@ -1545,12 +1552,21 @@ func (wv *webView) restyle() {
+ // paints, when the view has an opaque one.
+ func (wv *webView) paintBackground() {
+ 	bg := wv.v.style.Background
+-	if wv.controller == nil || bg&0xff != 0xff {
++	if wv.controller == nil {
++		return
++	}
++	if !wv.transparent && bg&0xff != 0xff && !wv.backgroundSet {
+ 		return
+ 	}
+ 	if c2 := wv.controller.query(&iidController2); c2 != nil {
+ 		// COREWEBVIEW2_COLOR is A, R, G, B bytes, passed by value.
+ 		color := uintptr(0xff) | uintptr(bg>>24&0xff)<<8 | uintptr(bg>>16&0xff)<<16 | uintptr(bg>>8&0xff)<<24
++		if wv.transparent {
++			color = 0
++		} else if bg&0xff != 0xff {
++			color = 0xffffffff
++		}
++		wv.backgroundSet = wv.transparent
+ 		c2.call(controllerPutDefaultBackgroundColor, color)
+ 		c2.release()
+ 	}
+@@ -1624,9 +1640,10 @@ func (wv *webView) moved() {
+ 	}
+ }
+ 
+-// takeFocus gives the page the keyboard focus.
++// Mouse, touch and pen input can reach a nonactivating panel. Never
++// override WM_MOUSEACTIVATE by explicitly moving focus to its controller.
+ func (wv *webView) takeFocus() {
+-	if wv.controller != nil {
++	if wv.controller != nil && !wv.w.noActivate {
+ 		const programmatic = 0
+ 		wv.controller.call(controllerMoveFocus, programmatic)
+ 	}
+diff --git a/internal/platform/windows/web_test.go b/internal/platform/windows/web_test.go
+index d4fdd4a..267b548 100644
+--- a/internal/platform/windows/web_test.go
++++ b/internal/platform/windows/web_test.go
+@@ -13,6 +13,23 @@ import (
+ 	"github.com/nsgo-dev/nsgo/internal/driver"
+ )
+ 
++func TestWebFocusRespectsNoActivate(t *testing.T) {
++	calls := 0
++	controller := &comObject{vtbl: &[128]uintptr{
++		controllerMoveFocus: syscall.NewCallback(func(*comObject, uintptr) uintptr { calls++; return 0 }),
++	}}
++	wv := webView{w: &window{noActivate: true}, controller: controller}
++	wv.takeFocus()
++	if calls != 0 {
++		t.Fatal("nonactivating panel requested keyboard focus")
++	}
++	wv.w.noActivate = false
++	wv.takeFocus()
++	if calls != 1 {
++		t.Fatal("ordinary window did not request focus")
++	}
++}
++
+ func TestWebEnvironmentOptionsRegisterSchemes(t *testing.T) {
+ 	wantArgs := `--proxy-server=socks5://127.0.0.1:1080 --proxy-bypass-list="<-loopback>"`
+ 	o := newWebEnvironmentOptions([]string{"app", "gallery"}, wantArgs)

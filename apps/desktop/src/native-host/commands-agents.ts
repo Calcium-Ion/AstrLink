@@ -8,7 +8,7 @@ import {
   type ClientTarget,
   type EditorID,
   type ServiceTerminalRequest,
-} from "../mygo";
+} from "./bindings";
 import type { AgentToolTarget } from "../agent-install-model";
 import type { CommandTable } from "./types";
 

@@ -10,19 +10,17 @@ import (
 	"log"
 	"net/url"
 	"runtime"
-	"strings"
 	"sync"
 	"time"
 
-	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/transfer"
-
+	"github.com/QuantumNous/astrlink/desktop/internal/buildinfo"
 	"github.com/QuantumNous/astrlink/desktop/internal/control"
 	"github.com/QuantumNous/astrlink/desktop/internal/core"
 	"github.com/QuantumNous/astrlink/desktop/internal/instance"
 	"github.com/QuantumNous/astrlink/desktop/internal/keystore"
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
 	"github.com/QuantumNous/astrlink/desktop/internal/raw"
+	"github.com/QuantumNous/astrlink/desktop/internal/shell"
 )
 
 // MainLabel is the main window's label, as the frontend reads it from
@@ -34,16 +32,11 @@ const MainLabel = "main"
 // watched" state honest without any push channel from Core.
 const observerPollInterval = 4 * time.Second
 
-// Autostart is the login item (mygo.App.SetOpenAtLogin by default).
+// Autostart is the login item.
 type Autostart interface {
 	Enabled() (bool, error)
 	SetEnabled(enabled bool) error
 }
-
-type loginItem struct{}
-
-func (loginItem) Enabled() (bool, error)        { return mygo.App.OpenAtLogin(), nil }
-func (loginItem) SetEnabled(enabled bool) error { return mygo.App.SetOpenAtLogin(enabled) }
 
 // Host is the running desktop app. New only allocates it; Start, called
 // once the app is ready, loads the preferences, starts Core and opens the
@@ -57,20 +50,19 @@ type Host struct {
 	autostart Autostart
 	// openURL opens a link in the system browser.
 	openURL func(url string) error
-	// writeClipboard puts text on the system clipboard (mygo.Clipboard.Write).
+	// writeClipboard puts text on the system clipboard.
 	writeClipboard func(text string) error
-	// preferredLanguages are the user's languages, most preferred first
-	// (mygo.App.PreferredLanguages): macOS and Windows keep them in their
-	// settings, not in LANG.
+	// preferredLanguages are the user's languages, most preferred first.
+	// macOS and Windows keep them in system settings.
 	preferredLanguages func() []string
-	// applyTheme sets the appearance of native UI (mygo.Theme.SetSource).
+	// applyTheme sets the appearance of native UI.
 	applyTheme func(theme prefs.ThemePreference)
 	// stop ends the background polls; stopped is closed once they ended.
 	stop    context.CancelFunc
 	stopped chan struct{}
 	// mainOpened takes over each main window as it is built
 	// (OnMainWindowOpened).
-	mainOpened func(w *mygo.Window)
+	mainOpened func(w *shell.Surface)
 	// mainPreload adds to the main window's preload script
 	// (OnMainWindowPreload).
 	mainPreload func() string
@@ -78,7 +70,7 @@ type Host struct {
 	preload func() string
 
 	mu   sync.Mutex
-	main *mygo.Window
+	main *shell.Surface
 	// started runs once the host is up, for areas that start their own work
 	// after Core's (the tray, updates).
 	started            []func()
@@ -91,18 +83,17 @@ type Host struct {
 // New returns a host that has not started.
 func New() *Host {
 	return &Host{
-		autostart: loginItem{},
-		openURL:   mygo.Shell.OpenExternal,
-		writeClipboard: func(text string) error {
-			return mygo.Clipboard.Write(transfer.TextData(text))
-		},
-		applyTheme:         func(theme prefs.ThemePreference) { mygo.Theme.SetSource(mygo.ThemeSource(theme)) },
-		preferredLanguages: mygo.App.PreferredLanguages,
+		instance:           instance.FromEnvironment(),
+		autostart:          shell.LoginItem{},
+		openURL:            shell.OpenURL,
+		writeClipboard:     shell.WriteClipboard,
+		applyTheme:         func(theme prefs.ThemePreference) { shell.SetAppearance(string(theme)) },
+		preferredLanguages: shell.PreferredLanguages,
 		stopped:            make(chan struct{}),
 	}
 }
 
-// OnStarted registers fn to run on the main thread once Start finished.
+// OnStarted registers fn to run on a worker once Start finished.
 // Areas register in their register*Commands function.
 func (h *Host) OnStarted(fn func()) {
 	h.mu.Lock()
@@ -148,7 +139,7 @@ func (h *Host) SetAutostart(autostart Autostart) { h.autostart = autostart }
 // OnMainWindowOpened hands each main window, hidden as it is built, to fn,
 // which places and shows it: at Start, and again in OpenMainWindow. Without
 // it the window shows once its page is ready. Call it before Start.
-func (h *Host) OnMainWindowOpened(fn func(w *mygo.Window)) { h.mainOpened = fn }
+func (h *Host) OnMainWindowOpened(fn func(w *shell.Surface)) { h.mainOpened = fn }
 
 // OnMainWindowPreload appends what fn returns to the preload script of each
 // main window as it is built. Call it before Start.
@@ -204,7 +195,7 @@ func (h *Host) Call(ctx context.Context, req control.Request) (control.Response,
 
 // Raw returns the raw content service.
 func (h *Host) Raw() raw.Raw {
-	return raw.Raw{Core: rawCore{h}, Pins: rawPins{h}, Changed: h.RawSealingChanged, Locale: h.locale}
+	return raw.Raw{Owner: CallerLabel, Core: rawCore{h}, Pins: rawPins{h}, Changed: h.RawSealingChanged, Locale: h.locale}
 }
 
 // locale is the language native prompts use.
@@ -293,7 +284,7 @@ func (h *Host) OpenURL(url string) error { return h.openURL(url) }
 // not.
 func (h *Host) WriteClipboard(text string) error { return h.writeClipboard(text) }
 
-func (h *Host) appVersion() string { return mygo.App.Version() }
+func (h *Host) appVersion() string { return buildinfo.Current().Version }
 
 // followSystemLanguages makes the language of a first run, and of native
 // prompts before the preferences load, the system's: the languages of
@@ -309,9 +300,8 @@ func (h *Host) followSystemLanguages() {
 }
 
 // Start loads the preferences, starts Core and opens the main window. It
-// runs on the main thread once the app is ready (App.WhenReady).
+// runs on a worker once the app is ready.
 func (h *Host) Start() {
-	h.instance = instance.FromEnvironment()
 	h.followSystemLanguages()
 	dirs, err := h.instance.Dirs()
 	if err != nil {
@@ -320,7 +310,7 @@ func (h *Host) Start() {
 	h.dirs = dirs
 	h.prefs = prefs.Load(dirs.Config, dirs.Data, h.instance.DefaultInferencePort())
 	h.pins = keystore.SystemRawKeyPins(dirs.Config)
-	resources, err := mygo.App.Path(mygo.PathResources)
+	resources, err := shell.Resources()
 	if err != nil {
 		log.Printf("astrlink: unable to resolve the resource directory: %v", err)
 	}
@@ -330,10 +320,10 @@ func (h *Host) Start() {
 	h.reconcileAutostart(values)
 	h.applyTheme(values.Theme)
 
-	ctx, stop := context.WithCancel(context.Background())
+	ctx, stop := context.WithCancel(shell.Context())
 	h.stop = stop
 	go h.pollObservers(ctx)
-	if values.CoreAutoStart {
+	if values.CoreAutoStart && ctx.Err() == nil {
 		// The start may wait on a keychain prompt; keep it off the main
 		// thread.
 		go func() {
@@ -342,9 +332,13 @@ func (h *Host) Start() {
 			}
 		}()
 	}
-	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { h.shutdown() })
+	if ctx.Err() != nil {
+		return
+	}
 
-	h.OpenMainWindow()
+	if h.OpenMainWindow() == nil {
+		return
+	}
 	h.mu.Lock()
 	started := h.started
 	h.mu.Unlock()
@@ -355,7 +349,7 @@ func (h *Host) Start() {
 
 // OpenMainWindow builds the main window: at Start, and again after the
 // hidden one was released.
-func (h *Host) OpenMainWindow() *mygo.Window {
+func (h *Host) OpenMainWindow() *shell.Surface {
 	w := h.openMainWindow()
 	h.mu.Lock()
 	h.main = w
@@ -375,8 +369,11 @@ func (h *Host) reconcileAutostart(values prefs.Preferences) {
 	}
 }
 
-// shutdown stops the polls and Core before the app quits.
-func (h *Host) shutdown() {
+// Shutdown stops the polls and Core before the app quits.
+func (h *Host) Shutdown() {
+	if h.core == nil {
+		return
+	}
 	if h.stop != nil {
 		h.stop()
 		<-h.stopped
@@ -411,7 +408,7 @@ func (h *Host) pollObservers(ctx context.Context) {
 }
 
 func notify(title, body string) {
-	if err := mygo.NewNotification(mygo.NotificationOptions{Title: title, Body: body}).Show(); err != nil {
+	if err := shell.Notify(shell.Context(), shell.NotificationOptions{Title: title, Body: body}); err != nil {
 		log.Printf("astrlink: unable to show a notification: %v", err)
 	}
 }
@@ -432,7 +429,7 @@ func (h *Host) PreloadScript(label string) string {
 		encoded, _ := json.Marshal(s)
 		return string(encoded)
 	}
-	script := "window.__ASTRLINK_WINDOW_LABEL__ = " + quote(label) + ";\n" +
+	script := shell.Preload(label) +
 		"window.__ASTRLINK_DESKTOP_PLATFORM__ = " + quote(PlatformName()) + ";\n" +
 		h.instance.InitializationScript() + "\n"
 	if h.preload != nil {
@@ -441,36 +438,20 @@ func (h *Host) PreloadScript(label string) string {
 	return script
 }
 
-// mainBackground is the main window's background before the page paints,
-// following the theme.
-const mainBackground = "light-dark(#ffffff, #111827)"
-
 // openMainWindow opens the main window, hidden until its page is ready.
 // macOS keeps the traffic lights over the page; elsewhere the page draws
 // its own title bar.
-func (h *Host) openMainWindow() *mygo.Window {
+func (h *Host) openMainWindow() *shell.Surface {
 	preload := h.PreloadScript(MainLabel)
 	if h.mainPreload != nil {
 		preload += h.mainPreload()
 	}
-	options := mygo.WindowOptions{
-		Title:           h.instance.Name(),
-		URL:             "/",
-		Width:           950,
-		Height:          620,
-		MinWidth:        760,
-		MinHeight:       600,
-		Hidden:          true,
-		BackgroundColor: mainBackground,
-		Page:            mygo.PageOptions{PreloadScript: preload},
+	w := shell.NewWindow(MainLabel, shell.WindowOptions{Main: true, Title: h.instance.Name(), Preload: preload, Width: 950, Height: 620, MinWidth: 760, MinHeight: 600})
+	if w == nil {
+		log.Printf("astrlink: cannot create main window, quitting")
+		shell.Quit()
+		return nil
 	}
-	if runtime.GOOS == "darwin" {
-		options.TitleBarStyle = mygo.TitleBarHidden
-	} else {
-		options.Frameless = true
-	}
-	w := mygo.NewWindow(options)
-	Register(w, MainLabel)
 	if h.mainOpened != nil {
 		h.mainOpened(w)
 	} else {
@@ -480,7 +461,7 @@ func (h *Host) openMainWindow() *mygo.Window {
 }
 
 // MainWindow returns the main window, or nil before Start or once it closed.
-func (h *Host) MainWindow() *mygo.Window {
+func (h *Host) MainWindow() *shell.Surface {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.main == nil || h.main.IsDestroyed() {
@@ -489,58 +470,12 @@ func (h *Host) MainWindow() *mygo.Window {
 	return h.main
 }
 
-var labels sync.Map // *mygo.Window → string
-
-// Register names a window for the frontend and the commands that scope
-// state per window, and tells its page when its size or state changes.
-// Every window the app opens is registered.
-func Register(w *mygo.Window, label string) {
-	labels.Store(w, label)
-	w.OnClosed(func() { labels.Delete(w) })
-	// WebKit ends a page's process when it runs out of memory, and a crash
-	// ends it too; either leaves the window blank until the page loads
-	// again.
-	var revive reviver
-	w.Page().OnRenderProcessGone(func(reason string) {
-		if !revive.allow(time.Now()) {
-			log.Printf("astrlink: the %s window's page stopped again (%s); not reloading it", label, reason)
-			return
-		}
-		log.Printf("astrlink: the %s window's page stopped (%s); reloading it", label, reason)
-		w.Page().Reload()
-	})
-	resized := func() { _ = WindowResized.Emit(w, struct{}{}) }
-	w.OnResize(resized)
-	w.OnMaximize(resized)
-	w.OnUnmaximize(resized)
-	w.OnEnterFullScreen(resized)
-	w.OnLeaveFullScreen(resized)
-}
-
-// reviveGap is how long a page must have run since it was last reloaded
-// after its process stopped before it is reloaded again, so a page that
-// stops as it loads is not reloaded over and over.
-const reviveGap = 30 * time.Second
-
-// reviver decides whether a page whose process stopped is reloaded.
-type reviver struct{ last time.Time }
-
-func (r *reviver) allow(now time.Time) bool {
-	if !r.last.IsZero() && now.Sub(r.last) < reviveGap {
-		return false
-	}
-	r.last = now
-	return true
-}
-
-// Label is a window's label, "" for none.
-func Label(w *mygo.Window) string {
+// Label is the native window label, or empty if there is no window.
+func Label(w *shell.Surface) string {
 	if w == nil {
 		return ""
 	}
-	label, _ := labels.Load(w)
-	text, _ := label.(string)
-	return text
+	return w.Label
 }
 
 // SettingsSnapshot is what the settings page shows, for the services that
@@ -619,11 +554,4 @@ func (h *Host) updatePreferences(values prefs.Preferences) error {
 
 // decorationLayout is GTK's button layout, as gtk-decoration-layout spells
 // it, on Linux.
-func decorationLayout() *string {
-	if runtime.GOOS != "linux" {
-		return nil
-	}
-	buttons := mygo.Theme.WindowButtons()
-	layout := strings.Join(buttons.Start, ",") + ":" + strings.Join(buttons.End, ",")
-	return &layout
-}
+func decorationLayout() *string { return shell.DecorationLayout() }

@@ -1,0 +1,224 @@
+diff --git a/core/window.go b/core/window.go
+index 3eb1cda..9b1c0f6 100644
+--- a/core/window.go
++++ b/core/window.go
+@@ -138,6 +138,8 @@ type Window struct {
+ 	visible     *Signal[bool]
+ 	parent      *Window
+ 	children    []*Window
++	// Serial of the last GTK inactive show or hide.
++	inactiveShow uint32
+ 	// contentRegion and contentScope hold the view mounted in an opened surface
+ 	// (t.id != 0) so Window.Mount can mount, replace or unmount it without
+ 	// disturbing surface-level overlays.
+@@ -480,6 +482,30 @@ func (w *Window) Show() {
+ 	w.command(driver.WindowCommand{Action: driver.WindowShow, AnchorBounds: w.anchorBounds, Placement: w.placement, Align: w.align})
+ }
+ 
++// ShowInactive maps a window without asking the desktop to activate it.
++// On Linux this requires X11. Wayland callers should check capabilities
++// and wait for an explicit user action instead.
++func (w *Window) ShowInactive() {
++	if w == nil || w.closed {
++		return
++	}
++	if w.kind != driver.SurfaceWindow {
++		w.Show()
++		return
++	}
++	if w.t.reported.OS != OSLinux {
++		// Ordinary Show already maps without activation on macOS and Windows.
++		w.visible.Set(true)
++	}
++	// GTK may refuse to map. Publish visibility only on confirmation, and
++	// ignore a delayed confirmation if Hide has superseded this request.
++	w.inactiveShow++
++	if w.inactiveShow == 0 {
++		w.inactiveShow++
++	}
++	w.command(driver.WindowCommand{Action: driver.WindowShow, Inactive: w.inactiveShow})
++}
++
+ // showAt shows a panel under tray icon id, forgetting where ShowAt placed it.
+ func (w *Window) showAt(tray uint32) {
+ 	if w == nil || w.closed {
+@@ -579,6 +605,7 @@ func (w *Window) Hide() {
+ 	if w == nil || w.closed {
+ 		return
+ 	}
++	w.inactiveShow++
+ 	w.visible.Set(false)
+ 	w.command(driver.WindowCommand{Action: driver.WindowHide})
+ }
+@@ -1295,6 +1322,10 @@ func (t *Tree) surfaceEvent(ev driver.Event) bool {
+ 		if w := t.window; w != nil && !w.closed {
+ 			w.requestClose()
+ 		}
++	case driver.EventWindowShownInactive:
++		if w := t.window; w != nil && !w.closed && w.inactiveShow == ev.Count {
++			t.within(w.scope, func() { w.visible.Set(true) })
++		}
+ 	case driver.EventWindowHidden:
+ 		if w := t.window; w != nil && !w.closed {
+ 			t.within(w.scope, func() { w.visible.Set(false) })
+diff --git a/core/window_test.go b/core/window_test.go
+index 803b7e5..3671d78 100644
+--- a/core/window_test.go
++++ b/core/window_test.go
+@@ -2211,3 +2211,27 @@ func TestMainWindowOpensMaximizedAsTheAppFunctionSets(t *testing.T) {
+ 		}
+ 	})
+ }
++
++func TestShowInactiveNeedsGTKConfirmation(t *testing.T) {
++	var w *Window
++	app := newWindows(t, func(cx *Scope) {
++		w = cx.OpenWindow(WindowOptions{Hidden: true}, nil)
++	})
++	w.t.SetEnvironment(driver.Environment{OS: OSLinux})
++	w.ShowInactive()
++	app.commit()
++	if w.Visible() {
++		t.Fatal("refused or unconfirmed map made window visible")
++	}
++	first := w.inactiveShow
++	w.Hide()
++	app.dispatch(w.t.ID(), driver.Event{Kind: driver.EventWindowShownInactive, Count: first})
++	if w.Visible() {
++		t.Fatal("late map confirmation overrode Hide")
++	}
++	w.ShowInactive()
++	app.dispatch(w.t.ID(), driver.Event{Kind: driver.EventWindowShownInactive, Count: w.inactiveShow})
++	if !w.Visible() {
++		t.Fatal("confirmed map not visible")
++	}
++}
+diff --git a/internal/driver/events.go b/internal/driver/events.go
+index f3e2d33..c65887e 100644
+--- a/internal/driver/events.go
++++ b/internal/driver/events.go
+@@ -403,6 +403,8 @@ const (
+ 	// nsgo.LaunchData (Data, a []byte) on first launch and desktop
+ 	// single-instance handoffs. It names no view and has no EventMask bit.
+ 	EventLaunchData
++	// EventWindowShownInactive confirms GTK mapped the inactive show numbered Count.
++	EventWindowShownInactive
+ )
+ 
+ // BackEdge values carried in Index of predictive back events
+diff --git a/internal/driver/kindnames_gen.go b/internal/driver/kindnames_gen.go
+index 3c7e8c7..9ef20ff 100644
+--- a/internal/driver/kindnames_gen.go
++++ b/internal/driver/kindnames_gen.go
+@@ -300,6 +300,7 @@ var eventKindNames = map[EventKind]string{
+ 	EventBackProgress:          "EventBackProgress",
+ 	EventSystemWake:            "EventSystemWake",
+ 	EventLaunchData:            "EventLaunchData",
++	EventWindowShownInactive:   "EventWindowShownInactive",
+ }
+ 
+ // String returns the kind's name, as a log or an event prints it.
+diff --git a/internal/driver/services.go b/internal/driver/services.go
+index 724a473..2b4fc5c 100644
+--- a/internal/driver/services.go
++++ b/internal/driver/services.go
+@@ -352,6 +352,8 @@ type TrayConfig struct {
+ 
+ // WindowCommand is an ItemWindow's request.
+ type WindowCommand struct {
++	// Inactive is the nonzero serial of a show without activation.
++	Inactive uint32
+ 	Action   WindowAction
+ 	TitleBar TitleBarStyle
+ 	// Height is the custom title bar's height, in which the platform
+diff --git a/internal/platform/linux/linux.go b/internal/platform/linux/linux.go
+index 837cd6b..a7c0f04 100644
+--- a/internal/platform/linux/linux.go
++++ b/internal/platform/linux/linux.go
+@@ -2669,6 +2669,13 @@ func (w *window) windowCommand(c *driver.WindowCommand) {
+ 			w.showPanel(c.AnchorBounds, c.Placement, c.Align)
+ 			break
+ 		}
++		if c.Inactive != 0 {
++			if w.parentVisible() && w.mapInactive() {
++				w.visible = true
++				w.engine.Dispatch(driver.Event{Kind: driver.EventWindowShownInactive, Count: c.Inactive})
++			}
++			break
++		}
+ 		w.visible = true
+ 		if !w.parentVisible() {
+ 			break
+diff --git a/internal/platform/linux/panel.go b/internal/platform/linux/panel.go
+index 87cd418..ed0df4e 100644
+--- a/internal/platform/linux/panel.go
++++ b/internal/platform/linux/panel.go
+@@ -125,6 +125,31 @@ func (w *window) portalParent(native driver.NativeHandle) string {
+ 	return w.waylandParent()
+ }
+ 
++var (
++	userTimeOnce sync.Once
++	setUserTime  func(uintptr, uint32)
++)
++
++// mapInactive sets the EWMH no-focus hint before GTK maps the window.
++// Unlike a permanently nonactivating panel it can take focus on a later
++// user click. Never call gtk_window_present on this path.
++func (w *window) mapInactive() bool {
++	if _, _, ok := w.x11Window(); !ok {
++		return false
++	}
++	userTimeOnce.Do(func() {
++		if symbol, err := purego.Dlsym(gtkLib, "gdk_x11_surface_set_user_time"); err == nil && symbol != 0 {
++			purego.RegisterFunc(&setUserTime, symbol)
++		}
++	})
++	if setUserTime == nil {
++		return false
++	}
++	setUserTime(gtkNativeGetSurface(w.win), 0)
++	gtkWidgetSetVisible(w.win, 1)
++	return true
++}
++
+ // leaveUnmanaged makes a panel's X window override-redirect before it first maps, so that no window manager ever manages it; false where GDK does not draw on X11, as on Wayland, whose compositor focuses the panel as it shows.
+ func (w *window) leaveUnmanaged() bool {
+ 	display, xid, ok := w.x11Window()
+diff --git a/internal/platform/linux/panel_native_test.go b/internal/platform/linux/panel_native_test.go
+index 75fe432..d37352f 100644
+--- a/internal/platform/linux/panel_native_test.go
++++ b/internal/platform/linux/panel_native_test.go
+@@ -259,3 +259,16 @@ func TestTransparentFittedPanelKeepsItsAnchor(t *testing.T) {
+ 		})
+ 	}
+ }
++
++func TestShowInactiveRefusesWithoutX11(t *testing.T) {
++	bind, ready, show := bindX11Panels, x11PanelsReady, gtkWidgetSetVisible
++	defer func() { bindX11Panels, x11PanelsReady, gtkWidgetSetVisible = bind, ready, show }()
++	bindX11Panels = func() {}
++	x11PanelsReady = false
++	gtkWidgetSetVisible = func(uintptr, int32) { t.Fatal("mapped without X11") }
++	w := &window{kind: driver.SurfaceWindow}
++	w.windowCommand(&driver.WindowCommand{Action: driver.WindowShow, Inactive: 1})
++	if w.visible {
++		t.Fatal("refused map reported a visible window")
++	}
++}
+diff --git a/nsgotest/nsgotest.go b/nsgotest/nsgotest.go
+index 8767a63..7c7ffe2 100644
+--- a/nsgotest/nsgotest.go
++++ b/nsgotest/nsgotest.go
+@@ -1209,6 +1209,11 @@ func (a *App) Settle() {
+ 			batches++
+ 			a.traceBatch(b, time.Since(began))
+ 			a.responseTree = t
++			for _, item := range b.Items {
++				if item.Kind == driver.ItemWindow && item.Window().Inactive != 0 {
++					a.postTo(t, driver.Event{Kind: driver.EventWindowShownInactive, Count: item.Window().Inactive})
++				}
++			}
+ 			a.setTransparent(t, b)
+ 			a.placePanel(t, b)
+ 			if s := a.surfaceModels[t.ID()]; s != nil {

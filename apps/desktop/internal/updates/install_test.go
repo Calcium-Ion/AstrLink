@@ -1,0 +1,290 @@
+package updates
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/QuantumNous/astrlink/desktop/internal/updatearchive"
+)
+
+func TestLauncherArgsPreserveLoginBeforeNSGoFiltering(t *testing.T) {
+	const launcher = "/opt/astrlink/astrlink-launch"
+	const marker = "--nsgo-launched-at-login"
+	filtered := []string{"astrlink", "--profile", "A B"}
+	for _, tc := range []struct {
+		cmdline string
+		want    []string
+	}{
+		{"astrlink\x00" + marker + "\x00", []string{launcher, marker}},
+		{"/usr/bin/astrlink\x00--profile\x00A B\x00" + marker + "\x00\x00", []string{launcher, "--profile", "A B", marker, ""}},
+		{"astrlink\x00", []string{launcher}},
+		{"", []string{launcher, "--profile", "A B"}},
+		{"truncated\x00--nsgo-laun", []string{launcher, "--profile", "A B"}},
+	} {
+		if got := launcherArgs(launcher, []byte(tc.cmdline), filtered); !slices.Equal(got, tc.want) {
+			t.Errorf("launcherArgs(%q) = %q, want %q", tc.cmdline, got, tc.want)
+		}
+	}
+}
+
+func TestDesktopInitKeepsLauncherEnvironment(t *testing.T) {
+	values := []string{
+		"ASTRLINK_ORIGINAL_LIBS=/session/lib", "ASTRLINK_ORIGINAL_DATA=/session/share",
+		"LD_LIBRARY_PATH=/bundle/lib:/session/lib", "XDG_DATA_DIRS=/bundle/share:/session/share",
+	}
+	if os.Getenv("ASTRLINK_TEST_LAUNCHER") == "1" {
+		for _, item := range values {
+			if !slices.Contains(os.Environ(), item) {
+				t.Errorf("desktop initialization lost %s", item)
+			}
+		}
+		return
+	}
+	// Start a fresh desktop package init with the launcher's native environment.
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestDesktopInitKeepsLauncherEnvironment$")
+	cmd.Env = append(append(os.Environ(), "ASTRLINK_TEST_LAUNCHER=1"), values...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("desktop init: %v\n%s", err, out)
+	}
+}
+
+func windowsUpdateScript(t *testing.T) string {
+	t.Helper()
+	// The PowerShell literal is in a Windows-only file. Check it on every host.
+	source, err := os.ReadFile("install_windows.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, script, ok := strings.Cut(string(source), "const replaceWindows = `")
+	if !ok {
+		t.Fatal("missing Windows update script")
+	}
+	script, _, _ = strings.Cut(script, "`")
+	return strings.ReplaceAll(script, "\r\n", "\n")
+}
+
+func TestWindowsRollbackRetriesEveryEntryBeforeRelaunch(t *testing.T) {
+	script := windowsUpdateScript(t)
+	retry, forward, ok := strings.Cut(script, "function Move-Entry")
+	if !ok || !strings.Contains(retry, "function Move-WithRetry") || !strings.Contains(retry, "Move-Item -LiteralPath $a -Destination $b") ||
+		!strings.Contains(retry, "if ($n -ge 60) { throw }; Start-Sleep -Milliseconds 250") || !strings.Contains(forward, "Move-WithRetry $a $b") {
+		t.Fatal("missing bounded retry for file moves")
+	}
+	_, rollback, ok := strings.Cut(forward, "} catch {\n  $rollbackFailed = $false\n  while ($journal.Count) {")
+	if !ok || strings.Contains(rollback, "Move-Item") || strings.Contains(rollback, "$journal.Push") || strings.Contains(rollback, "$rollbackFailed = $false") {
+		t.Fatal("rollback must retry moves without journaling them again")
+	}
+	rollback, success, ok := strings.Cut(rollback, "\n  throw\n}\nSet-Location")
+	if !ok || strings.Contains(rollback, "Remove-Item") || strings.Count(rollback, "Start-Process") != 1 ||
+		!strings.Contains(success, "Remove-Item -LiteralPath $work") || !strings.Contains(forward, "Add-Content -LiteralPath .\\rollback.jsonl") {
+		t.Fatal("failed rollback must retain the work directory, journal and backups")
+	}
+	for _, step := range []string{
+		"$move = $journal.Pop()",
+		"try { Move-WithRetry $move[0] $move[1] }",
+		"catch {\n      $rollbackFailed = $true", "Write-Warning", "\n  }",
+		"if ((-not $rollbackFailed) -and (Test-Path -LiteralPath $exe -PathType Leaf)) {",
+		"Start-Process -FilePath $exe -WorkingDirectory $p.Target",
+		"} elseif ($rollbackFailed) {", "Rollback incomplete", "$work\\backup", "$work\\rollback.jsonl",
+		"Set-Content -LiteralPath .\\rollback-error.txt", "throw $message",
+	} {
+		_, rollback, ok = strings.Cut(rollback, step)
+		if !ok {
+			t.Fatalf("missing or out-of-order rollback step %q", step)
+		}
+	}
+}
+
+func TestWindowsRollbackFaultInjection(t *testing.T) {
+	shell := "pwsh"
+	if runtime.GOOS == "windows" {
+		shell = "powershell.exe"
+	} else if _, err := exec.LookPath(shell); err != nil {
+		t.Skip("PowerShell unavailable")
+	}
+	for name, locked := range map[string]bool{"locked": true, "restored": false} {
+		t.Run(name, func(t *testing.T) {
+			work := t.TempDir()
+			target, dir := filepath.Join(work, "installed"), filepath.Join(work, "payload")
+			for root, version := range map[string]string{target: "old", dir: "new"} {
+				if err := os.MkdirAll(filepath.Join(root, "bin"), 0755); err != nil {
+					t.Fatal(err)
+				}
+				for _, name := range []string{"AstrLink.exe", "bin/worker"} {
+					if err := os.WriteFile(filepath.Join(root, name), []byte(version), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			// The last forward move fails after both replacements are in place.
+			plan, err := json.Marshal(map[string]any{
+				"Target": target, "Dir": dir, "Parent": os.Getpid(), "Locked": locked,
+				"Old": []string{"AstrLink.exe", "bin"}, "New": []string{"AstrLink.exe", "bin", "missing"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(work, "plan.json"), plan, 0600); err != nil {
+				t.Fatal(err)
+			}
+			// Exercise the real retry loop, journal and filesystem. Inject a
+			// sharing violation only on the inverse move of the replacement bin.
+			const harness = `
+function Wait-Process { }
+function Start-Sleep { }
+function Start-Process { Set-Content -LiteralPath .\started -Value yes }
+function Move-Item($LiteralPath, $Destination) {
+  if ($p.Locked -and $LiteralPath -eq (Join-Path $p.Target 'bin') -and $Destination -eq (Join-Path $p.Dir 'bin')) {
+    throw 'replacement bin locked'
+  }
+  Microsoft.PowerShell.Management\Move-Item -LiteralPath $LiteralPath -Destination $Destination
+}
+`
+			cmd := exec.CommandContext(t.Context(), shell, "-NoProfile", "-NonInteractive", "-Command", harness+windowsUpdateScript(t))
+			cmd.Dir = work
+			out, err := cmd.CombinedOutput()
+			if err == nil {
+				t.Fatal("missing update entry did not abort installation")
+			}
+			check := func(name, want string) {
+				t.Helper()
+				data, err := os.ReadFile(filepath.Join(work, name))
+				if err != nil || !strings.Contains(string(data), want) {
+					t.Fatalf("%s: %q, %v, PowerShell: %s", name, data, err, out)
+				}
+			}
+			check("installed/AstrLink.exe", "old")
+			if locked {
+				if _, err := os.Stat(filepath.Join(work, "started")); !os.IsNotExist(err) {
+					t.Fatal("started a partially restored installation")
+				}
+				check("backup/bin/worker", "old")
+				check("installed/bin/worker", "new")
+				check("rollback.jsonl", "bin")
+				check("rollback-error.txt", "Rollback incomplete")
+			} else {
+				check("installed/bin/worker", "old")
+				check("started", "yes")
+			}
+		})
+	}
+}
+
+func TestDesktopExecQuoting(t *testing.T) {
+	for exe, want := range map[string]string{
+		"/opt/My App/astrlink-launch":  `Exec="/opt/My App/astrlink-launch"`,
+		"/opt/100% %U/astrlink-launch": `Exec="/opt/100%% %%U/astrlink-launch"`,
+		"/opt/\"$HOME\"/astrlink":      `Exec="/opt/\\"\\$HOME\\"/astrlink"`,
+		"/opt/\\`/astrlink":            "Exec=\"/opt/" + strings.Repeat("\\", 6) + "`/astrlink\"",
+	} {
+		if got := desktopExec(exe); got != want {
+			t.Errorf("desktopExec(%q) = %q, want %q", exe, got, want)
+		}
+	}
+}
+
+func TestBundleSignatures(t *testing.T) {
+	for _, mode := range []string{"absent", "present", "bad-app", "bad-widget", "not-directory"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			widget := filepath.Join(dir, "Contents/PlugIns/AstrLinkWidgets.appex")
+			if mode != "absent" {
+				if err := os.MkdirAll(filepath.Dir(widget), 0755); err != nil {
+					t.Fatal(err)
+				}
+				if mode == "not-directory" {
+					if err := os.WriteFile(widget, nil, 0644); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := os.Mkdir(widget, 0755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var calls [][]string
+			err := verifyBundleSignatures(dir, func(args ...string) ([]byte, error) {
+				calls = append(calls, args)
+				if (mode == "bad-app" && len(calls) == 1) || (mode == "bad-widget" && len(calls) == 2) {
+					return nil, errors.New("invalid signature")
+				}
+				return nil, nil
+			})
+			if (err == nil) != (mode == "absent" || mode == "present") {
+				t.Fatalf("verification result: %v", err)
+			}
+			if len(calls) == 0 || len(calls[0]) != 5 || !slices.Equal(calls[0][:3], []string{"--verify", "--strict", "-R"}) ||
+				!strings.Contains(calls[0][3], `identifier "com.astrlink.desktop"`) || calls[0][4] != dir {
+				t.Fatalf("missing outer identity check: %q", calls)
+			}
+			if mode == "present" || mode == "bad-widget" {
+				if len(calls) != 2 || !slices.Equal(calls[1], []string{"--verify", "--strict", widget}) {
+					t.Fatalf("unexpected widget check: %q", calls)
+				}
+			} else if len(calls) != 1 {
+				t.Fatalf("unexpected nested check: %q", calls)
+			}
+		})
+	}
+}
+
+func TestPortableInstallOwnershipAndRollback(t *testing.T) {
+	for _, mode := range []string{"ok", "locked", "collision"} {
+		t.Run(mode, func(t *testing.T) {
+			work, dir, target := t.TempDir(), t.TempDir(), t.TempDir()
+			write := func(root, name, content string) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(target, "app", "old")
+			write(target, "obsolete", "old")
+			write(target, "personal", "mine")
+			if err := updatearchive.WriteFileList(target, []string{"app", "obsolete"}); err != nil {
+				t.Fatal(err)
+			}
+			write(dir, "app", "new")
+			write(dir, "helper", "new")
+			if mode == "collision" {
+				write(dir, "personal", "conflict")
+			}
+			plan, err := planFiles(dir, target, "app")
+			if mode == "collision" {
+				if err == nil {
+					t.Fatal("overwrite permitted")
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = swapFiles(work, dir, target, plan, func(a, b string) error {
+					if mode == "locked" && a == filepath.Join(dir, "helper") {
+						return errors.New("locked")
+					}
+					return os.Rename(a, b)
+				})
+				if (err != nil) != (mode == "locked") {
+					t.Fatal(err)
+				}
+			}
+			want := "old"
+			if mode == "ok" {
+				want = "new"
+			}
+			for name, content := range map[string]string{"app": want, "personal": "mine"} {
+				if b, err := os.ReadFile(filepath.Join(target, name)); err != nil || string(b) != content {
+					t.Fatalf("%s=%q %v", name, b, err)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(target, "obsolete")); os.IsNotExist(err) != (mode == "ok") {
+				t.Fatal("obsolete ownership")
+			}
+		})
+	}
+}

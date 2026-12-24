@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,8 +13,12 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	desktopbridge "github.com/QuantumNous/astrlink/desktop/internal/bridge"
 )
 
 // fakeCore is Core's control listener: it records each request and answers
@@ -168,6 +173,52 @@ func (r *testRegistry) CancelServiceTest(owner, serviceID, testID string) bool {
 		cancel()
 	}
 	return ok
+}
+
+type coreCall func(context.Context, Request) (Response, error)
+
+func (f coreCall) Call(ctx context.Context, req Request) (Response, error) { return f(ctx, req) }
+
+// Exercise the bound methods and the real admission queue without network
+// I/O, so synctest can establish when all workers are blocked.
+type serviceWindow struct {
+	*pluginEndpoint
+	router desktopbridge.Router
+}
+
+func newServiceWindow(t *testing.T, call coreCall) serviceWindow {
+	t.Helper()
+	api := &API{Caller: call}
+	r := desktopbridge.NewRouter()
+	if err := r.Bind(Services{API: api, Tests: &testRegistry{}, Owner: desktopbridge.CallerLabel}, Records{API: api}); err != nil {
+		t.Fatal(err)
+	}
+	w := serviceWindow{&pluginEndpoint{ctx: t.Context(),
+		caller: desktopbridge.Caller{WindowID: 1, Label: "main", Epoch: 1}, replies: make(chan []byte, 16)}, r}
+	r.Attach(w)
+	t.Cleanup(func() { r.Detach(w.caller) })
+	r.Receive(w, `{"v":1,"kind":"ready","document":"d"}`)
+	return w
+}
+
+func (w serviceWindow) call(id, method string, args ...string) {
+	w.router.Receive(w, fmt.Sprintf(`{"v":1,"kind":"call","document":"d","id":%q,"method":%q,"args":[%s]}`,
+		id, method, strings.Join(args, ",")))
+}
+
+func (w serviceWindow) next(t *testing.T) desktopbridge.Envelope {
+	t.Helper()
+	synctest.Wait()
+	var frame desktopbridge.Envelope
+	select {
+	case data := <-w.replies:
+		if err := json.Unmarshal(data, &frame); err != nil {
+			t.Fatal(err)
+		}
+	default:
+		t.Fatal("no reply while workers are blocked")
+	}
+	return frame
 }
 
 type bridge struct {
@@ -671,6 +722,119 @@ func TestListServicesReadsEveryPageAndStopsOnARepeatedCursor(t *testing.T) {
 	}
 }
 
+func TestListServicesStopsAtAggregateLimit(t *testing.T) {
+	// Each page fits Core's limit. The sixteenth would leave less than
+	// the reserved space for the envelope. Reuse the input buffer.
+	const prefix = `{"next_cursor":"`
+	page := raw(prefix + `00","items":[{"data":"` + strings.Repeat("x", MaxControlBody-128) + `"}]}`)
+	requests := 0
+	s := Services{API: &API{Caller: coreCall(func(context.Context, Request) (Response, error) {
+		requests++
+		if requests > 16 {
+			t.Fatal("pagination continued after exceeding the aggregate limit")
+		}
+		copy(page[len(prefix):], fmt.Sprintf("%02d", requests))
+		return Response{Status: http.StatusOK, Body: page}, nil
+	})}}
+	result, err := s.ListServices(t.Context())
+	if err == nil || err.Error() != "service list exceeds desktop message size limit" || requests != 16 || len(result.Items) != 0 {
+		t.Fatalf("got %d items after %d pages, error %v", len(result.Items), requests, err)
+	}
+}
+
+func TestListServicesWaitsForAggregateCapacity(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		audit, session := make(chan struct{}), make(chan struct{})
+		started := make(chan struct{}, 2)
+		payload := strings.Repeat("x", 6<<20)
+		pages := 0
+		w := newServiceWindow(t, func(ctx context.Context, req Request) (Response, error) {
+			var wait chan struct{}
+			switch req.Path {
+			case "/control/v1/requests/req_a/audit":
+				wait = audit
+			case "/control/v1/request-sessions/session_a":
+				wait = session
+			case ServicesPath + "?limit=200&cursor=", ServicesPath + "?limit=200&cursor=b", ServicesPath + "?limit=200&cursor=c":
+				next := []string{`"b"`, `"c"`, "null"}[pages]
+				pages++
+				body := fmt.Sprintf(`{"items":[{"id":%d,"data":"%s"}],"next_cursor":%s}`, pages, payload, next)
+				return Response{Status: http.StatusOK, Body: raw(body)}, nil
+			default:
+				return Response{}, fmt.Errorf("unexpected Core request %s", req.Path)
+			}
+			started <- struct{}{}
+			select {
+			case <-wait:
+				return Response{Status: http.StatusOK, Body: raw(`{}`)}, nil
+			case <-ctx.Done():
+				return Response{}, ctx.Err()
+			}
+		})
+		w.call("audit", "Records.GetRequestAuditContent", `"req_a"`)
+		w.call("session", "Records.GetRequestSession", `"session_a"`)
+		w.call("list", "Services.ListServices")
+		synctest.Wait()
+		if len(started) != 2 || pages != 0 || len(w.replies) != 0 {
+			t.Fatalf("list fetched %d pages with 96 MiB audit and 64 MiB session reserved", pages)
+		}
+		close(audit)
+		if msg := w.next(t); msg.ID != "audit" || msg.Kind != desktopbridge.KindResult || pages != 0 {
+			t.Fatal("list started while the session still held its reservation")
+		}
+		close(session)
+
+		// Acknowledge and assemble the entire 18 MiB reply. The session
+		// result can arrive on either side of the first chunk.
+		var data []byte
+		sessionDone := false
+		for i := 0; ; {
+			frame := w.next(t)
+			if frame.ID == "session" && frame.Kind == desktopbridge.KindResult {
+				sessionDone = true
+				continue
+			}
+			if frame.Kind != desktopbridge.KindChunk || frame.ID != "list" || frame.Index == nil || *frame.Index != i {
+				t.Fatalf("chunk %d: got %s, %s", i, frame.Kind, frame.Message)
+			}
+			if i == 0 {
+				data = make([]byte, 0, frame.Size)
+			}
+			var err error
+			data, err = base64.StdEncoding.AppendDecode(data, []byte(frame.Data))
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.router.Receive(w, fmt.Sprintf(`{"v":1,"kind":"chunk_ack","document":"d","id":"list","index":%d}`, i))
+			i++
+			if i == frame.Count {
+				break
+			}
+		}
+		var reply struct {
+			Kind  string
+			ID    string
+			Value struct {
+				Items []struct {
+					ID   int
+					Data string
+				}
+			}
+		}
+		if err := json.Unmarshal(data, &reply); err != nil {
+			t.Fatal(err)
+		}
+		if !sessionDone || pages != 3 || reply.Kind != desktopbridge.KindResult || reply.ID != "list" || len(reply.Value.Items) != 3 {
+			t.Fatalf("incomplete reply: %d pages, %d items, session finished %v", pages, len(reply.Value.Items), sessionDone)
+		}
+		for i, item := range reply.Value.Items {
+			if item.ID != i+1 || item.Data != payload {
+				t.Fatalf("corrupt service at index %d", i)
+			}
+		}
+	})
+}
+
 func TestBeginServiceAuthorizationOpensThePageCoreNames(t *testing.T) {
 	b := newBridge(t)
 	b.core.answer(http.StatusAccepted, "", browserSessionJSON)
@@ -757,6 +921,195 @@ func TestCommandsTellTheAppWhatChanged(t *testing.T) {
 	_, _ = b.privacy.UpdatePrivacyPolicy(ctx, strongTag, raw(`{"enabled":true}`))
 	if want := map[string]int{"records": 2, "policy": 1, "releases": 1, "service": 1}; !reflect.DeepEqual(b.changed, want) {
 		t.Errorf("changes = %v, want %v", b.changed, want)
+	}
+}
+
+func TestCancelServiceTestBypassesAdmission(t *testing.T) {
+	// Repeat with all 256 ordinary call slots occupied, too.
+	for _, reads := range []int{1, 253} {
+		t.Run(fmt.Sprintf("%d quota reads", reads), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var tests, quotas atomic.Int32
+				w := newServiceWindow(t, func(ctx context.Context, req Request) (Response, error) {
+					switch req.Path {
+					case ServicesPath + "/service_a/test":
+						tests.Add(1)
+					case ServicesPath + "/service_a/usage":
+						quotas.Add(1)
+					default:
+						t.Errorf("unexpected path %s", req.Path)
+					}
+					<-ctx.Done()
+					return Response{}, ctx.Err()
+				})
+				for i := range 3 {
+					w.call(fmt.Sprint(i), "Services.TestService", `"service_a"`, `{}`, fmt.Sprintf(`"test-%d"`, i))
+				}
+				for i := range reads {
+					w.call(fmt.Sprintf("quota-%d", i), "Services.GetServiceUsage", `"service_a"`)
+				}
+				synctest.Wait()
+				if tests.Load() != 3 || quotas.Load() != 1 || len(w.replies) != 0 {
+					t.Fatalf("expected 3 running tests and 1 stalled quota read, got %d and %d", tests.Load(), quotas.Load())
+				}
+				w.call("stop", "Services.CancelServiceTest", `"service_a"`, `"test-1"`)
+				for range 2 {
+					msg := w.next(t)
+					switch msg.ID {
+					case "stop":
+						if msg.Kind != desktopbridge.KindResult || string(msg.Value) != "true" {
+							t.Fatalf("Stop did not cancel the registered test: %+v", msg)
+						}
+					case "1":
+						if msg.Kind != desktopbridge.KindError || msg.Message != ServiceTestCancelled {
+							t.Fatalf("unexpected test reply: %+v", msg)
+						}
+					default:
+						t.Fatalf("unexpected reply: %+v", msg)
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestQueuedServiceTestsNeverReachCoreAfterStop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		var tests, quotas atomic.Int32
+		w := newServiceWindow(t, func(ctx context.Context, req Request) (Response, error) {
+			switch req.Path {
+			case ServicesPath + "/service_a/usage":
+				quotas.Add(1)
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return Response{}, ctx.Err()
+				}
+			case ServicesPath + "/service_a/test":
+				tests.Add(1)
+			default:
+				t.Errorf("unexpected path %s", req.Path)
+			}
+			return Response{Status: http.StatusOK, Body: raw(`{}`)}, nil
+		})
+		for i := range 4 {
+			w.call(fmt.Sprintf("quota-%d", i), "Services.GetServiceUsage", `"service_a"`)
+		}
+		for i := range 3 {
+			w.call(fmt.Sprint(i), "Services.TestService", `"service_a"`, `{}`, fmt.Sprintf(`"test-%d"`, i))
+		}
+		synctest.Wait()
+		if quotas.Load() != 4 || tests.Load() != 0 || len(w.replies) != 0 {
+			t.Fatal("expected four stalled quota reads and three queued tests")
+		}
+		for i := range 3 {
+			w.router.Receive(w, fmt.Sprintf(`{"v":1,"kind":"cancel","document":"d","id":"%d"}`, i))
+			w.call(fmt.Sprintf("stop-%d", i), "Services.CancelServiceTest", `"service_a"`, fmt.Sprintf(`"test-%d"`, i))
+		}
+		for range 3 {
+			if msg := w.next(t); !strings.HasPrefix(msg.ID, "stop-") || string(msg.Value) != "false" {
+				t.Fatalf("queued test should not be registered: %+v", msg)
+			}
+		}
+		close(release)
+		synctest.Wait()
+		if tests.Load() != 0 || len(w.replies) != 4 {
+			t.Fatalf("after Stop: %d dispatches to /test, %d replies", tests.Load(), len(w.replies))
+		}
+	})
+}
+
+func TestBatchStopDoesNotAdmitQueuedServiceTests(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var quotas, tests, canceled atomic.Int32
+		release := make(chan struct{}, 3)
+		w := newServiceWindow(t, func(ctx context.Context, req Request) (Response, error) {
+			switch req.Path {
+			case ServicesPath + "/service_a/usage":
+				quotas.Add(1)
+				select {
+				case <-release:
+					return Response{Status: http.StatusOK, Body: raw(`{}`)}, nil
+				case <-ctx.Done():
+					return Response{}, ctx.Err()
+				}
+			case ServicesPath + "/service_a/test":
+				tests.Add(1)
+				<-ctx.Done()
+				canceled.Add(1)
+				return Response{}, ctx.Err()
+			default:
+				t.Errorf("unexpected path %s", req.Path)
+				return Response{}, errors.New("unexpected request")
+			}
+		})
+		for round := range 500 {
+			for i := range 3 {
+				w.call(fmt.Sprintf("quota-%d", i), "Services.GetServiceUsage", `"service_a"`)
+			}
+			w.call("1", "Services.TestService", `"service_a"`, `{}`, `"running"`)
+			synctest.Wait()
+			if quotas.Load() != 3 || tests.Load() != 1 {
+				t.Fatalf("round %d: expected three stalled quota reads and one running test", round)
+			}
+			w.call("2", "Services.TestService", `"service_a"`, `{}`, `"queued-1"`)
+			w.call("3", "Services.TestService", `"service_a"`, `{}`, `"queued-2"`)
+			synctest.Wait()
+			if tests.Load() != 1 || len(w.replies) != 0 {
+				t.Fatalf("round %d: expected two queued tests", round)
+			}
+
+			// The running test is first. Its slot becomes available while
+			// the quota reads are still stalled, before any follow-up RPC.
+			w.router.Receive(w, `{"v":1,"kind":"cancel","document":"d","ids":["1","2","3"]}`)
+			synctest.Wait()
+			if canceled.Swap(0) != 1 {
+				t.Fatalf("round %d: Stop must cancel exactly one running test", round)
+			}
+			for range 3 {
+				release <- struct{}{}
+			}
+			synctest.Wait()
+			if n := tests.Swap(0); n != 1 || len(w.replies) != 3 {
+				t.Fatalf("round %d: got %d dispatches to /test and %d replies", round, n, len(w.replies))
+			}
+			for range 3 {
+				if msg := w.next(t); msg.Kind != desktopbridge.KindResult || !strings.HasPrefix(msg.ID, "quota-") {
+					t.Fatalf("round %d: unexpected reply after Stop: %+v", round, msg)
+				}
+			}
+			quotas.Store(0)
+		}
+	})
+}
+
+func TestServiceTransportCancellation(t *testing.T) {
+	for _, id := range []*string{nil, ptr("test-1")} {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		services := Services{Tests: &testRegistry{}}
+		if _, err := services.TestService(ctx, "service_a", raw(`{}`), id); err == nil || err.Error() != ServiceTestCancelled {
+			t.Fatalf("already canceled: %v", err)
+		}
+		for _, completed := range []bool{false, true} {
+			ctx, cancel := context.WithCancel(t.Context())
+			services.API = &API{Caller: coreCall(func(context.Context, Request) (Response, error) {
+				cancel()
+				if completed {
+					return Response{Status: http.StatusOK, Body: raw(`{"ok":true}`)}, nil
+				}
+				return Response{}, errors.New("interrupted Core request")
+			})}
+			result, err := services.TestService(ctx, "service_a", raw(`{}`), id)
+			cancel()
+			if completed && (err != nil || string(result) != `{"ok":true}`) {
+				t.Fatalf("cancellation replaced a completed test: %s, %v", result, err)
+			}
+			if !completed && (err == nil || err.Error() != ServiceTestCancelled) {
+				t.Fatalf("cancellation error = %v", err)
+			}
+		}
 	}
 }
 

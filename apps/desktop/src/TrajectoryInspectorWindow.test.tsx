@@ -233,7 +233,8 @@ describe("TrajectoryInspectorWindow", () => {
     });
     bridgeMocks.listenRawSealingChanged.mockResolvedValue(() => undefined);
     Object.assign(window, {
-      mygo: {},
+      __ASTRLINK_NATIVE__: true,
+      nsgo: { postMessage: vi.fn() },
       __ASTRLINK_DESKTOP_PLATFORM__: "macos",
     });
     container = document.createElement("div");
@@ -246,7 +247,8 @@ describe("TrajectoryInspectorWindow", () => {
     container.remove();
     localStorage.removeItem(TRAJECTORY_INSPECTOR_TOUR_KEY);
     vi.useRealTimers();
-    delete (window as { mygo?: unknown }).mygo;
+    delete window.nsgo;
+    delete window.__ASTRLINK_NATIVE__;
     delete (window as { __ASTRLINK_DESKTOP_PLATFORM__?: string })
       .__ASTRLINK_DESKTOP_PLATFORM__;
   });

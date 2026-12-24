@@ -245,7 +245,7 @@ func (c *fakeCore) Start() error {
 	return nil
 }
 
-// fakeUpdater checks manifests as mygo.Updater does and installs by
+// fakeUpdater checks manifests as ArchiveUpdater does and installs by
 // reading the archive through the source.
 type fakeUpdater struct {
 	current    string
@@ -890,10 +890,8 @@ func TestTheCacheKeepsOnlyTheCurrentDownload(t *testing.T) {
 	}
 }
 
-// A latest release without this platform's update manifest, as the releases
-// before the first MyGo build are, still names the newest version to builds
-// that only link to it; a build that installs updates reports the missing
-// manifest.
+// Builds that only link to the latest release still report its version.
+// Builds that install updates report a missing platform manifest.
 func TestALatestReleaseWithoutAManifestStillNamesItsVersion(t *testing.T) {
 	for _, development := range []bool{true, false} {
 		h := newHarness(t, "1.0.0", func(c *Config) { c.Development = development })
@@ -911,5 +909,31 @@ func TestALatestReleaseWithoutAManifestStillNamesItsVersion(t *testing.T) {
 		if !development && (s.Phase != PhaseError || deref(s.ErrorCode) != "missing_artifact") {
 			t.Fatalf("installable: %+v", s)
 		}
+	}
+}
+
+func TestFailedDeltaDownloadUsesVerifiedFullPackage(t *testing.T) {
+	h := newHarness(t, "1.0.0", func(cfg *Config) { cfg.Updater = ArchiveUpdater{} })
+	h.releases.publish("1.1.0", false)
+	prefix := repositoryPath + "v1.1.0/"
+	name := prefix + "update-" + testTarget + ".json"
+	var m manifest
+	if err := json.Unmarshal(h.releases.files[name], &m); err != nil {
+		t.Fatal(err)
+	}
+	file := prefix + "astrlink-1.0.0-to-1.1.0-" + testTarget + ".delta"
+	m.Deltas = []delta{{From: "1.0.0", URL: "https://github.com" + file, Signature: h.releases.key.sign([]byte("good")), Size: 4}}
+	h.releases.files[file] = []byte("evil")
+	h.releases.files[name], _ = json.Marshal(m)
+	if s := h.check(); s.Phase != PhaseAvailable || h.m.pending.file.URL != m.Deltas[0].URL {
+		t.Fatalf("delta not selected: %+v", s)
+	}
+	s, err := h.m.Download(t.Context())
+	if err != nil || s.Phase != PhaseReady || s.DownloadedBytes != m.Size {
+		t.Fatalf("download: %+v %v", s, err)
+	}
+	p := h.m.pending
+	if p.file.URL != m.URL || len(p.installer.(*archiveInstaller).offer.Deltas) != 0 || h.m.cache.verified(p.file, h.m.key) != nil {
+		t.Fatal("unverified fallback or delta still selected")
 	}
 }

@@ -1,5 +1,5 @@
 import { tokenClientIds } from "./client-catalog";
-import type { CodexModelReasoning } from "./mygo";
+import type { CodexModelReasoning } from "./native-host/bindings";
 import type { ModelRedirect } from "./failure-policy-model";
 import { serviceBuiltinRedirects, type ServiceKind } from "./service-model";
 /**

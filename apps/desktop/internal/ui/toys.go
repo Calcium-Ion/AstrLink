@@ -6,12 +6,13 @@ import (
 	"errors"
 	"time"
 
-	"github.com/egoist/mygo"
-
+	"github.com/QuantumNous/astrlink/desktop/internal/bridge"
+	"github.com/QuantumNous/astrlink/desktop/internal/buildinfo"
 	"github.com/QuantumNous/astrlink/desktop/internal/control"
 	"github.com/QuantumNous/astrlink/desktop/internal/core"
 	"github.com/QuantumNous/astrlink/desktop/internal/host"
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
+	"github.com/QuantumNous/astrlink/desktop/internal/shell"
 	"github.com/QuantumNous/astrlink/desktop/internal/toys"
 )
 
@@ -45,7 +46,7 @@ func (a *App) startToys(ctx context.Context) {
 			return todayFrom(summary), true
 		},
 		ConfigDir: a.h.Directories().Config,
-		Debug:     mygo.IsDev(),
+		Debug:     buildinfo.Current().Development,
 		Preload:   a.h.PreloadScript,
 	})
 	a.toys.Store(runtime)
@@ -124,8 +125,9 @@ func (t Toys) UpdateDesktopToys(input prefs.DesktopToysPreferences) (host.Settin
 // or dragged, and carry (hold if null) lets a dragged pet take her window
 // to another screen.
 func (t Toys) ToysHit(ctx context.Context, rects []toys.HitRect, hold bool, carry *bool) {
-	label := host.CallerLabel(ctx)
-	if runtime := t.a.toys.Load(); runtime != nil && toys.IsToy(label) {
-		runtime.Hit(label, rects, hold, carry)
+	if runtime := t.a.toys.Load(); runtime != nil && toys.IsToy(host.CallerLabel(ctx)) {
+		shell.WithCaller(ctx, func(caller bridge.Caller) {
+			runtime.Hit(caller, rects, hold, carry)
+		})
 	}
 }

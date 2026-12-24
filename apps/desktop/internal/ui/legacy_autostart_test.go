@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
 )
 
 // The entries auto-launch 0.5 wrote for the Tauri shell.
@@ -43,7 +45,7 @@ func exists(path string) bool {
 func TestTheShellsLaunchAgentIsRemoved(t *testing.T) {
 	home := t.TempDir()
 	agent := filepath.Join(home, "Library", "LaunchAgents", "AstrLink.plist")
-	// MyGo's own launch agent (macOS 12) is named after the identifier.
+	// The macOS 12 launch agent uses the bundle identifier.
 	own := filepath.Join(home, "Library", "LaunchAgents", "com.astrlink.desktop.plist")
 	write(t, agent, legacyPlist)
 	write(t, own, legacyPlist)
@@ -121,7 +123,7 @@ func TestTheShellsRunEntryIsRemoved(t *testing.T) {
 		t.Fatalf("removed %v, deleted %v, %v", removed, run.deleted, err)
 	}
 	if _, ok := run.values["com.astrlink.desktop"]; !ok {
-		t.Fatal("MyGo's own Run entry was removed")
+		t.Fatal("the identifier-based Run entry was removed")
 	}
 	// A value under the name that does not start the app at login stays.
 	run = &fakeRun{values: map[string]string{"AstrLink": `C:\Tools\astrlink.exe`}}
@@ -131,5 +133,14 @@ func TestTheShellsRunEntryIsRemoved(t *testing.T) {
 	failing := &fakeRun{fail: errors.New("access denied")}
 	if _, err := (legacyAutostart{goos: "windows", name: "AstrLink", run: failing}).Remove(); err == nil {
 		t.Fatal("a registry failure was not reported")
+	}
+}
+
+func TestLoginMarkersAcrossShells(t *testing.T) {
+	values := prefs.Preferences{Autostart: true, AutostartHidden: true}
+	for _, arg := range []string{"--autostart", "--mygo-opened-at-login", "--nsgo-launched-at-login"} {
+		if !startHidden(values, []string{arg}, false) || startHidden(values, []string{arg + "-extra"}, false) {
+			t.Fatal(arg)
+		}
 	}
 }

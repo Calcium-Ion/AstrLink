@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { isDesktopHost } from "./native-host/core";
 import { listen } from "./native-host/event";
+import { nativeRuntime } from "./native-host/runtime";
 
 // Self-hosted: the desktop app has no guaranteed network at launch.
 // Latin and digits render in Plex; CJK falls back to the system face.
@@ -53,6 +54,8 @@ if (!root) {
   throw new Error("AstrLink root element is missing");
 }
 
+// Establish the document before loading preferences or mounting a window.
+if (!isWebEdition && isDesktopHost()) nativeRuntime();
 const desktopPlatform = getDesktopPlatform();
 const branding = getAppBranding();
 document.title = branding.name;

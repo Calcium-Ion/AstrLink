@@ -3,7 +3,7 @@
        tiffutil -cathidpicheck bg.png bg@2x.png -out macos-dmg-background.tiff -->
   <!-- One static background is shared by all system languages; keep its text in English. -->
   <title>AstrLink macOS DMG background</title>
-  <desc>Finder draws icon labels in black over any background picture, even in Dark Mode, so the canvas stays light. Icons are centred at (170, 190) and (490, 190) as set in macos.dmg in mygo.config.ts. The Finder title bar takes 28–32 pt of the window height, so the last 20 pt only extend the canvas.</desc>
+  <desc>Finder draws icon labels in black over any background picture, even in Dark Mode, so the canvas stays light. Icons are centred at (170, 190) and (490, 190) as set in cmd/astrlink-dmg/dsstore.go. The Finder title bar takes 28–32 pt of the window height, so the last 20 pt only extend the canvas.</desc>
   <defs>
     <linearGradient id="canvas" x1="0" y1="0" x2="0" y2="420" gradientUnits="userSpaceOnUse">
       <stop stop-color="#FCFDFF"/>

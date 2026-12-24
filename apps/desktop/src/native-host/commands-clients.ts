@@ -1,4 +1,4 @@
-import { Clients, type ApplyItem, type Action, type Models } from "../mygo";
+import { Clients, type ApplyItem, type Action, type Models } from "./bindings";
 import type { CommandTable } from "./types";
 
 // Commands bound in commands_clients.go: client configs, their previews and

@@ -8,7 +8,7 @@ import {
   createDevReloadPlugin,
 } from "./dev-build-generation";
 
-// devUrl in mygo.config.ts.
+// Must match desktop-profile.mjs and internal/devreload.
 const host = "127.0.0.1";
 const buildGeneration = new BuildGeneration();
 
@@ -43,6 +43,7 @@ export default defineConfig(({ env }) => ({
     host,
     port: 1420,
     strictPort: true,
+    open: false,
     headers: {
       "Cache-Control": "no-store",
     },
@@ -68,8 +69,8 @@ export default defineConfig(({ env }) => ({
     },
     rspack: {
       watchOptions: {
-        // `mygo dev` and `mygo build` output.
-        ignored: ["**/build/**", "**/.mygo/**"],
+        // `bun run desktop:dev` and `bun run desktop:build` output.
+        ignored: ["**/build/**", "**/.nsgo/**"],
       },
     },
   },

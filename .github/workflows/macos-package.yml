@@ -30,7 +30,7 @@ env:
   ASTRLINK_CI_SYNTHETIC_MODELS_ONLY: "1"
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
-  # With the key, mygo.config.ts enables updates and the app's updater.
+  # With the key, the NSGo build enables signed archive updates.
   MYGO_UPDATER_PUBLIC_KEY: ${{ vars.MYGO_UPDATER_PUBLIC_KEY }}
   TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
   MACOSX_DEPLOYMENT_TARGET: "13.4"
@@ -41,10 +41,10 @@ jobs:
     runs-on: ${{ inputs.arch == 'x86_64' && 'macos-15-intel' || 'macos-15' }}
     timeout-minutes: 90
     env:
-      # mygo.config.ts signs the app, and build-macos-widget the widget, with it.
+      # Use one identity for the app, its nested code and the widget.
       APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
-      # The directory `mygo build` writes: build/darwin-arm64 or darwin-amd64.
-      MYGO_PLATFORM: ${{ inputs.arch == 'x86_64' && 'darwin-amd64' || 'darwin-arm64' }}
+      # Normalized NSGo output: build/darwin-arm64 or darwin-amd64.
+      DESKTOP_PLATFORM: ${{ inputs.arch == 'x86_64' && 'darwin-amd64' || 'darwin-arm64' }}
       APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
       APPLE_NOTARY_PROFILE: astrlink-notary
     defaults:
@@ -151,7 +151,7 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: bun scripts/release-updates.mjs stamp "$RELEASE_TAG"
-      - name: Validate update signing configuration
+      - name: Validate the archive signing key pair
         if: inputs.release_tag != ''
         env:
           MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
@@ -161,21 +161,13 @@ jobs:
         run: bun ../../scripts/check-no-production-models.mjs
       - name: Stage Core and worker sidecars
         run: bun run sidecar:build
-      - name: Build and sign the desktop widget
-        # `mygo build` ships it in Contents/PlugIns and signs the app around it.
-        env:
-          PACKAGE_ARCH: ${{ inputs.arch }}
-        run: bun scripts/build-macos-widget.mjs --arch "$PACKAGE_ARCH"
-      - name: Build Developer ID signed app and DMG
-        env:
-          # Releases sign the update archive and write update-<platform>.json.
-          MYGO_UPDATER_PRIVATE_KEY: ${{ inputs.release_tag != '' && secrets.MYGO_UPDATER_PRIVATE_KEY || '' }}
+      - name: Build the widget, sign nested code and create the DMG
         run: |
-          # hdiutil sometimes fails on hosted runners even after MyGo's own
-          # retries; build again from the start.
+          # hdiutil sometimes fails on hosted runners after its own retries.
           for attempt in 1 2 3; do
-            if bun scripts/mygo.mjs build; then
-              test -d "build/$MYGO_PLATFORM/AstrLink.app/Contents/PlugIns/AstrLinkWidgets.appex"
+            if bun scripts/nsgo.mjs build --staged; then
+              bun scripts/nsgo.mjs verify
+              test -d "build/$DESKTOP_PLATFORM/AstrLink.app/Contents/PlugIns/AstrLinkWidgets.appex"
               exit 0
             fi
             echo "::warning::macOS packaging failed on attempt $attempt"
@@ -191,13 +183,13 @@ jobs:
           echo "block return out quick proto udp from any to any port 443" | sudo pfctl -f -
           sudo pfctl -E
       - name: Notarize, staple and verify app and DMG
-        run: bun run macos:notarize --bundle-dir "build/$MYGO_PLATFORM"
+        run: bun run macos:notarize --bundle-dir "build/$DESKTOP_PLATFORM"
       - name: Mount DMG and verify packaged application
         env:
           PACKAGE_ARCH: ${{ inputs.arch }}
         run: |
           shopt -s nullglob
-          images=("build/$MYGO_PLATFORM"/*.dmg)
+          images=("build/$DESKTOP_PLATFORM"/*.dmg)
           test "${#images[@]}" -eq 1
           mount_dir="$RUNNER_TEMP/astrlink-dmg"
           mkdir -p "$mount_dir"
@@ -207,7 +199,9 @@ jobs:
           # The window's background picture (macos.dmg), which the layout
           # names by its alias.
           cmp installer/macos-dmg-background.tiff "$mount_dir/.background/background.tiff"
-          grep -q backgroundImageAlias "$mount_dir/.DS_Store"
+          grep -aq backgroundImageAlias "$mount_dir/.DS_Store"
+          grep -aq pBBk "$mount_dir/.DS_Store"
+          grep -aq '{660, 432}' "$mount_dir/.DS_Store"
           bun ../../scripts/check-no-production-models.mjs --packaged "$mount_dir/AstrLink.app"
           python3 scripts/verify-unix-package.py \
             --platform macos --arch "$PACKAGE_ARCH" \
@@ -219,13 +213,13 @@ jobs:
           PACKAGE_ARCH: ${{ inputs.arch }}
         run: |
           mkdir -p package
-          cp "build/$MYGO_PLATFORM"/*.dmg package/
+          cp "build/$DESKTOP_PLATFORM"/*.dmg package/
           tar -czf "package/AstrLink-macOS-$PACKAGE_ARCH.app.tar.gz" \
-            -C "build/$MYGO_PLATFORM" AstrLink.app
+            -C "build/$DESKTOP_PLATFORM" AstrLink.app
           cd package
           shasum -a 256 ./*.dmg ./*.tar.gz > SHA256SUMS
       - name: Stage and verify release files
-        # The notarized app and DMG, MyGo's signed update, and the app
+        # The notarized app and DMG, the signed archive update, and the app
         # bundle archive earlier releases update to, signed with their key.
         if: inputs.release_tag != ''
         env:
@@ -258,7 +252,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macOS-${{ inputs.arch }}-notarization
-          path: apps/desktop/build/${{ env.MYGO_PLATFORM }}/notarization/*
+          path: apps/desktop/build/${{ env.DESKTOP_PLATFORM }}/notarization/*
           if-no-files-found: ignore
           retention-days: 7
       - name: Remove temporary signing keychain

@@ -11,14 +11,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/egoist/mygo"
-
+	"github.com/QuantumNous/astrlink/desktop/internal/buildinfo"
 	"github.com/QuantumNous/astrlink/desktop/internal/control"
 	"github.com/QuantumNous/astrlink/desktop/internal/core"
 	"github.com/QuantumNous/astrlink/desktop/internal/darwin"
 	"github.com/QuantumNous/astrlink/desktop/internal/host"
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
 	"github.com/QuantumNous/astrlink/desktop/internal/raw"
+	"github.com/QuantumNous/astrlink/desktop/internal/shell"
 	"github.com/QuantumNous/astrlink/desktop/internal/widget"
 )
 
@@ -51,7 +51,7 @@ const (
 )
 
 // The panel opens from the tray menu on Linux, whose tray reports no
-// clicks; MyGo places a tray flyout in the middle of the primary display's
+// clicks; the shell places a panel in the middle of the primary display's
 // work area there.
 const linuxMenu = runtime.GOOS == "linux"
 
@@ -100,8 +100,8 @@ type trayController struct {
 	now func() time.Time
 
 	mu       sync.Mutex
-	tray     *mygo.Tray
-	popover  *mygo.Window
+	tray     *shell.Tray
+	popover  *shell.Surface
 	model    *TrayModel
 	menuKey  string
 	digest   *UsageDigest
@@ -131,7 +131,7 @@ type trayController struct {
 }
 
 func newTray(a *App) *trayController {
-	return &trayController{a: a, now: time.Now, popoverWidth: PopoverWidth, popoverHeight: popoverInitialHeight, widget: widget.Default()}
+	return &trayController{a: a, now: time.Now, popoverWidth: PopoverWidth, popoverHeight: popoverInitialHeight}
 }
 
 func (t *trayController) view() core.View {
@@ -150,75 +150,93 @@ func (t *trayController) currentModel() TrayModel {
 	return trayModel(t.view(), values.Tray, digest, values.Locale, values.QuotaDisplayMode, t.a.display(), mac)
 }
 
+func (t *trayController) widgetFeed() *widget.Feed {
+	if t.widget != nil {
+		return t.widget
+	}
+	return widget.Default()
+}
+
 // start builds the tray icon and starts following Core and the usage
-// ticker, until ctx ends. Main thread.
+// ticker, until ctx ends.
 func (t *trayController) start(ctx context.Context) {
 	model := t.currentModel()
 	png, template := iconFor(model.Icon)
-	options := mygo.TrayOptions{ID: "main", Icon: png, IconIsTemplate: template, ToolTip: model.Tooltip}
+	options := shell.TrayOptions{Icon: png, Template: template, Tooltip: model.Tooltip, Unavailable: t.unavailable}
 	if mac && model.Title != nil {
 		options.Title = *model.Title
 	}
 	var menuKey string
 	if linuxMenu {
 		options.Menu, menuKey = t.menu(model)
+	} else {
+		options.Click = t.toggle
 	}
-	tray, err := mygo.NewTray(options)
+	tray, err := shell.NewTray(options)
 	if err != nil {
 		log.Printf("astrlink: unable to show the tray icon: %v", err)
-		return
+		t.unavailable()
 	}
 	t.mu.Lock()
 	t.tray, t.model, t.menuKey = tray, &model, menuKey
 	t.mu.Unlock()
-	if !linuxMenu {
-		// Any click, whichever button, toggles the popover.
-		tray.OnClick(t.toggle)
-		tray.OnRightClick(t.toggle)
-	}
 	go t.watchCore(ctx)
 	go t.schedule(ctx)
+}
+
+func (t *trayController) available() bool { t.mu.Lock(); defer t.mu.Unlock(); return t.tray.Visible() }
+func (t *trayController) unavailable() {
+	if t.available() {
+		return
+	}
+	// macOS also reports an auto-hidden menu bar as unavailable. Keep the
+	// Dock reachable without activating a window over another full-screen app.
+	if mac {
+		shell.SetDockVisible(true)
+		return
+	}
+	if w := t.a.h.MainWindow(); w == nil || !w.IsVisible() {
+		t.a.ShowMain()
+	}
 }
 
 // menu is the Linux tray menu: the status as a disabled row, gateway
 // controls for the current phase, the panel and the window actions. Its
 // key changes whenever anything it shows does.
-func (t *trayController) menu(model TrayModel) (*mygo.Menu, string) {
+func (t *trayController) menu(model TrayModel) ([]shell.MenuItem, string) {
 	values := t.a.prefs()
 	locale := values.Locale
 	phase := t.view().Phase
-	item := func(key string, click func()) *mygo.MenuItem {
-		return &mygo.MenuItem{ID: key, Label: prefs.T(locale, key), Click: func(*mygo.MenuItem, *mygo.Window) { click() }}
-	}
-	items := []*mygo.MenuItem{{Label: model.Tooltip, Disabled: true}}
+	item := func(key string, click func()) shell.MenuItem { return shell.Action(prefs.T(locale, key), click) }
+	items := []shell.MenuItem{{Label: model.Tooltip, Disabled: true}}
 	if values.Tray.GatewayControls {
 		switch phase {
 		case core.PhaseReady:
-			items = append(items, mygo.Separator(),
+			items = append(items, shell.Separator(),
 				item("host.tray.core.restart", func() { t.runCore(CoreRestart) }),
 				item("host.tray.core.stop", func() { t.runCore(CoreStop) }))
 		case core.PhaseStopped, core.PhaseExited, core.PhaseError:
-			items = append(items, mygo.Separator(),
+			items = append(items, shell.Separator(),
 				item("host.tray.core.start", func() { t.runCore(CoreStart) }))
 		}
 	}
-	items = append(items, mygo.Separator(),
+	items = append(items, shell.Separator(),
 		item("host.tray.panel", func() { time.AfterFunc(menuRelease, t.open) }),
 		item("host.tray.show", t.a.ShowMain),
 		item("host.tray.settings", func() { t.navigate("settings") }),
-		item("host.tray.quit", mygo.App.Quit))
+		item("host.tray.quit", shell.Quit))
 	key := string(locale) + "\x00" + model.Tooltip + "\x00" + string(phase)
 	if values.Tray.GatewayControls {
 		key += "\x00controls"
 	}
-	return mygo.NewMenu(items), key
+	return items, key
 }
 
 // refresh derives the icon again, shows it when it changed, and hands an
 // open popover a fresh snapshot.
 func (t *trayController) refresh() {
 	model := t.currentModel()
-	var menu *mygo.Menu
+	var menu []shell.MenuItem
 	var menuKey string
 	if linuxMenu {
 		menu, menuKey = t.menu(model)
@@ -235,7 +253,7 @@ func (t *trayController) refresh() {
 	t.mu.Unlock()
 	if !readAt.IsZero() {
 		values := t.a.prefs()
-		t.widget.Publish(widget.NewSnapshot(widgetPlans(plans), readAt, values.Locale, values.QuotaDisplayMode))
+		t.widgetFeed().Publish(widget.NewSnapshot(widgetPlans(plans), readAt, values.Locale, values.QuotaDisplayMode))
 	}
 	if tray != nil && (changed || menuChanged) {
 		t.render(tray, model, menu, copied)
@@ -245,12 +263,10 @@ func (t *trayController) refresh() {
 	}
 }
 
-func (t *trayController) render(tray *mygo.Tray, model TrayModel, menu *mygo.Menu, copied bool) {
+func (t *trayController) render(tray *shell.Tray, model TrayModel, menu []shell.MenuItem, copied bool) {
 	png, template := iconFor(model.Icon)
-	if err := tray.SetIcon(png, template); err != nil {
-		log.Printf("astrlink: unable to update the tray icon: %v", err)
-	}
-	tray.SetToolTip(model.Tooltip)
+	tray.SetIcon(png, template)
+	tray.SetTooltip(model.Tooltip)
 	// An empty title clears the previous choice's text.
 	if mac && !copied {
 		tray.SetTitle(deref(model.Title))
@@ -289,7 +305,7 @@ func (t *trayController) snapshot(draft *prefs.TrayPreferences) TrayStateSnapsho
 		digest = &copied
 	}
 	return TrayStateSnapshot{
-		AppVersion:   mygo.App.Version(),
+		AppVersion:   buildinfo.Current().Version,
 		Platform:     host.PlatformName(),
 		View:         t.view(),
 		Digest:       digest,
@@ -301,7 +317,7 @@ func (t *trayController) snapshot(draft *prefs.TrayPreferences) TrayStateSnapsho
 
 // popoverBelow is whether the popover hangs below the tray icon (a menu
 // bar) or rises above it (a taskbar at the bottom).
-func popoverBelow(tray *mygo.Tray) bool {
+func popoverBelow(tray *shell.Tray) bool {
 	if tray == nil || linuxMenu {
 		return true
 	}
@@ -309,20 +325,20 @@ func popoverBelow(tray *mygo.Tray) bool {
 	if bounds.Width == 0 && bounds.Height == 0 {
 		return true
 	}
-	work := mygo.Screen.DisplayMatching(bounds).WorkArea
+	work := shell.DisplayMatching(bounds).WorkArea
 	if work.Width == 0 {
 		return true
 	}
 	return anchorBelow(box(bounds), box(work))
 }
 
-func box(r mygo.Rectangle) Box {
+func box(r shell.Rectangle) Box {
 	return Box{X: float64(r.X), Y: float64(r.Y), Width: float64(r.Width), Height: float64(r.Height)}
 }
 
 // ---- The popover ----
 
-func (t *trayController) popoverWindow() *mygo.Window {
+func (t *trayController) popoverWindow() *shell.Surface {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.popover == nil || t.popover.IsDestroyed() {
@@ -368,7 +384,11 @@ func (t *trayController) open() {
 		t.popover = w
 		t.mu.Unlock()
 		t.a.reclaim.Built(PopoverLabel)
-		t.present()
+		if w == nil {
+			t.a.ShowMain()
+			return
+		}
+		w.OnReadyToShow(t.present)
 	case ShowPending:
 	}
 }
@@ -376,30 +396,19 @@ func (t *trayController) open() {
 // reopen opens the popover a click asked for while it was released.
 func (t *trayController) reopen() { t.open() }
 
-func (t *trayController) buildPopover(tray *mygo.Tray) *mygo.Window {
+func (t *trayController) buildPopover(tray *shell.Tray) *shell.Surface {
 	t.mu.Lock()
 	width, height := t.popoverWidth, t.popoverHeight
 	t.mu.Unlock()
-	w := mygo.NewFlyout(mygo.FlyoutOptions{
-		Tray:      tray,
-		Placement: mygo.PlacementBottom,
-		Gap:       popoverGap,
-		Width:     int(math.Ceil(width)),
-		Height:    int(math.Ceil(height)),
-		// It takes the keyboard, and closes as a menu does: on a press
-		// outside it, Escape, or when another app takes the foreground.
-		Focusable: true,
-		Hidden:    true,
-		URL:       "/",
-		Page:      mygo.PageOptions{PreloadScript: t.a.h.PreloadScript(PopoverLabel)},
+	w := shell.NewWindow(PopoverLabel, shell.WindowOptions{
+		Tray: tray, Panel: true, Transparent: true, Gap: popoverGap, Width: int(math.Ceil(width)), Height: int(math.Ceil(height)),
+		Preload: t.a.h.PreloadScript(PopoverLabel),
 	})
-	host.Register(w, PopoverLabel)
-	w.OnClose(func(e *mygo.CloseEvent) {
-		if t.a.quitting.Load() {
+	w.OnClosing(func() {
+		if !w.IsVisible() {
+			t.hidden()
 			return
 		}
-		// Kept for the next click; Reclaim releases it later.
-		e.PreventDefault()
 		t.closing()
 	})
 	w.OnClosed(func() {
@@ -421,11 +430,11 @@ func (t *trayController) present() {
 		return
 	}
 	var returnTo int
-	mygo.RunOnMain(func() {
+	shell.OnMain(func() {
 		// Read before showing: showing activates AstrLink.
 		returnTo = darwin.FrontmostOtherApp()
-		w.Show()
 	})
+	w.Show()
 	t.mu.Lock()
 	t.returnTo, t.handoff = returnTo, false
 	t.mu.Unlock()
@@ -440,6 +449,9 @@ func (t *trayController) hide() {
 		return
 	}
 	w.Hide()
+	t.hidden()
+}
+func (t *trayController) hidden() {
 	t.a.reclaim.Hidden(PopoverLabel)
 	t.mu.Lock()
 	t.popoverHiddenAt, t.handoff = t.now(), false
@@ -466,7 +478,7 @@ func (t *trayController) dismiss() {
 	t.mu.Unlock()
 	handed := false
 	if returnTo > 0 {
-		mygo.RunOnMain(func() { handed = darwin.ReturnForeground(returnTo) })
+		shell.OnMain(func() { handed = darwin.ReturnForeground(returnTo) })
 	}
 	if !handed {
 		t.hide()
@@ -549,7 +561,7 @@ func (t *trayController) perform(action TrayAction) error {
 		t.hide()
 		t.a.openApproval(true)
 	case TrayQuit:
-		mygo.App.Quit()
+		shell.Quit()
 	}
 	return nil
 }
@@ -602,7 +614,9 @@ func (t *trayController) copyAddress() error {
 	if view.InferenceURL == nil {
 		return errors.New(prefs.T(locale, "host.sidecar.notReady"))
 	}
-	mygo.Clipboard.WriteText(*view.InferenceURL)
+	if err := t.a.h.WriteClipboard(*view.InferenceURL); err != nil {
+		return err
+	}
 	// The status item is the one place still seen once the popover
 	// closes. Other platforms stay silent rather than raise a
 	// notification.
@@ -673,7 +687,7 @@ func (t *trayController) tickPlan(visible bool, menubar prefs.TrayMenubarText) (
 	}
 	// The menu bar title and a placed desktop widget show plan figures,
 	// so they get a background cadence, and nothing faster.
-	if (menubar == prefs.MenubarSubscription || t.widget.Placed()) && plansDue {
+	if (menubar == prefs.MenubarSubscription || t.widgetFeed().Placed()) && plansDue {
 		return ifOlderThan(planRefreshBackground), true
 	}
 	return planRefresh{kind: planReuse}, true
@@ -700,7 +714,7 @@ func (t *trayController) refreshUsage(ctx context.Context, plans planRefresh) {
 	if t.view().Phase != core.PhaseReady {
 		return
 	}
-	usage := collectedUsage(t.a.prefs().Tray, t.widget.Placed())
+	usage := collectedUsage(t.a.prefs().Tray, t.widgetFeed().Placed())
 	t.mu.Lock()
 	if t.refreshing {
 		t.mu.Unlock()
@@ -940,9 +954,7 @@ func (t *trayController) watchCore(ctx context.Context) {
 			// Without focus, so no keystroke meant for another window
 			// approves anything; a notification in case the operator
 			// looks away.
-			t.a.openApproval(false)
-			locale := t.a.locale()
-			notify(prefs.T(locale, "host.rawAccess.notificationTitle"), prefs.T(locale, "host.rawAccess.notificationBody"))
+			t.a.presentRawApproval(ctx, shell.CanShowInactive())
 		}
 		if step.floating != nil {
 			t.a.setApprovalFloating(*step.floating)

@@ -213,8 +213,8 @@ const appVariants = [
     macosSource: developmentIcon(macosSvg),
   },
 ];
-// MyGo renders the Windows and Linux icons from icon.png; macOS gets the
-// softly lit icon.icns in its place (mygo.config.ts).
+// NSGo renders the Windows and Linux icons from icon.png; macOS gets the
+// softly lit icon.icns during package-macos.mjs finalization.
 const appIconNames = ["icon.svg", "icon.png", "icon.icns"];
 mkdirSync(dirname(uiLogo), { recursive: true });
 copyFileSync(brandingLogo, uiLogo);
