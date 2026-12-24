@@ -32,12 +32,21 @@ func installPlatform(work, dir, target, version string) (bool, error) {
 }
 
 // Keep all paths and launch arguments out of the script text.
+// The previous process has already exited, so open without -n lets Launch
+// Services reuse the app's existing Dock tile rather than opening a second one.
 const replaceBundle = `pid=$1 target=$2 new=$3 work=$4
 shift 4
+launch() {
+  if [ "$#" -gt 0 ]; then
+    /usr/bin/open "$target" --args "$@"
+  else
+    /usr/bin/open "$target"
+  fi
+}
 while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
 if /bin/mv "$target" "$work/backup"; then
   if /bin/mv "$new" "$target"; then
-    if /usr/bin/open -n "$target" --args "$@"; then
+    if launch "$@"; then
       /bin/rm -rf "$work"
       exit 0
     fi
@@ -45,4 +54,4 @@ if /bin/mv "$target" "$work/backup"; then
   fi
   /bin/mv "$work/backup" "$target" || exit 1
 fi
-exec /usr/bin/open -n "$target" --args "$@"`
+launch "$@"`
