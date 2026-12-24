@@ -10,6 +10,7 @@ require (
 	github.com/QuantumNous/new-api/relaykit v0.3.9
 	github.com/andybalholm/brotli v1.2.8
 	github.com/deepteams/webp v1.2.8
+	github.com/ebitengine/purego v0.11.1
 	github.com/evanw/esbuild v0.28.2
 	github.com/expr-lang/expr v1.17.8
 	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4

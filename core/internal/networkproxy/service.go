@@ -115,14 +115,21 @@ func Binding(ctx context.Context) string {
 	return ""
 }
 
-type poolEntry struct {
-	key       string
-	transport *http.Transport
+type poolKey struct {
+	service contract.ServiceID
+	binding string
+	proxy   string
+}
+type hostRouteKey struct {
+	service contract.ServiceID
+	binding string
+	origin  string
 }
 type scopedTransport struct {
-	base  http.RoundTripper
-	mu    sync.Mutex
-	pools map[contract.ServiceID]poolEntry
+	base       http.RoundTripper
+	mu         sync.Mutex
+	pools      map[poolKey]*http.Transport
+	hostRoutes map[hostRouteKey]string
 }
 
 // WrapTransport never mutates the supplied transport. Each instance/configuration
@@ -134,7 +141,11 @@ func WrapTransport(base http.RoundTripper) http.RoundTripper {
 	if _, ok := base.(*scopedTransport); ok {
 		return base
 	}
-	return &scopedTransport{base: base, pools: make(map[contract.ServiceID]poolEntry)}
+	return &scopedTransport{
+		base:       base,
+		pools:      make(map[poolKey]*http.Transport),
+		hostRoutes: make(map[hostRouteKey]string),
+	}
 }
 
 // BaseTransport exposes the HTTP configuration for cloning or WebSocket dialing.
@@ -182,32 +193,43 @@ func (t *scopedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 	}
 	// net/http can reuse HTTP/2 connections without calling Transport.Proxy.
-	// Resolve the route first and keep each pool pinned to that proxy, so a
-	// system change or discovery failure cannot reuse a stale route.
-	key := s.key
+	// Resolve the route first and keep each (service, binding, proxy) pool
+	// pinned to that proxy, so PAC can route different hosts through different
+	// proxies/direct without thrashing pools while a route change for a host
+	// still closes its previous pool's idle connections.
+	proxyKey := ""
 	if selected != nil {
-		key += "\x00" + selected.String()
+		proxyKey = selected.String()
 	}
+	_, origin := normalizeTarget(req.URL)
+	routeKey := hostRouteKey{service: s.service, binding: s.key, origin: origin}
+	key := poolKey{service: s.service, binding: s.key, proxy: proxyKey}
 	t.mu.Lock()
-	entry, found := t.pools[s.service]
-	if !found || entry.key != key {
-		if found {
-			entry.transport.CloseIdleConnections()
+	if previousProxy, seen := t.hostRoutes[routeKey]; seen && previousProxy != proxyKey {
+		if old := t.pools[poolKey{service: s.service, binding: s.key, proxy: previousProxy}]; old != nil {
+			old.CloseIdleConnections()
 		}
-		if !found && len(t.pools) >= 128 {
-			for id, old := range t.pools {
-				old.transport.CloseIdleConnections()
-				delete(t.pools, id)
+	}
+	if len(t.hostRoutes) >= 512 {
+		clear(t.hostRoutes)
+	}
+	t.hostRoutes[routeKey] = proxyKey
+	transport, found := t.pools[key]
+	if !found {
+		if len(t.pools) >= 128 {
+			for oldKey, old := range t.pools {
+				old.CloseIdleConnections()
+				delete(t.pools, oldKey)
 				break
 			}
 		}
 		configured := base.Clone()
 		configured.Proxy = http.ProxyURL(selected)
-		entry = poolEntry{key, configured}
-		t.pools[s.service] = entry
+		transport = configured
+		t.pools[key] = transport
 	}
 	t.mu.Unlock()
-	response, err := entry.transport.RoundTrip(req)
+	response, err := transport.RoundTrip(req)
 	if err != nil && s.mode == "custom" {
 		return response, &connectionError{err}
 	}
@@ -217,10 +239,11 @@ func (t *scopedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 func (t *scopedTransport) CloseIdleConnections() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for id, entry := range t.pools {
-		entry.transport.CloseIdleConnections()
+	for id, transport := range t.pools {
+		transport.CloseIdleConnections()
 		delete(t.pools, id)
 	}
+	clear(t.hostRoutes)
 	if closer, ok := t.base.(interface{ CloseIdleConnections() }); ok {
 		closer.CloseIdleConnections()
 	}

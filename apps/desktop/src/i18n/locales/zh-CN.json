@@ -6117,6 +6117,7 @@
     },
     "market": {
       "failed": "无法读取插件市场。",
+      "failedDetail": "无法读取插件市场：{{detail}}",
       "source": "插件市场来源",
       "official": "官方",
       "kind": "插件类型",

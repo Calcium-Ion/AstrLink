@@ -9,41 +9,27 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"strings"
+	"net/url"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 )
 
-const macFixture = `<dictionary> {
-  ExceptionsList : <array> {
-    0 : *.internal.example
-    1 : 10.0.0.0/8
-  }
-  ExcludeSimpleHostnames : 1
-  HTTPEnable : 1
-  HTTPPort : 6152
-  HTTPProxy : 127.0.0.1
-  HTTPSEnable : 1
-  HTTPSPort : 6152
-  HTTPSProxy : 127.0.0.1
-  SOCKSEnable : 1
-  SOCKSPort : 6153
-  SOCKSProxy : 127.0.0.1
-  ProxyAutoConfigEnable : 0
-  __SCOPED__ : <dictionary> {
-    en0 : <dictionary> {
-      HTTPSProxy : wrong.example
-      HTTPSPort : 9000
-    }
-  }
-}`
+func resolveFromSettings(config settings) targetResolver {
+	fn := fromSettings(config)
+	return func(target *url.URL) (*url.URL, error) {
+		return fn(&http.Request{URL: target})
+	}
+}
 
 func TestSystemProxySelectionAndBypass(t *testing.T) {
-	config, err := parseMacSettings(macFixture)
-	if err != nil {
-		t.Fatal(err)
+	config := settings{
+		http:          "http://127.0.0.1:6152",
+		https:         "http://127.0.0.1:6152",
+		socks:         "socks5://127.0.0.1:6153",
+		bypass:        "*.internal.example,10.0.0.0/8",
+		excludeSimple: true,
 	}
 	// System selection must not accidentally inherit terminal proxy overrides.
 	t.Setenv("HTTPS_PROXY", "http://wrong.example:1234")
@@ -51,6 +37,8 @@ func TestSystemProxySelectionAndBypass(t *testing.T) {
 	for _, test := range []struct{ target, want string }{
 		{"https://chatgpt.com/backend-api/wham/usage", "http://127.0.0.1:6152"},
 		{"http://upstream.example/v1", "http://127.0.0.1:6152"},
+		{"wss://realtime.example/v1", "http://127.0.0.1:6152"},
+		{"ws://realtime.example/v1", "http://127.0.0.1:6152"},
 		{"http://localhost:8317", ""},
 		{"https://LOCALHOST.:8317", ""},
 		{"https://api.localhost:8317", ""},
@@ -80,9 +68,9 @@ func TestSystemProxySelectionAndBypass(t *testing.T) {
 
 func TestDirectSkipsSystemDiscoveryAndEnvironment(t *testing.T) {
 	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
-	proxy, err := selectProxy("direct", func() (settings, error) {
+	proxy, err := selectProxy("direct", func(*url.URL) (*url.URL, error) {
 		t.Fatal("disabled proxy must not query system settings")
-		return settings{}, nil
+		return nil, nil
 	})
 	if err != nil || proxy != nil {
 		t.Fatalf("direct proxy = %v, err = %v", proxy, err)
@@ -92,19 +80,17 @@ func TestDirectSkipsSystemDiscoveryAndEnvironment(t *testing.T) {
 	}
 }
 
-func TestDiscoveryAndAutomaticProxyFailuresKeepLoopbackReachable(t *testing.T) {
-	failed, _ := selectProxy("system", func() (settings, error) {
-		return settings{}, errors.New("query failed")
+func TestDiscoveryFailureKeepsLoopbackReachable(t *testing.T) {
+	failed, _ := selectProxy("system", func(*url.URL) (*url.URL, error) {
+		return nil, errors.New("query failed")
 	})
-	for _, proxy := range []ProxyFunc{failed, fromSettings(settings{automatic: true})} {
-		req, _ := http.NewRequest(http.MethodGet, "https://chatgpt.com", nil)
-		if _, err := proxy(req); err == nil {
-			t.Fatal("failed discovery/PAC silently fell back to direct")
-		}
-		req, _ = http.NewRequest(http.MethodGet, "http://localhost:8317", nil)
-		if got, err := proxy(req); got != nil || err != nil {
-			t.Fatalf("loopback blocked: %v %v", got, err)
-		}
+	req, _ := http.NewRequest(http.MethodGet, "https://chatgpt.com", nil)
+	if _, err := failed(req); err == nil {
+		t.Fatal("failed discovery silently fell back to direct")
+	}
+	req, _ = http.NewRequest(http.MethodGet, "http://localhost:8317", nil)
+	if got, err := failed(req); got != nil || err != nil {
+		t.Fatalf("loopback blocked: %v %v", got, err)
 	}
 }
 
@@ -113,9 +99,12 @@ func TestSystemProxyRefresh(t *testing.T) {
 	var config settings
 	var readErr error
 	reads := 0
-	proxy := refreshingSystemProxy(func() (settings, error) {
+	proxy := refreshingSystemProxy(func(target *url.URL) (*url.URL, error) {
 		reads++
-		return config, readErr
+		if readErr != nil {
+			return nil, readErr
+		}
+		return resolveFromSettings(config)(target)
 	}, func() time.Time { return now })
 	req, _ := http.NewRequest(http.MethodGet, "https://upstream.example/v1", nil)
 	queryErr := errors.New("query failed")
@@ -140,9 +129,8 @@ func TestSystemProxyRefresh(t *testing.T) {
 		{name: "refresh failure", after: time.Second, readErr: queryErr, wantErr: true, reads: 6},
 		{name: "recovered proxy", after: time.Second, config: first, want: first.https, reads: 7},
 		{name: "changed bypass", after: time.Second, config: settings{https: first.https, bypass: "upstream.example"}, reads: 8},
-		{name: "changed PAC", after: time.Second, config: settings{automatic: true}, wantErr: true, reads: 9},
-		{name: "recovered direct", after: time.Second, reads: 10},
-		{name: "failure after direct", after: time.Second, readErr: queryErr, wantErr: true, reads: 11},
+		{name: "recovered direct", after: time.Second, reads: 9},
+		{name: "failure after direct", after: time.Second, readErr: queryErr, wantErr: true, reads: 10},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			now = now.Add(test.after)
@@ -165,18 +153,51 @@ func TestSystemProxyRefresh(t *testing.T) {
 	}
 }
 
+func TestSystemProxyPerHostRoutingAndPathStripping(t *testing.T) {
+	now := time.Unix(100, 0)
+	var seenTargets []string
+	proxy := refreshingSystemProxy(func(target *url.URL) (*url.URL, error) {
+		seenTargets = append(seenTargets, target.String())
+		if target.Hostname() == "proxied.example" {
+			return url.Parse("http://127.0.0.1:7890")
+		}
+		return nil, nil
+	}, func() time.Time { return now })
+
+	reqA1, _ := http.NewRequest(http.MethodGet, "https://Proxied.Example/v1/secret?api_key=abc", nil)
+	reqA2, _ := http.NewRequest(http.MethodGet, "https://proxied.example/v2/other", nil)
+	reqB, _ := http.NewRequest(http.MethodGet, "https://direct.example/index.json", nil)
+
+	got, err := proxy(reqA1)
+	if err != nil || got == nil || got.String() != "http://127.0.0.1:7890" {
+		t.Fatalf("proxied host = %v, %v", got, err)
+	}
+	// Same host with a different path must hit the per-origin cache.
+	got, err = proxy(reqA2)
+	if err != nil || got == nil || got.String() != "http://127.0.0.1:7890" {
+		t.Fatalf("cached proxied host = %v, %v", got, err)
+	}
+	got, err = proxy(reqB)
+	if err != nil || got != nil {
+		t.Fatalf("direct host = %v, %v", got, err)
+	}
+	if len(seenTargets) != 2 || seenTargets[0] != "https://proxied.example/" || seenTargets[1] != "https://direct.example/" {
+		t.Fatalf("resolved targets = %v; want sanitized origins only", seenTargets)
+	}
+}
+
 func TestSystemProxyConcurrentRefreshKeepsLoopbackReachable(t *testing.T) {
 	now := time.Unix(100, 0)
 	var reads atomic.Int32
 	started, release := make(chan struct{}), make(chan struct{})
 	var unblock sync.Once
 	defer unblock.Do(func() { close(release) })
-	proxy := refreshingSystemProxy(func() (settings, error) {
+	proxy := refreshingSystemProxy(func(target *url.URL) (*url.URL, error) {
 		if reads.Add(1) == 1 {
 			close(started)
 			<-release
 		}
-		return settings{https: "http://127.0.0.1:1082"}, nil
+		return resolveFromSettings(settings{https: "http://127.0.0.1:1082"})(target)
 	}, func() time.Time { return now })
 	req, _ := http.NewRequest(http.MethodGet, "https://upstream.example/v1", nil)
 	var wg sync.WaitGroup
@@ -274,8 +295,11 @@ func TestSystemProxyRefreshChangesTransportRoute(t *testing.T) {
 			var config settings
 			var readErr error
 			transport := upstream.Client().Transport.(*http.Transport).Clone()
-			transport.Proxy = refreshingSystemProxy(func() (settings, error) {
-				return config, readErr
+			transport.Proxy = refreshingSystemProxy(func(target *url.URL) (*url.URL, error) {
+				if readErr != nil {
+					return nil, readErr
+				}
+				return resolveFromSettings(config)(target)
 			}, func() time.Time { return now })
 			transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 				if address == "example.com:443" {
@@ -333,26 +357,83 @@ func TestSystemProxyRefreshChangesTransportRoute(t *testing.T) {
 	}
 }
 
-func TestMacDisabledInvalidAndSOCKSOnlySettings(t *testing.T) {
-	for _, output := range []string{"", "bad", strings.Replace(macFixture, "HTTPSPort : 6152", "HTTPSPort : 0", 1)} {
-		if _, err := parseMacSettings(output); err == nil {
-			t.Fatalf("invalid configuration accepted: %q", output)
+func TestPACMultiHostTransportPoolReusesConnectionsWithoutThrashing(t *testing.T) {
+	var hits, proxyConnects, directDials atomic.Int32
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		io.WriteString(w, "ok")
+	}))
+	upstream.EnableHTTP2 = true
+	upstream.StartTLS()
+	defer upstream.Close()
+
+	proxyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect || r.Host != "proxied.example:443" {
+			t.Errorf("unexpected proxy request: %s %s", r.Method, r.Host)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		proxyConnects.Add(1)
+		target, err := net.DialTimeout("tcp", upstream.Listener.Addr().String(), time.Second)
+		if err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		defer target.Close()
+		conn, buffered, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n")
+		go func() { io.Copy(target, buffered); target.Close() }()
+		io.Copy(conn, target)
+	}))
+	defer proxyServer.Close()
+
+	transport := upstream.Client().Transport.(*http.Transport).Clone()
+	transport.TLSClientConfig.ServerName = "example.com"
+	transport.Proxy = refreshingSystemProxy(func(target *url.URL) (*url.URL, error) {
+		if target.Hostname() == "proxied.example" {
+			return url.Parse(proxyServer.URL)
+		}
+		return nil, nil
+	}, time.Now)
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if address == "direct.example:443" {
+			directDials.Add(1)
+			address = upstream.Listener.Addr().String()
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, address)
+	}
+	client := WrapClient(&http.Client{Transport: transport, Timeout: 3 * time.Second})
+	defer client.CloseIdleConnections()
+
+	for i := 0; i < 3; i++ {
+		for _, target := range []string{"https://proxied.example/v1", "https://direct.example/v1"} {
+			resp, err := client.Get(target)
+			if err != nil {
+				t.Fatalf("%s: %v", target, err)
+			}
+			io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
 		}
 	}
-	config, err := parseMacSettings(strings.ReplaceAll(strings.ReplaceAll(macFixture, "HTTPEnable : 1", "HTTPEnable : 0"), "HTTPSEnable : 1", "HTTPSEnable : 0"))
-	if err != nil {
-		t.Fatal(err)
+	if hits.Load() != 6 || proxyConnects.Load() != 1 || directDials.Load() != 1 {
+		t.Fatalf("hits=%d proxyConnects=%d directDials=%d; want 6, 1, 1",
+			hits.Load(), proxyConnects.Load(), directDials.Load())
 	}
+}
+
+func TestSOCKSOnlyAndEmptySettings(t *testing.T) {
 	req, _ := http.NewRequest(http.MethodGet, "https://chatgpt.com", nil)
-	got, err := fromSettings(config)(req)
-	if err != nil || got.String() != "socks5://127.0.0.1:6153" {
+	got, err := fromSettings(settings{socks: "socks5://127.0.0.1:6153"})(req)
+	if err != nil || got == nil || got.String() != "socks5://127.0.0.1:6153" {
 		t.Fatalf("SOCKS-only proxy = %v, %v", got, err)
 	}
-	config, err = parseMacSettings("<dictionary> {\n}\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, err = fromSettings(config)(req); got != nil || err != nil {
+	if got, err = fromSettings(settings{})(req); got != nil || err != nil {
 		t.Fatalf("empty system settings must connect directly: %v %v", got, err)
 	}
 }
@@ -365,6 +446,10 @@ func TestWindowsProtocolsAndExceptions(t *testing.T) {
 	config, err = parseWindowsSettings(true, "127.0.0.1:6152", "")
 	if err != nil || config.http != config.https || config.http == "" {
 		t.Fatalf("shared proxy: %+v %v", config, err)
+	}
+	config, err = parseWindowsSettings(true, "127.0.0.1:6152 127.0.0.1:6159", "")
+	if err != nil || config.http != "http://127.0.0.1:6152" || config.https != "http://127.0.0.1:6152" {
+		t.Fatalf("first proxy must win: %+v %v", config, err)
 	}
 	if _, err := parseWindowsSettings(true, "", ""); err == nil {
 		t.Fatal("empty enabled proxy accepted")
@@ -382,6 +467,198 @@ func TestWindowsProtocolsAndExceptions(t *testing.T) {
 			t.Fatal("invalid proxy accepted")
 		}
 	}
+	for _, tc := range []struct {
+		bypass, host string
+		want         bool
+	}{
+		{"localhost;127.*;10.*;192.168.*;*.local;<local>", "192.168.1.10", true},
+		{"localhost;127.*;10.*;192.168.*;*.local;<local>", "10.2.3.4", true},
+		{"localhost;127.*;10.*;192.168.*;*.local;<local>", "110.2.3.4", false},
+		{"localhost;127.*;10.*;192.168.*;*.local;<local>", "box.local", true},
+		{"localhost;127.*;10.*;192.168.*;*.local;<local>", "intranet", true},
+		{"localhost;127.*;10.*;192.168.*;*.local;<local>", "api.openai.com", false},
+		{".internal.example;10.0.0.0/8;<-loopback>", "sub.internal.example", true},
+		{".internal.example;10.0.0.0/8;<-loopback>", "10.255.0.1", true},
+		{"https://bypass.example:8443", "bypass.example", true},
+	} {
+		if got := winBypassed(tc.bypass, tc.host); got != tc.want {
+			t.Errorf("winBypassed(%q, %q) = %v; want %v", tc.bypass, tc.host, got, tc.want)
+		}
+	}
+}
+
+func TestWindowsAutomaticProxyResolutionAndWPADFallback(t *testing.T) {
+	target, _ := url.Parse("https://api.openai.com/")
+	bypassed, _ := url.Parse("https://192.168.1.20/")
+
+	t.Run("default autoDetect without WPAD connects direct", func(t *testing.T) {
+		var probes atomic.Int32
+		now := time.Unix(100, 0)
+		wpad := &wpadState{}
+		cfg := windowsIEConfig{autoDetect: true}
+		eval := func(_ *url.URL, detect bool, pac string) windowsAutoResult {
+			if !detect || pac != "" {
+				t.Errorf("unexpected evalAuto(detect=%v, pac=%q)", detect, pac)
+			}
+			probes.Add(1)
+			return windowsAutoResult{ok: false}
+		}
+		got, err := resolveWindowsProxy(target, cfg, eval, wpad, func() time.Time { return now })
+		if err != nil || got != nil {
+			t.Fatalf("got %v, %v; want direct", got, err)
+		}
+		// Another host within the WPAD negative cache TTL must skip WPAD.
+		other, _ := url.Parse("https://github.com/")
+		got, err = resolveWindowsProxy(other, cfg, eval, wpad, func() time.Time { return now.Add(time.Second) })
+		if err != nil || got != nil || probes.Load() != 1 {
+			t.Fatalf("second host got %v, %v, probes=%d; want direct, 1", got, err, probes.Load())
+		}
+		// After TTL expiry, WPAD is probed again.
+		got, err = resolveWindowsProxy(other, cfg, eval, wpad, func() time.Time { return now.Add(wpadCacheTTL) })
+		if err != nil || got != nil || probes.Load() != 2 {
+			t.Fatalf("after TTL got %v, %v, probes=%d; want direct, 2", got, err, probes.Load())
+		}
+	})
+
+	t.Run("default autoDetect with manual proxy falls back to manual and honors bypass", func(t *testing.T) {
+		wpad := &wpadState{}
+		cfg := windowsIEConfig{
+			autoDetect: true,
+			proxy:      "127.0.0.1:7890",
+			bypass:     "localhost;127.*;192.168.*;<local>",
+		}
+		eval := func(*url.URL, bool, string) windowsAutoResult { return windowsAutoResult{ok: false} }
+		got, err := resolveWindowsProxy(target, cfg, eval, wpad, time.Now)
+		if err != nil || got == nil || got.String() != "http://127.0.0.1:7890" {
+			t.Fatalf("manual fallback = %v, %v", got, err)
+		}
+		got, err = resolveWindowsProxy(bypassed, cfg, eval, wpad, time.Now)
+		if err != nil || got != nil {
+			t.Fatalf("bypassed host = %v, %v; want direct", got, err)
+		}
+	})
+
+	t.Run("explicit PAC runs before WPAD and supports proxy, socks, direct, and fallback", func(t *testing.T) {
+		wpad := &wpadState{}
+		cfg := windowsIEConfig{
+			autoDetect: true,
+			pac:        "http://127.0.0.1:7890/proxy.pac",
+			proxy:      "127.0.0.1:9999",
+		}
+		eval := func(u *url.URL, detect bool, pac string) windowsAutoResult {
+			if detect {
+				t.Errorf("WPAD should not run when explicit PAC succeeds")
+			}
+			if pac != cfg.pac {
+				t.Errorf("pac = %q; want %q", pac, cfg.pac)
+			}
+			switch u.Hostname() {
+			case "api.openai.com":
+				return windowsAutoResult{ok: true, proxy: "socks4://127.0.0.1:1080;127.0.0.1:7890;127.0.0.1:7891"}
+			case "socks.example":
+				return windowsAutoResult{ok: true, proxy: "socks=127.0.0.1:7891"}
+			case "direct.example":
+				return windowsAutoResult{ok: true, direct: true}
+			default:
+				return windowsAutoResult{ok: false}
+			}
+		}
+		got, err := resolveWindowsProxy(target, cfg, eval, wpad, time.Now)
+		if err != nil || got == nil || got.String() != "http://127.0.0.1:7890" {
+			t.Fatalf("PAC HTTP proxy = %v, %v", got, err)
+		}
+		socksTarget, _ := url.Parse("https://socks.example/")
+		got, err = resolveWindowsProxy(socksTarget, cfg, eval, wpad, time.Now)
+		if err != nil || got == nil || got.String() != "socks5://127.0.0.1:7891" {
+			t.Fatalf("PAC SOCKS proxy = %v, %v", got, err)
+		}
+		directTarget, _ := url.Parse("https://direct.example/")
+		got, err = resolveWindowsProxy(directTarget, cfg, eval, wpad, time.Now)
+		if err != nil || got != nil {
+			t.Fatalf("PAC DIRECT must not fall back to manual proxy: %v, %v", got, err)
+		}
+	})
+
+	t.Run("broken explicit PAC falls back to manual proxy", func(t *testing.T) {
+		wpad := &wpadState{}
+		cfg := windowsIEConfig{
+			autoDetect: true,
+			pac:        "http://127.0.0.1:1/broken.pac",
+			proxy:      "127.0.0.1:7890",
+		}
+		eval := func(*url.URL, bool, string) windowsAutoResult { return windowsAutoResult{ok: false} }
+		got, err := resolveWindowsProxy(target, cfg, eval, wpad, time.Now)
+		if err != nil || got == nil || got.String() != "http://127.0.0.1:7890" {
+			t.Fatalf("fallback proxy = %v, %v", got, err)
+		}
+	})
+
+	t.Run("WPAD probe coalesces concurrent requests across hosts", func(t *testing.T) {
+		var probes atomic.Int32
+		started, release := make(chan struct{}), make(chan struct{})
+		var unblock sync.Once
+		defer unblock.Do(func() { close(release) })
+		wpad := &wpadState{}
+		cfg := windowsIEConfig{autoDetect: true, proxy: "127.0.0.1:7890"}
+		eval := func(*url.URL, bool, string) windowsAutoResult {
+			if probes.Add(1) == 1 {
+				close(started)
+				<-release
+			}
+			return windowsAutoResult{ok: false}
+		}
+		hosts := []string{"https://a.example/", "https://b.example/", "https://c.example/", "https://d.example/"}
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			u, _ := url.Parse(hosts[0])
+			got, err := resolveWindowsProxy(u, cfg, eval, wpad, time.Now)
+			if err != nil || got == nil || got.String() != "http://127.0.0.1:7890" {
+				t.Errorf("first host = %v, %v", got, err)
+			}
+		}()
+		<-started
+		for _, h := range hosts[1:] {
+			wg.Add(1)
+			go func(raw string) {
+				defer wg.Done()
+				u, _ := url.Parse(raw)
+				got, err := resolveWindowsProxy(u, cfg, eval, wpad, time.Now)
+				if err != nil || got == nil || got.String() != "http://127.0.0.1:7890" {
+					t.Errorf("%s = %v, %v", raw, got, err)
+				}
+			}(h)
+		}
+		unblock.Do(func() { close(release) })
+		wg.Wait()
+		if got := probes.Load(); got != 1 {
+			t.Fatalf("concurrent hosts ran %d WPAD probes; want 1", got)
+		}
+	})
+
+	t.Run("working WPAD serves per-host proxies", func(t *testing.T) {
+		wpad := &wpadState{}
+		cfg := windowsIEConfig{autoDetect: true}
+		eval := func(u *url.URL, detect bool, pac string) windowsAutoResult {
+			if !detect || pac != "" {
+				t.Errorf("unexpected evalAuto(detect=%v, pac=%q)", detect, pac)
+			}
+			if u.Hostname() == "corp.example" {
+				return windowsAutoResult{ok: true, direct: true}
+			}
+			return windowsAutoResult{ok: true, proxy: "https://proxy.corp.example:443"}
+		}
+		got, err := resolveWindowsProxy(target, cfg, eval, wpad, time.Now)
+		if err != nil || got == nil || got.String() != "https://proxy.corp.example:443" {
+			t.Fatalf("WPAD external = %v, %v", got, err)
+		}
+		corp, _ := url.Parse("https://corp.example/")
+		got, err = resolveWindowsProxy(corp, cfg, eval, wpad, time.Now)
+		if err != nil || got != nil {
+			t.Fatalf("WPAD corp direct = %v, %v", got, err)
+		}
+	})
 }
 
 func TestLinuxEnvironmentIncludesSOCKSFallback(t *testing.T) {
@@ -437,7 +714,7 @@ func TestHTTPSUsesProxyAndDirectModeDisablesIt(t *testing.T) {
 	roots := x509.NewCertPool()
 	roots.AddCert(upstream.Certificate())
 	for _, mode := range []string{"system", "direct"} {
-		selector, err := selectProxy(mode, func() (settings, error) { return settings{https: proxy.URL}, nil })
+		selector, err := selectProxy(mode, resolveFromSettings(settings{https: proxy.URL}))
 		if err != nil {
 			t.Fatal(err)
 		}

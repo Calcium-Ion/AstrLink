@@ -271,6 +271,23 @@ export function PluginMarketView({
   const [finding, setFinding] = useState(false);
   const [findError, setFindError] = useState<string | null>(null);
 
+  const marketFailureText = useCallback(
+    (cause: unknown): string => {
+      const failure = pluginInstallFailureOf(cause);
+      if (!failure) {
+        return controlErrorMessage(cause, t("plugins.market.failed"));
+      }
+      if (failure.reason === "source_unavailable") {
+        const detail = (failure.detail ?? "").trim();
+        return detail
+          ? t("plugins.market.failedDetail", { detail })
+          : t("plugins.market.failed");
+      }
+      return installFailureText(failure, t);
+    },
+    [t],
+  );
+
   const load = useCallback(
     async (target: string) => {
       setLoading(true);
@@ -281,18 +298,13 @@ export function PluginMarketView({
         if (target && target !== COMMUNITY_MARKET_INDEX && next.name)
           setCustomName({ index: target, name: next.name });
       } catch (cause) {
-        const failure = pluginInstallFailureOf(cause);
         setMarket(null);
-        setError(
-          failure
-            ? installFailureText(failure, t)
-            : controlErrorMessage(cause, t("plugins.market.failed")),
-        );
+        setError(marketFailureText(cause));
       } finally {
         setLoading(false);
       }
     },
-    [t],
+    [marketFailureText],
   );
 
   useEffect(() => {
@@ -351,11 +363,7 @@ export function PluginMarketView({
         if (!current) return;
         const failure = pluginInstallFailureOf(cause);
         if (failure?.reason === "no_plugin") return;
-        setFindError(
-          failure
-            ? installFailureText(failure, t)
-            : controlErrorMessage(cause, t("plugins.market.failed")),
-        );
+        setFindError(marketFailureText(cause));
       })
       .finally(() => {
         if (current) setFinding(false);
@@ -363,7 +371,7 @@ export function PluginMarketView({
     return () => {
       current = false;
     };
-  }, [code, isReady, t]);
+  }, [code, isReady, marketFailureText]);
 
   const shown = found && code ? found.plugins : listed;
   const shownIndex = found && code ? found.index : (market?.index ?? index);

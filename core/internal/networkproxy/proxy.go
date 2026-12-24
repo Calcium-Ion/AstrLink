@@ -18,60 +18,141 @@ import (
 
 type ProxyFunc func(*http.Request) (*url.URL, error)
 
+type targetResolver func(target *url.URL) (*url.URL, error)
+
 type settings struct {
 	http, https, socks string
 	bypass             string
 	excludeSimple      bool
-	automatic          bool
 }
 
-// New selects the outbound proxy policy. System settings are refreshed on demand
-// with a one-second cache. The CLI keeps its existing environment behavior by
-// default; the desktop explicitly selects system or direct, ignoring environment
-// overrides on macOS/Windows in system mode.
+// New selects the outbound proxy policy. System settings are resolved on demand
+// with a one-second cache, including native PAC/WPAD on macOS and Windows. The
+// CLI keeps its existing environment behavior by default; the desktop explicitly
+// selects system or direct, ignoring environment overrides on macOS/Windows in
+// system mode.
 func New(mode string) (ProxyFunc, error) {
-	return selectProxy(mode, systemSettings)
+	return selectProxy(mode, resolveSystemProxy)
 }
 
-func selectProxy(mode string, readSystem func() (settings, error)) (ProxyFunc, error) {
+func selectProxy(mode string, resolve targetResolver) (ProxyFunc, error) {
 	switch mode {
 	case "direct":
 		return nil, nil
 	case "environment":
 		return localBypass(http.ProxyFromEnvironment), nil
 	case "system":
-		return refreshingSystemProxy(readSystem, time.Now), nil
+		return refreshingSystemProxy(resolve, time.Now), nil
 	default:
 		return nil, fmt.Errorf("outbound-proxy must be environment, system, or direct")
 	}
 }
 
-func refreshingSystemProxy(readSystem func() (settings, error), now func() time.Time) ProxyFunc {
+type cachedRoute struct {
+	proxy       *url.URL
+	err         error
+	nextRefresh time.Time
+}
+
+type inflightRoute struct {
+	done  chan struct{}
+	entry cachedRoute
+}
+
+func refreshingSystemProxy(resolve targetResolver, now func() time.Time) ProxyFunc {
 	var mu sync.Mutex
-	var nextRefresh time.Time
-	var selected ProxyFunc
+	entries := map[string]cachedRoute{}
+	inflight := map[string]*inflightRoute{}
 	// Bypass before discovery so even a slow or failed system query cannot
 	// block local gateway traffic. No background polling goroutine is needed.
 	return localBypass(func(request *http.Request) (*url.URL, error) {
+		target, key := normalizeTarget(request.URL)
 		mu.Lock()
-		if selected == nil || !now().Before(nextRefresh) {
-			config, err := readSystem()
-			if err != nil {
-				// Cache failures too, but retry after expiry. Never silently
-				// send external traffic directly when discovery fails.
-				selected = func(*http.Request) (*url.URL, error) {
-					return nil, fmt.Errorf("read system proxy settings: %w", err)
-				}
-			} else {
-				selected = fromSettings(config)
-			}
-			// Start the cache lifetime after the potentially slow system query.
-			nextRefresh = now().Add(time.Second)
+		if entry, ok := entries[key]; ok && now().Before(entry.nextRefresh) {
+			mu.Unlock()
+			return cloneURL(entry.proxy), entry.err
 		}
-		proxy := selected
+		if call, ok := inflight[key]; ok {
+			mu.Unlock()
+			<-call.done
+			return cloneURL(call.entry.proxy), call.entry.err
+		}
+		call := &inflightRoute{done: make(chan struct{})}
+		inflight[key] = call
 		mu.Unlock()
-		return proxy(request)
+
+		var entry cachedRoute
+		completed := false
+		defer func() {
+			if !completed {
+				mu.Lock()
+				delete(inflight, key)
+				close(call.done)
+				mu.Unlock()
+			}
+		}()
+
+		selected, err := resolve(target)
+		if err != nil {
+			// Cache failures too, but retry after expiry. Never silently
+			// send external traffic directly when discovery fails.
+			entry = cachedRoute{err: fmt.Errorf("read system proxy settings: %w", err)}
+		} else {
+			entry = cachedRoute{proxy: cloneURL(selected)}
+		}
+		// Start the cache lifetime after the potentially slow system query.
+		entry.nextRefresh = now().Add(time.Second)
+
+		mu.Lock()
+		if len(entries) >= 256 {
+			t := now()
+			for k, v := range entries {
+				if !t.Before(v.nextRefresh) {
+					delete(entries, k)
+				}
+			}
+			if len(entries) >= 256 {
+				clear(entries)
+			}
+		}
+		entries[key] = entry
+		call.entry = entry
+		delete(inflight, key)
+		close(call.done)
+		completed = true
+		mu.Unlock()
+
+		return cloneURL(entry.proxy), entry.err
 	})
+}
+
+func normalizeTarget(u *url.URL) (*url.URL, string) {
+	if u == nil {
+		return &url.URL{Scheme: "http", Path: "/"}, "http://"
+	}
+	scheme := strings.ToLower(u.Scheme)
+	switch scheme {
+	case "ws":
+		scheme = "http"
+	case "wss":
+		scheme = "https"
+	case "":
+		scheme = "http"
+	}
+	host := strings.ToLower(u.Host)
+	return &url.URL{Scheme: scheme, Host: host, Path: "/"}, scheme + "://" + host
+}
+
+func cloneURL(u *url.URL) *url.URL {
+	if u == nil {
+		return nil
+	}
+	copied := *u
+	if u.User != nil {
+		user := *u.User
+		copied.User = &user
+	}
+	return &copied
 }
 
 func fromSettings(config settings) ProxyFunc {
@@ -84,22 +165,12 @@ func fromSettings(config settings) ProxyFunc {
 	proxy := (&httpproxy.Config{
 		HTTPProxy: config.http, HTTPSProxy: config.https, NoProxy: config.bypass,
 	}).ProxyFunc()
-	// Also use httpproxy's tested CIDR/domain matching when a PAC setup is
-	// rejected. Explicit bypass entries should still be reachable directly.
-	bypass := (&httpproxy.Config{
-		HTTPProxy: "http://proxy.invalid", HTTPSProxy: "http://proxy.invalid", NoProxy: config.bypass,
-	}).ProxyFunc()
 	return localBypass(func(request *http.Request) (*url.URL, error) {
-		if config.excludeSimple && !strings.Contains(request.URL.Hostname(), ".") && net.ParseIP(request.URL.Hostname()) == nil {
+		target, _ := normalizeTarget(request.URL)
+		if config.excludeSimple && !strings.Contains(target.Hostname(), ".") && net.ParseIP(target.Hostname()) == nil {
 			return nil, nil
 		}
-		if match, _ := bypass(request.URL); match == nil {
-			return nil, nil
-		}
-		if config.automatic {
-			return nil, fmt.Errorf("automatic system proxy (PAC/WPAD) is not supported; configure a manual HTTP/HTTPS/SOCKS proxy")
-		}
-		return proxy(request.URL)
+		return proxy(target)
 	})
 }
 
@@ -111,6 +182,66 @@ func localBypass(proxy ProxyFunc) ProxyFunc {
 			return nil, nil
 		}
 		return proxy(request)
+	}
+}
+
+// firstSupported picks the first proxy in list that Go's HTTP and WebSocket
+// transports can speak to, or nil when DIRECT comes first or none applies.
+func firstSupported(list []string) *url.URL {
+	for _, entry := range list {
+		if parsed, direct := parseProxyChoice(entry); direct {
+			return nil
+		} else if parsed != nil {
+			return parsed
+		}
+	}
+	return nil
+}
+
+func parseProxyChoice(raw string) (*url.URL, bool) {
+	raw = strings.TrimSpace(raw)
+	if strings.EqualFold(raw, "direct://") || strings.EqualFold(raw, "direct") {
+		return nil, true
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" || parsed.Hostname() == "" {
+		return nil, false
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	switch scheme {
+	case "http", "https", "socks5":
+	case "socks", "socks5h":
+		scheme = "socks5"
+	default:
+		return nil, false
+	}
+	port := parsed.Port()
+	if port == "" {
+		port = defaultProxyPort(scheme)
+	}
+	address, err := proxyAddress(scheme, parsed.Hostname(), port)
+	if err != nil {
+		return nil, false
+	}
+	cleaned, err := url.Parse(address)
+	if err != nil {
+		return nil, false
+	}
+	if parsed.User != nil {
+		user := *parsed.User
+		cleaned.User = &user
+	}
+	return cleaned, false
+}
+
+func defaultProxyPort(scheme string) string {
+	switch scheme {
+	case "https":
+		return "443"
+	case "socks5":
+		return "1080"
+	default:
+		return "80"
 	}
 }
 

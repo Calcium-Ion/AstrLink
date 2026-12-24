@@ -2813,5 +2813,25 @@ describe("PluginManager", () => {
         localStorage.removeItem("astrlink.plugins.marketIndex");
       }
     });
+
+    it("reports a marketplace network error as a marketplace failure rather than a source download failure", async () => {
+      bridgeMocks.getPluginMarket.mockRejectedValueOnce(
+        Object.assign(new Error("marketplace unavailable"), {
+          failure: {
+            reason: "source_unavailable",
+            detail: "marketplace: connection refused",
+          },
+        }),
+      );
+      await renderTasks();
+      await chooseSegment("插件市场");
+      const marketplace = document.querySelector(
+        '[data-testid="plugin-market"]',
+      ) as HTMLElement;
+      expect(marketplace.textContent).toContain(
+        "无法读取插件市场：marketplace: connection refused",
+      );
+      expect(marketplace.textContent).not.toContain("下载源码失败");
+    });
   });
 });

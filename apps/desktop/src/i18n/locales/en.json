@@ -6117,6 +6117,7 @@
     },
     "market": {
       "failed": "Could not read the marketplace.",
+      "failedDetail": "Could not read the marketplace: {{detail}}",
       "source": "Marketplace source",
       "official": "Official",
       "kind": "Plugin type",
