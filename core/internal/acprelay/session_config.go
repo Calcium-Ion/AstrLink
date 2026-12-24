@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	maxSelectOptions       = 128
+	maxSelectOptions       = 512
 	optionNameBytes        = 80
 	optionDescriptionBytes = 200
 	sessionOptionsBudget   = 512 << 10
@@ -75,13 +75,14 @@ type sessionConfig struct {
 	modernMode    bool
 }
 type Capabilities struct {
-	Current       SessionSettings `json:"current"`
-	Models        []string        `json:"models"`
-	Efforts       []string        `json:"efforts"`
-	Modes         []string        `json:"modes"`
-	ModelOptions  []SelectOption  `json:"modelOptions,omitempty"`
-	EffortOptions []SelectOption  `json:"effortOptions,omitempty"`
-	ModeOptions   []SelectOption  `json:"modeOptions,omitempty"`
+	RequestedModel string          `json:"requestedModel,omitempty"`
+	Current        SessionSettings `json:"current"`
+	Models         []string        `json:"models"`
+	Efforts        []string        `json:"efforts"`
+	Modes          []string        `json:"modes"`
+	ModelOptions   []SelectOption  `json:"modelOptions,omitempty"`
+	EffortOptions  []SelectOption  `json:"effortOptions,omitempty"`
+	ModeOptions    []SelectOption  `json:"modeOptions,omitempty"`
 }
 
 func (c sessionConfig) get(category string) (string, string, []string) {
@@ -344,16 +345,20 @@ const (
 	withDescriptions
 )
 
-// Keep the full probe cache available to individual queries. For snapshots,
-// remove descriptions first, then names, then redundant copies of the IDs.
 func (r *Relay) sessionOptions() map[string]Capabilities {
-	ids := slices.Sorted(maps.Keys(r.options))
+	return boundedOptions(r.options)
+}
+
+// Bound snapshots and access responses without narrowing runtime validation.
+// Remove descriptions first, then names, then redundant copies of the IDs.
+func boundedOptions(options map[string]Capabilities) map[string]Capabilities {
+	ids := slices.Sorted(maps.Keys(options))
 	out := make(map[string]Capabilities, len(ids))
 	for detail := withDescriptions; detail >= plainIDs; detail-- {
 		clear(out)
 		size := 2 // braces
 		for _, id := range ids {
-			v := r.options[id]
+			v := options[id]
 			if detail < withDescriptions {
 				v.ModelOptions = compactOptions(v.ModelOptions, detail)
 				v.EffortOptions = compactOptions(v.EffortOptions, detail)
@@ -417,6 +422,7 @@ func (r *Relay) reserveProbe(id, model string) (Route, error) {
 
 func (r *Relay) finishProbe(route Route, model string) (Capabilities, error) {
 	opts, err := r.sessionProbe(r.ctx, route, model)
+	opts.RequestedModel = model
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.probing, route.ID)

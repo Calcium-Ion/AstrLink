@@ -274,13 +274,29 @@ func (r *Relay) connect(socket net.Conn) {
 		_ = out.Encode(reply{Error: "invalid approval mode"})
 		return
 	}
+	dir, err := os.Stat(h.Directory)
+	if !filepath.IsAbs(h.Directory) || err != nil || !dir.IsDir() {
+		_ = out.Encode(reply{Error: "working directory must be an existing absolute directory"})
+		return
+	}
 	if h.Role != nil {
 		if !async {
 			_ = out.Encode(reply{Error: "roles require a relay task"})
 			return
 		}
-		if err := r.startRole(&h); err != nil {
+		group, err := r.startRole(&h)
+		if err != nil {
 			_ = out.Encode(reply{Error: err.Error()})
+			return
+		}
+		if group != nil {
+			if out.Encode(reply{Task: group}) != nil {
+				r.mu.Lock()
+				if parent := r.tasks[group.ID]; parent != nil {
+					_ = parent.cancelTask()
+				}
+				r.mu.Unlock()
+			}
 			return
 		}
 	} else if h.Approval == "manual" {
@@ -288,11 +304,6 @@ func (r *Relay) connect(socket net.Conn) {
 	}
 	if h.Mode != "stdio" && h.Mode != "run" || !routeID.MatchString(h.Agent) {
 		_ = out.Encode(reply{Error: "unknown ACP agent or mode"})
-		return
-	}
-	dir, err := os.Stat(h.Directory)
-	if !filepath.IsAbs(h.Directory) || err != nil || !dir.IsDir() {
-		_ = out.Encode(reply{Error: "working directory must be an existing absolute directory"})
 		return
 	}
 	if async {
@@ -305,12 +316,16 @@ func (r *Relay) connect(socket net.Conn) {
 		}
 		activity := newTurn(h.Client, h.Agent, route.Name, h.Directory, h.Task)
 		activity.Role = h.bound
-		r.startTask(socket, h, "", activity, func(ctx context.Context, conn net.Conn, job *asyncTask) {
-			r.runLocal(ctx, conn, bufio.NewReader(conn), h, job)
-		})
+		r.startTask(socket, h, "", activity, r.localRunner(h))
 		return
 	}
 	r.runLocal(r.ctx, socket, in, h, nil)
+}
+
+func (r *Relay) localRunner(h hello) taskRunner {
+	return func(ctx context.Context, conn net.Conn, job *asyncTask) {
+		r.runLocal(ctx, conn, bufio.NewReader(conn), h, job)
+	}
 }
 
 func (r *Relay) runLocal(parent context.Context, socket net.Conn, in *bufio.Reader, h hello, job *asyncTask) {

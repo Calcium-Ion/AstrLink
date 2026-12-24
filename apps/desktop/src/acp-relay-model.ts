@@ -7,6 +7,7 @@ export interface RoleSettings {
   mode: string;
 }
 export interface RelayRole extends RoleSettings {
+  members?: string[];
   id: string;
   name: string;
   executor: string;
@@ -24,6 +25,7 @@ export interface RelaySelectOption {
   description?: string;
 }
 export interface RelayOptions {
+  requestedModel?: string;
   current: RoleSettings;
   models: string[];
   efforts: string[];
@@ -33,6 +35,10 @@ export interface RelayOptions {
   modeOptions?: RelaySelectOption[];
 }
 export interface RoleRun {
+  groupId?: string;
+  groupName?: string;
+  groupRunId?: string;
+  members?: Pick<RelayRole, "id" | "name" | "revision">[];
   candidates?: Pick<RelayRole, "id" | "name" | "revision">[];
   approval?: "manual" | "caller" | "auto";
   id: string;

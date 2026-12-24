@@ -21,7 +21,8 @@ const usage = `usage: astrlink-acp [--instance default|dev] role list | show ID 
        astrlink-acp access list | show ID | probe ID [--as caller|executor] [--model ID] | set ID --caller on|off | set ID --executor on|off | set ID --from-stdin | editor zed|jetbrains --routes ID,... (changes require --plan)
        astrlink-acp change apply|status ID [--json]
        astrlink-acp role create ID --name NAME --executor ROUTE --when TEXT [--instructions TEXT] [--model ID] [--effort ID] [--mode ID] [--approval manual|caller|auto] --plan
-       astrlink-acp role update ID [--name NAME] [--executor ROUTE] [--when TEXT] [--instructions TEXT] [--model ID] [--effort ID] [--mode ID] [--approval manual|caller|auto] [--if-revision REV] --plan
+       astrlink-acp role create ID --name NAME --members ROLE,ROLE --when TEXT [--instructions TEXT] --plan
+       astrlink-acp role update ID [--members ROLE,ROLE] [--name NAME] [--executor ROUTE] [--when TEXT] [--instructions TEXT] [--model ID] [--effort ID] [--mode ID] [--approval manual|caller|auto] [--if-revision REV] --plan
        astrlink-acp [--instance default|dev | --remote profile] list
        astrlink-acp [--instance default|dev] stdio <route-id> | run <route-id> [--cwd directory] [--session id] [--caller tool] [--approval desktop|caller] [--async] -- <task>
        astrlink-acp [--instance default|dev | --remote profile] permit allow|deny|ask <ticket>
@@ -35,6 +36,7 @@ const usage = `usage: astrlink-acp [--instance default|dev] role list | show ID 
        astrlink-acp [--instance default|dev | --remote profile] wait <task-id> [--timeout seconds] [--after cursor]
        astrlink-acp [--instance default|dev | --remote profile] watch <task-id> [--once] [--after cursor]
        astrlink-acp [--instance default|dev | --remote profile] approve|deny|ask <task-id> <request-id>
+Group roles require --async and run 2 to 8 single roles in parallel.
 With --async the relay keeps the task alive. Use wait for approvals and completion, and result for the final output.
 Use watch for a stream of notification lines. Use watch --once for one event without periodic progress replies.
 Use a dedicated ACP token via --token-file or ASTRLINK_ACP_TOKEN, never an inference key.
@@ -226,6 +228,7 @@ func runWithPaths(ctx context.Context, args []string, input io.Reader, output, l
 				return errors.New("use --async for caller-reviewed role tasks")
 			}
 			if async || h.Role != nil {
+				h.Foreground = !async
 				h.Mode, h.Task, h.Session = "start", task, session
 				if data, err := json.Marshal(h); err != nil || len(data)+64 > helloLimit {
 					return errors.New("async task exceeds the request limit")

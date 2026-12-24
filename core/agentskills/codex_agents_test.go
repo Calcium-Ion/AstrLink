@@ -1,6 +1,7 @@
 package agentskills
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -223,5 +224,92 @@ func TestDelegateManualTaskReview(t *testing.T) {
 		if !strings.Contains(string(text), option) {
 			t.Fatalf("missing manual review override %s", option)
 		}
+	}
+}
+
+func TestPortableSkillRollsBackFailedHint(t *testing.T) {
+	for _, fresh := range []bool{true, false} {
+		home := t.TempDir()
+		target := filepath.Join(home, Delegate)
+		file := filepath.Join(target, "SKILL.md")
+		const original = "Use the `manual` approval policy."
+		const replacement = "Use the `caller` approval policy."
+		writeSkill := func(dir, policy string) {
+			t.Helper()
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			for name, content := range map[string]string{"SKILL.md": policy, "manifest.json": "{}"} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if !fresh {
+			writeSkill(target, original)
+		}
+		stage := filepath.Join(home, "stage")
+		writeSkill(stage, replacement)
+		path := filepath.Join(home, ".codex", "AGENTS.md")
+		if err := PreflightCodexInstructions(path); err != nil {
+			t.Fatal(err)
+		}
+		called := false
+		err := publishSkill(stage, target, "caller", fresh, func() error {
+			called = true
+			if data, err := os.ReadFile(file); err != nil || string(data) != replacement {
+				t.Fatalf("policy not installed before hint: %q %v", data, err)
+			}
+			// Break the destination after the successful preflight.
+			if err := os.Mkdir(path, 0700); err != nil {
+				t.Fatal(err)
+			}
+			return installCodexDelegateHint(path, Delegate, "")
+		})
+		if !called || err == nil {
+			t.Fatal("expected hint installation to fail")
+		}
+		if fresh {
+			if _, err := os.Lstat(target); !os.IsNotExist(err) {
+				t.Fatal("failed hint left a new delegation skill")
+			}
+		} else if data, err := os.ReadFile(file); err != nil || string(data) != original {
+			t.Fatalf("shared policy not restored: %q %v", data, err)
+		}
+	}
+}
+
+func TestPortableRollbackKeepsConcurrentChanges(t *testing.T) {
+	for _, name := range []string{"SKILL.md", "manifest.json", "extra.txt"} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			target := filepath.Join(home, Delegate)
+			stage := filepath.Join(home, "stage")
+			if err := os.Mkdir(stage, 0700); err != nil {
+				t.Fatal(err)
+			}
+			want := map[string]string{"SKILL.md": "skill", "manifest.json": "{}"}
+			for file, text := range want {
+				if err := os.WriteFile(filepath.Join(stage, file), []byte(text), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			hintErr := errors.New("hint failed")
+			err := publishSkill(stage, target, "caller", true, func() error {
+				want[name] = "concurrent edit"
+				if err := os.WriteFile(filepath.Join(target, name), []byte(want[name]), 0600); err != nil {
+					t.Fatal(err)
+				}
+				return hintErr
+			})
+			if !errors.Is(err, hintErr) {
+				t.Fatalf("missing hint error: %v", err)
+			}
+			for file, text := range want {
+				if got, err := os.ReadFile(filepath.Join(target, file)); err != nil || string(got) != text {
+					t.Fatalf("rollback changed %s: %q %v", file, got, err)
+				}
+			}
+		})
 	}
 }

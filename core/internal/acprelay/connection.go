@@ -447,6 +447,8 @@ func (c *connection) fromAgent(m message) *message {
 			state = "failed"
 		} else if result.StopReason == "cancelled" {
 			state = "cancelled"
+		} else if result.StopReason != "end_turn" && (c.hello.Mode == "run" || result.StopReason != "") {
+			state = "failed"
 		}
 		c.relay.finish(t, state)
 		delete(c.prompts, id)

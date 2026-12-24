@@ -76,6 +76,14 @@ func (r *Relay) accessRevision(id, op string) string {
 }
 
 func (r *Relay) accessItem(id string) (accessInfo, bool) {
+	var options map[string]Capabilities
+	if opts, ok := r.options[id]; ok {
+		options = boundedOptions(map[string]Capabilities{id: opts})
+	}
+	return r.accessItemWithOptions(id, options)
+}
+
+func (r *Relay) accessItemWithOptions(id string, options map[string]Capabilities) (accessInfo, bool) {
 	a, has := r.routes[id]
 	c, known := clientcatalog.Find(id)
 	v := accessInfo{ID: id, Roles: []string{}, Revision: r.accessRevision(id, "set")}
@@ -112,7 +120,7 @@ func (r *Relay) accessItem(id string) (accessInfo, bool) {
 			v.Roles = append(v.Roles, id)
 		}
 	}
-	if opts, ok := r.options[id]; ok {
+	if opts, ok := options[id]; ok {
 		v.Options = &opts
 	}
 	return v, true
@@ -134,9 +142,10 @@ func (r *Relay) accessRead(id string) (any, error) {
 	for k := range r.routes {
 		ids[k] = true
 	}
+	options := r.sessionOptions()
 	out := []accessInfo{}
 	for _, k := range slices.Sorted(maps.Keys(ids)) {
-		v, _ := r.accessItem(k)
+		v, _ := r.accessItemWithOptions(k, options)
 		out = append(out, v)
 	}
 	return out, nil
@@ -158,7 +167,7 @@ func (r *Relay) planAccess(c *roleChange, q *configRequest) error {
 		c.After["routes"] = ids
 		return nil
 	}
-	info, found := r.accessItem(q.ID)
+	info, found := r.accessItemWithOptions(q.ID, nil)
 	if _, ok := q.Patch["caller"]; ok {
 		if !found || info.SkillID == "" || len(q.Patch) > 1 && (len(q.Patch) != 2 || q.Patch["approval"] == nil) {
 			return errors.New("change a supported caller separately from an executor")
@@ -187,11 +196,7 @@ func (r *Relay) planAccess(c *roleChange, q *configRequest) error {
 		return errors.New("approval requires --caller on")
 	}
 	c.Affected = info.Roles
-	for _, task := range r.tasks {
-		if task.finished.IsZero() && task.turn != nil && task.turn.Agent == q.ID {
-			c.ActiveTasks++
-		}
-	}
+	c.ActiveTasks = r.activeTaskCount(func(role *RoleRun, agent string) bool { return agent == q.ID })
 	route, exists := r.routes[q.ID]
 	enabled := route.Enabled
 	if _, ok := q.Patch["executor"]; ok {

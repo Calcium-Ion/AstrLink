@@ -113,6 +113,7 @@ type hello struct {
 	bound        *RoleRun
 	boundRoute   string
 	instructions string
+	Foreground   bool   `json:"foreground,omitempty"`
 	Task         string `json:"task,omitempty"`
 	Session      string `json:"session,omitempty"`
 	TaskID       string `json:"taskId,omitempty"`

@@ -282,7 +282,17 @@ func TestAsyncNotificationClients(t *testing.T) {
 func TestWatchSuppressesTimeoutsAndDuplicateNotifications(t *testing.T) {
 	id := newID()
 	cursor := "approval_required-" + newID()
-	events := []taskView{{ID: id, Status: "running", Timeout: true}, {ID: id, Status: "approval_required", Cursor: cursor, Tool: &reviewTool{Title: "untrusted"}}, {ID: id, Status: "approval_required", Cursor: cursor, Timeout: true}, {ID: id, Status: "awaiting_user", Reviewer: "web", Cursor: "awaiting_user-" + newID()}, {ID: id, Status: "completed"}}
+	other := "approval_required-" + newID()
+	events := []taskView{
+		{ID: id, Status: "running", Timeout: true},
+		{ID: id, Status: "approval_required", Cursor: cursor, Tool: &reviewTool{Title: "untrusted"}},
+		{ID: id, Status: "approval_required", Cursor: cursor, Timeout: true},
+		{ID: id, Status: "approval_required", Cursor: other},
+		{ID: id, Status: "approval_required", Cursor: cursor},
+		{ID: id, Status: "approval_required", Cursor: other, Timeout: true},
+		{ID: id, Status: "awaiting_user", Reviewer: "web", Cursor: "awaiting_user-" + newID()},
+		{ID: id, Status: "completed"},
+	}
 	var output bytes.Buffer
 	err := watchTask(t.Context(), []string{"watch", id}, &output, io.Discard, func(q hello) (*taskView, error) {
 		if len(events) == 0 {
@@ -292,7 +302,7 @@ func TestWatchSuppressesTimeoutsAndDuplicateNotifications(t *testing.T) {
 		events = events[1:]
 		return &v, nil
 	})
-	if err != nil || strings.Count(output.String(), "\n") != 3 || strings.Contains(output.String(), "untrusted") || strings.Contains(output.String(), id) {
+	if err != nil || strings.Count(output.String(), "\n") != 4 || strings.Count(output.String(), cursor) != 1 || strings.Count(output.String(), other) != 1 || strings.Contains(output.String(), "untrusted") || strings.Contains(output.String(), id) {
 		t.Fatal("incorrect event stream")
 	}
 }
@@ -435,5 +445,48 @@ func TestAsyncValidationAndFailure(t *testing.T) {
 	var out taskOutput
 	if _, err := io.WriteString(&out, strings.Repeat("a", 1<<20+1)); err != nil || !out.overflow || out.Len() > 1<<20 {
 		t.Fatal("oversize CLI results must remain bounded without interrupting the stream")
+	}
+}
+
+func TestWatchCursorHistoryBounded(t *testing.T) {
+	id := newID()
+	first := "approval_required-" + newID()
+	var output bytes.Buffer
+	n := 0
+	err := watchTask(t.Context(), []string{"watch", id}, &output, io.Discard, func(q hello) (*taskView, error) {
+		n++
+		switch n {
+		case 1, 258:
+			return &taskView{ID: id, Status: "approval_required", Cursor: first}, nil
+		case 259:
+			return &taskView{ID: id, Status: "completed"}, nil
+		default:
+			return &taskView{ID: id, Status: "approval_required", Cursor: "approval_required-" + newID()}, nil
+		}
+	})
+	if err != nil || strings.Count(output.String(), first) != 2 {
+		t.Fatal("old cursor was not evicted", err)
+	}
+}
+
+func TestActivityPromptStopReasons(t *testing.T) {
+	for _, mode := range []string{"run", "stdio"} {
+		for reason, want := range map[string]string{"end_turn": "completed", "cancelled": "cancelled", "max_tokens": "failed", "refusal": "failed", "": "completed"} {
+			if reason == "" && mode == "run" {
+				want = "failed"
+			}
+			r := &Relay{ctx: t.Context()}
+			c := &connection{hello: hello{Mode: mode}, relay: r, prompts: map[string]*turn{}}
+			tr := r.addTurn(c, "1", "s", "/work", "inspect")
+			c.prompts["1"] = tr
+			res := map[string]string{}
+			if reason != "" {
+				res["stopReason"] = reason
+			}
+			c.fromAgent(rpcResult(json.RawMessage("1"), res))
+			if got := r.turns()[0].State; got != want {
+				t.Fatalf("%s stopReason %q: got %s, want %s", mode, reason, got, want)
+			}
+		}
 	}
 }

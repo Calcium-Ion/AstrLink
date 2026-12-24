@@ -92,7 +92,7 @@ func (r *Relay) configuration(q *configRequest, client, directory string) (any, 
 		for i := range roles {
 			role := &roles[i]
 			if role.Available {
-				role.Available = r.routes[role.Executor].allowsDirectory(directory)
+				role.Available = r.roleAllowsDirectory(role.Role, directory)
 			}
 		}
 		if q.Operation == "list" {
@@ -135,7 +135,7 @@ func (r *Relay) planRole(c *roleChange, q *configRequest) error {
 		return errors.New("role already exists or not found")
 	}
 	next := old
-	c.Revision = old.Revision
+	c.Revision = r.roleRevision(old)
 	if !exists {
 		next = Role{ID: q.ID, Enabled: true, Approval: "manual"}
 	}
@@ -150,6 +150,20 @@ func (r *Relay) planRole(c *roleChange, q *configRequest) error {
 		fields := map[string]*string{"name": &next.Name, "whenToUse": &next.WhenToUse, "instructions": &next.Instructions, "model": &next.Model, "effort": &next.Effort, "mode": &next.Mode, "executor": &next.Executor, "approval": &next.Approval}
 		tune = exists && old.Enabled && old.AllowTuning
 		for key := range q.Patch {
+			if key == "members" {
+				// Decode into a fresh slice. The old list belongs to the live role.
+				var members []string
+				if err := json.Unmarshal(q.Patch[key], &members); err != nil {
+					return err
+				}
+				if exists {
+					c.Before[key] = slices.Clone(old.Members)
+				}
+				next.Members = members
+				c.After[key] = slices.Clone(members)
+				tune = false
+				continue
+			}
 			v := q.field(key)
 			if key == "name" {
 				v = strings.TrimSpace(v)
@@ -164,33 +178,92 @@ func (r *Relay) planRole(c *roleChange, q *configRequest) error {
 			}
 		}
 		if !exists {
-			c.After["approval"] = next.Approval
 			c.After["enabled"] = true
+			c.After["approval"] = next.Approval
 		}
 	}
-	touchesAuto := (q.Operation == "create" || q.Operation == "update" || q.Operation == "enable") && next.Approval == "auto"
+	if next.IsGroup() {
+		// Group review policies come from the members, not the placeholder
+		// used by the role registry.
+		delete(c.After, "approval")
+		if next.Approval == "" {
+			next.Approval = "manual"
+		}
+		for _, id := range next.Members {
+			if r.roles[id].Approval == "auto" {
+				c.Affected = append(c.Affected, id)
+			}
+		}
+	}
+	activates := q.Operation == "create" || q.Operation == "update" || q.Operation == "enable"
+	touchesAuto := activates && (next.Approval == "auto" || len(c.Affected) != 0)
+	if touchesAuto && !next.IsGroup() {
+		c.Affected = r.referencingGroups(next.ID)
+		c.affectedGroupRevs = make(map[string]string, len(c.Affected))
+		for _, id := range c.Affected {
+			c.affectedGroupRevs[id] = r.roleRevision(r.roles[id])
+		}
+	}
 	c.AutoApproval = touchesAuto && !tune
 	if !tune && !touchesAuto && r.roleEditUnlockedUntil.After(time.Now()) {
 		c.unlockGen = r.roleEditUnlockGen
 	}
 	c.NeedsApproval = !tune && c.unlockGen == 0
-	if err := r.checkRole(next, old.Revision, q.Operation == "delete"); err != nil {
+	if err := r.checkRole(next, c.Revision, q.Operation == "delete"); err != nil {
 		return err
 	}
-	for _, task := range r.tasks {
-		if task.finished.IsZero() && task.turn != nil && task.turn.Role != nil && task.turn.Role.ID == q.ID {
-			c.ActiveTasks++
+	// A member's approval policy may change between plan and apply.
+	if next.IsGroup() && activates {
+		c.memberRevisions = make(map[string]string, len(next.Members))
+		c.routeRevisions = make(map[string]string, len(next.Members))
+		for _, id := range next.Members {
+			member := r.roles[id]
+			c.memberRevisions[id] = r.roleRevision(member)
+			c.routeRevisions[member.Executor] = r.routes[member.Executor].Revision
 		}
 	}
+	c.ActiveTasks = r.activeTaskCount(func(role *RoleRun, agent string) bool { return role != nil && role.ID == q.ID })
 	c.role = &next
 	c.routeRevision = r.routes[next.Executor].Revision
 	return nil
 }
 
+func (r *Relay) referencingGroups(member string) []string {
+	var groups []string
+	for id, role := range r.roles {
+		if slices.Contains(role.Members, member) {
+			groups = append(groups, id)
+		}
+	}
+	slices.Sort(groups)
+	return groups
+}
+
 func (r *Relay) fresh(c *roleChange) error {
+	if c.affectedGroupRevs != nil {
+		current := r.referencingGroups(c.Target)
+		if !slices.Equal(current, c.Affected) {
+			return errors.New("referencing group roles changed; create a new plan")
+		}
+		for _, id := range current {
+			if r.roleRevision(r.roles[id]) != c.affectedGroupRevs[id] {
+				return errors.New("referencing group roles changed; create a new plan")
+			}
+		}
+	}
 	if c.role != nil {
-		if r.roles[c.Target].Revision != c.Revision || r.routes[c.role.Executor].Revision != c.routeRevision {
+		if r.roleRevision(r.roles[c.Target]) != c.Revision || r.routes[c.role.Executor].Revision != c.routeRevision {
 			return errors.New("role or executor changed; create a new plan")
+		}
+		for executor, revision := range c.routeRevisions {
+			if r.routes[executor].Revision != revision {
+				return errors.New("group executor changed; create a new plan")
+			}
+		}
+		for id, revision := range c.memberRevisions {
+			if r.roleRevision(r.roles[id]) != revision {
+				return errors.New("group member changed; create a new plan")
+			}
 		}
 	} else if r.accessRevision(c.Target, c.Operation) != c.Revision {
 		return errors.New("access changed; create a new plan")
@@ -205,6 +278,7 @@ func (r *Relay) commit(c *roleChange) error {
 		err = r.saveRole(*c.role, c.Revision, c.Operation == "delete")
 	case c.local:
 		c.Status = "applying"
+		c.expires = time.Now().UTC().Add(2 * time.Minute)
 		return nil
 	default:
 		err = r.commitAccess(c)
@@ -216,7 +290,7 @@ func (r *Relay) commit(c *roleChange) error {
 	}
 	c.Status = "applied"
 	if c.role != nil {
-		c.Revision = r.roles[c.Target].Revision
+		c.Revision = r.roleRevision(r.roles[c.Target])
 	} else {
 		c.Revision = r.accessRevision(c.Target, c.Operation)
 	}
@@ -288,7 +362,11 @@ func (c *roleChange) localResource() string {
 	if c.Operation == "editor" {
 		return "editor:" + c.Target
 	}
-	if client, ok := clientcatalog.FindSkill(c.Target); ok && client.Skill.Shared {
+	client, ok := clientcatalog.Find(c.Target)
+	if !ok {
+		client, _ = clientcatalog.FindSkill(c.Target)
+	}
+	if client.Skill != nil && client.Skill.Shared {
 		return "shared-skill"
 	}
 	return "caller:" + c.Target

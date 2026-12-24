@@ -31,6 +31,14 @@ func RenderDelegate(text, launcher, policy string) string {
 	return strings.ReplaceAll(text, "{{ACP_CLI}}", launcher)
 }
 
+func readDelegateFile(path string) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
+		return nil, fmt.Errorf("cannot replace an existing or edited delegation skill: %s", filepath.Dir(path))
+	}
+	return os.ReadFile(path)
+}
+
 // The CLI and desktop can share a skill directory. Only accept a portable
 // installation matching this exact bundle, launcher and remote profile. An
 // explicit --approval can change just the policy of an unedited copy.
@@ -42,11 +50,7 @@ func reuseDelegate(target, stage, policy string) error {
 	}
 	for _, file := range []string{"manifest.json", "SKILL.md"} {
 		path := filepath.Join(target, file)
-		info, err := os.Lstat(path)
-		if err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
-			return refuse
-		}
-		current, err := os.ReadFile(path)
+		current, err := readDelegateFile(path)
 		if err != nil {
 			return err
 		}

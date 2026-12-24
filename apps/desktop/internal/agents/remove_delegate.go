@@ -16,10 +16,18 @@ func RemoveDelegate(context *InstallContext, id AgentToolID) error {
 	defer LockHostFiles()()
 	home := context.local()
 	dir := toolSkillDir(home, delegateBundle, id)
-	shared := id == ToolCodex || id.usesSharedSkills()
+	cleanCodex := id == ToolCodex
+	if !cleanCodex && id.usesSharedSkills() {
+		record, err := readHostGuards(home.Dir())
+		cleanCodex = err == nil && record.CodexDelegate != nil
+	}
+	return removeDelegateTree(home, dir, cleanCodex)
+}
+
+func removeDelegateTree(home Home, dir string, cleanCodex bool) error {
 	info, err := os.Lstat(dir)
 	if os.IsNotExist(err) {
-		if shared {
+		if cleanCodex {
 			return removeCodexDelegate(home)
 		}
 		return nil
@@ -45,7 +53,7 @@ func RemoveDelegate(context *InstallContext, id AgentToolID) error {
 	}
 	// Validate ownership before touching the hint. Move the shared skill
 	// aside first so a failed hint edit can restore it intact.
-	if shared {
+	if cleanCodex {
 		// A writable parent allows a rename even when the skill directory
 		// itself is read-only. Check that its contents can be removed first.
 		probe, err := os.CreateTemp(dir, ".remove-*")
