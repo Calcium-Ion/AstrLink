@@ -27,6 +27,8 @@ type Surface struct {
 	fittedSize            core.Size
 	pendingUnanchoredShow bool
 	options               WindowOptions
+	closing               atomic.Bool
+	closeScheduled        atomic.Bool
 	closed                atomic.Bool
 	epoch                 uint64
 	page                  *endpoint
@@ -91,17 +93,39 @@ func (s *Surface) detach() {
 	if old := s.page; old != nil {
 		s.page = nil
 		old.cancel()
-		if s.options.NoActivate && !s.window.Closed() {
-			desktop.SetWindowPointerEvents(s.window.Scope(), desktop.WindowPointerNone)
-		}
-		if s.options.OnDetach != nil {
-			s.options.OnDetach(old.caller)
-		}
 		s.app.router.Detach(old.caller)
 	}
 }
 
+// IsClosing reports whether the surface has entered close teardown or
+// finished disposing.
+func (s *Surface) IsClosing() bool {
+	return s == nil || s.closing.Load() || s.closed.Load() || s.app.ctx.Err() != nil
+}
+
+// SetPointerEvents routes panel pointer updates while refusing to re-enable
+// input after close teardown has started.
+func (s *Surface) SetPointerEvents(mode desktop.WindowPointerEvents) {
+	if s == nil || s.window.Closed() {
+		return
+	}
+	if (s.closing.Load() || s.closed.Load()) && mode != desktop.WindowPointerNone {
+		return
+	}
+	desktop.SetWindowPointerEvents(s.window.Scope(), mode)
+}
+
+// NSGo marks a window closed before OnClose, so release capture while
+// the platform can still accept pointer mode changes.
+func (s *Surface) releasePanelInput() {
+	s.closing.Store(true)
+	if s.native && s.options.Panel && !s.window.Closed() {
+		desktop.SetWindowPointerEvents(s.window.Scope(), desktop.WindowPointerNone)
+	}
+}
+
 func (s *Surface) detachForClose() {
+	s.releasePanelInput()
 	s.pendingUnanchoredShow = false
 	s.foreground = false
 	s.ready = nil
@@ -168,29 +192,11 @@ func CallerWindow(ctx context.Context) *Surface {
 	return s
 }
 
-// WithCaller serializes a small state update with page replacement and
-// rejects stale epochs. fn runs on the graph and must not call back into it.
-func WithCaller(ctx context.Context, fn func(bridge.Caller)) {
-	_ = Current().withCaller(ctx, func(s *Surface) error {
-		fn(s.page.caller)
-		return nil
-	})
-}
-
 func (s *Surface) Emit(name string, payload any) error {
 	var ep *endpoint
-	latest := name == "toys:pointer" || name == "toys:frames"
-	s.do(func() {
-		ep = s.page
-		if latest && ep != nil {
-			ep.coalesce(name, payload)
-		}
-	})
+	s.do(func() { ep = s.page })
 	if ep == nil {
 		return errCaller
-	}
-	if latest {
-		return nil
 	}
 	return s.app.router.Emit(ep.caller, name, payload)
 }

@@ -8,8 +8,10 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
+	"github.com/QuantumNous/astrlink/desktop/internal/bridge"
 	"github.com/QuantumNous/astrlink/desktop/internal/host"
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
 	"github.com/QuantumNous/astrlink/desktop/internal/shell"
@@ -143,6 +145,10 @@ func TestForegroundStartupOpensImmediately(t *testing.T) {
 }
 
 func configureStartup(t *testing.T, h *host.Host, hidden bool) {
+	configureStartupToys(t, h, hidden, false)
+}
+
+func configureStartupToys(t *testing.T, h *host.Host, hidden, enabled bool) {
 	t.Helper()
 	home := t.TempDir()
 	for _, key := range []string{"HOME", "USERPROFILE", "APPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME"} {
@@ -167,17 +173,30 @@ func configureStartup(t *testing.T, h *host.Host, hidden bool) {
 	if _, err := store.Replace(values); err != nil {
 		t.Fatal(err)
 	}
-	off := false
-	values.DesktopToys.Switched.Pet = &off
+	values.DesktopToys.Switched.Pet = &enabled
 	if _, err := store.ReplaceDesktopToys(values.DesktopToys); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestSilentStartupWithBackgroundServicesAndToysDisabled(t *testing.T) {
-	m, base, run := windowModel(t, core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, LaunchedAtLogin: true})
+	testSilentLogin(t, false)
+}
+
+func TestSilentStartupWithNativePet(t *testing.T) {
+	testSilentLogin(t, true)
+}
+
+func testSilentLogin(t *testing.T, enabled bool) {
+	t.Setenv("DISPLAY", ":999")
+	t.Setenv("WAYLAND_DISPLAY", "")
+	t.Setenv("XDG_SESSION_TYPE", "x11")
+	router := &trayRouter{Router: bridge.NewRouter()}
+	m, base, run := windowModelWithRouter(t, core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, LaunchedAtLogin: true,
+		WindowCapabilities: desktop.WindowCapabilities{Place: true, Transparent: true},
+		Displays:           []core.DisplayInfo{{Main: true, Scale: 1, Frame: core.Bounds{Size: core.Size{Width: 1280, Height: 720}}}}}, router)
 	h := base.h
-	configureStartup(t, h, true)
+	configureStartupToys(t, h, true, enabled)
 	old := current.Load()
 	t.Cleanup(func() { current.Store(old) })
 	a := New(h)
@@ -200,7 +219,16 @@ func TestSilentStartupWithBackgroundServicesAndToysDisabled(t *testing.T) {
 	})
 	run(func() { a.toys.Load().Apply() })
 	m.Settle()
-	if len(m.Opened) != 0 || len(m.Surfaces()) != 0 || h.MainWindow() != nil || a.toyPrefs().On().Any() ||
+	want := 0
+	if enabled {
+		want = 1
+		panel := m.Surface("id:toy-root")
+		cfg := panel.Config()
+		if cfg.Kind != nsgotest.SurfacePanel || !cfg.Transparent || !cfg.NoActivate || !cfg.NoAnimation || len(panel.QueryMounted("id:desktop-page")) != 0 {
+			t.Fatalf("unexpected native panel: %+v", cfg)
+		}
+	}
+	if router.attached.Load() != 0 || len(m.Opened) != want || len(m.Surfaces()) != want || h.MainWindow() != nil || a.toyPrefs().On().Any() != enabled ||
 		a.rates.Load() == nil || h.CoreManager() == nil {
 		t.Fatalf("unexpected silent startup: %d opens, %d surfaces", len(m.Opened), len(m.Surfaces()))
 	}

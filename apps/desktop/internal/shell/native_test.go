@@ -503,3 +503,215 @@ func TestNativeWindowLabels(t *testing.T) {
 		t.Fatal("kind mismatch reused a WebView label")
 	}
 }
+
+func TestCanNativeOverlay(t *testing.T) {
+	m, _, _ := testAppOn(t, core.OSLinux)
+	for _, caps := range []desktop.WindowCapabilities{
+		{}, {Place: true}, {Transparent: true}, {Place: true, Transparent: true},
+	} {
+		m.SetEnvironment(core.Environment{OS: core.OSLinux, Idiom: core.IdiomDesktop, WindowCapabilities: caps})
+		if got := worker(m, CanNativeOverlay); got != (caps.Place && caps.Transparent) {
+			t.Fatalf("CanNativeOverlay() = %v with %+v", got, caps)
+		}
+	}
+}
+
+func TestNativeOverlayLifetime(t *testing.T) {
+	m, a, router := testAppOn(t, core.OSMacOS)
+	m.SetEnvironment(core.Environment{
+		OS: core.OSMacOS, Idiom: core.IdiomDesktop, Lifecycle: core.LifecycleActive,
+		WindowCapabilities: desktop.WindowCapabilities{Place: true, Transparent: true},
+	})
+	o := NativeOverlayOptions{Bounds: Rectangle{-1280, 24, 1280, 696}, AlwaysOnTop: true}
+	var content *core.Scope
+	var clear bool
+	mount := func(cx *core.Scope, _ func(func())) core.Node {
+		content = cx
+		cx.Effect(func() { clear = desktop.Transparent(cx) })
+		return core.View{TestID: "toy-root", Style: core.Style{FlexGrow: 1}}
+	}
+	s := worker(m, func() *Surface { return NewNativeOverlay("toy-pet", o, mount) })
+	if !s.IsNative() || s.IsDestroyed() || worker(m, s.IsVisible) || s.fitContent || !clear {
+		t.Fatal("expected a hidden transparent native overlay")
+	}
+	panel := m.Surface("id:toy-root")
+	cfg := panel.Config()
+	if cfg.Kind != nsgotest.SurfacePanel || !cfg.Hidden || cfg.Main || !cfg.Transparent ||
+		!cfg.NoActivate || !cfg.NoAnimation || cfg.PointerEvents != desktop.WindowPointerNone ||
+		cfg.Frame != o.Bounds.frame(true) || cfg.Width != 1280 || cfg.Height != 696 ||
+		cfg.HideOnBlur || cfg.Material != desktop.WindowMaterialNone || cfg.Dock != (core.PanelDock{}) ||
+		worker(m, s.Bounds) != o.Bounds {
+		t.Fatalf("wrong overlay opening options: %+v", cfg)
+	}
+	if s.view != nil || s.page != nil || s.webCreated || s.epoch != 0 || len(panel.QueryMounted("id:desktop-page")) != 0 {
+		t.Fatal("overlay created a WebView or bridge endpoint")
+	}
+	var ready atomic.Int32
+	worker(m, func() bool {
+		s.OnReadyToShow(func() { ready.Add(1); s.ShowInactive() })
+		return true
+	})
+	drainWindowCallbacks(m, a)
+	if ready.Load() != 1 || !worker(m, s.IsVisible) || worker(m, s.IsFocused) || s.stopDeadline != nil {
+		t.Fatal("overlay did not show directly and inactively")
+	}
+	next := Rectangle{0, -900, 1440, 900}
+	worker(m, func() bool { s.SetBounds(next); return true })
+	if got := worker(m, s.Bounds); got != next {
+		t.Fatalf("moved overlay bounds = %+v, want %+v", got, next)
+	}
+	worker(m, func() bool { s.Hide(); return true })
+	if worker(m, s.IsVisible) || content.Disposed() {
+		t.Fatal("hide failed to retain a hidden overlay")
+	}
+	worker(m, func() bool { s.Show(); return true })
+	if worker(m, ReloadAll) || !worker(m, s.IsVisible) || worker(m, s.IsFocused) || !panel.Exists("id:toy-root") {
+		t.Fatal("show or reload disturbed overlay or focus")
+	}
+	want := []nsgotest.WindowRequest{
+		{Action: nsgotest.WindowSetLevel, Level: desktop.WindowLevelFloating},
+		{Action: nsgotest.WindowSetShadow, On: false},
+		{Action: nsgotest.WindowSetSkipTaskbar, On: true},
+		{Action: nsgotest.WindowSetWorkspaces, Workspaces: desktop.WindowWorkspacesAll},
+		{Action: nsgotest.WindowShow},
+		{Action: nsgotest.WindowSetFrame, Frame: next.frame(true)},
+		{Action: nsgotest.WindowHide},
+		{Action: nsgotest.WindowShow},
+	}
+	if got := panel.Window(); !slices.Equal(got, want) {
+		t.Fatalf("overlay commands = %+v, want %+v", got, want)
+	}
+	worker(m, func() bool { s.Close(); return true })
+	if !s.IsDestroyed() || !content.Disposed() || !s.listeners.Disposed() || len(a.windows) != 0 {
+		t.Fatal("close leaked overlay or scopes")
+	}
+	if len(router.attached) != 0 || len(router.detached) != 0 || len(router.events) != 0 {
+		t.Fatal("native overlay interacted with the bridge")
+	}
+}
+
+func TestNativeOverlayReleaseOnClose(t *testing.T) {
+	for _, source := range []string{"platform", "application"} {
+		t.Run(source, func(t *testing.T) {
+			m, _, _ := testApp(t)
+			s := worker(m, func() *Surface {
+				return NewNativeOverlay("pet", NativeOverlayOptions{Bounds: Rectangle{0, 0, 1024, 600}},
+					func(*core.Scope, func(func())) core.Node { return core.View{TestID: "overlay"} })
+			})
+			worker(m, func() bool { s.ShowInactive(); return true })
+			panel := m.Surface("id:overlay")
+			m.Post(func() { desktop.SetWindowPointerEvents(s.window.Scope(), desktop.WindowPointerAuto) })
+			m.Settle()
+			if source == "platform" {
+				if !panel.Close() {
+					t.Fatal("platform close was intercepted")
+				}
+			} else {
+				worker(m, func() bool { s.Close(); return true })
+			}
+			var modes []core.WindowPointerEvents
+			for _, cmd := range panel.Window() {
+				if cmd.Action == nsgotest.WindowSetPointerEvents {
+					modes = append(modes, cmd.PointerEvents)
+				}
+			}
+			if !s.IsDestroyed() || !slices.Equal(modes, []core.WindowPointerEvents{desktop.WindowPointerAuto, desktop.WindowPointerNone}) {
+				t.Fatalf("pointer modes on close: %v", modes)
+			}
+		})
+	}
+}
+
+func TestNativeOverlayLabels(t *testing.T) {
+	m, _, _ := testApp(t)
+	mount := func(*core.Scope, func(func())) core.Node { return core.View{TestID: "overlay"} }
+	o := NativeOverlayOptions{Bounds: Rectangle{0, 0, 1024, 600}, PointerEvents: desktop.WindowPointerPainted}
+	p := NativePanelOptions{Width: 300, Height: 140}
+	if !worker(m, func() bool {
+		s := NewNativeOverlay("pet", o, mount)
+		return s != nil && NewNativeOverlay("pet", o, mount) == s &&
+			NewNativePanel("pet", p, mount) == nil && NewNativeWindow("pet", NativeWindowOptions{}, mount) == nil &&
+			NewWindow("pet", WindowOptions{Panel: true, NoActivate: true}) == nil &&
+			NewNativePanel("tray", p, mount) != nil && NewNativeOverlay("tray", o, mount) == nil
+	}) || len(m.Surfaces()) != 2 {
+		t.Fatal("overlay label collision returned the wrong surface")
+	}
+	panel := m.Surface("index:0")
+	if panel.Config().PointerEvents != desktop.WindowPointerPainted || slices.ContainsFunc(panel.Window(), func(r nsgotest.WindowRequest) bool {
+		return r.Action == nsgotest.WindowSetLevel
+	}) {
+		t.Fatal("explicit painted mode or normal level lost")
+	}
+}
+
+func TestNativeOverlayLosesTransparency(t *testing.T) {
+	m, a, _ := testAppOn(t, core.OSLinux)
+	// SetWindowEnvironment targets titled windows only. Use one to inject
+	// compositor loss into the same mounted overlay observer as a panel.
+	s := worker(m, func() *Surface {
+		return newSurface("overlay", WindowOptions{Panel: true, NoActivate: true, Transparent: true}, &nativeSurface{
+			open: func(cx *core.Scope, _ *Surface) *desktop.Window {
+				return desktop.OpenWindow(cx, desktop.WindowOptions{
+					Title: "Overlay", Width: 800, Height: 600, Hidden: true, Transparent: true,
+					PointerEvents: desktop.WindowPointerPainted,
+				}, nil)
+			},
+			mount: func(*core.Scope, func(func())) core.Node { return core.View{TestID: "overlay"} },
+		})
+	})
+	worker(m, func() bool { s.ShowInactive(); return true })
+	if !worker(m, s.IsVisible) {
+		t.Fatal("transparent overlay did not show")
+	}
+	window := m.Surface("id:overlay")
+	m.SetWindowEnvironment("Overlay", func(env *core.Environment) { env.WindowTransparent = false })
+	drainWindowCallbacks(m, a)
+	if !s.IsDestroyed() {
+		t.Fatal("opaque overlay survived compositor loss")
+	}
+	commands := window.Window()
+	off := slices.Index(commands, nsgotest.WindowRequest{Action: nsgotest.WindowSetPointerEvents, PointerEvents: desktop.WindowPointerNone})
+	hide := slices.Index(commands, nsgotest.WindowRequest{Action: nsgotest.WindowHide})
+	if off < 0 || hide <= off {
+		t.Fatalf("overlay did not disable input before hiding: %+v", commands)
+	}
+}
+
+func TestNativeOverlayDoublePlatformCloseCommitsPointerNone(t *testing.T) {
+	m, a, _ := testApp(t)
+	s := worker(m, func() *Surface {
+		return NewNativeOverlay("pet-double-close", NativeOverlayOptions{
+			Bounds:        Rectangle{0, 0, 800, 600},
+			PointerEvents: desktop.WindowPointerPainted,
+		}, func(*core.Scope, func(func())) core.Node { return core.View{TestID: "overlay-double"} })
+	})
+	worker(m, func() bool {
+		s.ShowInactive()
+		return true
+	})
+	window := m.Surface("id:overlay-double")
+	// Switch to WindowPointerAuto (drag capture), mark closing and attempt to
+	// restore WindowPointerPainted, then fire platform close.
+	worker(m, func() bool {
+		s.do(func() {
+			s.SetPointerEvents(desktop.WindowPointerAuto)
+			s.releasePanelInput()
+			s.SetPointerEvents(desktop.WindowPointerPainted)
+		})
+		return true
+	})
+	window.Close()
+	drainWindowCallbacks(m, a)
+	reqs := window.Window()
+	var last desktop.WindowPointerEvents
+	var sawPointer bool
+	for _, r := range reqs {
+		if r.Action == nsgotest.WindowSetPointerEvents {
+			last = r.PointerEvents
+			sawPointer = true
+		}
+	}
+	if !sawPointer || last != desktop.WindowPointerNone {
+		t.Fatalf("expected final WindowPointerNone after close, got saw=%v last=%v reqs=%+v", sawPointer, last, reqs)
+	}
+}

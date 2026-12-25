@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/astrlink/desktop/internal/bridge"
@@ -14,10 +15,15 @@ import (
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
 	"github.com/QuantumNous/astrlink/desktop/internal/shell"
 	"github.com/QuantumNous/astrlink/desktop/internal/toys"
+	"github.com/QuantumNous/astrlink/desktop/internal/toys/scene"
 )
 
 // toysPreload tells every page whether the pet can come out here.
 func toysPreload() string { return toys.InitializationScript(toys.Available()) }
+
+// Serialize publication with any main-window import already writing to
+// disk. After publication the runtime worker owns every memo write.
+var toyStartupMu sync.Mutex
 
 // startToys runs the desktop pet once the host started.
 func (a *App) startToys(ctx context.Context) {
@@ -47,10 +53,27 @@ func (a *App) startToys(ctx context.Context) {
 		},
 		ConfigDir: a.h.Directories().Config,
 		Debug:     buildinfo.Current().Development,
-		Preload:   a.h.PreloadScript,
+		Navigate:  a.toyNavigate,
 	})
+	toyStartupMu.Lock()
 	a.toys.Store(runtime)
-	go runtime.Apply()
+	toyStartupMu.Unlock()
+	shell.Current().Observe(func(context.Context) { runtime.Apply(); runtime.Wait() })
+}
+
+func (a *App) toyNavigate(kind scene.ActionKind) {
+	var action TrayAction
+	switch kind {
+	case scene.ActionOpenMain:
+		action.Kind = TrayOpen
+	case scene.ActionOpenRecords:
+		action = TrayAction{Kind: TrayNavigate, Page: "records"}
+	case scene.ActionOpenSettings:
+		action = TrayAction{Kind: TrayNavigate, Page: "desktopToys"}
+	default:
+		return
+	}
+	_ = a.tray.perform(action)
 }
 
 // todayFrom is the day's usage in a usage summary for today, or nil
@@ -94,15 +117,18 @@ func (a *App) toyPrefs() toys.Prefs {
 // Toys are the desktop pet's commands.
 type Toys struct{ a *App }
 
-var errNoToys = errors.New("the desktop toys have not started")
-
-// ToysSnapshot is what the calling toy window's page needs once loaded.
-func (t Toys) ToysSnapshot(ctx context.Context) (toys.Snapshot, error) {
-	runtime := t.a.toys.Load()
-	if runtime == nil {
-		return toys.Snapshot{}, errNoToys
+// ImportLegacyPetMemo accepts the old localStorage entry only from main.
+func (t Toys) ImportLegacyPetMemo(ctx context.Context, raw string) (bool, error) {
+	if host.CallerLabel(ctx) != host.MainLabel {
+		return false, bridge.ErrUnauthorized
 	}
-	return runtime.Snapshot(host.CallerLabel(ctx)), nil
+	toyStartupMu.Lock()
+	if runtime := t.a.toys.Load(); runtime != nil {
+		toyStartupMu.Unlock()
+		return runtime.ImportLegacyPetMemo(raw)
+	}
+	defer toyStartupMu.Unlock()
+	return toys.ImportLegacyMemoFile(t.a.h.Directories().Config, raw, time.Now().Format(time.DateOnly))
 }
 
 // UpdateDesktopToys saves the pet's preferences and applies them at once.
@@ -118,16 +144,4 @@ func (t Toys) UpdateDesktopToys(input prefs.DesktopToysPreferences) (host.Settin
 		runtime.Apply()
 	}
 	return t.a.h.SettingsSnapshot(), nil
-}
-
-// ToysHit takes which parts of the calling toy window hover or take
-// clicks; hold keeps all of it taking the mouse while something is pressed
-// or dragged, and carry (hold if null) lets a dragged pet take her window
-// to another screen.
-func (t Toys) ToysHit(ctx context.Context, rects []toys.HitRect, hold bool, carry *bool) {
-	if runtime := t.a.toys.Load(); runtime != nil && toys.IsToy(host.CallerLabel(ctx)) {
-		shell.WithCaller(ctx, func(caller bridge.Caller) {
-			runtime.Hit(caller, rects, hold, carry)
-		})
-	}
 }

@@ -22,44 +22,44 @@ export interface Frames {
   full: boolean;
 }
 
-const isNum = (v: unknown): v is number =>
-  typeof v === "number" && Number.isFinite(v);
+/**
+ * A pet window's move to another screen: add `dx`, `dy` to a point in its
+ * old points to get the same spot in its new ones; `w`, `h` is its new size.
+ */
+export interface ScreenMove {
+  dx: number;
+  dy: number;
+  w: number;
+  h: number;
+}
 
-export function readFrames(payload: unknown): Frames | null {
+export interface IdleReading {
+  idle: number;
+  away: number;
+}
+
+/** The host's idle reading, or null if it is not one. */
+export function readIdle(payload: unknown): IdleReading | null {
   if (typeof payload !== "object" || payload === null) return null;
-  const f = payload as Record<string, unknown>;
-  if (!Array.isArray(f.wins) || !isNum(f.floor) || !isNum(f.top)) return null;
-  const wins = (f.wins as Array<Partial<Win>>).filter(
-    (w): w is Win =>
-      isNum(w?.id) &&
-      typeof w.kind === "string" &&
-      isNum(w.x) &&
-      isNum(w.y) &&
-      isNum(w.w) &&
-      isNum(w.h),
-  );
-  const d = f.dock as Frames["dock"];
-  const dock = d && isNum(d.x0) && isNum(d.x1) && isNum(d.y) ? d : null;
-  return { wins, dock, floor: f.floor, top: f.top, full: f.full === true };
+  const { idle, away } = payload as { idle?: unknown; away?: unknown };
+  return typeof idle === "number" &&
+    Number.isFinite(idle) &&
+    typeof away === "number" &&
+    Number.isFinite(away)
+    ? { idle, away }
+    : null;
 }
 
-/** `parts` without the span from x0 to x1. */
-export function cut(parts: Array<[number, number]>, x0: number, x1: number) {
-  return parts.flatMap(([a, b]): Array<[number, number]> => {
-    if (b <= x0 || a >= x1) return [[a, b]];
-    const left: Array<[number, number]> = a < x0 ? [[a, x0]] : [];
-    return b > x1 ? [...left, [x1, b]] : left;
-  });
-}
-
-/** The windows as drawn: they glide to each new frame instead of jumping. */
-export function glideWins(drawn: Win[], next: Win[], dt: number): Win[] {
-  const k = Math.min(1, Math.max(0, dt * 18));
-  const was = new Map(drawn.map((w) => [w.id, w]));
-  return next.map((w) => {
-    const o = was.get(w.id);
-    return o
-      ? { ...w, x: o.x + (w.x - o.x) * k, y: o.y + (w.y - o.y) * k }
-      : { ...w };
-  });
+/** The host's screen move, or null if it is not one. */
+export function readScreenMove(payload: unknown): ScreenMove | null {
+  if (typeof payload !== "object" || payload === null) return null;
+  const { dx, dy, w, h } = payload as Partial<
+    Record<keyof ScreenMove, unknown>
+  >;
+  const nums = [dx, dy, w, h];
+  return nums.every((n) => typeof n === "number" && Number.isFinite(n)) &&
+    (w as number) > 0 &&
+    (h as number) > 0
+    ? { dx: dx as number, dy: dy as number, w: w as number, h: h as number }
+    : null;
 }

@@ -62,7 +62,7 @@ func (q *transferQueue) cancelWaiters(ids map[string]struct{}) {
 }
 
 func (q *transferQueue) availableLocked() int {
-	// Keep space for the next window/toy snapshots. A reduced test budget
+	// Keep space for the next window snapshots. A reduced test budget
 	// must still be able to carry a single maximum-size envelope.
 	return q.budget - q.bytes - min(q.headroom, max(0, q.budget-MaxEnvelopeBytes))
 }

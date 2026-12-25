@@ -7,210 +7,709 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
+	"sync/atomic"
 	"time"
 
-	"github.com/QuantumNous/astrlink/desktop/internal/bridge"
-	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
+
+	"github.com/QuantumNous/astrlink/desktop/internal/shell"
+	"github.com/QuantumNous/astrlink/desktop/internal/toys/scene"
+	"github.com/QuantumNous/astrlink/desktop/internal/toys/view"
 )
 
-// The events a toy window hears.
-const (
-	FeedEvent    = "toys:feed"
-	PrefsEvent   = "toys:prefs"
-	PointerEvent = "toys:pointer"
-	FramesEvent  = "toys:frames"
-	IdleEvent    = "toys:idle"
-	ScreenEvent  = "toys:screen"
-)
+type Prefs = scene.Prefs
+type Today = scene.Today
 
-// window is a toy window as the runtime moves it and talks to its page.
-type window interface {
-	ID() uint64
-	IsDestroyed() bool
-	SetIgnoreMouseEvents(caller bridge.Caller, ignore bool)
-	Emit(event string, payload any)
-	Destroy()
-}
-
-// system is what the runtime needs from the desktop: the screens, the
-// toy windows, and a probe for the mouse, idle time and other windows.
 type system interface {
 	available() bool
-	// minTop is the menu bar's height at least, where a pet does not go.
-	minTop() float64
 	geometry() (geometry, bool)
-	build(label string, g geometry, frame rect) (window, bool)
-	setFrame(w window, frame rect)
-	// origin is a window's frame in global units, and the units in one of
-	// its points.
-	origin(w window) (rect, float64, bool)
-	openProbe() probe
+	openProbe(context.Context) (probe, <-chan time.Time)
 }
 
 type probe interface {
-	// pointer is where the mouse is, whether that could be read, and
-	// whether its main button is down.
 	pointer() (point, bool, bool)
 	idleSeconds() (float64, bool)
-	otherWindows() []otherWindow
 	close()
 }
 
-// Prefs is what a toy window hears about its preferences: the toys' own,
-// and the language it speaks.
-type Prefs struct {
-	prefs.DesktopToysPreferences
-	Locale prefs.Locale `json:"locale"`
-}
-
-func (p Prefs) MarshalJSON() ([]byte, error) {
-	toys, err := json.Marshal(p.DesktopToysPreferences)
-	if err != nil {
-		return nil, err
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(toys, &fields); err != nil {
-		return nil, err
-	}
-	locale, err := json.Marshal(p.Locale)
-	if err != nil {
-		return nil, err
-	}
-	fields["locale"] = locale
-	return json.Marshal(fields)
-}
-
-// Feed is the activity every toy window reads.
-type Feed struct {
-	Activity json.RawMessage `json:"activity"`
-	// Today is the day's usage; nil before the first read.
-	Today *Today `json:"today"`
-	// Sample is debug builds only: the toys play the sample conversations
-	// instead.
-	Sample bool `json:"sample"`
-}
-
-// Today is the day's usage the pet shows and celebrates.
-type Today struct {
-	Tokens int64 `json:"tokens"`
-	// Hours are the tokens of each local hour, 0 to 23; empty when the
-	// summary had none.
-	Hours []int64 `json:"hours"`
-	// Model and Client used the most tokens; nil when unknown.
-	Model  *string `json:"model"`
-	Client *string `json:"client"`
-}
-
-// Snapshot is what a toy's page needs once it has loaded.
-type Snapshot struct {
-	Prefs  Prefs   `json:"prefs"`
-	Feed   Feed    `json:"feed"`
-	Frames *Frames `json:"frames"`
-}
-
-// pointerAt is a pet window's last pointer report, in its own points.
-type pointerAt struct {
-	x, y float64
-	over bool
-}
-
-// Pointer is what a pet hears of the mouse over her window, in its points.
-type Pointer struct {
-	X    float64 `json:"x"`
-	Y    float64 `json:"y"`
-	Over bool    `json:"over"`
-	Down bool    `json:"down"`
-}
-
-type hits struct {
-	caller bridge.Caller
-	rects  []HitRect
-	// hold takes the mouse everywhere: a pet is pressed or held.
-	hold bool
-	// carry: a pet is in your hand, and her window follows the mouse to
-	// other screens.
-	carry bool
-	// origin is the window's frame in global units, as last read.
-	origin   *rect
-	unit     float64
-	originAt time.Time
-	// interactive: the window takes the mouse.
-	interactive bool
-	pointer     *pointerAt
-	// down is the button as last told, so a click that does not move is
-	// told too.
-	down bool
-}
-
-// Deps are what the runtime reads from the rest of the app.
 type Deps struct {
-	Prefs func() Prefs
-	// Activity reads Core's request activity since an RFC 3339 time; false
-	// while Core is not ready or the read failed.
-	Activity func(ctx context.Context, since string) (json.RawMessage, bool)
-	// Today reads the day's usage; false when the read failed.
-	Today func(ctx context.Context) (*Today, bool)
-	// ConfigDir keeps the pets' screens, and in development the debug
-	// overrides.
+	Prefs     func() Prefs
+	Activity  func(context.Context, string) (json.RawMessage, bool)
+	Today     func(context.Context) (*Today, bool)
+	Navigate  func(scene.ActionKind)
 	ConfigDir string
-	// Debug reads toys-debug.json, so the pet can be checked without paid
-	// traffic or minutes of idling.
-	Debug bool
-	// Preload is the script a toy window's page runs first.
-	Preload func(label string) string
-	Now     func() time.Time
+	Debug     bool
+	Now       func() time.Time
 }
 
-// Runtime keeps the desktop pet: her window, her feed and the poll that
-// lets the mouse through her window but where she is.
+// One worker serializes opening, closing and disk writes. It can wait for
+// the graph. The graph never waits for this worker or a platform call.
 type Runtime struct {
-	sys  system
-	deps Deps
-
-	mu       sync.Mutex
-	activity json.RawMessage
-	today    *Today
-	todayAt  time.Time
-	hits     map[string]*hits
-	feeding  bool
-	polling  bool
-	// frames is per pet window what it last heard about its screen.
-	frames map[string]Frames
-	// homes is per pet window a point on the screen it lives on; read
-	// once.
-	homes map[string]point
-	// placed is per pet window the screen frame it was last put on.
-	placed   map[string]rect
-	geometry *geometry
-	windows  map[string]window
-
-	// turn builds or closes windows one at a time.
-	turn sync.Mutex
-	// stop ends the feed and the poll.
-	ctx context.Context
+	ctx        context.Context
+	sys        system
+	deps       Deps
+	jobs       chan func()
+	done       chan struct{}
+	generation uint64
+	live       *panel
 }
 
-// New returns a runtime on the desktop's own system. ctx ends its feed
-// and poll.
 func New(ctx context.Context, deps Deps) *Runtime {
-	r := newRuntime(ctx, nil, deps)
-	r.sys = desktopSystem{preload: deps.Preload, closed: r.Closed, detached: r.detach}
-	return r
+	return newRuntime(ctx, desktopSystem{}, deps)
 }
 
 func newRuntime(ctx context.Context, sys system, deps Deps) *Runtime {
 	if deps.Now == nil {
 		deps.Now = time.Now
 	}
-	return &Runtime{
-		sys: sys, deps: deps, ctx: ctx,
-		hits: map[string]*hits{}, frames: map[string]Frames{}, placed: map[string]rect{}, windows: map[string]window{},
+	r := &Runtime{ctx: ctx, sys: sys, deps: deps, jobs: make(chan func()), done: make(chan struct{})}
+	go r.run()
+	return r
+}
+
+func (r *Runtime) run() {
+	defer close(r.done)
+	defer r.stop()
+	for {
+		var closed <-chan struct{}
+		if r.live != nil {
+			closed = r.live.ctx.Done()
+		}
+		select {
+		case <-r.ctx.Done():
+			return
+		case <-closed:
+			r.stop()
+		case job := <-r.jobs:
+			job()
+		}
 	}
 }
 
-// Available reports whether this desktop can show the pet.
-func (r *Runtime) Available() bool { return r.sys.available() }
+// Wait joins the final memo write even when shell callbacks have stopped.
+func (r *Runtime) Wait() { <-r.done }
+
+func (r *Runtime) do(fn func()) bool {
+	done := make(chan struct{})
+	select {
+	case <-r.ctx.Done():
+		return false
+	case r.jobs <- func() { defer close(done); fn() }:
+		<-done
+		return true
+	}
+}
+
+// Available gates both preload and the native runtime.
+func Available() bool { return desktopSystem{}.available() }
+
+func (r *Runtime) Apply() { r.do(r.reconcile) }
+
+func (r *Runtime) PrefsChanged() {
+	r.do(func() {
+		if p := r.live; p != nil {
+			p.preferences(r.deps.Prefs())
+		}
+	})
+}
+
+func (r *Runtime) reconcile() {
+	prefs := r.deps.Prefs()
+	if !prefs.On().Pet || !r.sys.available() || r.ctx.Err() != nil {
+		r.stop()
+		return
+	}
+	if p := r.live; p != nil {
+		if p.ctx.Err() == nil && !p.window.IsDestroyed() {
+			p.preferences(prefs)
+			return
+		}
+		r.stop()
+	}
+	screens, ok := r.sys.geometry()
+	if !ok {
+		return
+	}
+	homes := r.loadHomes()
+	at, ok := homeScreen(screens.screens, homePoint(homes))
+	if !ok {
+		return
+	}
+	memo, err := LoadMemo(r.deps.ConfigDir, r.deps.Now().Format(time.DateOnly))
+	if err != nil {
+		log.Printf("astrlink: load pet memo: %v", err)
+		return
+	}
+	prefs.Quiet = memo.Quiet
+	r.generation++
+	ctx, cancel := context.WithCancel(r.ctx)
+	p := &panel{r: r, ctx: ctx, cancel: cancel, generation: r.generation, screen: at, dock: screens.dock}
+	frame := windowFrame(at.frame)
+	w := shell.NewNativeOverlay(PetLabel, shell.NativeOverlayOptions{Bounds: frame, AlwaysOnTop: true, PointerEvents: desktop.WindowPointerNone},
+		func(cx *core.Scope, enqueue func(func())) core.Node {
+			return p.mount(cx, enqueue, prefs, memo)
+		})
+	if w == nil || w.IsDestroyed() || p.cx == nil {
+		cancel()
+		return
+	}
+	p.window = w
+	p.surface.Store(w)
+	r.live = p
+	w.OnPlacementError(func(err error) {
+		log.Printf("astrlink: place desktop pet: %v", err)
+		p.post(p.disable)
+	})
+	w.OnReadyToShow(func() {
+		if ctx.Err() != nil {
+			return
+		}
+		preventActivation(w)
+		w.ShowInactive()
+		styleWindow(w)
+		frontRegardless(w)
+	})
+	p.workers.Go(func() { p.poll(screens, homes) })
+	p.workers.Go(p.feed)
+}
+
+func (r *Runtime) stop() {
+	if p := r.live; p != nil {
+		r.live = nil
+		// Route through the still-live scope before Close disposes it.
+		p.post(p.disable)
+		p.cancel()
+		p.window.Hide()
+		p.window.Close()
+		p.workers.Wait()
+		p.save()
+	}
+}
+
+func (p *panel) save() {
+	if snapshot := p.latest.Load(); snapshot != nil {
+		m := *snapshot
+		// A platform close can dispose the scope during the import write.
+		// Never overwrite the durable import marker with the pre-import memo.
+		if p.pendingImport != nil && !m.Imported {
+			var ok bool
+			m, ok = MergeLegacyMemo(m, p.pendingImport, p.r.deps.Now().Format(time.DateOnly))
+			if !ok {
+				return
+			}
+		}
+		if err := SaveMemo(p.r.deps.ConfigDir, m); err != nil {
+			log.Printf("astrlink: save pet memo: %v", err)
+		}
+	}
+}
+
+// ImportLegacyMemoFile is for callers that have exclusive access to the
+// memo before the pet runtime starts or while its panel is disabled.
+func ImportLegacyMemoFile(configDir, raw, today string) (bool, error) {
+	if configDir == "" {
+		return false, os.ErrNotExist
+	}
+	m, err := LoadMemo(configDir, today)
+	if err != nil {
+		return false, err
+	}
+	merged, valid := MergeLegacyMemo(m, []byte(raw), today)
+	if !valid {
+		return false, nil
+	}
+	if err := SaveMemo(configDir, merged); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// ImportLegacyPetMemo serializes the import with toggles and scheduled
+// saves. Merge against the live memo so unsaved pats and replies survive.
+func (r *Runtime) ImportLegacyPetMemo(raw string) (ok bool, err error) {
+	if !r.do(func() {
+		today := r.deps.Now().Format(time.DateOnly)
+		p := r.live
+		if p == nil {
+			ok, err = ImportLegacyMemoFile(r.deps.ConfigDir, raw, today)
+			return
+		}
+		m := *p.latest.Load()
+		data := []byte(raw)
+		if r.deps.ConfigDir == "" {
+			return
+		}
+		merged, valid := MergeLegacyMemo(m, data, today)
+		if !valid {
+			return
+		}
+		if err = SaveMemo(r.deps.ConfigDir, merged); err != nil {
+			return
+		}
+		ok = true
+		// Keep JSON parsing off the graph. Rebase only if the simulation
+		// changed the memo during the atomic write.
+		for {
+			applied := false
+			if !p.post(func() {
+				if reflect.DeepEqual(*p.latest.Load(), m) {
+					p.input(scene.Input{Memo: &merged})
+					applied = true
+				}
+			}) {
+				// Scope is disposed so the graph will not overwrite latest.
+				// Publish the persisted memo immediately so concurrent imports
+				// before onClosed never observe Imported=false a second time.
+				snapshot := merged
+				p.latest.Store(&snapshot)
+				p.pendingImport = data
+				return
+			}
+			if applied {
+				return
+			}
+			m = *p.latest.Load()
+			merged, valid = MergeLegacyMemo(m, data, r.deps.Now().Format(time.DateOnly))
+			if !valid {
+				return
+			}
+		}
+	}) {
+		return false, r.ctx.Err()
+	}
+	return
+}
+
+// Only the graph reads or mutates simulation state. latest is a detached
+// shutdown snapshot, also available after the scope has been disposed.
+type panel struct {
+	r             *Runtime
+	generation    uint64
+	ctx           context.Context
+	cancel        context.CancelFunc
+	workers       sync.WaitGroup
+	window        *shell.Surface
+	surface       atomic.Pointer[shell.Surface]
+	latest        atomic.Pointer[scene.Memo]
+	activity      atomic.Pointer[json.RawMessage]
+	pendingImport []byte // lifecycle worker only
+
+	cx              *core.Scope
+	enqueue         func(func())
+	engine          *scene.PetEngine
+	signal          *core.Signal[scene.Frame]
+	frame           scene.Frame
+	screen          screen
+	dock            *rect
+	quiet           bool
+	lastLocal       time.Time
+	press, lastMove scene.Point
+	lastPointer     *scene.Pointer
+}
+
+func (p *panel) mount(cx *core.Scope, enqueue func(func()), prefs Prefs, memo scene.Memo) core.Node {
+	p.cx, p.enqueue = cx, enqueue
+	p.engine = scene.NewEngine()
+	p.signal = core.NewSignalFunc(cx, scene.Frame{}, func(a, b scene.Frame) bool { return a.RenderKey == b.RenderKey })
+	cx.Cleanup(p.cancel)
+	g := p.geometry()
+	p.input(scene.Input{Prefs: &prefs, Memo: &memo, Geometry: &g})
+	cx.Effect(func() {
+		// shell.watchOverlay disables input and closes on compositor loss.
+		caps := desktop.Capabilities(cx)
+		if !desktop.Transparent(cx) || !caps.Transparent || !caps.Place {
+			p.disable()
+			return
+		}
+		if dpr := float64(cx.Env().PixelRatio()); dpr > 0 && dpr != p.frame.Geometry.DPR {
+			g := p.geometry()
+			p.input(scene.Input{Geometry: &g})
+		}
+	})
+	root := view.Mount(cx, p.signal.Get, p.input)
+	last := cx.Now()
+	var animate func()
+	animate = func() {
+		if p.ctx.Err() != nil {
+			return
+		}
+		now := cx.Now()
+		// Step clamps elapsed time to 200 ms and integrates in <= 1/30 s slices.
+		p.step(now.Sub(last))
+		last = now
+		cx.AfterFunc(p.frame.NextDelay, animate)
+	}
+	cx.AfterFunc(p.frame.NextDelay, animate)
+	cx.Post(func() {
+		if p.ctx.Err() == nil && !p.closing() && desktop.Transparent(cx) {
+			p.pointerMode(p.frame.PointerMode)
+		}
+	})
+	return root
+}
+
+func (p *panel) geometry() scene.Geometry {
+	return sceneGeometry(p.screen, p.dock, platformMinTop, float64(p.cx.Env().PixelRatio()))
+}
+
+func (p *panel) closing() bool {
+	w := p.surface.Load()
+	return w != nil && w.IsClosing()
+}
+
+func (p *panel) disable() {
+	p.pointerMode(scene.PointerNone)
+	p.cancel()
+}
+
+func (p *panel) pointerMode(mode scene.PointerMode) {
+	events := desktop.WindowPointerNone
+	switch mode {
+	case scene.PointerPainted:
+		events = desktop.WindowPointerPainted
+	case scene.PointerAuto:
+		events = desktop.WindowPointerAuto
+	}
+	if w := p.surface.Load(); w != nil {
+		w.SetPointerEvents(events)
+		return
+	}
+	desktop.SetWindowPointerEvents(p.cx, events)
+}
+
+func (p *panel) input(in scene.Input) {
+	if p.ctx.Err() != nil || p.closing() && in.Memo == nil || in.Generation != 0 && in.Generation != p.generation {
+		return
+	}
+	in.Generation = p.generation
+	if in.At.IsZero() {
+		in.At = p.cx.WallTime()
+	}
+	if g := in.Gesture; g != nil {
+		if in.At.Before(p.lastLocal) {
+			return
+		}
+		p.lastLocal = in.At
+		p.lastPointer = nil
+		switch g.Kind {
+		case scene.GestureDown:
+			p.press, p.lastMove = g.Position, g.Position
+		case scene.GestureMove:
+			p.lastMove = g.Position
+			p.interpolateDragStart(g.Position, in.At)
+		}
+	}
+	if in.Memo != nil {
+		p.quiet = in.Memo.Quiet
+	}
+	p.engine.Apply(in)
+	p.step(0)
+}
+
+// The scene anchors a grab at the first move beyond five points. When
+// events coalesce, supply that crossing before the actual cursor position
+// so a fast first move can't anchor the grab far outside the pet.
+func (p *panel) interpolateDragStart(pos scene.Point, at time.Time) {
+	if !p.frame.HoldActive || p.frame.CarryActive || !p.frame.Pose.GrabEnabled {
+		return
+	}
+	const crossing = 6
+	dx, dy := pos.X-p.press.X, pos.Y-p.press.Y
+	if d := math.Hypot(dx, dy); d > crossing {
+		start := scene.Point{X: p.press.X + crossing*dx/d, Y: p.press.Y + crossing*dy/d}
+		p.engine.Apply(scene.Input{Generation: p.generation, At: at,
+			Gesture: &scene.Gesture{Kind: scene.GestureMove, Position: start}})
+	}
+}
+
+func (p *panel) step(dt time.Duration) {
+	f, actions := p.engine.Step(dt, p.cx.WallTime())
+	p.signal.Set(f) // Signal equality compares only RenderKey.
+	p.frame = f
+	m := p.engine.Memo()
+	p.latest.Store(&m)
+	for _, a := range actions {
+		switch a.Kind {
+		case scene.ActionSetPointerMode:
+			p.pointerMode(a.PointerMode)
+		case scene.ActionSetQuiet:
+			// The engine applies quiet before returning the action. Keep it
+			// across locale-only and settings changes.
+			p.quiet = a.Quiet
+		case scene.ActionSaveMemo:
+			p.enqueue(func() {
+				p.r.do(func() {
+					if p.r.live == p {
+						p.save()
+					}
+				})
+			})
+		case scene.ActionOpenMain, scene.ActionOpenSettings, scene.ActionOpenRecords:
+			p.enqueue(func() {
+				if p.ctx.Err() == nil && p.r.deps.Navigate != nil {
+					p.r.deps.Navigate(a.Kind)
+				}
+			})
+		}
+	}
+}
+
+// A single outstanding sample per producer bounds the queue without
+// dropping button transitions. Disposing the owner releases waiting workers.
+func (p *panel) post(fn func()) bool {
+	if p.ctx.Err() != nil {
+		return false
+	}
+	done := make(chan struct{})
+	p.cx.Post(func() {
+		defer close(done)
+		if p.ctx.Err() == nil {
+			fn()
+		}
+	})
+	select {
+	case <-done:
+		return p.ctx.Err() == nil
+	case <-p.ctx.Done():
+		return false
+	}
+}
+
+func (p *panel) preferences(prefs Prefs) {
+	now := p.r.deps.Now()
+	p.post(func() {
+		prefs.Quiet = p.quiet
+		p.input(scene.Input{Generation: p.generation, At: now, Prefs: &prefs})
+	})
+}
+
+type feedState struct {
+	today     *Today
+	todayAt   time.Time
+	todayDate string
+}
+
+func (s *feedState) rollover(now time.Time) {
+	if date := now.In(time.Local).Format(time.DateOnly); date != s.todayDate {
+		*s = feedState{todayDate: date}
+	}
+}
+
+func (r *Runtime) readFeed(parent context.Context, state *feedState) *scene.Reading {
+	if r.debugOverrides().Sample {
+		return &scene.Reading{Sample: true}
+	}
+	if r.deps.Activity == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+	defer cancel()
+	now := r.deps.Now()
+	state.rollover(now)
+	since := now.Add(-feedWindowMinutes * time.Minute).UTC().Format("2006-01-02T15:04:05.000Z07:00")
+	data, ok := r.deps.Activity(ctx, since)
+	if !ok {
+		return nil
+	}
+	prepared := scene.PrepareActivity(data)
+	now = r.deps.Now()
+	state.rollover(now)
+	if r.deps.Today != nil && (state.todayAt.IsZero() || now.Sub(state.todayAt) >= tokensInterval) {
+		if today, ok := r.deps.Today(ctx); ok && today != nil {
+			state.today = today
+		}
+		state.todayAt = now
+	}
+	// A summary request can itself straddle midnight.
+	state.rollover(r.deps.Now())
+	return &scene.Reading{Activity: data, Prepared: prepared, Today: state.today}
+}
+
+func (p *panel) feed() {
+	t := time.NewTicker(feedInterval)
+	defer t.Stop()
+	var state feedState
+	for p.ctx.Err() == nil {
+		if reading := p.r.readFeed(p.ctx, &state); reading != nil {
+			p.activity.Store(&reading.Activity)
+			date := state.todayDate
+			p.post(func() {
+				now := p.cx.WallTime()
+				if reading.Today != nil && now.In(time.Local).Format(time.DateOnly) != date {
+					reading.Today = nil
+				}
+				p.input(scene.Input{Generation: p.generation, At: now, Reading: reading})
+			})
+		}
+		select {
+		case <-p.ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+func (p *panel) poll(g geometry, homes map[string]point) {
+	probe, ticks := p.r.sys.openProbe(p.ctx)
+	defer probe.close()
+	debug := p.r.debugOverrides()
+	var down bool
+	for n := 1; ; n++ {
+		select {
+		case <-p.ctx.Done():
+			return
+		case _, open := <-ticks:
+			if !open {
+				return
+			}
+		}
+		if n%150 == 0 {
+			debug = p.r.debugOverrides()
+		}
+		refresh := n%30 == 0
+		var idle *scene.Idle
+		if refresh {
+			if next, ok := p.r.sys.geometry(); ok {
+				g = next
+			}
+			seconds, available := probe.idleSeconds()
+			short, long := awayWaits(debug.AwayAfter)
+			var activity json.RawMessage
+			if a := p.activity.Load(); a != nil {
+				activity = *a
+			}
+			away := awayAfter(short, long, aiQuietSeconds(activity, p.r.deps.Now()))
+			idle = &scene.Idle{Available: available, IdleDuration: time.Duration(seconds * float64(time.Second)), AwayAfter: time.Duration(away * float64(time.Second))}
+		}
+		now := p.r.deps.Now()
+		at, ok, pressed := probe.pointer()
+		ptr := scene.Pointer{Source: scene.PointerGlobal, Global: scene.Point{X: at.x, Y: at.y}, Down: pressed, Lost: !ok}
+		if pressed != down {
+			ptr.Edge = scene.EdgeUp
+			if pressed {
+				ptr.Edge = scene.EdgeDown
+			}
+			down = pressed
+		}
+		in := scene.Input{Generation: p.generation, At: now, Idle: idle, Pointer: &ptr}
+		var moved *screen
+		var carried bool
+		if !p.post(func() { moved, carried = p.sample(in, g, homePoint(homes), refresh) }) {
+			return
+		}
+		if moved != nil {
+			p.window.SetBounds(windowFrame(moved.frame))
+			if carried {
+				homes[PetLabel] = moved.frame.middle()
+				p.r.saveHomes(homes)
+			}
+		}
+	}
+}
+
+// Resolve the destination on the graph, against the current grab. The poll
+// worker completes SetBounds before it takes another global reading.
+func (p *panel) sample(in scene.Input, g geometry, home *point, refresh bool) (*screen, bool) {
+	if in.Generation != p.generation || p.closing() {
+		return nil, false
+	}
+	if in.At.IsZero() {
+		in.At = p.cx.WallTime()
+	}
+	var ptr scene.Pointer
+	if in.At.Before(p.lastLocal) {
+		in.Pointer = nil
+	} else if in.Pointer != nil {
+		ptr = *in.Pointer
+		// Advance the monotonic pointer watermark on every accepted probe,
+		// including stationary samples and physical releases, so stale local
+		// or global events can neither rewind a drag nor reactivate capture.
+		p.lastLocal = in.At
+	}
+	at := point{ptr.Global.X, ptr.Global.Y}
+	// A global sample can continue a local press, never initiate one.
+	dragging := in.Pointer != nil && !ptr.Lost && ptr.Down && p.frame.HoldActive
+	if dragging && !p.frame.CarryActive && p.frame.Pose.GrabEnabled {
+		// Promote a fast first drag crossing onto another display before
+		// evaluating monitor handoff so CarryActive is already true.
+		s := p.screen
+		local := scene.Point{X: (at.x - s.frame.x) / s.scale, Y: (at.y - s.frame.y) / s.scale}
+		if d := math.Hypot(local.X-p.press.X, local.Y-p.press.Y); d > 5 {
+			if d > 6 {
+				p.interpolateDragStart(local, in.At)
+			} else {
+				p.engine.Apply(scene.Input{Generation: p.generation, At: in.At,
+					Gesture: &scene.Gesture{Kind: scene.GestureMove, Position: local}})
+			}
+			p.step(0)
+		}
+	}
+	var moved *screen
+	if dragging && p.frame.CarryActive {
+		if to, ok := carriedTo(g.screens, p.screen.frame, at); ok {
+			shift := carriedShift(at, p.screen.frame, p.screen.scale, to.frame, to.scale)
+			in.Carry = &scene.Carry{DX: shift.x, DY: shift.y}
+			moved = &to
+		}
+	} else if refresh && !p.frame.HoldActive {
+		if to, ok := homeScreen(g.screens, home); ok && to != p.screen {
+			moved = &to
+		}
+	}
+	if moved != nil {
+		p.screen = *moved
+	}
+	if moved != nil || refresh && !p.frame.HoldActive {
+		p.dock = g.dock
+		geo := p.geometry()
+		in.Geometry = &geo
+	}
+	if in.Pointer != nil {
+		s := p.screen
+		ptr.Local = scene.Point{X: (at.x - s.frame.x) / s.scale, Y: (at.y - s.frame.y) / s.scale}
+		ptr.Outside = !s.frame.holds(at)
+		in.Pointer = &ptr
+		if dragging && (in.Carry != nil || ptr.Local != p.lastMove) {
+			in.Gesture = &scene.Gesture{Kind: scene.GestureMove, Position: ptr.Local}
+		}
+		// Skip stationary probes, but always observe physical release
+		// during a hold, even if the probe missed the down edge.
+		if ptr.Edge == scene.EdgeNone && !p.frame.HoldActive && p.lastPointer != nil && *p.lastPointer == ptr {
+			in.Pointer = nil
+		} else {
+			p.lastPointer = &ptr
+		}
+	}
+	if in.Pointer != nil || in.Geometry != nil || in.Idle != nil {
+		p.input(in)
+	}
+	return moved, in.Carry != nil
+}
+
+func homePoint(homes map[string]point) *point {
+	if h, ok := homes[PetLabel]; ok {
+		return &h
+	}
+	return nil
+}
+
+func (r *Runtime) loadHomes() map[string]point {
+	homes := map[string]point{}
+	if path := r.homesPath(); path != "" {
+		if data, err := os.ReadFile(path); err == nil {
+			var kept map[string][2]float64
+			if json.Unmarshal(data, &kept) == nil {
+				for k, v := range kept {
+					homes[k] = point{v[0], v[1]}
+				}
+			}
+		}
+	}
+	return homes
+}
 
 // InitializationScript tells every page whether the pet can come out, so
 // the pets page shows only where she can.
@@ -247,26 +746,6 @@ func (r *Runtime) homesPath() string {
 	return filepath.Join(r.deps.ConfigDir, homesFile)
 }
 
-// homesLocked is the pet windows' screens as kept on disk, read the first
-// time. r.mu is held.
-func (r *Runtime) homesLocked() map[string]point {
-	if r.homes != nil {
-		return r.homes
-	}
-	r.homes = map[string]point{}
-	if path := r.homesPath(); path != "" {
-		if data, err := os.ReadFile(path); err == nil {
-			var kept map[string][2]float64
-			if json.Unmarshal(data, &kept) == nil {
-				for label, p := range kept {
-					r.homes[label] = point{p[0], p[1]}
-				}
-			}
-		}
-	}
-	return r.homes
-}
-
 func (r *Runtime) saveHomes(homes map[string]point) {
 	path := r.homesPath()
 	if path == "" {
@@ -286,510 +765,3 @@ func (r *Runtime) saveHomes(homes map[string]point) {
 		log.Printf("astrlink: desktop toys: unable to keep the pets' screens: %v", err)
 	}
 }
-
-// emitToys sends to every toy window.
-func (r *Runtime) emitToys(event string, payload any) {
-	r.mu.Lock()
-	windows := make([]window, 0, len(r.windows))
-	for _, w := range r.windows {
-		windows = append(windows, w)
-	}
-	r.mu.Unlock()
-	for _, w := range windows {
-		w.Emit(event, payload)
-	}
-}
-
-func (r *Runtime) window(label string) window {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.windows[label]
-}
-
-// Apply builds the pet's window if the preferences turn her on, or closes
-// it, then tells her the preferences.
-func (r *Runtime) Apply() {
-	available := r.sys.available()
-	if available {
-		r.reconcile()
-	}
-	p := r.deps.Prefs()
-	r.emitToys(PrefsEvent, p)
-	if p.On().Any() && available {
-		r.startFeed()
-		r.startPoll()
-	}
-}
-
-// PrefsChanged tells the toys the language changed: the pet says things.
-func (r *Runtime) PrefsChanged() { r.emitToys(PrefsEvent, r.deps.Prefs()) }
-
-// Closed forgets a toy window that closed on its own.
-func (r *Runtime) Closed(label string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	delete(r.windows, label)
-	delete(r.hits, label)
-	delete(r.placed, label)
-	delete(r.frames, label)
-}
-
-// placement is the pet's window: her screen, the one under her home point.
-func placement(g geometry, home *point) rect {
-	if s, ok := homeScreen(g.screens, home); ok {
-		return s.frame
-	}
-	return g.main
-}
-
-// reconcile builds or closes the pet's window to match the preferences,
-// one at a time, reading the preferences once it runs: a quick on and off
-// ends with the last word.
-func (r *Runtime) reconcile() {
-	r.turn.Lock()
-	defer r.turn.Unlock()
-	g, ok := r.sys.geometry()
-	if !ok {
-		log.Printf("astrlink: desktop toys: unable to read the screens")
-		return
-	}
-	r.mu.Lock()
-	r.geometry = &g
-	existing := r.windows[PetLabel]
-	var home *point
-	if h, ok := r.homesLocked()[PetLabel]; ok {
-		home = &h
-	}
-	r.mu.Unlock()
-	on := r.deps.Prefs().On().Pet
-	switch {
-	case on && existing == nil:
-		frame := placement(g, home)
-		w, ok := r.sys.build(PetLabel, g, frame)
-		if !ok {
-			return
-		}
-		r.mu.Lock()
-		// WebView initialization can close the panel before build returns.
-		// Check under the same lock as Closed so we can't put it back.
-		if !w.IsDestroyed() {
-			r.windows[PetLabel] = w
-			r.placed[PetLabel] = frame
-		}
-		r.mu.Unlock()
-	case !on && existing != nil:
-		r.Closed(PetLabel)
-		existing.Destroy()
-	}
-}
-
-// Snapshot is what the page of the toy window label needs once loaded.
-func (r *Runtime) Snapshot(label string) Snapshot {
-	r.mu.Lock()
-	s := Snapshot{Feed: Feed{Activity: r.activity, Today: r.today}}
-	if f, ok := r.frames[label]; ok {
-		s.Frames = &f
-	}
-	r.mu.Unlock()
-	s.Prefs = r.deps.Prefs()
-	s.Feed.Sample = r.debugOverrides().Sample
-	return s
-}
-
-// detach runs on the graph after the native panel has been made click-through.
-// A poll in progress must not recreate this page's hit state.
-func (r *Runtime) detach(caller bridge.Caller) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if h := r.hits[caller.Label]; h != nil && h.caller == caller {
-		delete(r.hits, caller.Label)
-	}
-}
-
-// Hit takes which parts of the live calling page hover or take clicks; hold
-// keeps the whole window taking the mouse while something is pressed or
-// dragged, and carry (hold if left out) lets a dragged pet take her
-// window to another screen.
-func (r *Runtime) Hit(caller bridge.Caller, rects []HitRect, hold bool, carry *bool) {
-	if len(rects) > 64 {
-		rects = rects[:64]
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if w := r.windows[caller.Label]; w == nil || w.ID() != caller.WindowID {
-		return
-	}
-	h := r.hits[caller.Label]
-	if h == nil {
-		h = &hits{caller: caller}
-		r.hits[caller.Label] = h
-	} else if h.caller != caller {
-		return
-	}
-	h.rects = append([]HitRect(nil), rects...)
-	h.hold = hold
-	h.carry = hold && (carry == nil || *carry)
-	h.originAt = time.Time{}
-}
-
-func (r *Runtime) wanted() bool { return r.deps.Prefs().On().Any() }
-
-func (r *Runtime) startFeed() {
-	r.mu.Lock()
-	if r.feeding {
-		r.mu.Unlock()
-		return
-	}
-	r.feeding = true
-	r.mu.Unlock()
-	go func() {
-		defer func() {
-			r.mu.Lock()
-			r.feeding = false
-			r.mu.Unlock()
-		}()
-		ticker := time.NewTicker(feedInterval)
-		defer ticker.Stop()
-		for r.wanted() {
-			r.feedOnce()
-			select {
-			case <-r.ctx.Done():
-				return
-			case <-ticker.C:
-			}
-		}
-	}()
-}
-
-func (r *Runtime) feedOnce() {
-	if r.debugOverrides().Sample {
-		r.emitToys(FeedEvent, Feed{Sample: true})
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.ctx, 10*time.Second)
-	defer cancel()
-	now := r.deps.Now()
-	since := now.Add(-feedWindowMinutes * time.Minute).UTC().Format("2006-01-02T15:04:05.000Z07:00")
-	activity, ok := r.deps.Activity(ctx, since)
-	if !ok {
-		return
-	}
-	r.mu.Lock()
-	due := r.todayAt.IsZero() || now.Sub(r.todayAt) >= tokensInterval
-	today := r.today
-	r.mu.Unlock()
-	if due {
-		if read, ok := r.deps.Today(ctx); ok {
-			today = read
-		}
-	}
-	r.mu.Lock()
-	r.activity = activity
-	if due {
-		r.today = today
-		r.todayAt = now
-	}
-	r.mu.Unlock()
-	r.emitToys(FeedEvent, Feed{Activity: activity, Today: today})
-}
-
-func (r *Runtime) startPoll() {
-	r.mu.Lock()
-	if r.polling {
-		r.mu.Unlock()
-		return
-	}
-	r.polling = true
-	r.mu.Unlock()
-	go func() {
-		defer func() {
-			r.mu.Lock()
-			r.polling = false
-			r.mu.Unlock()
-		}()
-		ticker := time.NewTicker(tick)
-		defer ticker.Stop()
-		r.poll(ticker.C)
-	}()
-}
-
-// poll runs a tick at a time until the toys are off or the app quits.
-func (r *Runtime) poll(ticks <-chan time.Time) {
-	p := r.sys.openProbe()
-	defer p.close()
-	var count uint64
-	last := map[string]string{}
-	debugAfter := r.debugOverrides().AwayAfter
-	for {
-		select {
-		case <-r.ctx.Done():
-			return
-		case <-ticks:
-		}
-		count++
-		if !r.wanted() {
-			return
-		}
-		at, ok, down := p.pointer()
-		// The Dock widens and narrows as apps open and quit.
-		if count%30 == 0 {
-			r.refreshGeometry()
-		}
-		if count%150 == 0 {
-			debugAfter = r.debugOverrides().AwayAfter
-		}
-		if ok {
-			r.trackPointer(at, down)
-		}
-		pet := r.window(PetLabel)
-		if pet == nil || !r.deps.Prefs().On().Pet {
-			continue
-		}
-		if count%6 == 0 || (down && count%2 == 0) {
-			r.sendFrames(p, last)
-		}
-		if count%30 == 0 {
-			idleWait, busyWait := awayWaits(debugAfter)
-			r.mu.Lock()
-			quiet := aiQuietSeconds(r.activity, r.deps.Now())
-			r.mu.Unlock()
-			away := awayAfter(idleWait, busyWait, quiet)
-			// Without an idle reading you are never away.
-			idle, _ := p.idleSeconds()
-			pet.Emit(IdleEvent, map[string]float64{"idle": idle, "away": away})
-		}
-	}
-}
-
-// refreshGeometry reads the screens again, and puts the pet's window back
-// on her own screen, or on the main one while that screen is unplugged.
-func (r *Runtime) refreshGeometry() {
-	g, ok := r.sys.geometry()
-	if !ok {
-		return
-	}
-	r.mu.Lock()
-	previous := r.geometry
-	r.geometry = &g
-	homes := r.homesLocked()
-	type move struct {
-		w     window
-		frame rect
-	}
-	var moves []move
-	for label, w := range r.windows {
-		var home *point
-		if h, ok := homes[label]; ok {
-			home = &h
-		}
-		want := placement(g, home)
-		h := r.hits[label]
-		// Not out of your hand; she goes once you let go.
-		if (h != nil && h.hold) || (r.placed[label] == want && screenScale(previous, want) == screenScale(&g, want)) {
-			continue
-		}
-		r.placed[label] = want
-		if h != nil {
-			h.originAt = time.Time{}
-		}
-		moves = append(moves, move{w, want})
-	}
-	r.mu.Unlock()
-	for _, m := range moves {
-		r.sys.setFrame(m.w, m.frame)
-	}
-}
-
-// carry takes a held pet's window onto the screen the mouse carried her
-// to; its page hears how far its points moved. The screen is kept for
-// next time.
-func (r *Runtime) carry(label string, w window, cursor point) {
-	r.mu.Lock()
-	h := r.hits[label]
-	if h == nil || !h.carry || r.geometry == nil || r.windows[label] != w {
-		r.mu.Unlock()
-		return
-	}
-	from, ok := r.placed[label]
-	if !ok {
-		r.mu.Unlock()
-		return
-	}
-	to, ok := carriedTo(r.geometry.screens, from, cursor)
-	if !ok {
-		r.mu.Unlock()
-		return
-	}
-	fromScale := h.unit
-	for _, s := range r.geometry.screens {
-		if s.frame == from {
-			fromScale = s.scale
-		}
-	}
-	if fromScale <= 0 {
-		fromScale = 1
-	}
-	shift := carriedShift(cursor, from, fromScale, to.frame, to.scale)
-	r.placed[label] = to.frame
-	homes := r.homesLocked()
-	homes[label] = to.frame.middle()
-	kept := make(map[string]point, len(homes))
-	for k, v := range homes {
-		kept[k] = v
-	}
-	frame := to.frame
-	h.origin, h.unit, h.originAt, h.pointer = &frame, to.scale, r.deps.Now(), nil
-	r.mu.Unlock()
-	w.Emit(ScreenEvent, map[string]float64{"dx": shift.x, "dy": shift.y, "w": to.frame.w / to.scale, "h": to.frame.h / to.scale})
-	r.sys.setFrame(w, to.frame)
-	r.saveHomes(kept)
-}
-
-// trackPointer lets the mouse through everywhere but the parts a pet says
-// are her own, and tells her where the mouse is.
-func (r *Runtime) trackPointer(at point, down bool) {
-	for _, label := range []string{PetLabel} {
-		w := r.window(label)
-		if w == nil {
-			continue
-		}
-		freshFor := 500 * time.Millisecond
-		if down {
-			r.carry(label, w, at)
-			freshFor = 60 * time.Millisecond
-		}
-		now := r.deps.Now()
-		r.mu.Lock()
-		h := r.hits[label]
-		if h == nil || r.windows[label] != w {
-			r.mu.Unlock()
-			continue
-		}
-		stale := h.origin == nil || h.originAt.IsZero() || now.Sub(h.originAt) >= freshFor
-		if stale {
-			// A native query waits on the graph. Never hold mu across it.
-			r.mu.Unlock()
-			origin, unit, ok := r.sys.origin(w)
-			r.mu.Lock()
-			if r.hits[label] != h {
-				r.mu.Unlock()
-				continue
-			}
-			if ok {
-				h.origin, h.unit, h.originAt = &origin, unit, now
-			}
-		}
-		change, report, send := h.track(at, down)
-		r.mu.Unlock()
-		if change != nil {
-			w.SetIgnoreMouseEvents(h.caller, !*change)
-		}
-		if send {
-			if report == nil {
-				w.Emit(PointerEvent, nil)
-			} else {
-				w.Emit(PointerEvent, *report)
-			}
-		}
-	}
-}
-
-// track reads the mouse at a global point against a window's parts: a
-// change of whether the window takes the mouse, and whether to tell the
-// page where the mouse is (nil once it left).
-func (h *hits) track(at point, down bool) (change *bool, report *Pointer, send bool) {
-	// A renderer may miss pointerup, including outside its window.
-	if !down {
-		h.hold, h.carry = false, false
-	}
-	if h.origin == nil {
-		return nil, nil, false
-	}
-	o := *h.origin
-	unit := h.unit
-	if unit <= 0 {
-		unit = 1
-	}
-	x, y := (at.x-o.x)/unit, (at.y-o.y)/unit
-	inside := x >= 0 && y >= 0 && x < o.w/unit && y < o.h/unit
-	over, click := false, h.hold
-	if inside {
-		for _, rect := range h.rects {
-			if rect.contains(x, y) {
-				over = true
-				click = click || rect.Click
-			}
-		}
-	}
-	if click != h.interactive {
-		h.interactive = click
-		change = &click
-	}
-	next := pointerAt{x, y, over || h.hold}
-	switch {
-	case inside || h.hold:
-		moved := h.down != down || h.pointer == nil ||
-			math.Abs(h.pointer.x-x) >= 0.5 || math.Abs(h.pointer.y-y) >= 0.5 || h.pointer.over != next.over
-		h.pointer, h.down = &next, down
-		if moved {
-			return change, &Pointer{X: x, Y: y, Over: next.over, Down: down}, true
-		}
-	case h.pointer != nil:
-		h.pointer = nil
-		return change, nil, true
-	}
-	return change, nil, false
-}
-
-// sendFrames tells each pet what is on her own screen, when it changed.
-func (r *Runtime) sendFrames(p probe, last map[string]string) {
-	r.mu.Lock()
-	if r.geometry == nil {
-		r.mu.Unlock()
-		return
-	}
-	g := *r.geometry
-	type pet struct {
-		label  string
-		w      window
-		placed *rect
-	}
-	var pets []pet
-	for label, w := range r.windows {
-		var placed *rect
-		if f, ok := r.placed[label]; ok {
-			placed = &f
-		}
-		pets = append(pets, pet{label, w, placed})
-	}
-	r.mu.Unlock()
-	if len(pets) == 0 {
-		return
-	}
-	others := p.otherWindows()
-	for _, pet := range pets {
-		var home *point
-		if pet.placed != nil {
-			m := pet.placed.middle()
-			home = &m
-		}
-		s, ok := homeScreen(g.screens, home)
-		if !ok {
-			continue
-		}
-		frames := framesOn(s, g.dock, others, r.sys.minTop())
-		data, err := json.Marshal(frames)
-		if err != nil || last[pet.label] == string(data) {
-			continue
-		}
-		last[pet.label] = string(data)
-		r.mu.Lock()
-		r.frames[pet.label] = frames
-		r.mu.Unlock()
-		pet.w.Emit(FramesEvent, frames)
-	}
-}
-
-// Available reports whether this desktop can show the pet, before any
-// runtime starts.
-func Available() bool { return desktopSystem{}.available() }

@@ -21,6 +21,8 @@ import { projectConfig } from "./desktop-profile.mjs";
 export const desktop = fileURLToPath(new URL("../", import.meta.url));
 export const version = "v0.7.0";
 export const moduleName = "github.com/nsgo-dev/nsgo";
+// These Go packages embed JSON shared with the frontend.
+export const embeddedJSONRoots = ["src/i18n/locales", "src/toys/pet-art"];
 
 // Inherited -modfile flags must never redirect staging to another module.
 export function goEnv() {
@@ -237,7 +239,7 @@ export function stageModule(
       if (/\.(go|mod|sum|s|m|h|c|syso)$/.test(name)) copy(name);
     for (const name of [
       "internal",
-      "src/i18n/locales",
+      ...embeddedJSONRoots,
       "icons",
       ...(profile.embeddedAssets ? ["dist"] : []),
     ])

@@ -15,6 +15,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { desktopProfile, devURL, linkerFlags } from "./desktop-profile.mjs";
 import {
   desktop,
+  embeddedJSONRoots,
   goEnv,
   patchFiles,
   stageModule,
@@ -291,7 +292,7 @@ const sidecarRoots = ["../../core", "../../convo"];
 const watchRoots = [
   ".",
   "internal",
-  "src/i18n/locales",
+  ...embeddedJSONRoots,
   ...sidecarRoots,
   "patches",
 ];
@@ -312,7 +313,9 @@ export function matchesDevWatch(sub, name) {
   return (
     /\.(?:go|mod|sum|s|m|h|patch)$/.test(name) ||
     name === "nsgo.yaml" ||
-    (sub === "src/i18n/locales" && name.endsWith(".json")) ||
+    (embeddedJSONRoots.includes(sub) && name.endsWith(".json")) ||
+    (sub === "internal" &&
+      /^toys[/\\]view[/\\]marks[/\\](?:[^/\\]+\.svg|LICENSE)$/.test(name)) ||
     (sub === "internal" && /^(ui[/\\]icons|agents[/\\]bundle)/.test(name))
   );
 }

@@ -2,6 +2,7 @@ import { afterEach, it, expect, vi } from "vitest";
 import { execFileSync, spawn, type SpawnOptions } from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import {
+  cpSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -28,8 +29,10 @@ import {
 } from "./nsgo.mjs";
 import { desktopProfile } from "./desktop-profile.mjs";
 import {
+  desktop,
   moduleName,
   moduleSource,
+  stageModule,
   stageTestModfile,
   version,
 } from "./stage-nsgo.mjs";
@@ -139,6 +142,55 @@ it("cleans an incomplete modfile stage when copying fails", () => {
   writeFileSync(path.join(root, "go.mod"), "module example.com/host\n");
   expect(() => stageTestModfile(root, { source: root })).toThrow(/go.sum/);
   expect(readdirSync(path.join(root, ".nsgo"))).toEqual([]);
+});
+
+it("rebuilds for edited native pet marks and their license", () => {
+  const root = fixture();
+  const marks = path.join("toys", "view", "marks");
+  const dir = path.join(root, "internal", marks);
+  cpSync(path.join(desktop, "internal", marks), dir, { recursive: true });
+  const changed = createWatchFilter(root, ["internal"]);
+  for (const file of ["deepseek.svg", "LICENSE"]) {
+    const name = path.join(marks, file);
+    expect(changed("internal", name)).toBeNull();
+    writeFileSync(path.join(dir, file), "edited");
+    expect(changed("internal", name)).toBe(name);
+  }
+  expect(matchesDevWatch("internal", path.join(marks, "preview.png"))).toBe(
+    false,
+  );
+});
+
+it("stages and watches the shared pet kits even without a frontend build", () => {
+  const repo = fixture();
+  const root = path.join(repo, "apps/desktop");
+  const art = "src/toys/pet-art";
+  const dir = path.join(root, art);
+  cpSync(path.join(desktop, art), dir, { recursive: true });
+  writeFileSync(path.join(root, "go.mod"), "module example.com/host\n");
+  writeFileSync(path.join(root, "nsgo.yaml"), "build:\n");
+  const changed = createWatchFilter(root);
+  const stage = stageModule(root, "darwin-arm64", desktopProfile(true), repo);
+  try {
+    for (const name of [
+      "embed.go",
+      "claude.json",
+      "codex.json",
+      "deepseek.json",
+      "gemini.json",
+    ]) {
+      const file = path.join(dir, name);
+      expect(readFileSync(path.join(stage.work, art, name))).toEqual(
+        readFileSync(file),
+      );
+      expect(changed(art, name)).toBeNull();
+      writeFileSync(file, "edited");
+      expect(changed(art, name)).toBe(name);
+    }
+    expect(matchesDevWatch(art, "preview.tsx")).toBe(false);
+  } finally {
+    stage.clean();
+  }
 });
 
 function goTestOutput(args: string[], loginAction = "pass") {

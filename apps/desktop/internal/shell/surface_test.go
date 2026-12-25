@@ -170,7 +170,6 @@ func TestStateEventsAreScopedAndCoalesced(t *testing.T) {
 	r.events = nil
 	m.SetWindowEnvironment("main", func(e *core.Environment) { e.Lifecycle = core.LifecycleInactive; e.Maximized = true })
 	m.SetWindowEnvironment("main", func(e *core.Environment) { e.FullScreen = true })
-	m.Post(func() { s.page.coalesce("toys:pointer", 1); s.page.coalesce("toys:pointer", 2) })
 	m.Settle()
 	m.Advance(20 * time.Millisecond)
 	seen := map[string]int{}
@@ -182,11 +181,8 @@ func TestStateEventsAreScopedAndCoalesced(t *testing.T) {
 		if ev.name == bridge.EventWindowFocus && ev.payload != false {
 			t.Fatalf("focus %+v", ev)
 		}
-		if ev.name == "toys:pointer" && ev.payload != 2 {
-			t.Fatal("stale pointer")
-		}
 	}
-	for _, name := range []string{bridge.EventWindowFocus, bridge.EventWindowResized, "toys:pointer"} {
+	for _, name := range []string{bridge.EventWindowFocus, bridge.EventWindowResized} {
 		if seen[name] != 1 {
 			t.Fatalf("wrong event count: %v", seen)
 		}
@@ -205,14 +201,14 @@ func TestReloadRetiresEveryPageAndDropsQueuedTraffic(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.Settle()
-	m.Post(func() { old.coalesce("toys:frames", 1); main.attach() })
+	m.Post(func() { old.coalesce(bridge.EventWindowResized, 1); main.attach() })
 	if err := old.Send([]byte("stale")); err != nil {
 		t.Fatal(err)
 	}
 	m.Settle()
 	m.Advance(20 * time.Millisecond)
 	for _, ev := range r.events {
-		if ev.name == "toys:frames" {
+		if ev.name == bridge.EventWindowResized && ev.payload == 1 {
 			t.Fatal("queued samples crossed reload")
 		}
 	}
@@ -241,7 +237,7 @@ func TestReloadRetiresEveryPageAndDropsQueuedTraffic(t *testing.T) {
 func testOverlay(t *testing.T, m *nsgotest.App) *Surface {
 	t.Helper()
 	s := worker(m, func() *Surface {
-		return NewWindow("toy-pet", WindowOptions{
+		return NewWindow("test-overlay", WindowOptions{
 			Width: 1280, Height: 719, X: -1280, Positioned: true, Panel: true, NoActivate: true, Transparent: true, AlwaysOnTop: true,
 		})
 	})
@@ -682,12 +678,12 @@ func TestQueuedFailureCannotConsumeNewForegroundRequest(t *testing.T) {
 	}
 }
 
-func TestFatalToyWebViewFailureClosesWithoutPresentation(t *testing.T) {
-	t.Run("WebView2", func(t *testing.T) { testFailedToy(t, core.OSWindows) })
-	t.Run("WebKitGTK", func(t *testing.T) { testFailedToy(t, core.OSLinux) })
+func TestFatalOverlayWebViewFailureClosesWithoutPresentation(t *testing.T) {
+	t.Run("WebView2", func(t *testing.T) { testFailedOverlay(t, core.OSWindows) })
+	t.Run("WebKitGTK", func(t *testing.T) { testFailedOverlay(t, core.OSLinux) })
 }
 
-func testFailedToy(t *testing.T, platform core.OS) {
+func testFailedOverlay(t *testing.T, platform core.OS) {
 	t.Helper()
 	m, a, _ := testAppOn(t, platform)
 	s := testOverlay(t, m)
@@ -702,12 +698,12 @@ func testFailedToy(t *testing.T, platform core.OS) {
 	// it reports the permanent failure from its first WebView configuration.
 	drainWindowCallbacks(m, a)
 	if s.window.Visible() || s.shown || len(outcome) != 0 || page.Config().PointerEvents != core.WindowPointerNone {
-		t.Fatal("toy presented or captured input before native WebView creation")
+		t.Fatal("overlay presented or captured input before native WebView creation")
 	}
 	reportUnavailable(m, s, page, errors.New("web runtime missing"))
 	m.WaitUntil(time.Second, func() bool { return len(outcome) != 0 })
 	if got := <-outcome; got != "closed" {
-		t.Fatalf("failed toy was %s", got)
+		t.Fatalf("failed overlay was %s", got)
 	}
 	if !s.fatalInit || s.shown || s.ready != nil || s.stopDeadline != nil || s.window.Visible() || !s.window.Closed() {
 		t.Fatal("failed overlay kept a window or a presentation request")
@@ -728,7 +724,7 @@ func testFailedToy(t *testing.T, platform core.OS) {
 	}
 }
 
-func TestWebKitGTKToyMapsAfterCreationBeforeNavigation(t *testing.T) {
+func TestWebKitGTKOverlayMapsAfterCreationBeforeNavigation(t *testing.T) {
 	m, a, _ := testAppOn(t, core.OSLinux)
 	s := testOverlay(t, m)
 	page := m.Surface("index:0")
@@ -739,18 +735,18 @@ func TestWebKitGTKToyMapsAfterCreationBeforeNavigation(t *testing.T) {
 	worker(m, func() bool { s.OnReadyToShow(s.ShowInactive); return true })
 	drainWindowCallbacks(m, a)
 	if s.webCreated || s.shown || s.window.Visible() || s.stopDeadline != nil {
-		t.Fatal("toy mapped before WebKitGTK created its widget")
+		t.Fatal("overlay mapped before WebKitGTK created its widget")
 	}
 	host.CreateWeb("id:desktop-page")
 	drainWindowCallbacks(m, a)
 	if !s.webCreated || !s.shown || !s.window.Visible() || s.foreground || s.focused() || s.page != nil {
-		t.Fatal("toy must map without activation before the first navigation")
+		t.Fatal("overlay must map without activation before the first navigation")
 	}
 	page.Navigate("id:desktop-page", core.WebNavigation{URL: buildinfo.AppOrigin + "/"})
 	page.PostMessage("id:desktop-page", readyMessage)
 	drainWindowCallbacks(m, a)
 	if s.page == nil || !s.page.ready || s.fatalInit || s.IsDestroyed() {
-		t.Fatal("mapped toy did not complete the handshake")
+		t.Fatal("mapped overlay did not complete the handshake")
 	}
 	shows := 0
 	for _, cmd := range page.Window() {
@@ -758,7 +754,7 @@ func TestWebKitGTKToyMapsAfterCreationBeforeNavigation(t *testing.T) {
 		case nsgotest.WindowShow:
 			shows++
 		case nsgotest.WindowOrderFront:
-			t.Fatal("toy requested activation")
+			t.Fatal("overlay requested activation")
 		}
 	}
 	if shows != 1 {

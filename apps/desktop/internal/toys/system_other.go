@@ -27,6 +27,4 @@ func (osProbe) buttonDown() bool { return false }
 
 func (osProbe) idleSeconds() (float64, bool) { return 0, false }
 
-func (osProbe) otherWindows() []otherWindow { return nil }
-
 func (osProbe) close() {}

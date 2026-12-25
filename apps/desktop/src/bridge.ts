@@ -410,6 +410,10 @@ export async function updatePreferences(
   );
 }
 
+export function importLegacyPetMemo(raw: string): Promise<boolean> {
+  return invoke<boolean>("import_legacy_pet_memo", { raw });
+}
+
 /** Saves the desktop toy preferences; the host builds or closes the toys. */
 export async function updateDesktopToys(
   input: DesktopToysPreferences,

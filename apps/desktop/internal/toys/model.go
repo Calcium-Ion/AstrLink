@@ -1,28 +1,15 @@
-// Package toys runs the desktop pet: the big girl outside the main window.
-// She lives in her own transparent page window and draws her orbs with the
-// overview's crew engine; this package builds and places that window,
-// reads the activity for her, and does what a page cannot: which parts of
-// a click-through window take the mouse, where the other apps' windows
-// are, and how long the keyboard and mouse, and the AI, have been idle.
-//
-// macOS, Windows and Linux on X11 have the pet. A Wayland session lets no
-// app place its windows or keep them on top, so there Available is false,
-// nothing is built and the frontend shows no pets page.
+// Package toys hosts the native desktop pet on macOS, Windows and X11.
 package toys
 
 import (
 	"encoding/json"
 	"math"
-	"strings"
 	"time"
+
+	"github.com/QuantumNous/astrlink/desktop/internal/toys/scene"
 )
 
-// PetLabel is the pet window's label; every toy window's starts with
-// labelPrefix.
-const (
-	PetLabel    = "toy-pet"
-	labelPrefix = "toy-"
-)
+const PetLabel = "toy-pet"
 
 const (
 	feedInterval   = time.Second
@@ -44,10 +31,6 @@ const (
 	homesFile = "toy-screens.json"
 )
 
-// IsToy reports whether a window is a toy's: transparent, drawn by its
-// page, never themed.
-func IsToy(label string) bool { return strings.HasPrefix(label, labelPrefix) }
-
 // rect is x, y, width and height in global top-left units: points on
 // macOS, pixels on Windows and Linux.
 type rect struct{ x, y, w, h float64 }
@@ -68,8 +51,6 @@ type screen struct {
 
 // geometry is the screens in global units.
 type geometry struct {
-	// main is the main screen: the pet's until you carry her elsewhere.
-	main rect
 	// screens are every screen, the main one first.
 	screens []screen
 	// dock is the Dock's own frame, as the Dock reports it; macOS only.
@@ -114,61 +95,10 @@ func carriedShift(cursor point, from rect, fromScale float64, to rect, toScale f
 	}
 }
 
-// otherWindow is another app's window on the screens: its number, its
-// kind and its frame. Only macOS lists them.
-type otherWindow struct {
-	id    int64
-	kind  string
-	frame rect
-}
-
-// FrameWin is another app's window as a pet sees it.
-type FrameWin struct {
-	ID   int64   `json:"id"`
-	Kind string  `json:"kind"`
-	X    float64 `json:"x"`
-	Y    float64 `json:"y"`
-	W    float64 `json:"w"`
-	H    float64 `json:"h"`
-}
-
-type FrameDock struct {
-	X0 float64 `json:"x0"`
-	X1 float64 `json:"x1"`
-	Y  float64 `json:"y"`
-}
-
-// Frames is what a pet sees on her screen, in her window's points.
-type Frames struct {
-	Wins  []FrameWin `json:"wins"`
-	Dock  *FrameDock `json:"dock"`
-	Floor float64    `json:"floor"`
-	Top   float64    `json:"top"`
-	Full  bool       `json:"full"`
-	W     float64    `json:"w"`
-	H     float64    `json:"h"`
-}
-
-// framesOn is what a pet sees on her screen: the other apps' windows on
-// it front to back, the Dock if it sits at its bottom, the floor and the
-// menu bar, whose height minTop is at least.
-func framesOn(s screen, dock *rect, others []otherWindow, minTop float64) Frames {
+// sceneGeometry converts the work area and bottom Dock to panel points.
+func sceneGeometry(s screen, dock *rect, minTop, dpr float64) scene.Geometry {
 	m, scale := s.frame, s.scale
-	out := Frames{Wins: []FrameWin{}}
-	for _, other := range others {
-		o := other.frame
-		if math.Abs(o.x-m.x) < 1 && math.Abs(o.y-m.y) < 1 && math.Abs(o.w-m.w) < 1 && math.Abs(o.h-m.h) < 1 {
-			out.Full = true
-		}
-		if o.w/scale < 120 || o.h/scale < 60 || o.x+o.w < m.x || o.x > m.x+m.w || o.y+o.h < m.y || o.y > m.y+m.h {
-			continue
-		}
-		out.Wins = append(out.Wins, FrameWin{ID: other.id, Kind: other.kind,
-			X: (o.x - m.x) / scale, Y: (o.y - m.y) / scale, W: o.w / scale, H: o.h / scale})
-		if len(out.Wins) >= 40 {
-			break
-		}
-	}
+	out := scene.Geometry{Bounds: scene.Rect{X: m.x, Y: m.y, W: m.w, H: m.h}, Scale: scale, DPR: dpr}
 	// A Dock kept at the bottom of this screen leaves a strip under the
 	// visible frame; hidden, at a side or on another screen, there is none
 	// to stand on.
@@ -177,12 +107,12 @@ func framesOn(s screen, dock *rect, others []otherWindow, minTop float64) Frames
 	if dock != nil && dockHeight > 8 && math.Abs(dock.y+dock.h-(m.y+m.h)) < 2 {
 		x0, x1 := math.Max(dock.x-m.x, 0)/scale, math.Min(dock.x+dock.w-m.x, m.w)/scale
 		if x1-x0 >= 60 {
-			out.Dock = &FrameDock{X0: x0, X1: x1, Y: (v.y + v.h - m.y) / scale}
+			out.Dock = &scene.Dock{X0: x0, X1: x1, Y: (v.y + v.h - m.y) / scale}
 		}
 	}
-	out.Floor = m.h/scale - 2
+	out.Floor = math.Floor(m.h/scale) - 2
 	out.Top = math.Max((v.y-m.y)/scale, minTop)
-	out.W, out.H = m.w/scale, m.h/scale
+	out.W, out.H = math.Round(m.w/scale), math.Floor(m.h/scale)
 	return out
 }
 
@@ -195,21 +125,6 @@ func petArea(monitor, work rect) rect {
 		work.h--
 	}
 	return work
-}
-
-// HitRect is a part of a toy window, in its own points, that hovers or
-// takes clicks.
-type HitRect struct {
-	X float64 `json:"x"`
-	Y float64 `json:"y"`
-	W float64 `json:"w"`
-	H float64 `json:"h"`
-	// Click takes clicks; otherwise only hover is reported.
-	Click bool `json:"click,omitempty"`
-}
-
-func (r HitRect) contains(x, y float64) bool {
-	return x >= r.X && x < r.X+r.W && y >= r.Y && y < r.Y+r.H
 }
 
 // aiQuietSeconds is how long the AI has done nothing in an activity
@@ -269,37 +184,4 @@ func awayAfter(idleWait, busyWait, aiQuiet float64) float64 {
 		return idleWait
 	}
 	return math.Max(busyWait, idleWait)
-}
-
-// kindOf sorts another app's window by its owner's name.
-func kindOf(owner string) string {
-	owner = strings.ToLower(owner)
-	for _, group := range []struct {
-		kind  string
-		names []string
-	}{
-		{"term", []string{"terminal", "iterm", "warp", "ghostty", "kitty", "alacritty", "wezterm", "hyper", "tabby", "rio", "termius"}},
-		{"code", []string{"code", "cursor", "zed", "intellij", "goland", "pycharm", "webstorm", "rustrover", "clion", "phpstorm",
-			"rider", "android studio", "sublime", "nova", "windsurf", "trae", "fleet", "bbedit", "textmate", "emacs"}},
-		{"web", []string{"safari", "chrome", "chromium", "firefox", "arc", "edge", "brave", "opera", "vivaldi", "zen", "orion",
-			"dia", "comet", "duckduckgo"}},
-	} {
-		for _, name := range group.names {
-			if strings.Contains(owner, name) {
-				return group.kind
-			}
-		}
-	}
-	return "other"
-}
-
-func screenScale(g *geometry, frame rect) float64 {
-	if g != nil {
-		for _, s := range g.screens {
-			if s.frame == frame {
-				return s.scale
-			}
-		}
-	}
-	return 0
 }

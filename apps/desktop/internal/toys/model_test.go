@@ -66,36 +66,20 @@ func TestAPetLivesOnTheScreenSheWasCarriedTo(t *testing.T) {
 	}
 }
 
-func TestEachScreenShowsItsOwnWindowsAndDock(t *testing.T) {
+func TestEachScreenShowsItsOwnDock(t *testing.T) {
 	laptop := screen{frame: rect{0, 0, 1512, 982}, visible: rect{0, 33, 1512, 949}, scale: 1}
 	big := screen{frame: rect{1512, -200, 3008, 1692}, visible: rect{1512, -175, 3008, 1595}, scale: 1}
-	others := []otherWindow{
-		{id: 1, kind: "term", frame: rect{100, 200, 800, 500}},
-		{id: 2, kind: "code", frame: rect{2000, 100, 1200, 900}},
-	}
 	// The Dock sits at the bottom of the big screen.
 	dock := &rect{2600, 1420, 800, 72}
 
-	onBig := framesOn(big, dock, others, 24)
-	if len(onBig.Wins) != 1 || onBig.Wins[0].ID != 2 {
-		t.Fatalf("%+v", onBig.Wins)
-	}
-	// In the big screen's own points.
-	if onBig.Wins[0].X != 488 || onBig.Wins[0].Y != 300 {
-		t.Fatalf("%+v", onBig.Wins[0])
-	}
+	onBig := sceneGeometry(big, dock, 24, 1)
 	if onBig.Dock == nil || onBig.Dock.X0 != 1088 || onBig.Dock.Y != 1620 || onBig.Top != 25 || onBig.Floor != 1690 {
 		t.Fatalf("%+v %+v", onBig, onBig.Dock)
 	}
 
-	onLaptop := framesOn(laptop, dock, others, 24)
-	if len(onLaptop.Wins) != 1 || onLaptop.Wins[0].ID != 1 || onLaptop.Dock != nil || onLaptop.Top != 33 || onLaptop.Full {
-		t.Fatalf("%+v", onLaptop)
-	}
-	// The page reads a missing Dock as null and every window list as a list.
-	data, err := json.Marshal(framesOn(laptop, nil, nil, 0))
-	if err != nil || string(data) != `{"wins":[],"dock":null,"floor":980,"top":33,"full":false,"w":1512,"h":982}` {
-		t.Fatal(string(data), err)
+	onLaptop := sceneGeometry(laptop, dock, 24, 2)
+	if onLaptop.Dock != nil || onLaptop.Top != 33 || onLaptop.DPR != 2 {
+		t.Fatal(onLaptop)
 	}
 }
 
@@ -104,15 +88,10 @@ func TestAScaledScreenIsToldInItsOwnPoints(t *testing.T) {
 	// a 100% one.
 	plain := screen{frame: rect{0, 0, 1920, 1079}, visible: rect{0, 0, 1920, 1079}, scale: 1}
 	scaled := screen{frame: rect{1920, 0, 2560, 1536}, visible: rect{1920, 0, 2560, 1536}, scale: 1.5}
-	others := []otherWindow{{id: 7, kind: "web", frame: rect{2220, 150, 1500, 900}}}
-	frames := framesOn(scaled, nil, others, 0)
-	if frames.W != 2560/1.5 || frames.H != 1024 || frames.Floor != 1022 {
+	frames := sceneGeometry(scaled, nil, 0, 1.5)
+	if frames.W != 1707 || frames.H != 1024 || frames.Floor != 1022 {
 		t.Fatalf("%+v", frames)
 	}
-	if frames.Wins[0].X != 200 || frames.Wins[0].W != 1000 {
-		t.Fatalf("%+v", frames.Wins[0])
-	}
-
 	// Carried from the plain screen onto the scaled one, the spot in your
 	// hand stays under the mouse: (2100 - 1920) / 1.5 = 120 points into
 	// the new window, 2100 points into the old one.
@@ -161,16 +140,5 @@ func TestTheAIIsQuietOnlyAfterItsLastCallEnds(t *testing.T) {
 		if got := aiQuietSeconds(activity, now); !math.IsInf(got, 1) {
 			t.Fatal(string(activity), got)
 		}
-	}
-}
-
-func TestOtherWindowsAreSortedByTheirApp(t *testing.T) {
-	for owner, kind := range map[string]string{"iTerm2": "term", "Visual Studio Code": "code", "Google Chrome": "web", "Finder": "other"} {
-		if got := kindOf(owner); got != kind {
-			t.Fatal(owner, got)
-		}
-	}
-	if !IsToy(PetLabel) || IsToy("main") {
-		t.Fatal("toy labels")
 	}
 }

@@ -1,5 +1,4 @@
-// How much the desktop pet moves, by level, and the preferences she reads
-// live; the feed replaces them when settings change.
+// Motion settings for the local pet preview.
 import {
   defaultDesktopToys,
   type DesktopToysPreferences,
@@ -27,7 +26,3 @@ export const cfg: { prefs: DesktopToysPreferences } = {
 };
 
 export const motion = (): Motion => MOTION[cfg.prefs.level];
-
-/** Must match the labels in `internal/toys`. */
-export const TOY_LABELS = { pet: "toy-pet" } as const;
-export type ToyLabel = (typeof TOY_LABELS)[keyof typeof TOY_LABELS];

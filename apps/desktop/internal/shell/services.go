@@ -166,8 +166,8 @@ func SetAppearance(theme string) {
 	}
 }
 
-func Cursor() (core.Point, bool) {
-	p, err := await(Context(), func(cx *core.Scope, done func(core.Point, error)) {
+func Cursor(ctx context.Context) (core.Point, bool) {
+	p, err := await(ctx, func(cx *core.Scope, done func(core.Point, error)) {
 		desktop.CursorPoint(cx, func(p core.Point, ok bool) {
 			if !ok {
 				done(p, errors.New("cursor unavailable"))
@@ -179,8 +179,8 @@ func Cursor() (core.Point, bool) {
 	return p, err == nil
 }
 
-func IdleTime() (float64, bool) {
-	v, err := await(Context(), func(cx *core.Scope, done func(time.Duration, error)) {
+func IdleTime(ctx context.Context) (float64, bool) {
+	v, err := await(ctx, func(cx *core.Scope, done func(time.Duration, error)) {
 		desktop.IdleTime(cx, func(d time.Duration, ok bool) {
 			if !ok {
 				done(0, errors.New("idle time unavailable"))

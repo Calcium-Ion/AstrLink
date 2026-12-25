@@ -22,8 +22,6 @@ type WindowOptions struct {
 	Tray                                     *Tray
 	Gap                                      int
 	ReadyTimeout                             time.Duration
-	// OnDetach runs on the graph. It must not dispatch back to the graph.
-	OnDetach func(bridge.Caller)
 }
 
 type windowState struct {
@@ -43,7 +41,8 @@ func newSurface(label string, o WindowOptions, native *nativeSurface) *Surface {
 	var s *Surface
 	err := a.Do(a.ctx, func() error {
 		if existing := a.windows[label]; existing != nil {
-			if existing.native == (native != nil) && existing.options.Panel == o.Panel {
+			if existing.native == (native != nil) && existing.options.Panel == o.Panel &&
+				(existing.options.NoActivate == o.NoActivate || native == nil) {
 				s = existing
 			}
 			return nil
@@ -96,6 +95,19 @@ func newSurface(label string, o WindowOptions, native *nativeSurface) *Surface {
 			s.window.OnClosing(s.listeners, func(c *desktop.WindowClosing) {
 				if s.interceptClose() {
 					c.Cancel()
+					return
+				}
+				if s.native && o.Panel && !c.Canceled() {
+					// NSGo discards uncommitted window commands on disposal.
+					// Always cancel platform closes so a second request before the
+					// commit cannot dispose the window ahead of WindowPointerNone;
+					// the single deferred Window.Close bypasses OnClosing after commit.
+					c.Cancel()
+					s.releasePanelInput()
+					if !s.closeScheduled.Swap(true) {
+						cx := s.window.Scope()
+						cx.Post(func() { cx.Post(s.window.Close) })
+					}
 				}
 			})
 			if w, ok := any(s.window).(focusWindow); ok {
@@ -117,6 +129,10 @@ func newSurface(label string, o WindowOptions, native *nativeSurface) *Surface {
 			}
 			cx.Effect(func() { s.observe(cx) })
 			if s.native {
+				if o.NoActivate {
+					cx.Cleanup(s.releasePanelInput)
+					s.watchOverlay(cx)
+				}
 				s.window.OnPlacementError(cx, s.placementFailed)
 				root := native.mount(cx, s.enqueue)
 				if s.fitContent {
@@ -225,6 +241,9 @@ func (s *Surface) OnClosed(fn func()) { s.do(func() { s.onClosed = fn }) }
 
 func (s *Surface) present(fn func()) {
 	s.do(func() {
+		if s.native && s.options.NoActivate && !desktop.Transparent(s.window.Scope()) {
+			return
+		}
 		s.foreground = !s.options.NoActivate
 		if !s.native && (s.closeFailedOverlay() || s.failIfUnavailable()) {
 			return
@@ -270,6 +289,9 @@ func (s *Surface) Focus() { s.present(func() { s.window.Focus() }) }
 func (s *Surface) Close() { s.Destroy() }
 
 func (s *Surface) Destroy() {
+	if s != nil && s.native && s.options.Panel {
+		s.do(s.releasePanelInput)
+	}
 	s.do(func() {
 		s.pendingUnanchoredShow = false
 		s.window.Close()
@@ -291,21 +313,6 @@ func (s *Surface) SetAlwaysOnTop(on bool) {
 }
 
 func (s *Surface) SetTitle(title string) { s.do(func() { desktop.SetTitle(s.window.Scope(), title) }) }
-
-// SetIgnoreMouseEvents applies a poll result only to the page that supplied
-// its hit regions. Detach may have run while this operation was queued.
-func (s *Surface) SetIgnoreMouseEvents(caller bridge.Caller, ignore bool) {
-	s.do(func() {
-		if s.page == nil || s.page.caller != caller {
-			return
-		}
-		events := desktop.WindowPointerAuto
-		if ignore {
-			events = desktop.WindowPointerNone
-		}
-		desktop.SetWindowPointerEvents(s.window.Scope(), events)
-	})
-}
 
 func (s *Surface) snapshot() (v windowState) {
 	s.do(func() { v = s.state; v.visible = s.window.Visible(); v.focused = s.focused() })
@@ -345,7 +352,9 @@ func capabilities() (c desktop.WindowCapabilities) {
 	return
 }
 
-func CanOverlay() bool {
+// CanNativeOverlay checks desktop placement and compositing independently
+// of the optional WebView transparency extension.
+func CanNativeOverlay() bool {
 	c := capabilities()
-	return c.Place && c.Transparent && supportsTransparency()
+	return c.Place && c.Transparent
 }
