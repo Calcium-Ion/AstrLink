@@ -188,7 +188,12 @@ func TestPluginApprovalNativeWindow(t *testing.T) {
 		t.Fatal("old id remained live")
 	}
 	w.Key("Escape")
-	m.WaitUntil(time.Second, func() bool { return len(m.Surfaces()) == 0 })
+	m.WaitUntil(time.Second, func() bool {
+		f.a.pluginPresentation.Lock()
+		cleared := f.a.pluginPresentation.session == nil
+		f.a.pluginPresentation.Unlock()
+		return len(m.Surfaces()) == 0 && cleared
+	})
 	if f.a.PluginReviewLive(old, second) || len(f.a.approvalSubscribers()) != 0 || f.p.Approvals.Current() == nil || m.Badge != 1 || m.Quits != 0 || len(f.router.finished) != 0 {
 		t.Fatal("Escape decided or leaked review")
 	}

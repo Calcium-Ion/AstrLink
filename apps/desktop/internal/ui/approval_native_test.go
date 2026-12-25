@@ -167,7 +167,12 @@ func TestNativeRawApprovalWindow(t *testing.T) {
 		t.Fatal("explicit focus did not reuse surface")
 	}
 	w.Key("Escape")
-	f.m.WaitUntil(time.Second, func() bool { return len(f.m.Surfaces()) == 0 })
+	f.m.WaitUntil(time.Second, func() bool {
+		f.a.rawApproval.Lock()
+		cleared := f.a.rawApproval.current == nil
+		f.a.rawApproval.Unlock()
+		return len(f.m.Surfaces()) == 0 && cleared
+	})
 	if f.m.Quits != 0 || f.r.prompts.Load()+f.r.posts.Load()+f.r.deletes.Load() != 0 || len(f.a.approvalSubscribers()) != 0 {
 		t.Fatal("dismissal leaked a subscription or acted")
 	}
