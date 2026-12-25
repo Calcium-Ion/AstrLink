@@ -683,17 +683,6 @@ export interface Opened {
 }
 
 /**
- * PendingPluginApproval is a change waiting for the user: the plugin, what
- * Core said it grants, and the change to send again once confirmed.
- */
-export interface PendingPluginApproval {
-  id: string;
-  key: string;
-  /** Approval is Core's description of what the change grants. */
-  approval: unknown;
-}
-
-/**
  * PetCharacter is who the big pet is: one of the drawn girls, or whoever
  * has the most conversations going.
  */
@@ -1167,7 +1156,6 @@ export type TrayActionKind =
   | "copy_address"
   | "core"
   | "refresh"
-  | "raw_access"
   | "quit";
 
 /**
@@ -1991,10 +1979,7 @@ export const Privacy = {
   },
 } as const;
 
-/**
- * Raw is the operator's raw content: agent requests and grants, the unlock
- * and the raw password.
- */
+/** Raw exposes operator sealing and unlock commands to the desktop bridge. */
 export const Raw = {
   /**
    * AcknowledgeRawKey accepts a raw key replaced outside the desktop, such as
@@ -2007,32 +1992,12 @@ export const Raw = {
     return call("Raw.AcknowledgeRawKey", arg);
   },
   /**
-   * DecideRawAccess decides one agent request. An approval carries the proof
-   * the dialog collected, sent once; refusals the dialog recovers from come
-   * back as outcomes.
-   */
-  decideRawAccess(
-    grantID: string,
-    decision: string,
-    arg: ProofArg | null,
-  ): Promise<ProofOutcome> {
-    return call("Raw.DecideRawAccess", grantID, decision, arg);
-  },
-  /**
    * EnrollRawBiometric sets up Touch ID for raw content with the raw
    * password, for a password set before Touch ID was offered or after it was
    * turned off. Refusals come back as outcomes, so the dialog can ask again.
    */
   enrollRawBiometric(password: string): Promise<ProofOutcome> {
     return call("Raw.EnrollRawBiometric", password);
-  },
-  /**
-   * ListRawAccess lists agent requests awaiting the operator's decision, the
-   * timed grants still running, and whether an approval needs the raw
-   * password.
-   */
-  listRawAccess(): Promise<unknown> {
-    return call("Raw.ListRawAccess");
   },
   /**
    * LockRaw is the operator's own lock, which also revokes every agent
@@ -2055,10 +2020,6 @@ export const Raw = {
    */
   removeRawBiometric(): Promise<unknown> {
     return call("Raw.RemoveRawBiometric");
-  },
-  /** RevokeRawGrant ends a running lasting agent grant before it expires. */
-  revokeRawGrant(grantID: string): Promise<unknown> {
-    return call("Raw.RevokeRawGrant", grantID);
   },
   /**
    * SetRawPassword sets, changes, or resets the raw password. password is the
@@ -2245,12 +2206,12 @@ export const Toys = {
 /**
  * Plugins is the plugin page: list, rescan, settings, credentials, tests,
  * status, installs from source, the marketplace, and the plugins' part in
- * a session; and the confirmation window's change.
+ * a session.
  */
 export const Plugins = {
   /**
-   * OpenPluginApproval brings the confirmation window back, for a change
-   * still waiting; false when none waits.
+   * OpenPluginApproval lets the main window reopen native review.
+   * Returns false when no change is waiting.
    */
   openPluginApproval(): Promise<boolean> {
     return call("Plugins.OpenPluginApproval");
@@ -2267,26 +2228,6 @@ export const Plugins = {
     input: unknown,
   ): Promise<unknown> {
     return call("Plugins.PluginAction", action, key, name, input);
-  },
-  /**
-   * PluginApprovalDecide decides the change waiting for confirmation. Only
-   * the confirmation window may: what runs in the main window cannot confirm
-   * for the user. kept are the added capabilities the user left ticked; nil
-   * keeps them all.
-   */
-  pluginApprovalDecide(
-    id: string,
-    approve: boolean,
-    kept: string[] | null,
-  ): Promise<void> {
-    return call("Plugins.PluginApprovalDecide", id, approve, kept);
-  },
-  /**
-   * PluginApprovalPending is the change waiting in the confirmation window,
-   * for that window alone.
-   */
-  pluginApprovalPending(): Promise<PendingPluginApproval | null> {
-    return call("Plugins.PluginApprovalPending");
   },
   /**
    * SessionPlugins reads the plugins' part in a session, pauses or resumes a
@@ -2774,11 +2715,6 @@ export const events = {
   pluginApprovalFinished: event<PluginApprovalFinished>(
     "plugin-approval-finished",
   ),
-  /**
-   * PluginApprovalChanged tells the plugin confirmation window that a
-   * newer change replaced the one it shows.
-   */
-  pluginApprovalChanged: event<{}>("plugin-approval-changed"),
   /**
    * WindowResized tells a window's page that it was resized, maximized or
    * went into or out of full screen, so a custom title bar reads its

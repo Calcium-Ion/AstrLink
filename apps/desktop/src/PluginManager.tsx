@@ -35,7 +35,11 @@ import {
   updatePlugin,
   updatePluginHostSettings,
 } from "./bridge";
-import { controlErrorCode, controlErrorMessage } from "./control-error";
+import {
+  controlErrorCode,
+  controlErrorMessage,
+  pluginApprovalPendingID,
+} from "./control-error";
 import { isWebEdition } from "./edition";
 import { PluginApprovalSummary } from "./PluginApprovalSummary";
 import { useT } from "./i18n";
@@ -73,7 +77,11 @@ import {
 import { capabilityLabel } from "./plugin-labels";
 import { PluginOverview } from "./PluginOverview";
 import { RequestPluginInstances } from "./RequestPluginInstances";
-import { PluginSettingsForm, type CredentialInput } from "./PluginSettingsForm";
+import {
+  PluginSettingsForm,
+  type CredentialInput,
+  type SavedCredentialEntry,
+} from "./PluginSettingsForm";
 import type { PluginProviderChoice } from "./ServiceManager";
 import type { Service } from "./service-model";
 import {
@@ -92,6 +100,44 @@ import {
   type PluginSummary,
 } from "./plugin-model";
 import { DailyEffects } from "./PluginEffects";
+
+type WaitingApproval = { key: string; id: string | null };
+type AfterApproval = (
+  detail: PluginDetail,
+  preserveForm?: boolean,
+) => Promise<void>;
+
+// Serialize credential writes per plugin across remounts so an in-flight older
+// save can never overwrite a newer credential write.
+const pluginCredentialQueues = new Map<string, Promise<unknown>>();
+let nextCredentialEpoch = 0;
+const pluginCredentialEpochs = new Map<string, number>();
+
+function bumpCredentialEpoch(key: string): number {
+  const next = ++nextCredentialEpoch;
+  pluginCredentialEpochs.set(key, next);
+  return next;
+}
+
+function enqueuePluginCredential<T>(
+  key: string,
+  run: () => Promise<T>,
+): Promise<T> {
+  const prev = pluginCredentialQueues.get(key) ?? Promise.resolve();
+  const next = prev.then(run, run);
+  const tail = next.then(
+    () => {
+      if (pluginCredentialQueues.get(key) === tail)
+        pluginCredentialQueues.delete(key);
+    },
+    () => {
+      if (pluginCredentialQueues.get(key) === tail)
+        pluginCredentialQueues.delete(key);
+    },
+  );
+  pluginCredentialQueues.set(key, tail);
+  return next;
+}
 
 type DetailTab =
   | "overview"
@@ -188,7 +234,9 @@ export function PluginManager({
   // desktop's confirmation window (awaiting), or in the web console's own
   // dialog (confirming). afterApproval finishes what the change began, such
   // as the credentials of a server it added.
-  const [awaiting, setAwaiting] = useState<string | null>(null);
+  const [awaiting, setAwaiting] = useState<WaitingApproval | null>(null);
+  // An event can arrive twice or during the reopen call, before React renders.
+  const waiting = useRef<WaitingApproval | null>(null);
   const [confirming, setConfirming] = useState<{
     key: string;
     update: PluginSettingsUpdate;
@@ -210,11 +258,36 @@ export function PluginManager({
   // own confirmation.
   const [confirmingWebUi, setConfirmingWebUi] = useState(false);
   const ui = usePluginUi();
-  const afterApproval = useRef<{
-    key: string;
-    run: (detail: PluginDetail | null) => Promise<void>;
-  } | null>(null);
+  const approvalOpRef = useRef(0);
+  const detailLoadSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  const settingsDirtyRef = useRef(false);
+  const savedCredentialIdRef = useRef(0);
+  const [savedCredentials, setSavedCredentials] = useState<
+    SavedCredentialEntry[]
+  >([]);
+  const handleSettingsDirtyChange = useCallback((dirty: boolean) => {
+    settingsDirtyRef.current = dirty;
+  }, []);
+  const handleAckSavedCredentials = useCallback((maxId: number) => {
+    setSavedCredentials((prev) => prev.filter((entry) => entry.id > maxId));
+  }, []);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const afterApproval = useRef<
+    (WaitingApproval & { op: number; run: AfterApproval }) | null
+  >(null);
   const selectedRef = useRef<string | null>(null);
+  const detailRef = useRef<PluginDetail | null>(null);
+  const reconciledWaiting = useRef<{
+    key: string;
+    id: string | null;
+    op: number;
+  } | null>(null);
   const [host, setHost] = useState<PluginHostSettings | null>(null);
   const [hostError, setHostError] = useState<string | null>(null);
 
@@ -288,15 +361,36 @@ export function PluginManager({
   }, [coreSessionKey, isReady, loadList]);
 
   const loadDetail = useCallback(
-    async (key: string) => {
+    async (
+      key: string,
+      approvalOp?: number,
+      options?: { preserveForm?: boolean },
+    ) => {
+      const seq = ++detailLoadSeqRef.current;
+      const opStale = () =>
+        approvalOp !== undefined && approvalOp !== approvalOpRef.current;
       try {
         const next = await getPlugin(key);
-        setDetail(next);
-        setRevision((current) => current + 1);
-        setDetailError(null);
+        if (opStale()) return null;
+        const formStale =
+          seq !== detailLoadSeqRef.current ||
+          (options?.preserveForm === true && settingsDirtyRef.current);
+        if (!formStale) {
+          setDetail(next);
+          setRevision((current) => current + 1);
+          setDetailError(null);
+        }
         return next;
       } catch (error) {
-        setDetailError(controlErrorMessage(error, t("plugins.detailFailed")));
+        if (!opStale() && seq === detailLoadSeqRef.current) {
+          const message = controlErrorMessage(error, t("plugins.detailFailed"));
+          if (options?.preserveForm === true && settingsDirtyRef.current) {
+            // Keep an edited settings form mounted; report via actionError instead.
+            setActionError(message);
+          } else {
+            setDetailError(message);
+          }
+        }
         return null;
       }
     },
@@ -321,6 +415,7 @@ export function PluginManager({
   );
 
   useEffect(() => {
+    settingsDirtyRef.current = false;
     setDetail(null);
     setStatus(null);
     setStats(null);
@@ -360,9 +455,13 @@ export function PluginManager({
   }
 
   /** Shows a detail Core sent and the list row of its state. */
-  function show(next: PluginDetail) {
+  function show(next: PluginDetail, preserveForm = false) {
+    detailLoadSeqRef.current++;
     setDetail(next);
-    setRevision((current) => current + 1);
+    if (!(preserveForm && settingsDirtyRef.current)) {
+      settingsDirtyRef.current = false;
+      setRevision((current) => current + 1);
+    }
     setList((current) =>
       current
         ? {
@@ -377,6 +476,30 @@ export function PluginManager({
     );
   }
 
+  function invalidateApprovalWork(key: string) {
+    approvalOpRef.current++;
+    bumpCredentialEpoch(key);
+    if (waiting.current?.key === key) {
+      waiting.current = null;
+      setAwaiting(null);
+    }
+    if (reconciledWaiting.current?.key === key) {
+      reconciledWaiting.current = null;
+    }
+    if (afterApproval.current?.key === key) {
+      afterApproval.current = null;
+    }
+  }
+
+  function waitForApproval(key: string, error: unknown, run?: AfterApproval) {
+    const current = { key, id: pluginApprovalPendingID(error) };
+    waiting.current = current;
+    reconciledWaiting.current = null;
+    const op = ++approvalOpRef.current;
+    afterApproval.current = run ? { ...current, op, run } : null;
+    setAwaiting(current);
+  }
+
   /**
    * Saves a change of a plugin's settings. One that grants the plugin more
    * waits for the user, and comes back as "waiting": in the desktop's
@@ -386,18 +509,26 @@ export function PluginManager({
     key: string,
     update: PluginSettingsUpdate,
     approved = false,
+    run?: AfterApproval,
   ): Promise<PluginDetail | "waiting"> {
     try {
-      return approved
+      const saved = approved
         ? await updatePlugin(key, update, true)
         : await updatePlugin(key, update);
+      if (!mountedRef.current) return saved;
+      if (!approved) invalidateApprovalWork(key);
+      return saved;
     } catch (error) {
+      if (!mountedRef.current) throw error;
       if (controlErrorCode(error) === "approval_pending") {
-        setAwaiting(key);
+        waitForApproval(key, error, run);
         return "waiting";
       }
       const approval = pluginApprovalOf(error);
       if (approval) {
+        const op = ++approvalOpRef.current;
+        reconciledWaiting.current = null;
+        afterApproval.current = run ? { key, id: null, op, run } : null;
         setConfirming({
           key,
           update,
@@ -412,15 +543,32 @@ export function PluginManager({
 
   /** Shows a plugin again once a change of it was decided elsewhere. */
   const reloadDecided = useCallback(
-    async (key: string, approved: boolean) => {
+    async (
+      key: string,
+      approved: boolean,
+      id: string | null = null,
+      preserveForm = false,
+    ) => {
       void loadList();
       const pending = afterApproval.current;
-      afterApproval.current = null;
-      if (selectedRef.current !== key) return;
-      const next = await loadDetail(key);
-      if (approved && pending?.key === key) await pending.run(next);
+      const matches =
+        pending !== null && pending.key === key && pending.id === id;
+      const next =
+        selectedRef.current === key
+          ? await loadDetail(key, approvalOpRef.current, { preserveForm })
+          : null;
+      // A newer change or unmount can replace this callback while loading.
+      if (!mountedRef.current) return;
+      if (matches && afterApproval.current === pending) {
+        if (approved && next != null && pending.op === approvalOpRef.current) {
+          await pending.run(next, preserveForm);
+        }
+        if (afterApproval.current === pending) afterApproval.current = null;
+      }
       if (approved && next?.enabled) {
-        setTab("overview");
+        if (!(preserveForm && settingsDirtyRef.current)) {
+          setTab("overview");
+        }
         setLinkPlay((count) => count + 1);
         if (next.hooks.includes("describeStatus")) void loadStatus(key);
       }
@@ -433,12 +581,60 @@ export function PluginManager({
   }, [selectedKey]);
 
   useEffect(() => {
+    detailRef.current = detail;
+  }, [detail]);
+
+  useEffect(() => {
     let stop: (() => void) | undefined;
     let stopped = false;
     void listenPluginApprovalFinished((finished) => {
-      setAwaiting((current) => (current === finished.key ? null : current));
-      if (finished.error) setActionError(finished.error);
-      void reloadDecided(finished.key, finished.approved && !finished.error);
+      if (stopped) return;
+      const matchesTarget = (
+        target: { key: string; id: string | null } | null,
+      ) =>
+        target !== null &&
+        target.key === finished.key &&
+        (target.id !== null
+          ? target.id === finished.id
+          : isWebEdition || !finished.id);
+      const active = matchesTarget(waiting.current) ? waiting.current : null;
+      const late =
+        !active &&
+        matchesTarget(reconciledWaiting.current) &&
+        reconciledWaiting.current!.op === approvalOpRef.current
+          ? reconciledWaiting.current
+          : null;
+      const matched = active ?? late;
+      if (!matched) {
+        // An install can finish after its dialog has closed. Refresh only the
+        // sidebar list so a delayed detail read never clobbers an open or
+        // loading settings form with unsaved edits.
+        if (finished.approved && !finished.error) {
+          void loadList();
+        }
+        return;
+      }
+      if (active) {
+        waiting.current = null;
+        setAwaiting(null);
+      }
+      if (late) {
+        reconciledWaiting.current = null;
+      }
+      if (finished.error) {
+        const failure = pluginInstallFailureOf(finished.error);
+        setActionError(
+          failure
+            ? installFailureText(failure, t)
+            : controlErrorMessage(finished.error, t("plugins.saveFailed")),
+        );
+      }
+      void reloadDecided(
+        matched.key,
+        finished.approved && !finished.error,
+        matched.id,
+        late !== null,
+      );
     }).then((unlisten) => {
       if (stopped) unlisten();
       else stop = unlisten;
@@ -447,7 +643,32 @@ export function PluginManager({
       stopped = true;
       stop?.();
     };
-  }, [reloadDecided]);
+  }, [loadDetail, loadList, reloadDecided, t]);
+
+  async function reconcileApproval(key: string) {
+    await loadList();
+    if (selectedRef.current === key) await loadDetail(key);
+  }
+
+  async function reopenApproval() {
+    const current = waiting.current;
+    if (!current) return;
+    const op = approvalOpRef.current;
+    try {
+      if ((await openPluginApproval()) || waiting.current !== current) return;
+      // Move into reconciledWaiting BEFORE awaiting loadList so a matching
+      // replay arriving while loadList is in flight already preserves an edited form.
+      waiting.current = null;
+      setAwaiting(null);
+      if (op === approvalOpRef.current) {
+        reconciledWaiting.current = { key: current.key, id: current.id, op };
+      }
+      await loadList();
+    } catch (error) {
+      if (waiting.current === current || reconciledWaiting.current?.op === op)
+        setActionError(controlErrorMessage(error, t("plugins.loadFailed")));
+    }
+  }
 
   /** Shows the plugin an install put in place. */
   const showInstalled = useCallback(
@@ -480,7 +701,7 @@ export function PluginManager({
       void loadList();
     } catch (error) {
       if (controlErrorCode(error) === "approval_pending") {
-        setAwaiting(key);
+        waitForApproval(key, error);
         return;
       }
       const approval = pluginApprovalOf(error);
@@ -527,6 +748,8 @@ export function PluginManager({
     try {
       const next = await change();
       if (next === "waiting") return false;
+      detailLoadSeqRef.current++;
+      settingsDirtyRef.current = false;
       setDetail(next);
       setRevision((current) => current + 1);
       setList((current) =>
@@ -594,46 +817,108 @@ export function PluginManager({
   ) {
     setBusy(true);
     setActionError(null);
-    const saveCredentials = async (start: PluginDetail | null) => {
-      let next = start;
-      for (const credential of credentials) {
-        const current = next ?? detail;
-        const origin =
-          credential.origin ??
-          (current ? serverOrigin(current, credential.name) : undefined);
-        if (!origin) throw new Error(t("plugins.settings.noOrigin"));
-        next = await savePluginCredential(key, credential.name, {
-          secret: credential.secret,
-          origin,
-        });
-      }
-      return next;
-    };
+    // Reserve the credential epoch when the user submits so an old approval
+    // resolving after a remount + newer save can never allocate a fresh epoch.
+    const credentialEpoch =
+      credentials.length > 0 ? bumpCredentialEpoch(key) : 0;
+    const saveCredentials = (
+      start: PluginDetail | null,
+      expectedOp: number,
+      epoch: number,
+      onSavedCredential?: (name: string, secret: string) => void,
+    ): Promise<PluginDetail | null> =>
+      enqueuePluginCredential(key, async () => {
+        let next = start;
+        for (const credential of credentials) {
+          if (
+            !mountedRef.current ||
+            expectedOp !== approvalOpRef.current ||
+            pluginCredentialEpochs.get(key) !== epoch
+          ) {
+            return null;
+          }
+          const current = next ?? detailRef.current;
+          const origin =
+            credential.origin ??
+            (current ? serverOrigin(current, credential.name) : undefined);
+          if (!origin) throw new Error(t("plugins.settings.noOrigin"));
+          next = await savePluginCredential(key, credential.name, {
+            secret: credential.secret,
+            origin,
+          });
+          if (mountedRef.current) {
+            onSavedCredential?.(credential.name, credential.secret);
+          }
+        }
+        return mountedRef.current &&
+          expectedOp === approvalOpRef.current &&
+          pluginCredentialEpochs.get(key) === epoch
+          ? next
+          : null;
+      });
     try {
       let next: PluginDetail | null = null;
       if (Object.keys(update).length > 0) {
-        const saved = await save(key, update);
-        if (saved === "waiting") {
-          // The credentials follow the server the change adds, once the
-          // user confirmed it.
-          afterApproval.current = {
-            key,
-            run: async (confirmed) => {
-              try {
-                const after = await saveCredentials(confirmed);
-                if (after) show(after);
-              } catch (error) {
+        // Bind the credentials to this response before another pending
+        // change can replace it.
+        const saved = await save(
+          key,
+          update,
+          false,
+          async (confirmed, preserveForm = false) => {
+            if (credentials.length === 0) return;
+            const op = approvalOpRef.current;
+            if (
+              !mountedRef.current ||
+              pluginCredentialEpochs.get(key) !== credentialEpoch
+            ) {
+              return;
+            }
+            const clearSaved = (name: string, secret: string) => {
+              if (!preserveForm || !settingsDirtyRef.current) return;
+              const id = ++savedCredentialIdRef.current;
+              setSavedCredentials((prev) => [
+                ...prev,
+                { id, key, name, secret },
+              ]);
+            };
+            try {
+              const after = await saveCredentials(
+                confirmed,
+                op,
+                credentialEpoch,
+                clearSaved,
+              );
+              if (
+                after &&
+                mountedRef.current &&
+                op === approvalOpRef.current &&
+                pluginCredentialEpochs.get(key) === credentialEpoch
+              ) {
+                show(after, preserveForm);
+              }
+            } catch (error) {
+              if (mountedRef.current) {
                 setActionError(
                   controlErrorMessage(error, t("plugins.saveFailed")),
                 );
               }
-            },
-          };
-          return false;
-        }
+            }
+          },
+        );
+        if (!mountedRef.current || saved === "waiting") return false;
         next = saved;
+      } else if (credentials.length > 0) {
+        invalidateApprovalWork(key);
       }
-      next = await saveCredentials(next);
+      if (!mountedRef.current) return false;
+      if (credentials.length > 0) {
+        const directEpoch =
+          pluginCredentialEpochs.get(key) === credentialEpoch
+            ? credentialEpoch
+            : bumpCredentialEpoch(key);
+        next = await saveCredentials(next, approvalOpRef.current, directEpoch);
+      }
       if (next) show(next);
       void loadStatus(key);
       return true;
@@ -810,11 +1095,14 @@ export function PluginManager({
               onCredentialClear={(name) =>
                 apply(() => deletePluginCredential(detail.key, name))
               }
+              onSettingsDirtyChange={handleSettingsDirtyChange}
+              savedCredentials={savedCredentials}
+              onAckSavedCredentials={handleAckSavedCredentials}
               onSaveSettings={(update, credentials) =>
                 saveSettings(detail.key, update, credentials)
               }
-              awaiting={awaiting === detail.key}
-              onOpenApproval={() => void openPluginApproval()}
+              awaiting={awaiting?.key === detail.key}
+              onOpenApproval={() => void reopenApproval()}
               onRefreshStatus={() =>
                 // Refresh reads the plugin anew, then what it did.
                 void loadDetail(detail.key).then((next) => {
@@ -1028,7 +1316,8 @@ export function PluginManager({
           link={installing.link}
           onClose={() => setInstalling(null)}
           onHostChange={(update) => void changeHost(update)}
-          onInstalled={(key) => void showInstalled(key)}
+          onInstalled={showInstalled}
+          onReconcile={reconcileApproval}
         />
       ) : null}
       <ConfirmDialog
@@ -1189,6 +1478,9 @@ function PluginDetailPane({
   onTab,
   onRefreshStatus,
   onAdvancedOpen,
+  onSettingsDirtyChange,
+  savedCredentials,
+  onAckSavedCredentials,
   onSaveSettings,
   onCredentialClear,
   onClearData,
@@ -1212,6 +1504,9 @@ function PluginDetailPane({
   onTab: (tab: DetailTab) => void;
   onRefreshStatus: () => void;
   onAdvancedOpen: (open: boolean) => void;
+  onSettingsDirtyChange: (dirty: boolean) => void;
+  savedCredentials: readonly SavedCredentialEntry[];
+  onAckSavedCredentials: (maxId: number) => void;
   onSaveSettings: (
     update: PluginSettingsUpdate,
     credentials: CredentialInput[],
@@ -1379,6 +1674,9 @@ function PluginDetailPane({
                 key={`${detail.key}:${revision}`}
                 onAdvancedOpen={onAdvancedOpen}
                 onClearCredential={onCredentialClear}
+                onDirtyChange={onSettingsDirtyChange}
+                savedCredentials={savedCredentials}
+                onAckSavedCredentials={onAckSavedCredentials}
                 onSave={onSaveSettings}
               />
             </TabsContent>

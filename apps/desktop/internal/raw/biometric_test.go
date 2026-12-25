@@ -8,7 +8,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/QuantumNous/astrlink/desktop/internal/bridge"
 	"github.com/QuantumNous/astrlink/desktop/internal/control"
 	"github.com/QuantumNous/astrlink/desktop/internal/darwin"
 	"github.com/QuantumNous/astrlink/desktop/internal/keystore"
@@ -98,10 +97,10 @@ func TestTouchIDReleasesTheKeychainKeyToCoreOnly(t *testing.T) {
 	if touch.reasons[0] != prefs.T(prefs.LocaleZhCN, unlockReason) || touch.reasons[0] == unlockReason {
 		t.Errorf("reason %q", touch.reasons[0])
 	}
-	grantBody := `{"grant_id":"` + grant + `","status":"approved"}`
+	grantBody := onceGrant
 	b.core.answer(http.StatusOK, grantBody)
-	ctx = bridge.ContextWithCaller(ctx, bridge.Caller{Label: ApprovalLabel})
-	if outcome, err := b.raw.DecideRawAccess(ctx, grant, "once", &biometricArg); err != nil || outcome.Outcome != OutcomeDecided {
+	approver := testApprover(b.raw)
+	if outcome, err := approver.Decide(ctx, 1, grant, "once", &biometricArg); err != nil || outcome.Outcome != OutcomeDecided {
 		t.Fatalf("decide = %+v, %v", outcome, err)
 	}
 	if touch.reasons[1] != prefs.T(prefs.LocaleZhCN, approveReason) {

@@ -190,7 +190,17 @@ func SectionHeader(_ *core.Scope, p Palette, title string, trailing core.Node) c
 	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6, MinHeight: core.Pt(20)}, Children: children}
 }
 
-func KeyValueRow(p Palette, label, value string, tone Tone) core.View {
+// KeyValueRow wraps detail values for review. Passing a Tone retains the
+// tray's compact, single-line row with the full value in its tooltip.
+func KeyValueRow[T string | Tone](p Palette, label, value string, idOrTone T) core.View {
+	if id, ok := any(idOrTone).(string); ok {
+		return core.View{TestID: id, Style: core.Style{Direction: core.Row, AlignItems: core.AlignStart, Gap: 12, MinWidth: core.Pt(0)},
+			Children: []core.Node{
+				core.Text{Content: label, Style: core.Style{FontSize: p.Font.XS, Color: p.MutedForeground, MaxWidth: core.Pct(40)}},
+				core.Text{Content: value, Style: core.Style{FontSize: p.Font.XS, Color: p.Foreground, FlexGrow: 1, FlexBasis: core.Pt(0), FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}},
+			}}
+	}
+	tone := Tone(idOrTone)
 	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12}, Tooltip: Tooltip(p, value),
 		Children: []core.Node{
 			core.Text{Content: label, Style: core.Style{FontSize: p.Font.XS, Color: p.MutedForeground}},

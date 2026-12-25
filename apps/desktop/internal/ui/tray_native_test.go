@@ -284,6 +284,7 @@ func TestNativeTrayRevoke(t *testing.T) {
 				body = `{"items":[{"reason":"pending-secret"}],"active":[{"grant_id":"` + id + `","status":"approved","scope":"all_requests","client_name":"Codex","expires_at":null}]}`
 			}
 		case "DELETE " + control.RawAccessPath + "/" + id:
+			body = testRevokedGrant
 			deletes.Add(1)
 			select {
 			case <-release:
@@ -517,9 +518,10 @@ func TestNativeTrayPhaseAndNoticeProjection(t *testing.T) {
 }
 
 const (
-	testGrantID = "rawgrant_2222222222222222"
-	testGrant   = `{"grant_id":"` + testGrantID + `","status":"approved","scope":"all_requests","client_name":"First"}`
-	otherGrant  = `{"grant_id":"rawgrant_3333333333333333","status":"approved","scope":"request","client_name":"Second"}`
+	testRevokedGrant = `{"grant_id":"` + testGrantID + `","request_id":"req_02","status":"revoked","reason":"verify","client_name":"First","created_at":"2026-01-01T00:00:00Z","expires_at":"2026-01-01T00:01:00Z","scope":"all_requests","decision":"until_lock"}`
+	testGrantID      = "rawgrant_2222222222222222"
+	testGrant        = `{"grant_id":"` + testGrantID + `","status":"approved","scope":"all_requests","client_name":"First"}`
+	otherGrant       = `{"grant_id":"rawgrant_3333333333333333","status":"approved","scope":"request","client_name":"Second"}`
 )
 
 func grantList(rows ...string) control.Response {
@@ -641,7 +643,7 @@ func TestNativeTrayReopenDuringRevokePoll(t *testing.T) {
 		},
 		call: func(_ context.Context, r control.Request) (control.Response, error) {
 			if r.Method == "DELETE" {
-				return control.Response{Status: 200, Body: json.RawMessage("{}")}, nil
+				return control.Response{Status: 200, Body: json.RawMessage(testRevokedGrant)}, nil
 			}
 			switch reads.Add(1) {
 			case 1:
@@ -693,7 +695,7 @@ func TestNativeTrayDiscardsStaleRevoke(t *testing.T) {
 					started <- ctx
 					select {
 					case <-release:
-						return control.Response{Status: 200, Body: json.RawMessage("{}")}, nil
+						return control.Response{Status: 200, Body: json.RawMessage(testRevokedGrant)}, nil
 					case <-ctx.Done():
 						return control.Response{}, ctx.Err()
 					}
@@ -1205,7 +1207,7 @@ func TestNativeTrayReopenGETCannotResurrectRevokedGrant(t *testing.T) {
 			}
 			select {
 			case <-releaseDelete:
-				return control.Response{Status: 200, Body: json.RawMessage("{}")}, nil
+				return control.Response{Status: 200, Body: json.RawMessage(testRevokedGrant)}, nil
 			case <-ctx.Done():
 				return control.Response{}, ctx.Err()
 			}

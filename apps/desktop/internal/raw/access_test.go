@@ -181,7 +181,7 @@ func TestSealingResponsesMapOntoOutcomes(t *testing.T) {
 }
 
 func TestDecisionResponsesMapOntoOutcomes(t *testing.T) {
-	body := []byte(`{"grant_id":"rawgrant_0123456789abcdef","status":"approved"}`)
+	body := []byte(onceGrant)
 	if got := DecisionOutcome(http.StatusOK, body); got == nil || got.Outcome != OutcomeDecided || string(got.Grant) != string(body) {
 		t.Fatalf("decided outcome = %+v", got)
 	}
@@ -202,6 +202,7 @@ func TestDecisionResponsesMapOntoOutcomes(t *testing.T) {
 		{http.StatusConflict, `{"error":{"code":"raw_biometric_unavailable"}}`, &ProofOutcome{Outcome: OutcomeBiometricUnavailable}},
 		{http.StatusOK, `{}`, nil},
 		{http.StatusOK, `{"grant_id":null}`, nil},
+		{http.StatusOK, grantBase + `"status":"denied","expires_at":` + endTime + `}`, nil},
 	} {
 		if got := DecisionOutcome(tc.status, []byte(tc.body)); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%d %s = %+v", tc.status, tc.body, got)

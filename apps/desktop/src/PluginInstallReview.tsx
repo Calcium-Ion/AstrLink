@@ -54,7 +54,11 @@ export function installFailureText(
   failure: PluginInstallFailure,
   t: Translate,
 ): string {
-  return t(`plugins.install.failures.${failure.reason}`, {
+  const key = `plugins.install.failures.${failure.reason}`;
+  const keys = failure.detail
+    ? key
+    : [`plugins.install.failuresNoDetail.${failure.reason}`, key];
+  return t(keys, {
     defaultValue: t("plugins.install.failures.unknown", {
       reason: failure.reason,
     }),

@@ -1,6 +1,7 @@
 package raw
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -127,9 +128,17 @@ type rawBridge struct {
 func newRawBridge(t *testing.T) *rawBridge {
 	b := &rawBridge{pins: &fakePins{}}
 	b.core = newFakeCore(t, b.pins)
-	b.raw = Raw{Owner: bridge.CallerLabel, Core: b.core, Pins: b.pins, Changed: func() { b.changes++ }}
+	b.raw = Raw{Core: b.core, Pins: b.pins, Changed: func() { b.changes++ }}
 	return b
 }
+
+const (
+	grantBase    = `{"grant_id":"` + grant + `","request_id":"req_01","client_name":"agent","reason":"inspect","created_at":"2026-01-01T00:00:00Z",`
+	endTime      = `"2026-01-01T00:10:00Z"`
+	onceGrant    = grantBase + `"status":"approved","decision":"once","scope":"request","expires_at":` + endTime + `}`
+	deniedGrant  = grantBase + `"status":"denied","decision":"deny","expires_at":` + endTime + `}`
+	revokedGrant = grantBase + `"status":"revoked","decision":"until_lock","scope":"all_requests","expires_at":` + endTime + `}`
+)
 
 const sealedStatus = `{"raw_available":true,"configured":true,"unlocked":false}`
 
@@ -142,17 +151,60 @@ func sameJSON(t *testing.T, got []byte, literal string) bool {
 	return reflect.DeepEqual(decoded(t, got), want(t, literal))
 }
 
+func testApprover(r Raw) *Approver {
+	return NewApprover(r, func(gen uint64, id string) bool { return gen == 1 && id == grant })
+}
+
 func TestDecideRawAccessRequiresApprovalWindowBeforeProofOrCore(t *testing.T) {
 	b, touch := newTouchIDBridge(t)
-	for _, label := range []string{"main", "plugin-approval", "", ApprovalLabel} {
-		ctx := bridge.ContextWithCaller(t.Context(), bridge.Caller{Label: label})
-		if label == ApprovalLabel {
-			b.raw.Owner = nil
+	for _, name := range []string{"ListRawAccess", "DecideRawAccess", "RevokeRawGrant"} {
+		if _, ok := reflect.TypeOf(&b.raw).MethodByName(name); ok {
+			t.Errorf("Raw exposes %s", name)
 		}
+	}
+	check := func(ctx context.Context, a *Approver, gen uint64, id string) {
 		for _, decision := range []string{"deny", "until_lock"} {
-			if _, err := b.raw.DecideRawAccess(ctx, grant, decision, &biometricArg); err != bridge.ErrUnauthorized {
-				t.Errorf("caller %q, decision %q: %v", label, decision, err)
+			arg := &biometricArg
+			if decision == "deny" {
+				arg = nil
 			}
+			if _, err := a.Decide(ctx, gen, id, decision, arg); err != bridge.ErrUnauthorized {
+				t.Errorf("%s: %v", decision, err)
+			}
+		}
+	}
+	a := testApprover(b.raw)
+	for _, label := range []string{"main", "inspector", "toy", "plugin-approval", "", ApprovalLabel} {
+		ctx := bridge.ContextWithCaller(t.Context(), bridge.Caller{Label: label})
+		check(ctx, a, 1, grant)
+		g := Grants{b.raw}
+		if _, err := g.ListRawAccess(ctx); err != bridge.ErrUnauthorized {
+			t.Error(err)
+		}
+		if _, err := g.RevokeRawGrant(ctx, grant); err != bridge.ErrUnauthorized {
+			t.Error(err)
+		}
+	}
+	check(t.Context(), nil, 1, grant)
+	check(t.Context(), NewApprover(b.raw, nil), 1, grant)
+	check(t.Context(), a, 2, grant)
+	check(t.Context(), a, 1, "rawgrant_ffffffffffffffff")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	check(ctx, a, 1, grant)
+	a = NewApprover(b.raw, func(uint64, string) bool { return true })
+	for _, tc := range []struct {
+		id, decision string
+		arg          *ProofArg
+	}{
+		{"bad", "once", &biometricArg}, {grant, "never", &biometricArg}, {grant, "deny", &biometricArg}, {grant, "once", nil},
+		{grant, "once", &ProofArg{Kind: "unknown"}}, {grant, "once", &ProofArg{Kind: "password"}},
+		{grant, "once", &ProofArg{Kind: "biometric", Password: new("bad")}},
+		{grant, "once", &ProofArg{Kind: "password", Password: new("")}},
+		{grant, "once", &ProofArg{Kind: "password", Password: new(strings.Repeat("🦊", 129))}},
+	} {
+		if _, err := a.Decide(t.Context(), 1, tc.id, tc.decision, tc.arg); err == nil {
+			t.Error("accepted invalid argument")
 		}
 	}
 	if len(touch.reasons) != 0 || len(b.core.requests) != 0 || b.core.polls != 0 {
@@ -160,13 +212,77 @@ func TestDecideRawAccessRequiresApprovalWindowBeforeProofOrCore(t *testing.T) {
 	}
 }
 
+type gatedRelease struct {
+	Biometrics
+	started, release chan struct{}
+	key              []byte
+	refusal          string
+}
+
+func (g gatedRelease) Release(string, string) ([]byte, string) {
+	close(g.started)
+	<-g.release
+	return g.key, g.refusal
+}
+
+func TestApproverAfterPrompt(t *testing.T) {
+	for _, mode := range []string{"cancel", "stale", "refused", "success"} {
+		t.Run(mode, func(t *testing.T) {
+			b := newRawBridge(t)
+			b.core.answer(200, onceGrant)
+			g := gatedRelease{started: make(chan struct{}), release: make(chan struct{}), key: bytes.Repeat([]byte{1}, BiometricKeyBytes)}
+			if mode == "refused" {
+				g.refusal = OutcomeBiometricCancelled
+			}
+			b.raw.Biometrics = g
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			live := true
+			a := NewApprover(b.raw, func(uint64, string) bool { return live })
+			done := make(chan error, 1)
+			go func() {
+				out, err := a.Decide(ctx, 1, grant, "once", &biometricArg)
+				if mode == "refused" && out.Outcome != OutcomeBiometricCancelled || mode == "success" && out.Outcome != OutcomeDecided {
+					t.Error("wrong outcome")
+				}
+				done <- err
+			}()
+			select {
+			case <-g.started:
+			case <-done:
+				t.Fatal("skipped proof")
+			}
+			if mode == "cancel" {
+				cancel()
+			}
+			if mode == "stale" {
+				live = false
+			}
+			close(g.release)
+			err := <-done
+			var want error
+			if mode == "cancel" || mode == "stale" {
+				want = bridge.ErrUnauthorized
+			}
+			calls := 0
+			if mode == "success" {
+				calls = 1
+			}
+			if err != want || len(b.core.requests) != calls || b.core.polls != calls || !bytes.Equal(g.key, make([]byte, BiometricKeyBytes)) {
+				t.Fatalf("error=%v requests=%d polls=%d", err, len(b.core.requests), b.core.polls)
+			}
+		})
+	}
+}
+
 func TestDecideRawAccessSendsOneProofAndReadsTheQueueAgain(t *testing.T) {
 	b := newRawBridge(t)
-	ctx := bridge.ContextWithCaller(t.Context(), bridge.Caller{Label: ApprovalLabel})
-	decided := `{"grant_id":"` + grant + `","status":"approved"}`
+	ctx := t.Context()
+	a := testApprover(b.raw)
+	decided := onceGrant
 	b.core.answer(http.StatusOK, decided)
 	arg := passwordArg("hunter2")
-	outcome, err := b.raw.DecideRawAccess(ctx, grant, "once", &arg)
+	outcome, err := a.Decide(ctx, 1, grant, "once", &arg)
 	if err != nil || outcome.Outcome != OutcomeDecided || string(outcome.Grant) != decided {
 		t.Fatalf("decide = %+v, %v", outcome, err)
 	}
@@ -182,8 +298,8 @@ func TestDecideRawAccessSendsOneProofAndReadsTheQueueAgain(t *testing.T) {
 		t.Errorf("polls = %d", b.core.polls)
 	}
 
-	b.core.answer(http.StatusOK, decided)
-	if _, err := b.raw.DecideRawAccess(ctx, grant, "deny", &arg); err != nil {
+	b.core.answer(http.StatusOK, deniedGrant)
+	if _, err := a.Decide(ctx, 1, grant, "deny", nil); err != nil {
 		t.Fatal(err)
 	}
 	if !sameJSON(t, []byte(b.core.bodies[0]), `{"decision":"deny"}`) {
@@ -191,13 +307,13 @@ func TestDecideRawAccessSendsOneProofAndReadsTheQueueAgain(t *testing.T) {
 	}
 
 	b.core.answer(http.StatusForbidden, `{"error":{"code":"raw_password_invalid"}}`)
-	if outcome, err := b.raw.DecideRawAccess(ctx, grant, "once", &arg); err != nil || outcome.Outcome != OutcomePasswordInvalid {
+	if outcome, err := a.Decide(ctx, 1, grant, "once", &arg); err != nil || outcome.Outcome != OutcomePasswordInvalid {
 		t.Errorf("wrong password = %+v, %v", outcome, err)
 	}
 
 	refusal := `{"error":{"code":"raw_access_unavailable"}}`
 	b.core.answer(http.StatusConflict, refusal)
-	_, err = b.raw.DecideRawAccess(ctx, grant, "once", &arg)
+	_, err = a.Decide(ctx, 1, grant, "once", &arg)
 	if err == nil || err.Error() != "POST "+path+" returned 409 Conflict: "+refusal {
 		t.Errorf("refusal error = %v", err)
 	}
@@ -206,10 +322,10 @@ func TestDecideRawAccessSendsOneProofAndReadsTheQueueAgain(t *testing.T) {
 	}
 
 	b.core.answer(http.StatusOK, decided)
-	if outcome, err := b.raw.DecideRawAccess(ctx, grant, "once", &biometricArg); err != nil || outcome.Outcome != OutcomeBiometricUnavailable {
+	if outcome, err := a.Decide(ctx, 1, grant, "once", &biometricArg); err != nil || outcome.Outcome != OutcomeBiometricUnavailable {
 		t.Errorf("touch id = %+v, %v", outcome, err)
 	}
-	if _, err := b.raw.DecideRawAccess(ctx, "rawgrant_bad", "once", &arg); err == nil {
+	if _, err := a.Decide(ctx, 1, "rawgrant_bad", "once", &arg); err == nil {
 		t.Error("a malformed grant ID was accepted")
 	}
 	if len(b.core.requests) != 0 {
@@ -221,34 +337,34 @@ func TestListAndRevokeRawAccess(t *testing.T) {
 	b := newRawBridge(t)
 	ctx := t.Context()
 	b.core.answer(http.StatusOK, `{"items":[],"active":[],"approval_requires_proof":true}`)
-	if list, err := b.raw.ListRawAccess(ctx); err != nil || !strings.Contains(string(list), "approval_requires_proof") {
+	if list, err := (Grants{b.raw}).ListRawAccess(ctx); err != nil || !strings.Contains(string(list), "approval_requires_proof") {
 		t.Fatalf("list = %s, %v", list, err)
 	}
 	if !reflect.DeepEqual(b.core.requests, []string{"GET " + control.RawAccessPath}) {
 		t.Errorf("list request = %v", b.core.requests)
 	}
 	b.core.answer(http.StatusOK, `{"items":[]}`)
-	if _, err := b.raw.ListRawAccess(ctx); err == nil {
+	if _, err := (Grants{b.raw}).ListRawAccess(ctx); err == nil {
 		t.Error("a list without active was accepted")
 	}
 
-	b.core.answer(http.StatusOK, `{"grant_id":"`+grant+`","status":"revoked"}`)
-	if _, err := b.raw.RevokeRawGrant(ctx, grant); err != nil {
+	b.core.answer(http.StatusOK, revokedGrant)
+	if _, err := (Grants{b.raw}).RevokeRawGrant(ctx, grant); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(b.core.requests, []string{"DELETE " + control.RawAccessPath + "/" + grant}) {
 		t.Errorf("revoke request = %v", b.core.requests)
 	}
 	b.core.answer(http.StatusOK, "not json")
-	if _, err := b.raw.RevokeRawGrant(ctx, grant); err == nil || !strings.Contains(err.Error(), "raw grant revoke returned invalid JSON") {
+	if _, err := (Grants{b.raw}).RevokeRawGrant(ctx, grant); err == nil || !strings.Contains(err.Error(), "invalid raw grant revoke response") {
 		t.Errorf("invalid answer = %v", err)
 	}
 	b.core.answer(http.StatusNotFound, `{"error":{"code":"not_found"}}`)
-	if _, err := b.raw.RevokeRawGrant(ctx, grant); err == nil || !strings.Contains(err.Error(), "returned 404 Not Found") {
+	if _, err := (Grants{b.raw}).RevokeRawGrant(ctx, grant); err == nil || !strings.Contains(err.Error(), "returned 404 Not Found") {
 		t.Errorf("missing grant = %v", err)
 	}
 	b.core.answer(http.StatusOK, `{}`)
-	if _, err := b.raw.RevokeRawGrant(ctx, "../x"); err == nil || len(b.core.requests) != 0 {
+	if _, err := (Grants{b.raw}).RevokeRawGrant(ctx, "../x"); err == nil || len(b.core.requests) != 0 {
 		t.Errorf("a malformed grant ID was sent: %v", b.core.requests)
 	}
 }
@@ -389,5 +505,153 @@ func TestCheckKeyTellsWindowsOnlyWhenTheVerdictMoves(t *testing.T) {
 	CheckKey(t.Context(), b.raw)
 	if b.changes != 1 || len(b.core.replaced) != 0 {
 		t.Errorf("a failed read changed the verdict: %v", b.core.replaced)
+	}
+}
+
+func TestParseReview(t *testing.T) {
+	first := `{"grant_id":"rawgrant_1111111111111111","request_id":"req","client_name":"agent","reason":"why","created_at":"2026-01-01T00:00:00Z","expires_at":"2026-01-01T01:00:00Z","status":"pending"}`
+	second := strings.Replace(first, "1111111111111111", "2222222222222222", 1)
+	later := strings.Replace(strings.Replace(first, "1111111111111111", "3333333333333333", 1), "00:00:00", "00:30:00", 1)
+	body := `{"items":[` + later + "," + first + "," + second + `],"active":[]}`
+	rows, _, err := ParseReview([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, n := OldestPending(rows, nil)
+	if n != 3 || g != rows[1] {
+		t.Fatal("lost stable ordering")
+	}
+	if next, n := OldestPending(rows, map[string]bool{g.ID: true}); n != 2 || next != rows[2] {
+		t.Fatal("settled ID redisplayed")
+	}
+	for from, to := range map[string]string{
+		"rawgrant_": "other_", "pending": "approved", "agent": strings.Repeat("界", 257), "why": strings.Repeat("🦊", 2049), `"req"`: "null", "00:00:00Z": "invalid", "expires_at": "gone", `"status"`: `"scope":"unknown","status"`, `"reason"`: `"decision":"maybe","reason"`,
+	} {
+		if _, _, err := ParseReview([]byte(strings.Replace(body, from, to, 1))); err == nil {
+			t.Errorf("accepted invalid %s", from)
+		}
+	}
+}
+
+type proofBufferCore struct {
+	*fakeCore
+	captured json.RawMessage
+}
+
+func (b *proofBufferCore) Call(ctx context.Context, req control.Request) (control.Response, error) {
+	b.captured = req.Body.(json.RawMessage)
+	return b.fakeCore.Call(ctx, req)
+}
+func TestApproverClearsPOSTOnRefusal(t *testing.T) {
+	b := newRawBridge(t)
+	b.core.answer(403, `{"error":{"code":"raw_password_invalid"}}`)
+	c := &proofBufferCore{fakeCore: b.core}
+	b.raw.Core = c
+	arg := passwordArg(strings.Repeat("🦊", 127) + " ")
+	out, err := testApprover(b.raw).Decide(t.Context(), 1, grant, "once", &arg)
+	if err != nil || out.Outcome != OutcomePasswordInvalid || len(c.captured) == 0 || !bytes.Equal(c.captured, make([]byte, len(c.captured))) || len(c.requests) != 1 || c.polls != 1 {
+		t.Fatal("password body retained, retried or rejected before POST")
+	}
+}
+
+func TestGrantStateCombinations(t *testing.T) {
+	// All possible predecessors of an ended grant retain their original
+	// decision and scope. A lock-only approval cannot expire on a timer.
+	type state struct {
+		status, mode, scope string
+		noExpiry            bool
+	}
+	valid := map[state]bool{
+		{"pending", "", "", false}:                       true,
+		{"approved", "once", "request", false}:           true,
+		{"approved", "until_lock", "all_requests", true}: true,
+		{"approved", "window_1h", "all_requests", false}: true,
+		{"denied", "deny", "", false}:                    true,
+		{"revoked", "", "", false}:                       true,
+		{"revoked", "once", "request", false}:            true,
+		{"revoked", "until_lock", "all_requests", false}: true,
+		{"revoked", "window_1h", "all_requests", false}:  true,
+		{"expired", "", "", false}:                       true,
+		{"expired", "once", "request", false}:            true,
+		{"expired", "window_1h", "all_requests", false}:  true,
+		{"consumed", "once", "request", false}:           true,
+	}
+	for _, status := range []string{"pending", "approved", "denied", "revoked", "expired", "consumed", "other"} {
+		for _, mode := range []string{"", "once", "until_lock", "window_1h", "deny", "other"} {
+			for _, scope := range []string{"", "request", "all_requests", "other"} {
+				for _, expiry := range []string{endTime, "null"} {
+					key := state{status, mode, scope, expiry == "null"}
+					row := grantBase + `"status":"` + status + `","decision":"` + mode + `","scope":"` + scope + `","expires_at":` + expiry + `}`
+					if _, ok := parseGrant([]byte(row)); ok != valid[key] {
+						t.Errorf("state %+v accepted=%t", key, ok)
+					}
+					if status == "approved" || status == "pending" {
+						items, active := row, ""
+						if status == "approved" {
+							items, active = "", row
+						}
+						_, _, err := ParseReview([]byte(`{"items":[` + items + `],"active":[` + active + `]}`))
+						if (err == nil) != (valid[key] && mode != "once") {
+							t.Errorf("review %+v error=%v", key, err)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestRevokeRequiresMatchingLastingGrant(t *testing.T) {
+	b := newRawBridge(t)
+	g := Grants{b.raw}
+	for _, body := range []string{
+		"null", "{}", `{"grant_id":"` + grant + `","status":"revoked"}`,
+		strings.Replace(revokedGrant, grant, "rawgrant_ffffffffffffffff", 1),
+		strings.Replace(revokedGrant, endTime, "null", 1),
+		strings.Replace(revokedGrant, "all_requests", "request", 1),
+		strings.Replace(revokedGrant, "req_01", "../bad", 1),
+		strings.Replace(revokedGrant, `"reason"`, `"status":"approved","reason"`, 1),
+		strings.Replace(revokedGrant, `"agent"`, "null", 1),
+		strings.Replace(onceGrant, "approved", "revoked", 1),
+		onceGrant, deniedGrant,
+	} {
+		b.core.answer(200, body)
+		if got, err := g.RevokeRawGrant(t.Context(), grant); err == nil || got != nil {
+			t.Errorf("accepted revoke response %s", body)
+		}
+	}
+	for _, body := range []string{revokedGrant, strings.Replace(revokedGrant, "until_lock", "window_1h", 1)} {
+		b.core.answer(200, body)
+		if got, err := g.RevokeRawGrant(t.Context(), grant); err != nil || string(got) != body {
+			t.Errorf("revoke=%s, %v", got, err)
+		}
+	}
+}
+
+func TestApproverRequiresMatchingDecision(t *testing.T) {
+	b := newRawBridge(t)
+	a := testApprover(b.raw)
+	arg := passwordArg("proof")
+	untilLock := grantBase + `"status":"approved","decision":"until_lock","scope":"all_requests","expires_at":null}`
+	window := grantBase + `"status":"approved","decision":"window_1h","scope":"all_requests","expires_at":` + endTime + `}`
+	for decision, wantBody := range map[string]string{"deny": deniedGrant, "once": onceGrant, "until_lock": untilLock, "window_1h": window} {
+		proof := &arg
+		if decision == "deny" {
+			proof = nil
+		}
+		for _, body := range []string{
+			onceGrant, deniedGrant, untilLock, window, revokedGrant, "null",
+			strings.Replace(deniedGrant, `"decision":"deny",`, "", 1),
+			strings.Replace(wantBody, grant, "rawgrant_ffffffffffffffff", 1),
+			strings.Replace(wantBody, `"expires_at"`, `"missing"`, 1),
+			strings.Replace(wantBody, `"decision"`, `"scope":"bad","decision"`, 1),
+			`{"grant_id":"` + grant + `","status":"approved"}`,
+		} {
+			b.core.answer(200, body)
+			got, err := a.Decide(t.Context(), 1, grant, decision, proof)
+			if (err == nil) != (body == wantBody) || (got.Outcome == OutcomeDecided) != (body == wantBody) {
+				t.Errorf("decision=%s response=%s outcome=%s error=%v", decision, body, got.Outcome, err)
+			}
+		}
 	}
 }

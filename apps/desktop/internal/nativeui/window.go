@@ -1,0 +1,165 @@
+package nativeui
+
+import (
+	"strings"
+
+	"github.com/nsgo-dev/nsgo/base"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/icons/lucide"
+
+	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
+)
+
+type WindowScaffoldProps struct {
+	TestID, Label        string
+	Palette              Palette
+	Locale               prefs.Locale
+	Header, Body, Footer core.Node
+	ScrollRef            *core.Ref
+}
+
+// WindowScaffold keeps decisions visible while details scroll. Pass a root
+// TestID such as "raw.root" for raw.header, raw.scroll and raw.footer.
+func WindowScaffold(cx *core.Scope, props WindowScaffoldProps) core.Node {
+	p := props.Palette
+	prefix := strings.TrimSuffix(props.TestID, ".root")
+	id := func(part string) string {
+		if prefix == "" {
+			return ""
+		}
+		return prefix + "." + part
+	}
+	root := core.View{
+		TestID: props.TestID, Role: core.RoleRegion, Label: props.Label, Ref: BlockEnterKey(cx),
+		Style: core.Style{
+			Width: core.Pct(100), Height: core.Pct(100), Overflow: core.Hidden,
+			Background: p.Background, Color: p.Foreground, Language: string(props.Locale),
+		},
+	}
+	fixed := core.Style{FlexShrink: core.Shrink(0), Padding: core.Symmetric(10, 16), Gap: 6}
+	if props.Header != nil {
+		root.Children = append(root.Children, core.View{TestID: id("header"), Style: fixed, Children: []core.Node{props.Header}})
+	}
+	root.Children = append(root.Children, core.Scroll{
+		TestID: id("scroll"), Ref: props.ScrollRef, AnchorContent: true,
+		Style:    core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), FlexShrink: core.Shrink(1), MinHeight: core.Pt(0)},
+		Children: []core.Node{core.View{Style: core.Style{Padding: core.Symmetric(10, 16), Gap: 10, MinWidth: core.Pt(0)}, Children: []core.Node{props.Body}}},
+	})
+	if props.Footer != nil {
+		fixed.Borders, fixed.BorderColor = core.Edges{Top: 1}, p.Border
+		root.Children = append(root.Children, core.View{TestID: id("footer"), Style: fixed, Children: []core.Node{props.Footer}})
+	}
+	return root
+}
+
+// BlockEnterKey returns the ref to attach to the guarded region. Space and
+// pointer presses remain explicit actions. Other regions retain their bindings.
+func BlockEnterKey(cx *core.Scope) *core.Ref {
+	ref := &core.Ref{}
+	cx.OnKeyWith("enter", core.KeyOptions{When: core.KeyAlways, FocusWithin: ref, Repeat: true}, func() {})
+	return ref
+}
+
+// GuardNoDefaultEnter guards controls outside a WindowScaffold.
+func GuardNoDefaultEnter(node core.Node) core.Node {
+	return core.Func(func(cx *core.Scope) core.Node {
+		return core.View{Ref: BlockEnterKey(cx), Children: []core.Node{node}}
+	})
+}
+
+func DetailCard(p Palette, testID string, children ...core.Node) core.View {
+	return core.View{TestID: testID, Style: core.Style{
+		MinWidth: core.Pt(0), Background: p.Card, BorderWidth: 1, BorderColor: p.Border,
+		CornerRadius: p.Radii.LG, Padding: core.Symmetric(10, 12), Gap: 8,
+	}, Children: children}
+}
+
+type RiskCalloutProps struct {
+	TestID, Title, Body string
+	Tone                Tone
+	Icon                func() *core.SVG
+}
+
+func RiskCallout(_ *core.Scope, p Palette, props RiskCalloutProps) core.Node {
+	tone := props.Tone
+	if tone == "" {
+		tone = ToneWarning
+	}
+	box := core.View{TestID: props.TestID, Style: core.Style{
+		Direction: core.Row, Gap: 8, Padding: core.Symmetric(8, 10), CornerRadius: p.Radii.MD,
+		Background: p.wash(tone), Color: p.Ink(tone),
+	}}
+	if props.Icon != nil {
+		box.Children = append(box.Children, core.Icon{SVGFunc: props.Icon, Style: core.Style{FontSize: p.Font.LG, FlexShrink: core.Shrink(0)}})
+	}
+	content := core.View{Style: core.Style{Gap: 4, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}}
+	if props.Title != "" {
+		content.Children = append(content.Children, core.Text{Content: props.Title, Style: core.Style{FontSize: p.Font.SM, FontWeight: core.FontWeightSemibold}})
+	}
+	if props.Body != "" {
+		content.Children = append(content.Children, core.Text{Content: props.Body, Style: core.Style{FontSize: p.Font.XS, LineHeightMultiple: 1.4}})
+	}
+	box.Children = append(box.Children, content)
+	return box
+}
+
+type CheckboxRowProps struct {
+	TestID, Title, Description string
+	Badge                      core.Node
+	Checked, Disabled          func() bool
+	OnChange                   func(bool)
+}
+
+func CheckboxRow(_ *core.Scope, p Palette, props CheckboxRowProps) core.Node {
+	text := core.View{Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Gap: 3},
+		Children: []core.Node{core.Text{Content: props.Title, Style: core.Style{Color: p.Foreground, FontSize: p.Font.SM, FontWeight: core.FontWeightMedium}}}}
+	if props.Description != "" {
+		text.Children = append(text.Children, core.Text{Content: props.Description, Style: core.Style{Color: p.MutedForeground, FontSize: p.Font.XS}})
+	}
+	row := base.Checkbox{
+		TestID: props.TestID, Label: props.Title, Hint: props.Description,
+		Checked: props.Checked, Disabled: props.Disabled, OnChange: props.OnChange,
+		Style: core.Style{
+			Direction: core.Row, AlignItems: core.AlignStart, Gap: 8, Padding: core.Symmetric(6, 4), CornerRadius: p.Radii.MD,
+			Hover: &core.Style{Background: p.Muted}, Disabled: &core.Style{Opacity: core.Alpha(.45)},
+			FocusVisible: &core.Style{OutlineColor: p.Ring, OutlineWidth: 2, OutlineOffset: -2},
+		},
+		IndicatorStyle: core.Style{
+			Width: core.Pt(16), Height: core.Pt(16), FlexShrink: core.Shrink(0), CornerRadius: p.Radii.SM,
+			AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, BorderWidth: 1, BorderColor: p.Secondary,
+			Checked: &core.Style{Background: p.PrimaryFill, BorderColor: p.PrimaryFill},
+		},
+		Indicator: core.Show{When: props.Checked, Then: func(*core.Scope) core.Node {
+			return core.Icon{SVGFunc: lucide.Check, Style: core.Style{Color: p.PrimaryFillForeground, FontSize: p.Font.SM}}
+		}},
+		Children: []core.Node{text},
+	}
+	if props.Badge != nil {
+		row.Children = append(row.Children, props.Badge)
+	}
+	return row
+}
+
+type PasswordInputProps struct {
+	TestID, Label, Placeholder string
+	Value                      func() string
+	OnChange                   func(string)
+	Disabled, Invalid          func() bool
+}
+
+// PasswordInput leaves Unicode length validation and clearing to its caller.
+// NSGo's MaxLength counts UTF-16 units and would silently truncate passwords.
+func PasswordInput(_ *core.Scope, p Palette, props PasswordInputProps) core.Node {
+	return core.Input{
+		TestID: props.TestID, Label: props.Label, Placeholder: props.Placeholder,
+		Masked: true, NoAutoCorrect: true, Value: props.Value, OnChange: props.OnChange,
+		Disabled: props.Disabled, Invalid: props.Invalid,
+		Style: core.Style{
+			MinWidth: core.Pt(0), MinHeight: core.Pt(34), Padding: core.Symmetric(6, 10),
+			CornerRadius: p.Radii.MD, BorderWidth: 1, BorderColor: p.Border,
+			FontSize: p.Font.SM, Color: p.Foreground, Background: p.Card,
+			Focus: &core.Style{BorderColor: p.Ring}, AriaInvalid: &core.Style{BorderColor: p.Danger},
+			Disabled: &core.Style{Opacity: core.Alpha(.45)},
+		},
+	}
+}

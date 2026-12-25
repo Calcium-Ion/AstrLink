@@ -184,13 +184,6 @@ export const coreCommands = {
   get_request_context_texts: (a: { requestId: string }) =>
     Records.getRequestContextTexts(a.requestId),
 
-  list_raw_access: () => Raw.listRawAccess(),
-  decide_raw_access: (a: {
-    grantId: string;
-    decision: string;
-    proof?: RawProofArg | null;
-  }) => Raw.decideRawAccess(a.grantId, a.decision, a.proof ?? null),
-  revoke_raw_grant: (a: { grantId: string }) => Raw.revokeRawGrant(a.grantId),
   raw_sealing_status: () => Raw.rawSealingStatus(),
   unlock_raw: (a: { proof: RawProofArg }) => Raw.unlockRaw(a.proof),
   lock_raw: () => Raw.lockRaw(),

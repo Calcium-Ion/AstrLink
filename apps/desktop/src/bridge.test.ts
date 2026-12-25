@@ -14,11 +14,9 @@ vi.mock("./download-text-file", () => downloadMocks);
 
 import {
   acknowledgeRawKey,
-  decideRawAccess,
+  pluginApprovalPendingID,
   getLocalDataStatus,
   getRawSealingStatus,
-  listRawAccess,
-  revokeRawGrant,
   lockRaw,
   setRawPassword,
   unlockRaw,
@@ -135,108 +133,22 @@ function validSnapshot(): Record<string, unknown> {
 }
 
 describe("desktop bridge contract", () => {
-  it("lists raw access requests and forwards a decision's proof once", async () => {
-    const grant = {
-      grant_id: "rawgrant_0123456789abcdef",
-      request_id: "request_1",
-      status: "pending",
-      reason: "the upstream rejected the email field",
-      client_name: "claude-code",
-      created_at: "2026-09-28T10:00:00Z",
-      expires_at: "2026-09-28T10:10:00Z",
-    };
-    const running = {
-      ...grant,
-      grant_id: "rawgrant_fedcba9876543210",
-      status: "approved",
-      decision: "window_1h",
-      scope: "all_requests",
-    };
-    invokeMock.mockResolvedValueOnce({
-      items: [grant],
-      active: [running],
-    });
-    await expect(listRawAccess()).resolves.toEqual({
-      pending: [{ ...grant, decision: null, scope: null }],
-      active: [running],
-    });
-    expect(invokeMock).toHaveBeenLastCalledWith("list_raw_access");
-
-    invokeMock.mockResolvedValueOnce({
-      outcome: "decided",
-      grant: { ...grant, status: "approved", decision: "once" },
-    });
-    await expect(
-      decideRawAccess(grant.grant_id, "once", {
-        kind: "password",
-        password: "correct horse",
-      }),
-    ).resolves.toMatchObject({
-      outcome: "decided",
-      grant: { status: "approved", decision: "once" },
-    });
-    expect(invokeMock).toHaveBeenLastCalledWith("decide_raw_access", {
-      grantId: grant.grant_id,
-      decision: "once",
-      proof: { kind: "password", password: "correct horse" },
-    });
-
-    // A denial never carries a proof, even if the caller passes one.
-    invokeMock.mockResolvedValueOnce({ outcome: "not_pending" });
-    await expect(
-      decideRawAccess(grant.grant_id, "deny", {
-        kind: "password",
-        password: "correct horse",
-      }),
-    ).resolves.toEqual({ outcome: "not_pending" });
-    expect(invokeMock).toHaveBeenLastCalledWith("decide_raw_access", {
-      grantId: grant.grant_id,
-      decision: "deny",
-      proof: null,
-    });
-
-    invokeMock.mockResolvedValueOnce({
-      outcome: "backoff",
-      retry_after_seconds: 8,
-    });
-    await expect(
-      decideRawAccess(grant.grant_id, "until_lock", {
-        kind: "password",
-        password: "wrong",
-      }),
-    ).resolves.toEqual({ outcome: "backoff", retry_after_seconds: 8 });
-
-    // While Core is unlocked an approval carries no proof; Core asks for one
-    // if it locked in the meantime.
-    invokeMock.mockResolvedValueOnce({ outcome: "proof_required" });
-    await expect(decideRawAccess(grant.grant_id, "window_1h")).resolves.toEqual(
-      { outcome: "proof_required" },
-    );
-    expect(invokeMock).toHaveBeenLastCalledWith("decide_raw_access", {
-      grantId: grant.grant_id,
-      decision: "window_1h",
-      proof: null,
-    });
-
-    invokeMock.mockResolvedValueOnce({ ...running, status: "revoked" });
-    await expect(revokeRawGrant(running.grant_id)).resolves.toMatchObject({
-      status: "revoked",
-    });
-    expect(invokeMock).toHaveBeenLastCalledWith("revoke_raw_grant", {
-      grantId: running.grant_id,
-    });
-
-    invokeMock.mockResolvedValueOnce({
-      items: [{ ...grant, grant_id: "x" }],
-      active: [],
-    });
-    await expect(listRawAccess()).rejects.toThrow("$.items[0].grant_id");
-    invokeMock.mockResolvedValueOnce({ items: [] });
-    await expect(listRawAccess()).rejects.toThrow("$.active");
-    invokeMock.mockResolvedValueOnce({ outcome: "approved" });
-    await expect(decideRawAccess(grant.grant_id, "deny")).rejects.toThrow(
-      "$.outcome",
-    );
+  it("reads the ID only from the pending error envelope", () => {
+    expect(
+      pluginApprovalPendingID(
+        new Error(
+          'host: {"id":"other","error":{"code":"approval_pending","id":"approval-2"}}',
+        ),
+      ),
+    ).toBe("approval-2");
+    for (const message of [
+      '{"error":{"code":"approval_pending"}}',
+      '{"error":{"code":"approval_pending","id":5}}',
+      '{"error":{"code":"conflict","id":"other"}}',
+      "invalid",
+    ]) {
+      expect(pluginApprovalPendingID(message)).toBeNull();
+    }
   });
 
   it("reads raw sealing state and forwards unlock and password proofs", async () => {

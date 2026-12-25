@@ -4,11 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log"
 	"net/http"
 
-	"github.com/QuantumNous/astrlink/desktop/internal/bridge"
 	"github.com/QuantumNous/astrlink/desktop/internal/control"
 	"github.com/QuantumNous/astrlink/desktop/internal/keystore"
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
@@ -37,12 +35,10 @@ type Pins interface {
 // ApprovalLabel identifies the only window allowed to decide a raw grant.
 const ApprovalLabel = "raw-access-approval"
 
-// Raw is the operator's raw content: agent requests and grants, the unlock
-// and the raw password.
+// Raw exposes operator sealing and unlock commands to the desktop bridge.
 type Raw struct {
-	Owner func(context.Context) string
-	Core  Core
-	Pins  Pins
+	Core Core
+	Pins Pins
 	// Changed tells every window that the raw unlock or key may have
 	// changed, so one showing raw parts, such as a pinned inspector, reads
 	// the state again.
@@ -92,45 +88,11 @@ func (r Raw) proof(arg ProofArg, reasonKey string) (*Proof, *ProofOutcome) {
 		return nil, &ProofOutcome{Outcome: OutcomeBiometricUnavailable}
 	}
 	key, outcome := r.biometrics().Release(keystore.KeychainAccount(directory), prefs.T(r.locale(), reasonKey))
-	if key == nil {
+	if key == nil || outcome != "" {
+		clear(key)
 		return nil, &ProofOutcome{Outcome: outcome}
 	}
 	return &Proof{Biometric: key}, nil
-}
-
-// ListRawAccess lists agent requests awaiting the operator's decision, the
-// timed grants still running, and whether an approval needs the raw
-// password.
-func (r Raw) ListRawAccess(ctx context.Context) (json.RawMessage, error) {
-	response, err := control.Send(ctx, r.Core, control.Request{Method: http.MethodGet, Path: control.RawAccessPath})
-	if err != nil {
-		return nil, err
-	}
-	return ParseList(response.Body)
-}
-
-// DecideRawAccess decides one agent request. An approval carries the proof
-// the dialog collected, sent once; refusals the dialog recovers from come
-// back as outcomes.
-func (r Raw) DecideRawAccess(ctx context.Context, grantID, decision string, arg *ProofArg) (ProofOutcome, error) {
-	if r.Owner == nil || r.Owner(ctx) != ApprovalLabel {
-		return ProofOutcome{}, bridge.ErrUnauthorized
-	}
-	var p *Proof
-	if arg != nil && decision != "deny" {
-		var refusal *ProofOutcome
-		if p, refusal = r.proof(*arg, approveReason); refusal != nil {
-			return *refusal, nil
-		}
-	}
-	outcome, err := r.decide(ctx, grantID, decision, p)
-	if p != nil {
-		clear(p.Biometric)
-	}
-	// Read what still waits now, so the approval window stops floating once
-	// the last request is decided rather than at the next observer poll.
-	_ = r.Core.PollObservers(ctx)
-	return outcome, err
 }
 
 func (r Raw) decide(ctx context.Context, grantID, decision string, p *Proof) (ProofOutcome, error) {
@@ -149,23 +111,6 @@ func (r Raw) decide(ctx context.Context, grantID, decision string, p *Proof) (Pr
 		return ProofOutcome{}, control.StatusError(http.MethodPost, path, response.Status, response.Body)
 	}
 	return *outcome, nil
-}
-
-// RevokeRawGrant ends a running lasting agent grant before it expires.
-func (r Raw) RevokeRawGrant(ctx context.Context, grantID string) (json.RawMessage, error) {
-	path, err := GrantPath(grantID)
-	if err != nil {
-		return nil, err
-	}
-	response, err := control.Send(ctx, r.Core, control.Request{Method: http.MethodDelete, Path: path})
-	if err != nil {
-		return nil, err
-	}
-	var value any
-	if err := json.Unmarshal(response.Body, &value); err != nil {
-		return nil, fmt.Errorf("raw grant revoke returned invalid JSON: %v", err)
-	}
-	return response.Body, nil
 }
 
 // RawSealingStatus is the raw sealing state plus whether the raw key was

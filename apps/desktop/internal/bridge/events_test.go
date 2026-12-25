@@ -34,7 +34,7 @@ func TestEventRoutingAndOrder(t *testing.T) {
 				}
 			}
 		}
-		for i, event := range []string{"app-update-status", "tray:navigate", "plugin-approval-changed", "app-update-status"} {
+		for i, event := range []string{"app-update-status", "tray:navigate", "plugin-approval-finished", "app-update-status"} {
 			if err := r.EmitLabel("main", event, i); err != nil {
 				t.Fatal(err)
 			}
@@ -48,7 +48,7 @@ func TestEventRoutingAndOrder(t *testing.T) {
 		}
 		main.receive(t, r, Envelope{Kind: KindReady})
 		toy.receive(t, r, Envelope{Kind: KindReady, Document: "toy"})
-		for i, want := range []string{"app-update-status", "tray:navigate", "plugin-approval-changed", "app-update-status"} {
+		for i, want := range []string{"app-update-status", "tray:navigate", "plugin-approval-finished", "app-update-status"} {
 			if got := main.next(t); got.Kind != KindEvent || got.Document != "d" || got.Name != want || string(got.Payload) != fmt.Sprint(i) {
 				t.Fatalf("event %d: %+v", i, got)
 			}
@@ -110,7 +110,7 @@ func TestLargeEventsWaitInOrderBehindReplies(t *testing.T) {
 				t.Fatal("failed to occupy all transfers")
 			}
 		}
-		names := []string{"plugin-approval-changed", "tray:navigate", "app-update-status", "tray:navigate"}
+		names := []string{"plugin-approval-finished", "tray:navigate", "app-update-status", "tray:navigate"}
 		values := []string{strings.Repeat("a", 250), "overview", strings.Repeat("b", 420), strings.Repeat("c", 350)}
 		for i, name := range names {
 			if err := r.Emit(ep.caller, name, values[i]); err != nil {
@@ -183,7 +183,7 @@ func TestQueuedEventBudget(t *testing.T) {
 				p := r.current(ep.caller)
 				q := &p.transfers
 				ep.receive(t, r, Envelope{Kind: KindReady})
-				names := []string{"plugin-approval-changed", "tray:navigate", "app-update-status"}
+				names := []string{"plugin-approval-finished", "tray:navigate", "app-update-status"}
 				values := []string{strings.Repeat("a", 300), strings.Repeat("b", 350), strings.Repeat("c", 400)}
 				total := 0
 				for i, name := range names {

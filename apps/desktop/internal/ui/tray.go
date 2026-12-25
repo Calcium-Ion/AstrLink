@@ -107,7 +107,7 @@ type trayController struct {
 	view              func() core.View
 	preferences       func() prefs.Preferences
 	writeClipboard    func(string) error
-	rawAccess         raw.Raw
+	rawAccess         raw.Grants
 	onMain            func(func())
 	enqueue           func(func())
 	frontmostOtherApp func() int
@@ -157,7 +157,7 @@ type trayController struct {
 func newTray(a *App) *trayController {
 	t := &trayController{
 		a: a, now: time.Now, preferences: a.prefs,
-		writeClipboard: a.h.WriteClipboard, rawAccess: a.h.Raw(),
+		writeClipboard: a.h.WriteClipboard, rawAccess: raw.Grants{Raw: a.h.Raw()},
 		onMain: shell.OnMain, enqueue: shell.Enqueue,
 		frontmostOtherApp: darwin.FrontmostOtherApp, returnForeground: darwin.ReturnForeground,
 		usageAPI: control.API{Caller: a.h},
@@ -984,7 +984,14 @@ func collectSubscriptions(ctx context.Context, services control.Services, fresh 
 // ---- Core ----
 
 func (t *trayController) clearCoreLocked() {
+	t.resetCoreLocked(0)
+}
+
+func (t *trayController) resetCoreLocked(generation uint64) {
 	t.coreGeneration++
+	if t.a != nil {
+		t.a.rawApprovalCoreReset(generation)
+	}
 	t.sourceGeneration++
 	t.acpTurns, t.acpConfigs = 0, 0
 	t.clearGrantsLocked()
@@ -1003,7 +1010,13 @@ func (t *trayController) watchCore(ctx context.Context) {
 	for {
 		view, changed := manager.View()
 		step := watcher.observe(view)
-		t.a.updateRawApprovals(ctx, watcher.pendingRaws, step)
+		if step.clear {
+			// Invalidate old grants and queued closes before any UI dispatch.
+			t.mu.Lock()
+			t.resetCoreLocked(watcher.generation)
+			t.mu.Unlock()
+		}
+		t.a.updateRawApprovals(ctx, watcher.pendingRaws, watcher.generation, step)
 		if step.checkKey {
 			// A key replaced while the app was closed, or through another
 			// client of this Core, shows only against the pin.
@@ -1012,13 +1025,6 @@ func (t *trayController) watchCore(ctx context.Context) {
 		if step.warm {
 			// Warm the panel once so the first open is not blank.
 			t.requestRefresh(true, ifOlderThan(planRefreshVisible))
-		}
-		if step.clear {
-			// Numbers from a gateway that is gone would be stale on
-			// return.
-			t.mu.Lock()
-			t.clearCoreLocked()
-			t.mu.Unlock()
 		}
 		t.refresh()
 		select {
@@ -1029,13 +1035,13 @@ func (t *trayController) watchCore(ctx context.Context) {
 	}
 }
 
-func (a *App) updateRawApprovals(ctx context.Context, pending uint32, step coreStep) {
+func (a *App) updateRawApprovals(ctx context.Context, pending uint32, coreGen uint64, step coreStep) {
 	a.badges.setRaw(int(pending))
 	if step.openApproval {
 		// Without focus, so no keystroke meant for another window
 		// approves anything; a notification in case the operator
 		// looks away.
-		a.presentRawApproval(ctx, shell.CanShowInactive())
+		a.presentRawApprovalFor(ctx, shell.CanShowInactive(), coreGen)
 	}
 	if step.warm && pending == 0 {
 		shell.CloseNotification(control.PluginApprovalLabel)
@@ -1050,6 +1056,7 @@ func (a *App) updateRawApprovals(ctx context.Context, pending uint32, step coreS
 
 // coreWatcher turns Core views into what the tray does about them.
 type coreWatcher struct {
+	generation  uint64
 	wasReady    bool
 	keyEvent    *core.RawKeyEvent
 	pendingRaws uint32
@@ -1068,18 +1075,25 @@ type coreStep struct {
 func (c *coreWatcher) observe(view core.View) coreStep {
 	var step coreStep
 	ready := view.Phase == core.PhaseReady
-	if !ready {
+	restarted := ready && c.wasReady && view.Generation != 0 && c.generation != 0 && view.Generation != c.generation
+	if restarted {
+		c.pendingRaws = 0
+	}
+	if ready {
+		c.generation = view.Generation
+	} else {
+		c.generation = 0
 		view.PendingRawAccess = 0
 	}
 	step.openApproval = view.PendingRawAccess > c.pendingRaws
-	if waiting := view.PendingRawAccess > 0; waiting != (c.pendingRaws > 0) {
+	if waiting := view.PendingRawAccess > 0; restarted || waiting != (c.pendingRaws > 0) {
 		step.floating = &waiting
 	}
 	c.pendingRaws = view.PendingRawAccess
-	step.checkKey = ready && (!c.wasReady || !sameKeyEvent(view.RawKeyEvent, c.keyEvent))
+	step.warm = ready && (!c.wasReady || restarted)
+	step.clear = restarted || !ready && c.wasReady
+	step.checkKey = step.warm || ready && !sameKeyEvent(view.RawKeyEvent, c.keyEvent)
 	c.keyEvent = view.RawKeyEvent
-	step.warm = ready && !c.wasReady
-	step.clear = !ready && c.wasReady
 	c.wasReady = ready
 	return step
 }

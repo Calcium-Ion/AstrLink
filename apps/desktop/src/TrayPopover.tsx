@@ -24,13 +24,11 @@ import { formatAgo } from "@/lib/format-ago";
 import { cn } from "@/lib/utils";
 
 import { useDisplayCurrency } from "./currency-display";
-import { ActiveRawGrants } from "./ActiveRawGrants";
 import type { CorePhase } from "./core-model";
 import { useT } from "./i18n";
 import type { TrayPreferences } from "./preferences-model";
 import { privacyKindShares } from "./privacy-summary-model";
 import { useQuotaDisplayMode } from "./quota-display";
-import type { RawAccessGrant } from "./raw-access-model";
 import { formatResetCountdown, windowLabel } from "./subscription-usage-model";
 import {
   cacheHitPercent,
@@ -330,9 +328,7 @@ export function TrayPopoverPanel({
   copyFeedback,
   onAction,
   onClose,
-  onRawGrantRevoked,
   preview = false,
-  rawGrants = [],
   className,
 }: {
   state: TrayState | null;
@@ -341,11 +337,7 @@ export function TrayPopoverPanel({
   copyFeedback?: string | null;
   onAction: (action: TrayAction) => void;
   onClose?: () => void;
-  /** A timed grant was revoked here; reread `rawGrants`. */
-  onRawGrantRevoked?: () => void;
   preview?: boolean;
-  /** Timed agent grants to raw content still running. */
-  rawGrants?: RawAccessGrant[];
   className?: string;
 }) {
   const t = useT();
@@ -523,16 +515,12 @@ export function TrayPopoverPanel({
             </div>
           ) : null}
           {view?.pending_raw_access ? (
-            // Requests are decided only in the approval window.
-            <Button
-              className="mt-0.5 h-auto p-0 text-micro text-warning-foreground"
+            <p
+              className="mt-0.5 text-micro text-warning-foreground"
               data-slot="tray-raw-pending"
-              onClick={() => onAction({ kind: "raw_access" })}
-              type="button"
-              variant="link"
             >
               {t("tray.rawAccessPending", { count: view.pending_raw_access })}
-            </Button>
+            </p>
           ) : null}
           {view?.raw_password_required ? (
             // Only the main window sets up the raw password; take the user
@@ -604,13 +592,6 @@ export function TrayPopoverPanel({
           </IconButton>
         </div>
       </header>
-
-      <ActiveRawGrants
-        className="border-t px-4 py-3"
-        grants={rawGrants}
-        onRevoked={() => onRawGrantRevoked?.()}
-        title={t("tray.rawGrantsTitle")}
-      />
 
       {/* Usage: the reason to open the panel. One section per topic, each
           under a hairline that runs the full width. */}

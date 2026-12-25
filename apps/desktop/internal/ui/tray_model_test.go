@@ -23,6 +23,27 @@ func readyView() core.View {
 	}
 }
 
+func TestCoreWatcherCoalescedRestart(t *testing.T) {
+	for _, pending := range []uint32{0, 1} {
+		var watcher coreWatcher
+		v := core.View{Phase: core.PhaseReady, Generation: 1, PendingRawAccess: 1}
+		watcher.observe(v)
+		v.Generation, v.PendingRawAccess = 2, pending
+		step := watcher.observe(v)
+		if !step.clear || !step.warm || !step.checkKey || step.openApproval != (pending > 0) ||
+			step.floating == nil || *step.floating != (pending > 0) {
+			t.Fatalf("restart with %d pending: %+v", pending, step)
+		}
+		if next := watcher.observe(v); next != (coreStep{}) {
+			t.Fatalf("replayed restart: %+v", next)
+		}
+		watcher.observe(core.View{Phase: core.PhaseStopped})
+		if watcher.generation != 0 {
+			t.Fatal("stopped watcher retained generation")
+		}
+	}
+}
+
 func sampleDigest() UsageDigest {
 	return UsageDigest{
 		Today: &UsageTotals{

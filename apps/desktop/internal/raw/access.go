@@ -51,6 +51,8 @@ type ProofOutcome struct {
 	Outcome string `json:"outcome"`
 	// Grant is the decided grant of OutcomeDecided.
 	Grant json.RawMessage `json:"grant,omitempty"`
+	// Validated response identity for the native approver.
+	decidedID, decidedMode string
 	// Status is the new raw sealing state of OutcomeSealing.
 	Status json.RawMessage `json:"status,omitempty"`
 	// RetryAfterSeconds is how long OutcomeBackoff waits. It is omitzero:
@@ -303,15 +305,11 @@ func proofRefusal(status int, body []byte) *ProofOutcome {
 // failure the caller reports as an error.
 func DecisionOutcome(status int, body []byte) *ProofOutcome {
 	if status == http.StatusOK {
-		var grant map[string]json.RawMessage
-		if json.Unmarshal(body, &grant) != nil {
+		g, ok := parseGrant(body)
+		if !ok || (g.Status != "approved" && g.Status != "denied") {
 			return nil
 		}
-		// A JSON null decodes into a string too, so the kind is checked.
-		if id := bytes.TrimSpace(grant["grant_id"]); len(id) == 0 || id[0] != '"' {
-			return nil
-		}
-		return &ProofOutcome{Outcome: OutcomeDecided, Grant: body}
+		return &ProofOutcome{Outcome: OutcomeDecided, Grant: body, decidedID: g.ID, decidedMode: g.Decision}
 	}
 	if refusal := proofRefusal(status, body); refusal != nil {
 		return refusal

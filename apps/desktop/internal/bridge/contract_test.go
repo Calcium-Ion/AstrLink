@@ -33,7 +33,7 @@ func TestDesktopContract(t *testing.T) {
 	services := names(client, `(?m)^export const ([A-Z]\w*)\s*=\s*\{`)
 	methods := names(client, `\bcall\(\s*["']([^"']+)["']`)
 	checkNames(t, "service groups", 30, frozen.Services, services)
-	checkNames(t, "RPC methods", 168, frozen.Methods, methods)
+	checkNames(t, "RPC methods", 163, frozen.Methods, methods)
 	groups := make(map[string]bool)
 	for _, name := range frozen.Methods {
 		service, method, ok := strings.Cut(name, ".")
@@ -46,11 +46,11 @@ func TestDesktopContract(t *testing.T) {
 		t.Error("some service groups have no methods")
 	}
 
-	checkNames(t, "commands", 165, frozen.Commands, commandNames(t))
+	checkNames(t, "commands", 160, frozen.Commands, commandNames(t))
 
 	host := readSource(t, "../host/events.go")
-	checkNames(t, "host events", 20, frozen.Events, names(host, `(?m)^\s*\w+\s*=\s*[^"\n]*"([^"]+)"`))
-	checkNames(t, "frontend events", 20, frozen.Events, frontendEvents(t, client, frozen.Events))
+	checkNames(t, "host events", 19, frozen.Events, names(host, `(?m)^\s*\w+\s*=\s*[^"\n]*"([^"]+)"`))
+	checkNames(t, "frontend events", 19, frozen.Events, frontendEvents(t, client, frozen.Events))
 }
 
 func frontendEvents(t *testing.T, client []byte, frozen []string) []string {
@@ -62,9 +62,9 @@ func frontendEvents(t *testing.T, client []byte, frozen []string) []string {
 		bindings[string(match[1])] = string(match[2])
 		bound = append(bound, string(match[2]))
 	}
-	checkNames(t, "client events", 20, frozen, bound)
+	checkNames(t, "client events", 19, frozen, bound)
 
-	// Only 19 events are public. The window adapter subscribes directly to
+	// Only 18 events are public. The window adapter subscribes directly to
 	// window:resized, which must still be bound to the right wire name.
 	table := readSource(t, "../../src/native-host/events.ts")
 	events := names(table, tableKey)

@@ -13,7 +13,7 @@ import (
 )
 
 // All windows open hidden. A panel is either an anchored popover or a
-// nonactivating overlay. Ordinary windows have a WebView title bar.
+// nonactivating overlay. WebView windows draw their own title bar.
 type WindowOptions struct {
 	Title, Preload                           string
 	X, Y, Width, Height, MinWidth, MinHeight int
@@ -35,7 +35,7 @@ func NewWindow(label string, o WindowOptions) *Surface {
 	return newSurface(label, o, nil)
 }
 
-func newSurface(label string, o WindowOptions, native *nativePanel) *Surface {
+func newSurface(label string, o WindowOptions, native *nativeSurface) *Surface {
 	a := Current()
 	if a == nil {
 		return nil
@@ -43,13 +43,13 @@ func newSurface(label string, o WindowOptions, native *nativePanel) *Surface {
 	var s *Surface
 	err := a.Do(a.ctx, func() error {
 		if existing := a.windows[label]; existing != nil {
-			if existing.native == (native != nil) {
+			if existing.native == (native != nil) && existing.options.Panel == o.Panel {
 				s = existing
 			}
 			return nil
 		}
 		if native != nil && native.mount == nil {
-			return errors.New("missing native panel mount")
+			return errors.New("missing native surface mount")
 		}
 		a.nextID++
 		if native == nil && o.Tray != nil && o.Transparent {
@@ -61,6 +61,7 @@ func newSurface(label string, o WindowOptions, native *nativePanel) *Surface {
 		}
 		frame := s.frame.frame(o.Positioned)
 		if native != nil {
+			s.fitContent = native.fitContent
 			s.window = native.open(a.scope, s)
 		} else if o.Panel {
 			opts := desktop.PanelOptions{
@@ -103,7 +104,7 @@ func newSurface(label string, o WindowOptions, native *nativePanel) *Surface {
 			}
 		})
 		s.window.Mount(func(cx *core.Scope) core.Node {
-			if !o.Panel {
+			if !s.native && !o.Panel {
 				desktop.SetWindowControls(cx, desktop.WindowControls{Hidden: runtime.GOOS != "darwin"})
 			}
 			if o.AlwaysOnTop {

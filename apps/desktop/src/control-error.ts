@@ -14,6 +14,23 @@ export function controlErrorCode(error: unknown): string | null {
   return match ? match[1] : null;
 }
 
+/** Older desktop hosts only reported the pending code. */
+export function pluginApprovalPendingID(error: unknown): string | null {
+  const message = error instanceof Error ? error.message : String(error);
+  const start = message.indexOf("{");
+  if (start < 0) return null;
+  try {
+    const pending = JSON.parse(message.slice(start))?.error;
+    return pending?.code === "approval_pending" &&
+      typeof pending.id === "string" &&
+      pending.id.trim() !== ""
+      ? pending.id
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The message for a failed Control API call. Core words its errors in
  * English; a code with a `controlErrors` entry is shown in the operator's

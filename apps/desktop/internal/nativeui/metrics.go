@@ -1,13 +1,38 @@
 package nativeui
 
 import (
+	"fmt"
 	"math"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
+
+	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
 )
+
+// FormatCountdown rounds remaining time up to the next whole second.
+func FormatCountdown(d time.Duration) string {
+	sec := int(math.Ceil(max(0, d.Seconds())))
+	if sec >= 3600 {
+		return fmt.Sprintf("%d:%02d:%02d", sec/3600, sec/60%60, sec%60)
+	}
+	return fmt.Sprintf("%d:%02d", sec/60, sec%60)
+}
+
+// FormatLocalDateTime displays an instant in the operator's local time zone.
+func FormatLocalDateTime(locale prefs.Locale, t time.Time) string {
+	layout := "Jan 2, 2006, 3:04:05 PM"
+	switch locale {
+	case prefs.LocaleZhCN:
+		layout = "2006年1月2日 15:04:05"
+	case prefs.LocaleJa:
+		layout = "2006/01/02 15:04:05"
+	}
+	return t.Local().Format(layout)
+}
 
 // FormatOneDecimal formats n to one decimal place, matching JavaScript
 // Number.prototype.toFixed(1) at exact .25 half-ties where Go rounds to even.

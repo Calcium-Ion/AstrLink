@@ -79,6 +79,7 @@ type Host struct {
 	preferencesChanged []func(previous, current prefs.Preferences)
 	privacyPolicy      []func()
 	privacyReleases    []func()
+	rawSealingChanged  []func()
 }
 
 // New returns a host that has not started.
@@ -134,6 +135,14 @@ func (h *Host) OnPrivacyReleasesRead(fn func()) {
 	h.mu.Unlock()
 }
 
+// OnRawSealingChanged registers fn to run when raw sealing state changes,
+// so native approval windows refresh their proof options without WebView events.
+func (h *Host) OnRawSealingChanged(fn func()) {
+	h.mu.Lock()
+	h.rawSealingChanged = append(h.rawSealingChanged, fn)
+	h.mu.Unlock()
+}
+
 // SetAutostart replaces the login item, for the area that owns it.
 func (h *Host) SetAutostart(autostart Autostart) { h.autostart = autostart }
 
@@ -176,6 +185,7 @@ func (h *Host) PrivacyReleasesRead() { h.run(&h.privacyReleases) }
 // changed.
 func (h *Host) RawSealingChanged() {
 	RawSealingChanged.Broadcast(struct{}{})
+	h.run(&h.rawSealingChanged)
 }
 
 // Instance is the instance this app runs as.
@@ -200,7 +210,7 @@ func (h *Host) Call(ctx context.Context, req control.Request) (control.Response,
 
 // Raw returns the raw content service.
 func (h *Host) Raw() raw.Raw {
-	return raw.Raw{Owner: CallerLabel, Core: rawCore{h}, Pins: rawPins{h}, Changed: h.RawSealingChanged, Locale: h.locale}
+	return raw.Raw{Core: rawCore{h}, Pins: rawPins{h}, Changed: h.RawSealingChanged, Locale: h.locale}
 }
 
 // locale is the language native prompts use.

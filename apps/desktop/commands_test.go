@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"reflect"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"github.com/QuantumNous/astrlink/desktop/internal/control"
 	"github.com/QuantumNous/astrlink/desktop/internal/host"
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
+	"github.com/QuantumNous/astrlink/desktop/internal/raw"
 	"github.com/QuantumNous/astrlink/desktop/internal/shell"
 	"github.com/QuantumNous/astrlink/desktop/internal/ui"
 	"github.com/QuantumNous/astrlink/desktop/internal/updates"
@@ -54,8 +56,8 @@ func TestRegisterCommands(t *testing.T) {
 	if err := json.Unmarshal(data, &contract); err != nil {
 		t.Fatal(err)
 	}
-	if len(contract.Methods) != 168 {
-		t.Fatalf("got %d frozen methods, want 168", len(contract.Methods))
+	if len(contract.Methods) != 163 {
+		t.Fatalf("got %d frozen methods, want 163", len(contract.Methods))
 	}
 	want := append(contract.Methods, "window.control", "window.dragRegions", "plugin.asset")
 	slices.Sort(want)
@@ -67,6 +69,105 @@ func TestRegisterCommands(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("first difference at method %d: got %q, want %q", i, got[i], want[i])
 		}
+	}
+}
+
+// Keep the production service registration and method sets. Substitute
+// observable Core, proof and window dependencies before reflection.
+type approvalCommands struct {
+	bridge.Router
+	plugins                        control.Plugins
+	calls, polls, prompts, windows atomic.Int32
+}
+
+func (r *approvalCommands) Bind(services ...any) error {
+	for i, service := range services {
+		switch s := service.(type) {
+		case raw.Raw:
+			s.Core, s.Biometrics = r, r
+			services[i] = s
+		case control.Plugins:
+			s.API, s.Window = &control.API{Caller: r}, r
+			r.plugins = s
+			services[i] = s
+		}
+	}
+	return r.Router.Bind(services...)
+}
+
+func (r *approvalCommands) Call(context.Context, control.Request) (control.Response, error) {
+	r.calls.Add(1)
+	return control.Response{Status: http.StatusConflict, Body: []byte(`{"error":{"code":"approval_required"},"approval":{"plugin":"notes","enable":true}}`)}, nil
+}
+func (*approvalCommands) DataDirectory() string                 { return "/fake" }
+func (*approvalCommands) NoteRawKeyReplaced(bool) bool          { return false }
+func (r *approvalCommands) PollObservers(context.Context) error { r.polls.Add(1); return nil }
+func (*approvalCommands) Available() bool                       { return true }
+func (r *approvalCommands) Release(string, string) ([]byte, string) {
+	r.prompts.Add(1)
+	return nil, raw.OutcomeBiometricUnavailable
+}
+func (*approvalCommands) Store(string, []byte) error               { panic("unexpected store") }
+func (*approvalCommands) Forget(string)                            { panic("unexpected forget") }
+func (r *approvalCommands) Open(bool) error                        { r.windows.Add(1); return nil }
+func (r *approvalCommands) Decided(control.PluginApprovalFinished) { r.windows.Add(1) }
+
+type approvalEndpoint struct {
+	ctx     context.Context
+	caller  bridge.Caller
+	replies chan []byte
+}
+
+func (ep approvalEndpoint) Context() context.Context { return ep.ctx }
+func (ep approvalEndpoint) Caller() bridge.Caller    { return ep.caller }
+func (ep approvalEndpoint) Send(frame []byte) error {
+	select {
+	case ep.replies <- frame:
+		return nil
+	case <-ep.ctx.Done():
+		return ep.ctx.Err()
+	}
+}
+
+func TestRetiredApprovalMethodsAreUnknownToEveryRenderer(t *testing.T) {
+	r := &approvalCommands{Router: bridge.NewRouter()}
+	commandApp(t, r, func(app *shell.App) error { return registerCommands(r, host.New(), app) })
+	_, err := r.plugins.PluginAction(t.Context(), "update", "notes", "", []byte(`{"enabled":true}`))
+	pending := r.plugins.Approvals.Current()
+	if err == nil || pending == nil || err.Error() != control.PluginApprovalPendingError(pending.ID) || r.calls.Swap(0) != 1 || r.windows.Swap(0) != 1 {
+		t.Fatalf("failed to seed a pending change: %v", err)
+	}
+
+	for i, label := range []string{host.MainLabel, "trajectory-inspector-1", "pet-toy", raw.ApprovalLabel, control.PluginApprovalLabel} {
+		t.Run(label, func(t *testing.T) {
+			ep := approvalEndpoint{t.Context(), bridge.Caller{WindowID: uint64(i + 1), Label: label, Epoch: 1}, make(chan []byte, 1)}
+			r.Attach(ep)
+			defer r.Detach(ep.caller)
+			r.Receive(ep, `{"v":1,"kind":"ready","document":"d"}`)
+			for _, call := range []struct{ method, args string }{
+				{"Raw.ListRawAccess", `[]`},
+				{"Raw.DecideRawAccess", `["rawgrant_0123456789abcdef","once",{"kind":"biometric"}]`},
+				{"Raw.RevokeRawGrant", `["rawgrant_fedcba9876543210"]`},
+				{"Plugins.PluginApprovalPending", `[]`},
+				{"Plugins.PluginApprovalDecide", `["` + pending.ID + `",true,null]`},
+			} {
+				r.Receive(ep, `{"v":1,"kind":"call","document":"d","id":"`+call.method+`","method":"`+call.method+`","args":`+call.args+`}`)
+				select {
+				case data := <-ep.replies:
+					var reply bridge.Envelope
+					if json.Unmarshal(data, &reply) != nil || reply.ID != call.method || reply.Kind != bridge.KindError || reply.Code != bridge.ErrCodeUnknownMethod || reply.Value != nil {
+						t.Fatalf("%s returned %q, want unknown_method", call.method, reply.Code)
+					}
+				case <-time.After(time.Second):
+					t.Fatalf("missing response to %s", call.method)
+				}
+			}
+			// Core owns the raw queue. No request or poll can reach it.
+			if r.calls.Load() != 0 || r.polls.Load() != 0 || r.prompts.Load() != 0 || r.windows.Load() != 0 ||
+				!reflect.DeepEqual(pending, r.plugins.Approvals.Current()) {
+				t.Fatal("retired methods reached Core, prompted or changed pending approvals")
+			}
+		})
 	}
 }
 

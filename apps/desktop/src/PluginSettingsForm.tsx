@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { ChevronRight, Plus, Shredder as Trash2 } from "@/components/icons";
 import { clientTypeName } from "@/components/ClientTypeIcon";
@@ -439,11 +439,21 @@ function layoutOf(detail: PluginDetail, t: Translate) {
  * Everything saves together; the JSON of the configuration is a second view
  * of the same draft.
  */
+export type SavedCredentialEntry = {
+  id: number;
+  key: string;
+  name: string;
+  secret: string;
+};
+
 export function PluginSettingsForm({
   detail,
   busy,
   advancedOpen,
   onAdvancedOpen,
+  onDirtyChange,
+  savedCredentials,
+  onAckSavedCredentials,
   onSave,
   onClearCredential,
 }: {
@@ -451,6 +461,9 @@ export function PluginSettingsForm({
   busy: boolean;
   advancedOpen: boolean;
   onAdvancedOpen: (open: boolean) => void;
+  onDirtyChange?: (dirty: boolean) => void;
+  savedCredentials?: readonly SavedCredentialEntry[];
+  onAckSavedCredentials?: (maxId: number) => void;
   onSave: (
     update: PluginSettingsUpdate,
     credentials: CredentialInput[],
@@ -497,6 +510,45 @@ export function PluginSettingsForm({
     originsChanged ||
     consentChanged ||
     credentials.length > 0;
+
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+    return () => onDirtyChange?.(false);
+  }, [dirty, onDirtyChange]);
+
+  const secretsRef = useRef(draft.secrets);
+  secretsRef.current = draft.secrets;
+  const appliedSavedIdRef = useRef(savedCredentials?.at(-1)?.id ?? 0);
+  useEffect(() => {
+    if (!savedCredentials || savedCredentials.length === 0) return;
+    const clearedNames: string[] = [];
+    let maxId = appliedSavedIdRef.current;
+    for (const entry of savedCredentials) {
+      if (entry.id <= appliedSavedIdRef.current) continue;
+      maxId = Math.max(maxId, entry.id);
+      if (
+        entry.key === detail.key &&
+        secretsRef.current[entry.name]?.trim() === entry.secret
+      ) {
+        clearedNames.push(entry.name);
+      }
+    }
+    const advanced = maxId > appliedSavedIdRef.current;
+    appliedSavedIdRef.current = maxId;
+    if (clearedNames.length > 0) {
+      setDraft((current) => {
+        const secrets = { ...current.secrets };
+        for (const name of clearedNames) secrets[name] = "";
+        return { ...current, secrets };
+      });
+      setReplacing((current) => {
+        const next = { ...current };
+        for (const name of clearedNames) next[name] = false;
+        return next;
+      });
+    }
+    if (advanced) onAckSavedCredentials?.(maxId);
+  }, [detail.key, onAckSavedCredentials, savedCredentials]);
 
   function setValue(key: string, value: Value) {
     setDraft((current) => ({
@@ -1052,7 +1104,7 @@ function CredentialRow({
 }) {
   const t = useT();
   const id = useId();
-  const editing = !credential.configured || replacing;
+  const editing = !credential.configured || replacing || secret.trim() !== "";
   return (
     <SettingRow
       help={<p>{t("plugins.credentials.help")}</p>}

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/QuantumNous/astrlink/desktop/internal/bridge"
 	"github.com/QuantumNous/astrlink/desktop/internal/core"
 	"github.com/QuantumNous/astrlink/desktop/internal/currency"
 	"github.com/QuantumNous/astrlink/desktop/internal/host"
@@ -108,6 +109,10 @@ func (t Tray) TrayState(tray *prefs.TrayPreferences) (TrayStateSnapshot, error) 
 
 // TrayAction performs an action the popover asks for.
 func (t Tray) TrayAction(action TrayAction) error {
+	// Only a native tray click may focus raw review.
+	if action.Kind == TrayRawAccess {
+		return bridge.ErrUnauthorized
+	}
 	// Native ACP links are private to the panel.
 	if action.Kind == TrayNavigate {
 		if err := checkNavigation(action.Page); err != nil {

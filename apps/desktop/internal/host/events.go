@@ -40,9 +40,6 @@ var (
 	// PluginApprovalFinished tells every window that the user decided the
 	// plugin change waiting in the plugin confirmation window.
 	PluginApprovalFinished = newEvent[control.PluginApprovalFinished]("plugin-approval-finished")
-	// PluginApprovalChanged tells the plugin confirmation window that a
-	// newer change replaced the one it shows.
-	PluginApprovalChanged = newEvent[struct{}]("plugin-approval-changed")
 	// WindowResized tells a window's page that it was resized, maximized or
 	// went into or out of full screen, so a custom title bar reads its
 	// state again (getCurrentWindow().onResized).

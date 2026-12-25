@@ -509,13 +509,12 @@ describe("TrayPopoverPanel", () => {
     expect(
       document.querySelector('[data-slot="tray-observed"]')?.textContent,
     ).toBe("Agent 正在读取已批准的原文");
-    const pending = document.querySelector<HTMLButtonElement>(
+    const pending = document.querySelector<HTMLElement>(
       '[data-slot="tray-raw-pending"]',
     );
     expect(pending?.textContent).toBe("2 个原文申请待批准");
-    // Requests are decided in the approval window, which this opens.
     await act(async () => pending!.click());
-    expect(actions).toEqual([{ kind: "raw_access" }]);
+    expect(actions).toEqual([]);
   });
 
   it("points a missing raw password at the main window", async () => {

@@ -200,9 +200,26 @@ func TestAPluginChangeIsDecidedOnce(t *testing.T) {
 	if _, ok := approvals.take(id); ok {
 		t.Error("the change was taken twice")
 	}
+	second := approvals.hold("gate", nil, pendingPluginChange{})
+	if _, ok := approvals.take(second); !ok {
+		t.Fatal("second change was not taken")
+	}
+	approvals.finish(id)
+	if !approvals.InFlight() {
+		t.Fatal("finishing the first change lost the second")
+	}
+	approvals.finish(second)
+	if approvals.InFlight() {
+		t.Fatal("finished changes still in flight")
+	}
 }
 
 func TestUntickedCapabilitiesAreLeftOut(t *testing.T) {
+	mixed := narrowGrants(raw(`{"Granted_Capabilities":["storage","network"]}`), []string{"network"}, nil)
+	if !sameJSON(string(mixed), `{"Granted_Capabilities":["storage"]}`) {
+		t.Fatal("unchecked grant survived a case-insensitive field")
+	}
+
 	got := narrowGrants(raw(`{"enabled":true,"granted_capabilities":["storage","network","ui.code"]}`),
 		[]string{"network", "ui.code"}, []string{"network"})
 	if !sameJSON(string(got), `{"enabled":true,"granted_capabilities":["storage","network"]}`) {
@@ -230,6 +247,54 @@ func (w *approvalWindow) Decided(finished PluginApprovalFinished) {
 	w.mu.Unlock()
 }
 
+type replayApprovalWindow struct {
+	approvalWindow
+	approvals  *PluginApprovals
+	publishing bool
+	replayed   []PluginApprovalFinished
+}
+
+func (w *replayApprovalWindow) Decided(event PluginApprovalFinished) {
+	w.publishing = w.approvals.InFlight()
+	w.approvalWindow.Decided(event)
+}
+
+func (w *replayApprovalWindow) ReplayPluginApprovalFinished() {
+	w.replayed = append(w.replayed, w.finished...)
+}
+
+func TestOpenPluginApprovalWaitsThroughApplyAndPublication(t *testing.T) {
+	main := fromWindow(t.Context(), "main")
+	approvals := &PluginApprovals{}
+	window := &replayApprovalWindow{approvals: approvals}
+	p := Plugins{Owner: windowOf, Approvals: approvals, Window: window}
+	id := approvals.hold("notes", raw(`{"enable":true}`), pendingPluginChange{input: raw(`{"enabled":true}`)})
+	applied := false
+	p.API = &API{Caller: coreCall(func(ctx context.Context, req Request) (Response, error) {
+		applied = true
+		if !req.PluginApproved || approvals.Current() != nil {
+			t.Fatal("expected a taken change")
+		}
+		if waiting, err := p.OpenPluginApproval(main); !waiting || err != nil || len(window.opened) != 0 {
+			t.Fatalf("reopen during apply = %v, %v, opened %v", waiting, err, window.opened)
+		}
+		return Response{Status: http.StatusOK, Body: raw(`{"key":"notes"}`)}, nil
+	})}
+	review := NewPluginReview(p, func(uint64, string) bool { return true })
+	if err := review.Decide(t.Context(), 1, id, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !applied || !window.publishing || approvals.InFlight() {
+		t.Fatal("change must stay in flight until Decided returns")
+	}
+	if waiting, err := p.OpenPluginApproval(main); waiting || err != nil {
+		t.Fatalf("reopen after apply = %v, %v", waiting, err)
+	}
+	if len(window.replayed) != 1 || window.replayed[0].ID != id || !window.replayed[0].Approved || window.replayed[0].Error != nil {
+		t.Fatalf("replayed = %+v", window.replayed)
+	}
+}
+
 type callerWindow struct{}
 
 // fromWindow is a call made from the window labeled label.
@@ -247,13 +312,13 @@ func TestAPluginChangeThatGrantsMoreWaitsForTheConfirmationWindow(t *testing.T) 
 	window := &approvalWindow{}
 	plugins := Plugins{API: &API{Caller: core}, Approvals: &PluginApprovals{}, Owner: windowOf, Window: window}
 	main := fromWindow(t.Context(), "main")
-	confirm := fromWindow(t.Context(), PluginApprovalLabel)
+	review := NewPluginReview(plugins, func(gen uint64, id string) bool { return gen == 1 })
 
 	approval := `{"plugin":"gate","enable":true,"added_capabilities":["network","ui.code"]}`
 	core.answer(http.StatusConflict, "", `{"error":{"code":"approval_required","message":"confirm"},"approval":`+approval+`}`)
 	settings := `{"enabled":true,"granted_capabilities":["storage","network","ui.code"]}`
 	_, err := plugins.PluginAction(main, "update", "gate", "", raw(settings))
-	if err == nil || err.Error() != PluginApprovalPendingError {
+	if err == nil || err.Error() != PluginApprovalPendingError(review.Current().ID) {
 		t.Fatalf("update = %v, want the pending error", err)
 	}
 	if seen := core.seen(); len(seen) != 1 || seen[0].approval != "" {
@@ -263,25 +328,18 @@ func TestAPluginChangeThatGrantsMoreWaitsForTheConfirmationWindow(t *testing.T) 
 		t.Fatalf("window opened = %v, want once without focus", window.opened)
 	}
 
-	// The main window can neither read nor decide the change.
-	if _, err := plugins.PluginApprovalPending(main); err == nil {
-		t.Error("the main window read the change")
+	pending := review.Current()
+	if pending == nil || pending.Key != "gate" || !sameJSON(string(pending.Approval), approval) || pending.change.input != nil {
+		t.Fatal("invalid pending projection")
 	}
-	pending, err := plugins.PluginApprovalPending(confirm)
-	if err != nil || pending == nil || pending.Key != "gate" || !sameJSON(string(pending.Approval), approval) {
-		t.Fatalf("pending = %+v, %v", pending, err)
-	}
-	encoded, _ := json.Marshal(pending)
-	if strings.Contains(string(encoded), "storage") {
-		t.Errorf("the window was handed the change itself: %s", encoded)
-	}
-	if err := plugins.PluginApprovalDecide(main, pending.ID, true, nil); err == nil {
-		t.Fatal("the main window confirmed a change")
+	pending.Approval[0] = '!'
+	if !sameJSON(string(review.Current().Approval), approval) {
+		t.Fatal("shared mutable approval")
 	}
 
 	core.answer(http.StatusOK, "", `{"key":"gate"}`)
 	kept := []string{"network"}
-	if err := plugins.PluginApprovalDecide(confirm, pending.ID, true, &kept); err != nil {
+	if err := review.Decide(t.Context(), 1, pending.ID, true, &kept); err != nil {
 		t.Fatalf("decide: %v", err)
 	}
 	seen := core.seen()
@@ -294,10 +352,10 @@ func TestAPluginChangeThatGrantsMoreWaitsForTheConfirmationWindow(t *testing.T) 
 		window.finished[0].Key != "gate" || window.finished[0].ID != pending.ID {
 		t.Errorf("finished = %+v", window.finished)
 	}
-	if err := plugins.PluginApprovalDecide(confirm, pending.ID, true, nil); err == nil {
+	if err := review.Decide(t.Context(), 1, pending.ID, true, nil); err == nil {
 		t.Error("the change was decided twice")
 	}
-	if opened, err := plugins.OpenPluginApproval(); opened || err != nil {
+	if opened, err := plugins.OpenPluginApproval(main); opened || err != nil {
 		t.Errorf("open with nothing waiting = %v, %v", opened, err)
 	}
 }
@@ -307,27 +365,27 @@ func TestAnInstallFromSourceWaitsAndARefusalComesBackWhole(t *testing.T) {
 	window := &approvalWindow{}
 	plugins := Plugins{API: &API{Caller: core}, Approvals: &PluginApprovals{}, Owner: windowOf, Window: window}
 	main := fromWindow(t.Context(), "main")
-	confirm := fromWindow(t.Context(), PluginApprovalLabel)
+	review := NewPluginReview(plugins, func(gen uint64, id string) bool { return gen == 1 })
 
 	core.answer(http.StatusConflict, "", `{"error":{"code":"approval_required"},"approval":{"plugin":"hello","install":true}}`)
 	if _, err := plugins.PluginAction(main, "source_install", "", "", raw(`{"token":"staged"}`)); err == nil ||
-		err.Error() != PluginApprovalPendingError {
+		err.Error() != PluginApprovalPendingError(review.Current().ID) {
 		t.Fatalf("install = %v", err)
 	}
-	if opened, err := plugins.OpenPluginApproval(); !opened || err != nil {
+	if opened, err := plugins.OpenPluginApproval(main); !opened || err != nil {
 		t.Fatalf("open = %v, %v", opened, err)
 	}
 	if len(window.opened) != 2 || !window.opened[1] {
 		t.Errorf("window opened = %v, want the second with focus", window.opened)
 	}
-	pending, _ := plugins.PluginApprovalPending(confirm)
+	pending := review.Current()
 	if pending == nil || pending.Key != "hello" {
 		t.Fatalf("pending = %+v", pending)
 	}
 
 	// A change declined sends nothing.
 	core.answer(http.StatusOK, "", `{}`)
-	if err := plugins.PluginApprovalDecide(confirm, pending.ID, false, nil); err != nil {
+	if err := review.Decide(t.Context(), 1, pending.ID, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if seen := core.seen(); len(seen) != 0 {
@@ -478,10 +536,10 @@ func TestPluginAssetAndApprovalOwnership(t *testing.T) {
 	approvals := &PluginApprovals{}
 	id := approvals.hold("notes", raw(`{}`), pendingPluginChange{})
 	router := desktopbridge.NewRouter()
-	if err := router.Bind(Plugins{API: &API{Caller: core}, Owner: desktopbridge.CallerLabel, Approvals: approvals}); err != nil {
+	if err := router.Bind(Plugins{API: &API{Caller: core}, Owner: desktopbridge.CallerLabel, Approvals: approvals, Window: &approvalWindow{}}); err != nil {
 		t.Fatal(err)
 	}
-	for i, label := range []string{"main", PluginApprovalLabel} {
+	for i, label := range []string{"main", PluginApprovalLabel, "raw-access-approval", "trajectory-inspector-1", "toy-main"} {
 		ep := &pluginEndpoint{ctx: t.Context(), caller: desktopbridge.Caller{WindowID: uint64(i + 1), Label: label, Epoch: 1}, replies: make(chan []byte, 1)}
 		router.Attach(ep)
 		defer router.Detach(ep.caller)
@@ -503,19 +561,143 @@ func TestPluginAssetAndApprovalOwnership(t *testing.T) {
 			return desktopbridge.Envelope{}
 		}
 		asset := invoke("1", "plugin.asset", map[string]any{"key": "notes", "file": "client.js", "label": "main"})
-		pending := invoke("2", "Plugins.PluginApprovalPending")
+		for j, method := range []string{"Plugins.PluginApprovalPending", "Plugins.PluginApprovalDecide", "PluginReview.Current", "PluginReview.Decide"} {
+			if reply := invoke(method, method); reply.Code != desktopbridge.ErrCodeUnknownMethod {
+				t.Fatalf("%s could access method %d: %+v", label, j, reply)
+			}
+		}
+		opened := invoke("3", "Plugins.OpenPluginApproval")
 		if label == "main" {
-			if asset.Kind != "result" || !strings.Contains(string(asset.Value), "define()") {
-				t.Fatal("plugin.asset did not serve main")
+			if asset.Kind != "result" || !strings.Contains(string(asset.Value), "define()") || string(opened.Value) != "true" {
+				t.Fatal("main cannot access asset or reopen")
 			}
-			if pending.Kind != "error" || invoke("3", "Plugins.PluginApprovalDecide", id, false, nil).Kind != "error" || approvals.Current() == nil {
-				t.Fatal("main accessed approval state")
-			}
-		} else if asset.Code != desktopbridge.ErrCodeUnauthorized || pending.Kind != "result" || !strings.Contains(string(pending.Value), id) {
-			t.Fatal("confirmation window must only read the pending change")
+		} else if asset.Code != desktopbridge.ErrCodeUnauthorized || opened.Code != desktopbridge.ErrCodeUnauthorized {
+			t.Fatalf("%s accessed asset or reopen", label)
+		}
+		if pending := approvals.Current(); pending == nil || pending.ID != id {
+			t.Fatal("modified approval")
 		}
 	}
 	if len(core.seen()) != 1 {
 		t.Error("unauthorized asset request reached Core")
+	}
+}
+
+func TestPluginReviewRequiresLiveNativeSurface(t *testing.T) {
+	c := newFakeCore(t)
+	w := &approvalWindow{}
+	p := Plugins{API: &API{Caller: c}, Approvals: &PluginApprovals{}, Window: w}
+	id := p.Approvals.hold("notes", raw(`{"added_capabilities":["network"]}`), pendingPluginChange{input: raw(`{"granted_capabilities":["storage","network"],"enabled":true}`)})
+	r := NewPluginReview(p, func(gen uint64, current string) bool { return gen == 5 && id == current })
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, tc := range []struct {
+		r   *PluginReview
+		ctx context.Context
+		gen uint64
+		id  string
+	}{
+		{nil, t.Context(), 5, id}, {NewPluginReview(p, nil), t.Context(), 5, id}, {r, canceled, 5, id}, {r, t.Context(), 4, id}, {r, t.Context(), 5, ""}, {r, t.Context(), 5, "old"},
+		{r, desktopbridge.ContextWithCaller(t.Context(), desktopbridge.Caller{Label: PluginApprovalLabel}), 5, id},
+		{r, desktopbridge.ContextWithCaller(t.Context(), desktopbridge.Caller{}), 5, id},
+	} {
+		for _, approved := range []bool{false, true} {
+			if err := tc.r.Decide(tc.ctx, tc.gen, tc.id, approved, nil); !errors.Is(err, desktopbridge.ErrUnauthorized) {
+				t.Fatalf("unauthorized decision: %v", err)
+			}
+		}
+		if _, ok := desktopbridge.CallerFromContext(tc.ctx); ok {
+			if _, err := tc.r.GetPluginSettings(tc.ctx, "notes"); !errors.Is(err, desktopbridge.ErrUnauthorized) {
+				t.Fatal("renderer fetched review details")
+			}
+		}
+	}
+	if len(c.seen()) != 0 || len(w.finished) != 0 || r.Current() == nil {
+		t.Fatal("unauthorized call consumed approval or reached Core")
+	}
+	c.answer(200, "", `{}`)
+	if err := r.Decide(t.Context(), 5, id, true, &[]string{}); err != nil {
+		t.Fatal(err)
+	}
+	seen := c.seen()
+	if len(seen) != 1 || seen[0].approval != "confirmed" || !sameJSON(seen[0].body, `{"granted_capabilities":["storage"],"enabled":true}`) {
+		t.Fatal("unchecked capabilities changed preexisting grants")
+	}
+}
+
+func TestPluginReviewReplaysHeldSourceOnce(t *testing.T) {
+	for _, tc := range []struct {
+		action, input, path string
+		status              int
+		body                string
+	}{
+		{"source_install", `{"token":"staged","extra":true}`, pluginsPath + "/sources/install", 200, `{}`},
+		{"source_rollback", `{"version":"kept"}`, pluginsPath + "/notes/source/rollback", 409, `{"error":{"code":"approval_required"},"approval":{}}`},
+		{"source_install", `{"token":"staged"}`, pluginsPath + "/sources/install", 500, `{"error":"bad staged token"}`},
+	} {
+		c := newFakeCore(t)
+		w := &approvalWindow{}
+		p := Plugins{API: &API{Caller: c}, Approvals: &PluginApprovals{}, Window: w}
+		r := NewPluginReview(p, func(uint64, string) bool { return true })
+		input := raw(tc.input)
+		c.answer(409, "", `{"error":{"code":"approval_required"},"approval":{"plugin":"notes"}}`)
+		if _, err := p.PluginAction(t.Context(), tc.action, "notes", "", input); err == nil || err.Error() != PluginApprovalPendingError(r.Current().ID) {
+			t.Fatal(err)
+		}
+		if seen := c.seen(); len(seen) != 1 || seen[0].approval != "" {
+			t.Fatal("unconfirmed replay")
+		}
+		clear(input)
+		c.answer(tc.status, "", tc.body)
+		id := r.Current().ID
+		if err := r.Decide(t.Context(), 1, id, true, nil); err != nil {
+			t.Fatal(err)
+		}
+		seen := c.seen()
+		if len(seen) != 1 || seen[0].approval != "confirmed" || seen[0].path != tc.path || !sameJSON(seen[0].body, tc.input) {
+			t.Fatal("incorrect approved replay")
+		}
+		if r.Current() != nil || len(w.finished) != 1 || w.finished[0].ID != id || !w.finished[0].Approved || w.finished[0].Key != "notes" || (w.finished[0].Error != nil) != (tc.status != 200) {
+			t.Fatal("incorrect completion")
+		}
+		if message := w.finished[0].Error; message != nil && strings.Contains(*message, "staged") {
+			t.Fatal("broadcast staging token")
+		}
+	}
+}
+
+func TestPluginApprovalFinishedProjectsOnlyKnownCodes(t *testing.T) {
+	for _, tc := range []struct {
+		action, input string
+		status        int
+		body, want    string
+	}{
+		{"update", `{"config":{"server":"secret-address"}}`, 400, `{"error":{"code":"invalid_plugin_settings","message":"secret-address","details":["secret"]}}`, `{"error":{"code":"invalid_plugin_settings"}}`},
+		{"update", `{"config":{"value":"secret"}}`, 500, `internal failure: secret`, "Core could not apply the plugin change"},
+		{"update", `{}`, 422, `{"failure":{"reason":"build_failed","detail":"secret"}}`, "Core could not apply the plugin change"},
+		{"source_install", `{"token":"secret-token"}`, 422, `{"error":{"code":"plugin_install_failed","message":"secret-token"},"failure":{"reason":"build_failed","detail":"secret","messages":["secret-stderr"],"package":"secret","version":"secret","stage":"secret"}}`, `{"failure":{"reason":"build_failed"}}`},
+		{"source_install", `{"token":"secret-token"}`, 410, `{"failure":{"code":"expired","message":"secret-token"}}`, `{"failure":{"reason":"expired"}}`},
+		{"source_install", `{"token":"secret-token"}`, 500, `{"error":{"code":"secret"},"failure":{"reason":"secret-token"}}`, "Core could not install the plugin"},
+		{"source_rollback", `{"version":"secret"}`, 404, `{"error":{"code":"not_found","message":"secret"}}`, `{"error":{"code":"not_found"}}`},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			c := newFakeCore(t)
+			w := &approvalWindow{}
+			p := Plugins{API: &API{Caller: c}, Approvals: &PluginApprovals{}, Window: w}
+			r := NewPluginReview(p, func(uint64, string) bool { return true })
+			c.answer(409, "", `{"error":{"code":"approval_required"},"approval":{"plugin":"notes"}}`)
+			_, err := p.PluginAction(t.Context(), tc.action, "notes", "", raw(tc.input))
+			var pending struct{ Error struct{ Code, ID string } }
+			if err == nil || json.Unmarshal([]byte(err.Error()), &pending) != nil || pending.Error.Code != "approval_pending" || pending.Error.ID == "" || pending.Error.ID != r.Current().ID {
+				t.Fatalf("missing pending ID: %v", err)
+			}
+			c.answer(tc.status, "", tc.body)
+			if err := r.Decide(t.Context(), 1, pending.Error.ID, true, nil); err != nil {
+				t.Fatal(err)
+			}
+			if len(w.finished) != 1 || w.finished[0].Error == nil || *w.finished[0].Error != tc.want {
+				t.Fatalf("expected only %q in the completion", tc.want)
+			}
+		})
 	}
 }
