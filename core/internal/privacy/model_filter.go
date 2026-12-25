@@ -370,10 +370,22 @@ func validLocalModelAccount(
 	if splitsASCIIWord(text, tStart, tEnd) {
 		return false
 	}
-	if isToolNameCandidate(inner, declaredTools) {
+	if isToolNameCandidate(inner, declaredTools) || isAgentMessageIdentifier(text, tStart, tEnd) {
 		return false
 	}
 	return true
+}
+
+// isAgentMessageIdentifier rejects the short lowercase names emitted by agent
+// orchestration logs, such as "Agent docmerge sent a message:". These are
+// workflow identifiers rather than account values; the surrounding phrase is
+// specific enough not to affect ordinary usernames in prose.
+func isAgentMessageIdentifier(text string, start, end int) bool {
+	const prefix = "Agent "
+	const suffix = " sent a message:"
+	return start >= len(prefix) &&
+		strings.EqualFold(text[start-len(prefix):start], prefix) &&
+		strings.HasPrefix(text[end:], suffix)
 }
 
 func validLocalModelSecret(

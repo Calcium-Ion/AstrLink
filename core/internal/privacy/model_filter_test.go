@@ -282,6 +282,12 @@ func TestLocalModelFilterRejectsSingleCharAndMidWordFragments(t *testing.T) {
 			span: "secret99",
 			kind: KindCommonSecret,
 		},
+		{
+			name: "issue 159 subagent workflow identifier in agent log line",
+			text: "Agent docmerge sent a message:",
+			span: "docmerge",
+			kind: KindAccount,
+		},
 	}
 
 	for _, tc := range rejected {
@@ -312,12 +318,6 @@ func TestLocalModelFilterRejectsSingleCharAndMidWordFragments(t *testing.T) {
 		{name: "secret after escaped unicode space", text: `line1\u0020K9x2M4pQ8vR1`, span: "K9x2M4pQ8vR1", kind: KindCommonSecret},
 		{name: "account in CJK sentence", text: "账户alice99已登录", span: "alice99", kind: KindAccount},
 		{name: "two-rune CJK account", text: "账户：张三", span: "张三", kind: KindAccount},
-		{
-			name: "issue 159 ordinary subagent username not over-filtered",
-			text: "Agent docmerge sent a message:",
-			span: "docmerge",
-			kind: KindAccount,
-		},
 	}
 
 	for _, tc := range accepted {
@@ -669,9 +669,8 @@ func TestLocalModelFilterMixedRequestRedactsOnlyRealSensitiveValues(t *testing.T
 	}
 	gotRedacted := redactedValues(result)
 	wantRedacted := map[string]Kind{
-		"docmerge": KindAccount,
-		realKey:    KindCommonSecret,
-		realEmail:  KindEmail,
+		realKey:   KindCommonSecret,
+		realEmail: KindEmail,
 	}
 	if len(gotRedacted) != len(wantRedacted) {
 		t.Fatalf("redactions = %#v, want %#v", gotRedacted, wantRedacted)
@@ -689,12 +688,13 @@ func TestLocalModelFilterMixedRequestRedactsOnlyRealSensitiveValues(t *testing.T
 		"test-deepseek-key",
 		"your_api_key",
 		"'xiyou'",
+		"Agent docmerge sent a message:",
 	} {
 		if !strings.Contains(rewritten, preserved) {
 			t.Fatalf("false-positive text %q was modified: %s", preserved, rewritten)
 		}
 	}
-	for _, hidden := range []string{realKey, realEmail, "docmerge"} {
+	for _, hidden := range []string{realKey, realEmail} {
 		if strings.Contains(rewritten, hidden) {
 			t.Fatalf("sensitive value %q escaped redaction: %s", hidden, rewritten)
 		}
