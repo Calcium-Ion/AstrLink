@@ -193,16 +193,17 @@ func (t *trayController) nativeActions(s *trayNativeSession, enqueue func(func()
 		})
 	}
 	return traypanel.Actions{
-		OpenMain:     action(TrayAction{Kind: TrayOpen}),
-		OpenSettings: navigate("settings"),
-		Close:        worker(t.dismiss),
-		Quit:         action(TrayAction{Kind: TrayQuit}),
-		CopyURL:      worker(func() { copyURL := t.prepareCopy(); go copyURL() }),
-		Refresh:      action(TrayAction{Kind: TrayRefresh}),
-		StartCore:    op(CoreStart),
-		StopCore:     op(CoreStop),
-		RestartCore:  op(CoreRestart),
-		OpenFailures: navigate("failedToday"),
+		OpenMain:         action(TrayAction{Kind: TrayOpen}),
+		OpenSettings:     navigate("settings"),
+		ToggleQuotaPanel: worker(t.toggleQuotaPanel),
+		Close:            worker(t.dismiss),
+		Quit:             action(TrayAction{Kind: TrayQuit}),
+		CopyURL:          worker(func() { copyURL := t.prepareCopy(); go copyURL() }),
+		Refresh:          action(TrayAction{Kind: TrayRefresh}),
+		StartCore:        op(CoreStart),
+		StopCore:         op(CoreStop),
+		RestartCore:      op(CoreRestart),
+		OpenFailures:     navigate("failedToday"),
 		OpenPrivacy: worker(func() {
 			_ = t.perform(TrayAction{Kind: TrayNavigate, Page: t.privacyNavigationPage()})
 		}),

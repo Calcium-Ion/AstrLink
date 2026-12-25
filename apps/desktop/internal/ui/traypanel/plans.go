@@ -41,7 +41,7 @@ func plansEqual(a, b *Model) bool {
 	})
 }
 
-func (v panel) plans(cx *core.Scope) core.Node {
+func (v panel) plans(cx *core.Scope, standalone bool) core.Node {
 	state := core.NewMemoFunc(cx, v.model.Get, plansEqual)
 	count := core.NewMemo(cx, func() int {
 		m := state.Get()
@@ -58,7 +58,7 @@ func (v panel) plans(cx *core.Scope) core.Node {
 		var rows []quotaRow
 		for i, s := range state.Get().Plans {
 			for j, w := range s.Windows {
-				if len(rows) == foldLimit && !v.expanded.Get() {
+				if !standalone && len(rows) == foldLimit && !v.expanded.Get() {
 					return rows
 				}
 				sid, wid := s.ID, w.ID
@@ -125,6 +125,9 @@ func (v panel) plans(cx *core.Scope) core.Node {
 				return core.Group{h, meter}
 			})
 		})
+		if standalone {
+			return core.View{TestID: "quota.plans", Style: core.Style{Gap: 4}, Children: []core.Node{rows}}
+		}
 		toggle := core.Show{When: func() bool { return count.Get() > foldLimit }, Then: func(cx *core.Scope) core.Node {
 			b := nativeui.ActionButton(cx, p, nativeui.ActionButtonProps{
 				TestID: "tray.plans.toggle", Variant: nativeui.Ghost,

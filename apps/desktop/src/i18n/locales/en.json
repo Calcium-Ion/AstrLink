@@ -3840,6 +3840,12 @@
     "close": "Close"
   },
   "tray": {
+    "toggleQuotas": "Show or hide quotas",
+    "quotaTitle": "Quotas",
+    "quotaOpen": "Open",
+    "quotaUnread": "Waiting for quota data",
+    "quotaEmpty": "No subscription plans",
+    "quotaStale": "Out of date · {{ago}}",
     "panelLabel": "AstrLink tray panel",
     "open": "Open AstrLink",
     "settings": "Settings",

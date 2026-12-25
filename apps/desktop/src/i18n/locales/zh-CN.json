@@ -3840,6 +3840,12 @@
     "close": "关闭"
   },
   "tray": {
+    "toggleQuotas": "显示或隐藏订阅额度",
+    "quotaTitle": "订阅额度",
+    "quotaOpen": "打开",
+    "quotaUnread": "等待读取订阅额度",
+    "quotaEmpty": "暂无订阅套餐",
+    "quotaStale": "数据已过期 · {{ago}}",
     "panelLabel": "AstrLink 托盘面板",
     "open": "打开 AstrLink",
     "settings": "设置",

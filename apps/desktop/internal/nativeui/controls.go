@@ -113,8 +113,16 @@ func StatusDot(p Palette, tone Tone) core.View {
 }
 
 func Badge(p Palette, text string, tone Tone) core.View {
+	return badge(p, text, nil, tone)
+}
+
+func BadgeFunc(p Palette, text func() string, tone Tone) core.View {
+	return badge(p, "", text, tone)
+}
+
+func badge(p Palette, text string, content func() string, tone Tone) core.View {
 	return core.View{Style: core.Style{AlignSelf: core.AlignStart, Padding: core.Symmetric(2, 6), CornerRadius: p.Radii.SM, Background: p.wash(tone)},
-		Children: []core.Node{core.Text{Content: text, Style: core.Style{Color: p.Ink(tone), FlexShrink: core.Shrink(1), FontSize: p.Font.Micro, FontWeight: core.FontWeightMedium}}}}
+		Children: []core.Node{core.Text{Content: text, ContentFunc: content, Style: core.Style{Color: p.Ink(tone), FlexShrink: core.Shrink(1), FontSize: p.Font.Micro, FontWeight: core.FontWeightMedium}}}}
 }
 
 type NoticeProps struct {

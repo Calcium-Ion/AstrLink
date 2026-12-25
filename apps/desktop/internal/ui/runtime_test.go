@@ -98,12 +98,12 @@ func TestTheSchedulerRefreshesHiddenNumbersSlowerThanShownOnes(t *testing.T) {
 		t.Fatal("fresh local numbers were read again while hidden")
 	}
 	tray.digestAt = now.Add(-localRefreshHidden)
-	tray.subscriptionsAt = now.Add(-time.Minute)
+	tray.subscriptionsAttemptAt = now.Add(-time.Minute)
 	if plans, ok := tray.tickPlan(false, prefs.MenubarSubscription); !ok || plans.kind != planReuse {
 		t.Fatalf("fresh plans: %+v %v", plans, ok)
 	}
 	// The menu bar shows plan figures: they follow the background cadence.
-	tray.subscriptionsAt = now.Add(-planRefreshBackground)
+	tray.subscriptionsAttemptAt = now.Add(-planRefreshBackground)
 	if plans, ok := tray.tickPlan(false, prefs.MenubarSubscription); !ok || plans != ifOlderThan(planRefreshBackground) {
 		t.Fatalf("stale plans: %+v %v", plans, ok)
 	}
@@ -182,7 +182,8 @@ func TestTheDigestReadsOnlyTheEnabledCardsAndCachesPlans(t *testing.T) {
 	now := time.Date(2026, 11, 13, 9, 0, 0, 0, time.UTC)
 	usage := prefs.TrayUsagePreferences{Today: true, TopModel: true, SubscriptionWindows: true}
 
-	digest, at := collectDigest(context.Background(), api, usage, nil, time.Time{}, ifOlderThan(planRefreshVisible), now)
+	demand := func() bool { return true }
+	digest, at := collectDigest(context.Background(), api, usage, nil, time.Time{}, ifOlderThan(planRefreshVisible), now, demand)
 	if digest.Today == nil || digest.Today.TotalTokens != 600 || digest.TopModel == nil || digest.CostToday != nil {
 		t.Fatalf("local numbers: %+v", digest)
 	}
@@ -196,25 +197,25 @@ func TestTheDigestReadsOnlyTheEnabledCardsAndCachesPlans(t *testing.T) {
 
 	// Younger than the limit: the cached plans are kept.
 	later := now.Add(time.Minute)
-	cached, cachedAt := collectDigest(context.Background(), api, usage, digest.Subscriptions, at, ifOlderThan(planRefreshVisible), later)
+	cached, cachedAt := collectDigest(context.Background(), api, usage, digest.Subscriptions, at, ifOlderThan(planRefreshVisible), later, demand)
 	if fake.lookups != 2 || len(cached.Subscriptions) != 2 || !cachedAt.Equal(at) || cached.subscriptionServices != nil {
 		t.Fatalf("cached: %d lookups, %+v at %v", fake.lookups, cached.Subscriptions, cachedAt)
 	}
 	// Reuse never calls upstream, even without a cache.
-	if reused, reusedAt := collectDigest(context.Background(), api, usage, nil, time.Time{}, planRefresh{kind: planReuse}, later); fake.lookups != 2 ||
+	if reused, reusedAt := collectDigest(context.Background(), api, usage, nil, time.Time{}, planRefresh{kind: planReuse}, later, demand); fake.lookups != 2 ||
 		len(reused.Subscriptions) != 0 || !reusedAt.IsZero() {
 		t.Fatalf("reuse: %d lookups, %+v", fake.lookups, reused.Subscriptions)
 	}
 	// An explicit refresh asks Core to skip its snapshot; a failed plan is
 	// left out until the next refresh succeeds.
 	fake.fail["/control/v1/services/svc_claude/usage"] = true
-	forced, _ := collectDigest(context.Background(), api, usage, digest.Subscriptions, at, planRefresh{kind: planForce}, later)
+	forced, _ := collectDigest(context.Background(), api, usage, digest.Subscriptions, at, planRefresh{kind: planForce}, later, demand)
 	if len(forced.Subscriptions) != 1 || forced.Subscriptions[0].Name != "Codex" || len(fake.fresh) != 2 {
 		t.Fatalf("forced: %+v, fresh %v", forced.Subscriptions, fake.fresh)
 	}
 	// An empty read is not a cache: the next allowed read tries again.
 	fake.fail["/control/v1/services/svc_codex/usage"] = true
-	empty, emptyAt := collectDigest(context.Background(), api, usage, nil, time.Time{}, ifOlderThan(planRefreshVisible), later)
+	empty, emptyAt := collectDigest(context.Background(), api, usage, nil, time.Time{}, ifOlderThan(planRefreshVisible), later, demand)
 	if len(empty.Subscriptions) != 0 || !emptyAt.IsZero() || empty.Subscriptions == nil {
 		t.Fatalf("empty: %+v at %v", empty.Subscriptions, emptyAt)
 	}
