@@ -67,6 +67,7 @@ vi.mock("./response-preview-model", async (importOriginal) => {
 
 import type { AuditSettings } from "./audit-settings-model";
 import type { RawSealingState } from "./raw-sealing-model";
+import { formatDateTime } from "./format-time";
 import { RequestRecords } from "./RequestRecords";
 import type { RecordsTarget } from "./request-live-model";
 import { resolveUsageWindow } from "./usage-range";
@@ -6813,21 +6814,30 @@ describe("RequestRecords", () => {
     expect(window.confirm).not.toHaveBeenCalled();
   });
 
-  it("clears records before a chosen time from the purge button's menu", async () => {
+  async function openPurgeDialog() {
     await renderRecords();
     await act(async () =>
       (await menuItem("更多清理方式", "清除指定时间之前的记录")).click(),
     );
     const dialog = document.querySelector('[role="dialog"]');
-    expect(dialog?.textContent).toContain("早于这个时间的请求记录");
-    expect(exactButton("执行清理").disabled).toBe(true);
-
-    const input = dialog?.querySelector<HTMLInputElement>(
+    const cutoff = dialog?.querySelector<HTMLInputElement>(
       'input[type="datetime-local"]',
     );
-    if (!input) throw new Error("Missing cutoff input");
-    await typeInto(input, "2026-07-25T10:30");
-    await act(async () => exactButton("执行清理").click());
+    const days = dialog?.querySelector<HTMLInputElement>(
+      'input[aria-label="自定义天数"]',
+    );
+    if (!dialog || !cutoff || !days) throw new Error("Missing purge fields");
+    return { dialog, cutoff, days, submit: exactButton("执行清理", dialog) };
+  }
+
+  it("clears records before a chosen time from the purge button's menu", async () => {
+    const { dialog, cutoff, submit } = await openPurgeDialog();
+    expect(dialog.textContent).toContain("早于这个时间的请求记录");
+    expect(submit.disabled).toBe(true);
+
+    await typeInto(cutoff, "2026-07-25T10:30");
+    await act(async () => submit.click());
+    await settleFilterLayer();
     expect(
       document.querySelector('[role="alertdialog"]')?.textContent,
     ).toContain("之前的全部请求记录");
@@ -6841,6 +6851,59 @@ describe("RequestRecords", () => {
       scope: "before",
       before: new Date("2026-07-25T10:30").toISOString(),
     });
+  });
+
+  it("keeps a purge preset at the chosen local minute through confirmation", async () => {
+    vi.setSystemTime(new Date("2024-03-30T09:07:58"));
+    const { dialog, cutoff, submit } = await openPurgeDialog();
+    for (const [label, date] of [
+      ["30 天前", "2024-02-29"],
+      ["60 天前", "2024-01-30"],
+      ["180 天前", "2023-10-02"],
+    ]) {
+      await act(async () => exactButton(label, dialog).click());
+      expect(cutoff.value).toBe(`${date}T09:07`);
+    }
+    const before = new Date("2023-10-02T09:07").toISOString();
+    vi.setSystemTime(new Date("2024-03-30T09:12:00"));
+    await act(async () => submit.click());
+    await settleFilterLayer();
+    expect(confirmDialogText()).toContain(formatDateTime(before));
+    expect(bridgeMocks.purgeRequestRecords).not.toHaveBeenCalled();
+    await act(async () => exactButton("确定清理").click());
+    expect(bridgeMocks.purgeRequestRecords).toHaveBeenCalledWith({
+      scope: "before",
+      before,
+    });
+  });
+
+  it("accepts custom purge days and clears stale choices when editing", async () => {
+    vi.setSystemTime(new Date("2024-03-30T09:07:58"));
+    const { dialog, cutoff, days, submit } = await openPurgeDialog();
+    const preset = exactButton("30 天前", dialog);
+    await act(async () => preset.click());
+    await typeInto(days, "-");
+    expect(cutoff.value).toBe("");
+    expect(submit.disabled).toBe(true);
+    expect(days.getAttribute("aria-invalid")).toBe("true");
+
+    await typeInto(days, "1234");
+    expect(preset.getAttribute("aria-pressed")).toBe("false");
+    expect(cutoff.value).toBe("2020-11-12T09:07");
+    expect(submit.disabled).toBe(false);
+
+    for (const invalid of ["", "0", "-1", "1.5", "1e2", "999999999"]) {
+      await typeInto(days, invalid);
+      expect(cutoff.value).toBe("");
+      expect(submit.disabled).toBe(true);
+    }
+    await act(async () => preset.click());
+    expect(days.value).toBe("");
+    expect(cutoff.value).toBe("2024-02-29T09:07");
+    await typeInto(cutoff, "2024-02-29T08:15");
+    expect(preset.getAttribute("aria-pressed")).toBe("false");
+    expect(submit.disabled).toBe(false);
+    expect(bridgeMocks.purgeRequestRecords).not.toHaveBeenCalled();
   });
 
   const sessionRow = (sessionId: string) => {

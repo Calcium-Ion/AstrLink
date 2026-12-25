@@ -43,6 +43,7 @@ import {
 } from "@/components/ClientTypeIcon";
 import { DataRow } from "@/components/DataRow";
 import { EmptyState } from "@/components/EmptyState";
+import { Field } from "@/components/Field";
 import { ScrollWorkspace } from "@/components/ScrollWorkspace";
 import { FilterSelect } from "@/components/FilterSelect";
 import {
@@ -210,6 +211,7 @@ import {
 import { protocolEntryPath } from "./service-presets";
 import {
   isCustomUsageRange,
+  localDayKey,
   resolveUsageWindow,
   usageRangeKey,
   USAGE_RANGE_PRESETS,
@@ -559,8 +561,7 @@ export function RequestRecords({
   const [settingsBusy, setSettingsBusy] = useState(false);
   const [settingsError, setSettingsError] = useState<string | null>(null);
   const [settingsNotice, setSettingsNotice] = useState<string | null>(null);
-  const [purgeOpen, setPurgeOpen] = useState(false);
-  const [purgeBefore, setPurgeBefore] = useState("");
+  const [purgeDraft, setPurgeDraft] = useState<PurgeDraft | null>(null);
   const [purgeBusy, setPurgeBusy] = useState(false);
   const [deleting, setDeleting] = useState(false);
   // Selection mode, started from the purge button, makes list rows checkboxes.
@@ -847,7 +848,7 @@ export function RequestRecords({
     setSettingsDraft(null);
     setSettingsError(null);
     setSettingsNotice(null);
-    setPurgeOpen(false);
+    setPurgeDraft(null);
     setPendingConfirm(null);
     setSelecting(false);
     setCheckedIds(new Set());
@@ -1034,8 +1035,8 @@ export function RequestRecords({
         setSettingsOpen(false);
         return;
       }
-      if (purgeOpen) {
-        setPurgeOpen(false);
+      if (purgeDraft) {
+        setPurgeDraft(null);
         return;
       }
       if (viewRef.current === "detail") {
@@ -1633,7 +1634,7 @@ export function RequestRecords({
       const result = await purgeRequestRecords(input);
       auditCacheRef.current.clear();
       conversationCacheRef.current.clear();
-      setPurgeOpen(false);
+      setPurgeDraft(null);
       notify.success(
         i18n.t("records.purged", {
           records: result.deleted_records,
@@ -1651,7 +1652,7 @@ export function RequestRecords({
     } catch (requestError: unknown) {
       const unanswered = unansweredPurgeMessage(requestError);
       // Nothing is left for the dialog to do; the page says what happened.
-      if (unanswered) setPurgeOpen(false);
+      if (unanswered) setPurgeDraft(null);
       setError(
         unanswered ?? messageOf(requestError, i18n.t("records.purgeFailed")),
       );
@@ -2067,7 +2068,7 @@ export function RequestRecords({
                               </DropdownMenuTrigger>
                               <DropdownMenuContent align="end">
                                 <DropdownMenuItem
-                                  onSelect={() => setPurgeOpen(true)}
+                                  onSelect={() => setPurgeDraft({ before: "" })}
                                 >
                                   {t("records.purgeBeforeOption")}
                                 </DropdownMenuItem>
@@ -2701,19 +2702,15 @@ export function RequestRecords({
         status={rawSealing}
       />
 
-      {purgeOpen && pendingConfirm === null ? (
+      {purgeDraft && pendingConfirm === null ? (
         <PurgeDialog
-          before={purgeBefore}
           busy={purgeBusy}
-          onBeforeChange={setPurgeBefore}
-          onCancel={() => setPurgeOpen(false)}
-          onSubmit={() => {
-            if (!purgeBefore) return;
-            setPendingConfirm({
-              kind: "purge-before",
-              before: new Date(purgeBefore).toISOString(),
-            });
-          }}
+          draft={purgeDraft}
+          onChange={setPurgeDraft}
+          onCancel={() => setPurgeDraft(null)}
+          onSubmit={(before) =>
+            setPendingConfirm({ kind: "purge-before", before })
+          }
         />
       ) : null}
 
@@ -4894,34 +4891,93 @@ function RecordSkeleton() {
   );
 }
 
+type PurgeDraft = {
+  before: string;
+  preset?: number;
+  customDays?: string;
+};
+
+// Resolve once when chosen so polling and confirmation keep the displayed minute.
+function purgeDaysAgo(days: number): string {
+  if (!Number.isSafeInteger(days) || days < 1) return "";
+  const date = new Date();
+  date.setDate(date.getDate() - days);
+  if (!Number.isFinite(date.getTime()) || date.getFullYear() < 1) return "";
+  return `${localDayKey(date).padStart(10, "0")}T${date.toTimeString().slice(0, 5)}`;
+}
+
 function PurgeDialog({
-  before,
   busy,
-  onBeforeChange,
+  draft,
+  onChange,
   onCancel,
   onSubmit,
 }: {
-  before: string;
   busy: boolean;
-  onBeforeChange: (value: string) => void;
+  draft: PurgeDraft;
+  onChange: (value: PurgeDraft) => void;
   onCancel: () => void;
-  onSubmit: () => void;
+  onSubmit: (before: string) => void;
 }) {
-  const t = i18n.t.bind(i18n);
+  const t = useT();
+  const cutoff = new Date(draft.before);
+  const invalidDays = !!draft.customDays && !draft.before;
   return (
     <Dialog open onOpenChange={(open) => !open && onCancel()}>
-      <DialogContent className="max-w-xl sm:max-w-xl">
+      <DialogContent className="sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>{t("records.purgeBeforeOption")}</DialogTitle>
           <DialogDescription>{t("records.purgeBeforeHint")}</DialogDescription>
         </DialogHeader>
-        <Input
-          aria-label={t("records.purgeBeforeOption")}
-          disabled={busy}
-          onChange={(event) => onBeforeChange(event.currentTarget.value)}
-          type="datetime-local"
-          value={before}
-        />
+        <div className="grid grid-cols-3 items-center gap-2 sm:grid-cols-[repeat(3,1fr)_1.6fr]">
+          {[30, 60, 180].map((days) => (
+            <Button
+              aria-pressed={draft.preset === days}
+              disabled={busy}
+              key={days}
+              onClick={() =>
+                onChange({ before: purgeDaysAgo(days), preset: days })
+              }
+              type="button"
+              variant={draft.preset === days ? "default" : "outline"}
+            >
+              {t("common.daysAgo", { count: days })}
+            </Button>
+          ))}
+          <Label className="col-span-3 min-w-0 whitespace-nowrap sm:col-span-1">
+            <Input
+              aria-invalid={invalidDays}
+              aria-label={t("records.purgeCustomDays")}
+              disabled={busy}
+              inputMode="numeric"
+              onChange={(event) => {
+                const customDays = event.currentTarget.value;
+                const before = /^\d+$/.test(customDays)
+                  ? purgeDaysAgo(Number(customDays))
+                  : "";
+                onChange({ before, customDays });
+              }}
+              placeholder={t("usageRange.custom")}
+              value={draft.customDays ?? ""}
+            />
+            {t("records.purgeDaysAgoUnit")}
+          </Label>
+        </div>
+        {invalidDays ? (
+          <FormMessage tone="error">
+            {t("records.purgeInvalidDays")}
+          </FormMessage>
+        ) : null}
+        <Field label={t("records.purgeCutoff")}>
+          <Input
+            disabled={busy}
+            onChange={(event) =>
+              onChange({ before: event.currentTarget.value })
+            }
+            type="datetime-local"
+            value={draft.before}
+          />
+        </Field>
         <DialogFooter>
           <Button
             variant="outline"
@@ -4931,7 +4987,11 @@ function PurgeDialog({
           >
             {t("common.cancel")}
           </Button>
-          <Button disabled={busy || !before} onClick={onSubmit} type="button">
+          <Button
+            disabled={busy || !Number.isFinite(cutoff.getTime())}
+            onClick={() => onSubmit(cutoff.toISOString())}
+            type="button"
+          >
             {busy ? t("records.purging") : t("records.runPurge")}
           </Button>
         </DialogFooter>
