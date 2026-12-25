@@ -3956,6 +3956,11 @@
       "rawAccessApproval": "AstrLink · 原文アクセス申請",
       "pluginApproval": "AstrLink · プラグインの確認"
     },
+    "notification": { "review": "確認する", "deny": "拒否" },
+    "pluginApproval": {
+      "notificationTitle": "プラグインの確認が必要です",
+      "notificationBody": "AstrLink の確認ウィンドウでプラグインの権限や変更内容を確認してください。"
+    },
     "rawAccess": {
       "notificationTitle": "Agent が原文の閲覧を申請しています",
       "notificationBody": "AstrLinkの承認ウィンドウで、承認または拒否してください。"

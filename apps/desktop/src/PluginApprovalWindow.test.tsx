@@ -204,4 +204,108 @@ describe("PluginApprovalWindow", () => {
     await render();
     expect(document.body.textContent).toContain("没有等待确认的插件修改");
   });
+
+  it("re-enables decisions when a replacement approval arrives while an earlier decision is in flight", async () => {
+    let onChanged: (() => void) | undefined;
+    mocks.listenPluginApprovalChanged.mockImplementation(
+      async (cb: () => void) => {
+        onChanged = cb;
+        return () => {};
+      },
+    );
+    let finishFirst!: () => void;
+    mocks.decidePluginApproval.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishFirst = resolve;
+        }),
+    );
+
+    await render();
+    await act(async () => button("启用").click());
+    expect(button("启用").disabled).toBe(true);
+    expect(button("拒绝").disabled).toBe(true);
+
+    const replacement = {
+      id: "approval-2",
+      key: "audit",
+      approval: {
+        plugin: "audit",
+        name: "Audit",
+        enable: true,
+        added_capabilities: ["network"],
+      },
+    };
+    mocks.pendingPluginApproval.mockResolvedValue(replacement);
+    await act(async () => {
+      onChanged?.();
+    });
+    await act(async () => {});
+
+    expect(document.body.textContent).toContain("启用「Audit」");
+    expect(button("启用").disabled).toBe(false);
+    expect(button("拒绝").disabled).toBe(false);
+
+    // Completing the superseded first decision must keep the replacement actionable.
+    await act(async () => finishFirst());
+    expect(button("启用").disabled).toBe(false);
+    expect(button("拒绝").disabled).toBe(false);
+
+    await act(async () => button("拒绝").click());
+    expect(mocks.decidePluginApproval).toHaveBeenLastCalledWith(
+      "approval-2",
+      false,
+      undefined,
+    );
+  });
+
+  it("scopes decision errors by approval ID even when a superseded decision rejects before the replacement renders", async () => {
+    let onChanged: (() => void) | undefined;
+    mocks.listenPluginApprovalChanged.mockImplementation(
+      async (cb: () => void) => {
+        onChanged = cb;
+        return () => {};
+      },
+    );
+    let rejectFirst!: (cause: Error) => void;
+    mocks.decidePluginApproval.mockImplementationOnce(
+      () =>
+        new Promise<void>((_, reject) => {
+          rejectFirst = reject;
+        }),
+    );
+    let resolveReplacement!: (value: unknown) => void;
+
+    await render();
+    await act(async () => button("启用").click());
+
+    mocks.pendingPluginApproval.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveReplacement = resolve;
+        }),
+    );
+    await act(async () => {
+      onChanged?.();
+      resolveReplacement({
+        id: "approval-2",
+        key: "audit",
+        approval: {
+          plugin: "audit",
+          name: "Audit",
+          enable: true,
+          added_capabilities: ["network"],
+        },
+      });
+      rejectFirst(new Error("superseded approval error"));
+    });
+    await act(async () => {});
+
+    expect(document.body.textContent).toContain("启用「Audit」");
+    expect(document.body.textContent).not.toContain(
+      "superseded approval error",
+    );
+    expect(button("启用").disabled).toBe(false);
+    expect(button("拒绝").disabled).toBe(false);
+  });
 });

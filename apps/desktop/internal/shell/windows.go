@@ -103,6 +103,9 @@ func NewWindow(label string, o WindowOptions) *Surface {
 			cx.Effect(func() { s.observe(cx) })
 			return s.mount(cx)
 		})
+		if o.Main && a.badgeCount > 0 {
+			a.setBadge(s.window.Scope(), a.badgeCount)
+		}
 		if o.Transparent {
 			transparent(s.view)
 		}

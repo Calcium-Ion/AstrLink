@@ -339,6 +339,8 @@ jobs:
         run: go vet ./...
       - name: Test desktop host
         run: go test ./...
+      - name: Vet and test desktop host with patched NSGo
+        run: bun scripts/nsgo.mjs test
       - name: Test macOS widget model
         if: runner.os == 'macOS'
         run: bun scripts/build-macos-widget.mjs --test

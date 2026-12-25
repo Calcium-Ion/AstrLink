@@ -41,8 +41,11 @@ type App struct {
 	relaunch         *exec.Cmd
 
 	// Graph only.
-	windows map[string]*Surface
-	nextID  uint64
+	windows         map[string]*Surface
+	nextID          uint64
+	badgeCount      int
+	setBadge        func(*core.Scope, int)
+	shutdownNotices map[string]bool
 }
 
 func Current() *App { return current.Load() }
@@ -57,20 +60,22 @@ func Context() context.Context {
 func New(scope *core.Scope, p buildinfo.Profile, assets fs.FS, router bridge.Router) *App {
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &App{
-		Dispatcher: Dispatcher{ctx: ctx, post: scope.Post},
-		scope:      scope,
-		profile:    p,
-		assets:     assets,
-		router:     router,
-		secrets:    scope.Secrets(),
-		login:      desktop.LaunchedAtLogin(scope),
-		locale:     scope.Env().Locale(),
-		language:   scope.Env().Language(),
-		cancel:     cancel,
-		callbacks:  callbacks{wake: make(chan struct{}, 1)},
-		started:    make(chan struct{}),
-		stopped:    make(chan struct{}),
-		windows:    make(map[string]*Surface),
+		Dispatcher:      Dispatcher{ctx: ctx, post: scope.Post},
+		scope:           scope,
+		profile:         p,
+		assets:          assets,
+		router:          router,
+		secrets:         scope.Secrets(),
+		login:           desktop.LaunchedAtLogin(scope),
+		locale:          scope.Env().Locale(),
+		language:        scope.Env().Language(),
+		cancel:          cancel,
+		callbacks:       callbacks{wake: make(chan struct{}, 1)},
+		started:         make(chan struct{}),
+		stopped:         make(chan struct{}),
+		windows:         make(map[string]*Surface),
+		setBadge:        (*core.Scope).SetBadge,
+		shutdownNotices: make(map[string]bool),
 	}
 	desktop.SetShutdownMode(scope, desktop.ShutdownOnExplicit)
 	desktop.OnQuitRequest(scope, func(q *desktop.QuitRequest) {
@@ -118,6 +123,12 @@ func (a *App) WatchTermination(signals <-chan os.Signal) {
 
 func (a *App) beginShutdown() {
 	a.shutdown.Do(func() {
+		// Dispatcher.Post drops work after cancellation. Retract outstanding
+		// approval notices here while the graph is still available.
+		for id := range a.shutdownNotices {
+			a.scope.CloseNotification(id)
+		}
+		clear(a.shutdownNotices)
 		a.cancel()
 		for _, w := range a.windows {
 			w.detachForClose()
@@ -196,6 +207,14 @@ func (a *App) OnLaunch(reopen func(), second func([]string), link func(string), 
 		}
 	})
 	a.scope.OnNotificationPress(func(id string) { a.callbacks.add(func() { notification(id) }) })
+}
+
+func (a *App) OnNotificationAction(fn func(NotificationActionEvent)) {
+	a.scope.OnNotificationAction(func(response core.NotificationResponse) {
+		a.callbacks.add(func() {
+			fn(NotificationActionEvent{NotificationID: response.NotificationID, ActionID: response.ActionID})
+		})
+	})
 }
 
 func OpenedAtLogin() bool { return Current().login }

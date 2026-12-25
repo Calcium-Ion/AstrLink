@@ -950,15 +950,7 @@ func (t *trayController) watchCore(ctx context.Context) {
 	for {
 		view, changed := manager.View()
 		step := watcher.observe(view)
-		if step.openApproval {
-			// Without focus, so no keystroke meant for another window
-			// approves anything; a notification in case the operator
-			// looks away.
-			t.a.presentRawApproval(ctx, shell.CanShowInactive())
-		}
-		if step.floating != nil {
-			t.a.setApprovalFloating(*step.floating)
-		}
+		t.a.updateRawApprovals(ctx, watcher.pendingRaws, step)
 		if step.checkKey {
 			// A key replaced while the app was closed, or through another
 			// client of this Core, shows only against the pin.
@@ -984,6 +976,25 @@ func (t *trayController) watchCore(ctx context.Context) {
 	}
 }
 
+func (a *App) updateRawApprovals(ctx context.Context, pending uint32, step coreStep) {
+	a.badges.setRaw(int(pending))
+	if step.openApproval {
+		// Without focus, so no keystroke meant for another window
+		// approves anything; a notification in case the operator
+		// looks away.
+		a.presentRawApproval(ctx, shell.CanShowInactive())
+	}
+	if step.warm && pending == 0 {
+		shell.CloseNotification(control.PluginApprovalLabel)
+	}
+	if pending == 0 && (step.warm || step.floating != nil) {
+		a.rawNotice.dismiss()
+	}
+	if step.floating != nil {
+		a.setApprovalFloating(*step.floating)
+	}
+}
+
 // coreWatcher turns Core views into what the tray does about them.
 type coreWatcher struct {
 	wasReady    bool
@@ -1004,6 +1015,9 @@ type coreStep struct {
 func (c *coreWatcher) observe(view core.View) coreStep {
 	var step coreStep
 	ready := view.Phase == core.PhaseReady
+	if !ready {
+		view.PendingRawAccess = 0
+	}
 	step.openApproval = view.PendingRawAccess > c.pendingRaws
 	if waiting := view.PendingRawAccess > 0; waiting != (c.pendingRaws > 0) {
 		step.floating = &waiting

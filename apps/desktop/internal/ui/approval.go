@@ -35,6 +35,25 @@ var approvalOpening struct {
 	building bool
 }
 
+// Raw requests share a single notice. A newer delivery supersedes the
+// previous one, but only resolution retracts the shared ID.
+type rawNotice struct {
+	sync.Mutex
+	gen    uint64
+	cancel context.CancelFunc
+}
+
+func (n *rawNotice) dismiss() {
+	n.Lock()
+	defer n.Unlock()
+	if n.cancel != nil {
+		n.cancel()
+		n.cancel = nil
+	}
+	n.gen++
+	shell.CloseNotification(ApprovalLabel)
+}
+
 // On Wayland the notification is the only way to present a new request
 // without taking focus. The same ID also makes ordinary notices actionable.
 func (a *App) presentRawApproval(ctx context.Context, canShowInactive bool) {
@@ -42,14 +61,33 @@ func (a *App) presentRawApproval(ctx context.Context, canShowInactive bool) {
 		a.openApproval(false)
 	}
 	locale := a.locale()
-	err := shell.Notify(ctx, shell.NotificationOptions{
-		ID:    ApprovalLabel,
-		Title: prefs.T(locale, "host.rawAccess.notificationTitle"),
-		Body:  prefs.T(locale, "host.rawAccess.notificationBody"),
-	})
-	if err != nil && ctx.Err() == nil {
-		log.Printf("astrlink: pending raw access notification: %v", err)
+	n := &a.rawNotice
+	n.Lock()
+	if n.cancel != nil {
+		n.cancel()
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	n.cancel = cancel
+	n.gen++
+	gen := n.gen
+	n.Unlock()
+	options := shell.NotificationOptions{
+		CloseOnShutdown: true,
+		ID:              ApprovalLabel,
+		Actions:         []shell.NotificationAction{reviewAction(locale)},
+		Title:           prefs.T(locale, "host.rawAccess.notificationTitle"),
+		Body:            prefs.T(locale, "host.rawAccess.notificationBody"),
+	}
+	go func() {
+		err := a.notifyApproval(ctx, options)
+		n.Lock()
+		defer n.Unlock()
+		if gen != n.gen && n.cancel == nil {
+			shell.CloseNotification(ApprovalLabel)
+		} else if err != nil && ctx.Err() == nil {
+			log.Printf("astrlink: pending raw access notification: %v", err)
+		}
+	}()
 }
 
 // openApproval opens the approval window. One opened for a new request
@@ -112,16 +150,6 @@ func (a *App) setApprovalFloating(floating bool) {
 	}
 }
 
-// A Wayland compositor or an unpatched Linux host can activate a newly
-// presented window. Require an intentional click before showing it.
-func announceInactiveApproval(focus bool, label, title string) bool {
-	if focus || shell.CanShowInactive() {
-		return false
-	}
-	go func() {
-		if err := shell.Notify(shell.Context(), shell.NotificationOptions{ID: label, Title: title}); err != nil {
-			log.Printf("astrlink: pending approval notification: %v", err)
-		}
-	}()
-	return true
+func reviewAction(locale prefs.Locale) shell.NotificationAction {
+	return shell.NotificationAction{ID: "open", Title: prefs.T(locale, "host.notification.review")}
 }

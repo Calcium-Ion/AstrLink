@@ -3956,6 +3956,11 @@
       "rawAccessApproval": "AstrLink · Raw access requests",
       "pluginApproval": "AstrLink · Plugin confirmation"
     },
+    "notification": { "review": "Review", "deny": "Deny" },
+    "pluginApproval": {
+      "notificationTitle": "Plugin requires your confirmation",
+      "notificationBody": "Review the plugin permissions or changes in AstrLink's confirmation window."
+    },
     "rawAccess": {
       "notificationTitle": "An agent asks to read raw content",
       "notificationBody": "Approve or deny it in the AstrLink approval window."

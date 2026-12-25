@@ -3956,6 +3956,11 @@
       "rawAccessApproval": "AstrLink · 原文申请",
       "pluginApproval": "AstrLink · 插件确认"
     },
+    "notification": { "review": "查看并审批", "deny": "拒绝" },
+    "pluginApproval": {
+      "notificationTitle": "插件需要你的确认",
+      "notificationBody": "请在 AstrLink 的插件确认窗口中核对权限或变更。"
+    },
     "rawAccess": {
       "notificationTitle": "Agent 申请读取原文",
       "notificationBody": "请在 AstrLink 的审批窗口中批准或拒绝。"

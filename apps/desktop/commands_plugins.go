@@ -11,10 +11,12 @@ import (
 // the request metadata (src/native-host/commands-plugins.ts).
 func registerPluginCommands(router bridge.Router, caller control.Caller, app *ui.App) error {
 	api := &control.API{Caller: caller}
+	approvals := &control.PluginApprovals{}
+	app.SetPluginApprovals(approvals)
 	return router.Bind(
 		control.Plugins{
 			API:       api,
-			Approvals: &control.PluginApprovals{},
+			Approvals: approvals,
 			Owner:     host.CallerLabel,
 			Window:    app.PluginApprovalWindow(),
 		},
