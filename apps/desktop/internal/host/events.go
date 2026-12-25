@@ -21,8 +21,6 @@ var (
 	ProviderImport = newEvent[any]("provider-import")
 	// TrayNavigate asks the main window to take the page the tray chose.
 	TrayNavigate = newEvent[struct{}]("tray:navigate")
-	// TrayState carries the tray popover's snapshot.
-	TrayState = newEvent[any]("tray:state")
 	// TrajectoryInspectorSelect hands an inspector window its selection.
 	TrajectoryInspectorSelect = newEvent[json.RawMessage]("trajectory-inspector:select")
 	// RawSealingChanged tells every window the raw content was unlocked,

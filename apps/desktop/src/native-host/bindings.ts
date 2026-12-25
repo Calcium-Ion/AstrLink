@@ -2165,17 +2165,6 @@ export const Tray = {
   trayAction(action: TrayAction): Promise<void> {
     return call("Tray.TrayAction", action);
   },
-  /** TrayPopoverHide closes the popover: Escape or a click beside the panel. */
-  trayPopoverHide(): Promise<void> {
-    return call("Tray.TrayPopoverHide");
-  },
-  /**
-   * TrayPopoverResize follows the popover's content height, height CSS
-   * pixels drawn at devicePixelRatio.
-   */
-  trayPopoverResize(height: number, devicePixelRatio: number): Promise<void> {
-    return call("Tray.TrayPopoverResize", height, devicePixelRatio);
-  },
   /**
    * TrayState returns what the popover renders, for the stored tray
    * preferences or tray, a draft the settings page previews.
@@ -2758,8 +2747,6 @@ export const events = {
   providerImport: event<unknown>("provider-import"),
   /** TrayNavigate asks the main window to take the page the tray chose. */
   trayNavigate: event<{}>("tray:navigate"),
-  /** TrayState carries the tray popover's snapshot. */
-  trayState: event<unknown>("tray:state"),
   /** TrajectoryInspectorSelect hands an inspector window its selection. */
   trajectoryInspectorSelect: event<unknown>("trajectory-inspector:select"),
   /**

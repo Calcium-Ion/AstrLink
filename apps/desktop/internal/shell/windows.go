@@ -32,6 +32,10 @@ type windowState struct {
 }
 
 func NewWindow(label string, o WindowOptions) *Surface {
+	return newSurface(label, o, nil)
+}
+
+func newSurface(label string, o WindowOptions, native *nativePanel) *Surface {
 	a := Current()
 	if a == nil {
 		return nil
@@ -39,16 +43,26 @@ func NewWindow(label string, o WindowOptions) *Surface {
 	var s *Surface
 	err := a.Do(a.ctx, func() error {
 		if existing := a.windows[label]; existing != nil {
-			s = existing
+			if existing.native == (native != nil) {
+				s = existing
+			}
 			return nil
 		}
+		if native != nil && native.mount == nil {
+			return errors.New("missing native panel mount")
+		}
 		a.nextID++
-		if o.Tray != nil && o.Transparent {
+		if native == nil && o.Tray != nil && o.Transparent {
 			o.Transparent = supportsTransparency() && desktop.Capabilities(a.scope).Transparent
 		}
-		s = &Surface{ID: a.nextID, Label: label, app: a, options: o, view: &core.Ref{}, frame: Rectangle{o.X, o.Y, o.Width, o.Height}}
+		s = &Surface{
+			ID: a.nextID, Label: label, app: a, options: o, native: native != nil,
+			frame: Rectangle{o.X, o.Y, o.Width, o.Height},
+		}
 		frame := s.frame.frame(o.Positioned)
-		if o.Panel {
+		if native != nil {
+			s.window = native.open(a.scope, s)
+		} else if o.Panel {
 			opts := desktop.PanelOptions{
 				Width: frame.Width, Height: frame.Height, Frame: frame,
 				Transparent: o.Transparent, NoActivate: o.NoActivate,
@@ -101,12 +115,21 @@ func NewWindow(label string, o WindowOptions) *Surface {
 				desktop.SetWindowWorkspaces(cx, desktop.WindowWorkspacesAll)
 			}
 			cx.Effect(func() { s.observe(cx) })
+			if s.native {
+				s.window.OnPlacementError(cx, s.placementFailed)
+				root := native.mount(cx, s.enqueue)
+				if s.fitContent {
+					return core.View{OnLayout: s.onFit, Children: []core.Node{root}}
+				}
+				return root
+			}
+			s.view = &core.Ref{}
 			return s.mount(cx)
 		})
 		if o.Main && a.badgeCount > 0 {
 			a.setBadge(s.window.Scope(), a.badgeCount)
 		}
-		if o.Transparent {
+		if s.view != nil && o.Transparent {
 			transparent(s.view)
 		}
 		return nil
@@ -115,6 +138,29 @@ func NewWindow(label string, o WindowOptions) *Surface {
 		log.Printf("astrlink: open %s: %v", label, err)
 	}
 	return s
+}
+
+// OnLayout runs before NSGo publishes the fitted size to Env.Window.
+// Even a post from Mount can run before the surface is attached.
+func (s *Surface) onFit(b core.Bounds) {
+	previous := s.frame
+	s.fitted, s.fittedSize = true, b.Size
+	s.frame.Width, s.frame.Height = points(b.Size.Width), points(b.Size.Height)
+	if t := s.options.Tray; t != nil {
+		if s.pendingUnanchoredShow {
+			s.pendingUnanchoredShow = false
+			t.present(s)
+		} else if s.state.visible && !t.hasAnchor() && (previous.Width != s.frame.Width || previous.Height != s.frame.Height) {
+			t.place(s, false)
+		}
+	}
+}
+
+func (s *Surface) contentSize() core.Size {
+	if s.fittedSize.Width > 0 && s.fittedSize.Height > 0 {
+		return s.fittedSize
+	}
+	return s.state.size
 }
 
 func (s *Surface) observe(cx *core.Scope) {
@@ -127,18 +173,30 @@ func (s *Surface) observe(cx *core.Scope) {
 		maximized: desktop.Maximized(cx), fullscreen: desktop.FullScreen(cx),
 		minimized: desktop.Minimized(cx), visible: s.window.Visible(), size: cx.Env().Window(),
 	}
+	previous := s.frame
 	frame := s.window.Frame()
-	resized := old.size != s.state.size || old.maximized != s.state.maximized || old.fullscreen != s.state.fullscreen
 	if frame.Width > 0 && frame.Height > 0 {
-		r := Rectangle{points(frame.X), points(frame.Y), points(frame.Width), points(frame.Height)}
-		resized = resized || s.frame.Width != r.Width || s.frame.Height != r.Height
-		s.frame = r
+		s.frame.X, s.frame.Y = points(frame.X), points(frame.Y)
+		if !s.fitContent {
+			s.frame.Width, s.frame.Height = points(frame.Width), points(frame.Height)
+		}
 	}
+	if s.fitContent {
+		// GTK may still report the fit ceiling after the content has shrunk.
+		size := s.contentSize()
+		s.frame.Width, s.frame.Height = points(size.Width), points(size.Height)
+	}
+	frameResized := previous.Width != s.frame.Width || previous.Height != s.frame.Height
+	resized := frameResized || old.size != s.state.size || old.maximized != s.state.maximized || old.fullscreen != s.state.fullscreen
 	if resized && s.page != nil && s.page.ready {
 		s.page.coalesce(bridge.EventWindowResized, struct{}{})
 	}
-	if s.options.Tray != nil && old.visible && !s.state.visible && s.onClosing != nil {
-		s.app.callbacks.add(s.onClosing)
+	if old.visible && !s.state.visible {
+		if s.onHidden != nil {
+			s.enqueue(s.onHidden)
+		} else if s.options.Tray != nil && s.onClosing != nil {
+			s.app.callbacks.add(s.onClosing)
+		}
 	}
 }
 
@@ -167,7 +225,7 @@ func (s *Surface) OnClosed(fn func()) { s.do(func() { s.onClosed = fn }) }
 func (s *Surface) present(fn func()) {
 	s.do(func() {
 		s.foreground = !s.options.NoActivate
-		if s.closeFailedOverlay() || s.failIfUnavailable() {
+		if !s.native && (s.closeFailedOverlay() || s.failIfUnavailable()) {
 			return
 		}
 		fn()
@@ -181,7 +239,7 @@ func (s *Surface) Show() {
 			return
 		}
 		s.window.Show()
-		if !s.options.NoActivate {
+		if !s.native && !s.options.NoActivate {
 			s.window.Focus()
 		}
 	})
@@ -193,10 +251,14 @@ func (s *Surface) Hide() {
 	s.do(func() {
 		s.cancelDeadline()
 		s.ready = nil
+		s.pendingUnanchoredShow = false
 		s.presentGen++
 		s.foreground = false
 		s.failureQueued = false
-		s.state.visible = false
+		// Explicit hides already run the tray controller's closing policy.
+		if s.onHidden == nil {
+			s.state.visible = false
+		}
 		s.window.Hide()
 	})
 }
@@ -206,7 +268,13 @@ func (s *Surface) Focus() { s.present(func() { s.window.Focus() }) }
 // Close and Destroy permanently dispose a window. Only user actions run the policy.
 func (s *Surface) Close() { s.Destroy() }
 
-func (s *Surface) Destroy()  { s.do(func() { s.window.Close() }) }
+func (s *Surface) Destroy() {
+	s.do(func() {
+		s.pendingUnanchoredShow = false
+		s.window.Close()
+	})
+}
+
 func (s *Surface) Minimize() { s.do(func() { desktop.MinimizeWindow(s.window.Scope()) }) }
 
 func (s *Surface) Maximize() { s.do(func() { desktop.SetMaximized(s.window.Scope(), true) }) }
@@ -265,16 +333,6 @@ func (s *Surface) SetBounds(r Rectangle) {
 	s.do(func() {
 		s.frame = r
 		s.window.SetFrame(r.frame(true))
-	})
-}
-
-func (s *Surface) SetContentSize(w, h int) {
-	s.do(func() {
-		s.frame.Width, s.frame.Height = w, h
-		s.window.SetFrame(s.frame.frame(false))
-		if t := s.options.Tray; t != nil && s.window.Visible() {
-			t.place(s, false)
-		}
 	})
 }
 

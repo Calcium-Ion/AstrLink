@@ -1,12 +1,4 @@
-import {
-  Fragment,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
-import { listen } from "./native-host/event";
+import { Fragment, useState } from "react";
 
 import {
   ArrowUpRight,
@@ -33,15 +25,8 @@ import { cn } from "@/lib/utils";
 
 import { useDisplayCurrency } from "./currency-display";
 import { ActiveRawGrants } from "./ActiveRawGrants";
-import {
-  getTrayState,
-  listRawAccess,
-  trayAction,
-  trayPopoverHide,
-  trayPopoverResize,
-} from "./bridge";
 import type { CorePhase } from "./core-model";
-import { i18n, useT } from "./i18n";
+import { useT } from "./i18n";
 import type { TrayPreferences } from "./preferences-model";
 import { privacyKindShares } from "./privacy-summary-model";
 import { useQuotaDisplayMode } from "./quota-display";
@@ -51,7 +36,6 @@ import {
   cacheHitPercent,
   formatCompactTokens,
   formatUsd,
-  parseTrayState,
   percentChange,
   type TrayAction,
   type TrayPrivacy,
@@ -61,13 +45,9 @@ import {
 } from "./tray-model";
 import {
   TRAY_FAILED_TODAY_PAGE,
-  TRAY_POPOVER_WIDTH,
   TRAY_PRIVACY_OVERVIEW_PAGE,
-  TRAY_STATE_EVENT,
 } from "./tray-popover-window";
 
-const COPY_FEEDBACK_MS = 1_500;
-const CLOCK_TICK_MS = 30_000;
 /** Subscription window rows shown before the list folds behind a toggle. */
 export const SUBSCRIPTION_FOLD_LIMIT = 10;
 /** Privacy kinds named before the rest fold into a count. */
@@ -914,181 +894,5 @@ export function TrayPopoverPanel({
         </div>
       </footer>
     </section>
-  );
-}
-
-/**
- * The popover window surface: pulls the state, follows host pushes, reports
- * its height so the host can size the transparent window, and closes on
- * Escape.
- */
-export function TrayPopoverWindow() {
-  const [state, setState] = useState<TrayState | null>(null);
-  const [now, setNow] = useState(() => new Date());
-  const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
-  const [rawGrants, setRawGrants] = useState<RawAccessGrant[]>([]);
-  const rootRef = useRef<HTMLDivElement | null>(null);
-  const feedbackTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const close = useCallback(() => {
-    void trayPopoverHide().catch((error) =>
-      console.error("Unable to hide the AstrLink tray popover", error),
-    );
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    void getTrayState()
-      .then((next) => {
-        if (!cancelled) setState(next);
-      })
-      .catch((error) =>
-        console.error("Unable to read the AstrLink tray state", error),
-      );
-    const unlisten = listen<unknown>(TRAY_STATE_EVENT, ({ payload }) => {
-      try {
-        setState(parseTrayState(payload));
-        setNow(new Date());
-      } catch (error) {
-        console.error("Ignoring an invalid AstrLink tray state", error);
-      }
-    }).catch((error) => {
-      console.error("Unable to observe the AstrLink tray state", error);
-      return () => {};
-    });
-    return () => {
-      cancelled = true;
-      void unlisten.then((stop) => stop());
-    };
-  }, []);
-
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(new Date()), CLOCK_TICK_MS);
-    return () => window.clearInterval(timer);
-  }, []);
-
-  // The host counts the running grants; who holds them is read on demand.
-  const activeRawGrants = state?.view?.active_raw_grants ?? 0;
-  const [rawGrantsGeneration, setRawGrantsGeneration] = useState(0);
-  useEffect(() => {
-    if (activeRawGrants === 0) {
-      setRawGrants([]);
-      return;
-    }
-    let cancelled = false;
-    void listRawAccess().then(
-      (list) => {
-        if (!cancelled) setRawGrants(list.active);
-      },
-      (error) =>
-        console.error("Unable to read AstrLink raw access grants", error),
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [activeRawGrants, rawGrantsGeneration]);
-
-  useEffect(() => {
-    const root = rootRef.current;
-    if (!root || typeof ResizeObserver === "undefined") return;
-    let frame = 0;
-    const report = () => {
-      frame = 0;
-      const height = Math.ceil(root.getBoundingClientRect().height);
-      if (height > 0)
-        void trayPopoverResize(height, window.devicePixelRatio).catch(() => {});
-    };
-    const schedule = () => {
-      if (frame === 0) frame = window.requestAnimationFrame(report);
-    };
-    const observer = new ResizeObserver(schedule);
-    observer.observe(root);
-    // Windows folds its text size setting into the pixel ratio, which can
-    // change while the panel keeps its size in CSS pixels.
-    const watchResolution = () => {
-      const query = window.matchMedia(
-        `(resolution: ${window.devicePixelRatio}dppx)`,
-      );
-      query.addEventListener("change", onResolutionChange, { once: true });
-      return query;
-    };
-    let resolution = watchResolution();
-    function onResolutionChange() {
-      resolution = watchResolution();
-      schedule();
-    }
-    report();
-    return () => {
-      observer.disconnect();
-      resolution.removeEventListener("change", onResolutionChange);
-      if (frame !== 0) window.cancelAnimationFrame(frame);
-    };
-  }, []);
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      // Handled here, so the window's own Escape does not close it twice.
-      event.preventDefault();
-      close();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [close]);
-
-  useEffect(
-    () => () => {
-      if (feedbackTimer.current !== null) clearTimeout(feedbackTimer.current);
-    },
-    [],
-  );
-
-  const handleAction = useCallback((action: TrayAction) => {
-    void trayAction(action)
-      .then(() => {
-        if (action.kind === "copy_address") {
-          setCopyFeedback(i18n.t("tray.copied"));
-          if (feedbackTimer.current !== null)
-            clearTimeout(feedbackTimer.current);
-          feedbackTimer.current = setTimeout(
-            () => setCopyFeedback(null),
-            COPY_FEEDBACK_MS,
-          );
-        }
-      })
-      .catch((error) => {
-        if (action.kind === "copy_address")
-          setCopyFeedback(i18n.t("tray.copyFailed"));
-        console.error("AstrLink tray action failed", error);
-      });
-  }, []);
-
-  const tray = useMemo(() => state?.tray, [state]);
-  // The window hugs the tray icon; the shadow gets its room on the far side.
-  const below = state?.popover_below ?? true;
-
-  return (
-    <div
-      ref={rootRef}
-      className={cn("px-3", below ? "pt-1 pb-5" : "pt-5 pb-1")}
-      onPointerDown={(event) => {
-        if (event.target === event.currentTarget) close();
-      }}
-      style={{ width: TRAY_POPOVER_WIDTH }}
-    >
-      {tray ? (
-        <TrayPopoverPanel
-          copyFeedback={copyFeedback}
-          now={now}
-          onAction={handleAction}
-          onClose={close}
-          onRawGrantRevoked={() =>
-            setRawGrantsGeneration((generation) => generation + 1)
-          }
-          rawGrants={rawGrants}
-          state={state}
-          tray={tray}
-        />
-      ) : null}
-    </div>
   );
 }

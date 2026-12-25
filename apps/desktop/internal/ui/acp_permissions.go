@@ -149,6 +149,15 @@ func (n *acpNotices) dismiss(id string) {
 
 func (a *App) updateACPNotices(ctx context.Context, previous map[string]string, pending []acpPermission) map[string]string {
 	a.badges.setACP(len(pending))
+	if a.tray != nil {
+		configs := 0
+		for _, item := range pending {
+			if strings.HasPrefix(item.turn, "config-") {
+				configs++
+			}
+		}
+		a.tray.setACPPending(len(pending)-configs, configs)
+	}
 	if len(pending) != len(previous) || previous == nil {
 		if err := host.ACPPermissions.Broadcast(len(pending)); err != nil {
 			log.Printf("astrlink: unable to publish the ACP permission count: %v", err)

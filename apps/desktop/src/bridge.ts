@@ -447,14 +447,6 @@ export async function trayAction(action: TrayAction): Promise<void> {
   await invoke<void>("tray_action", { action });
 }
 
-export async function trayPopoverResize(
-  height: number,
-  devicePixelRatio: number,
-): Promise<void> {
-  requireNativeBridge();
-  await invoke<void>("tray_popover_resize", { height, devicePixelRatio });
-}
-
 /**
  * Shortens a freshly placed main window to the overview's first two modules,
  * `height` CSS pixels drawn at `devicePixelRatio`. The host applies it once,
@@ -470,11 +462,6 @@ export async function fitMainWindowToContent(
     height,
     devicePixelRatio,
   });
-}
-
-export async function trayPopoverHide(): Promise<void> {
-  requireNativeBridge();
-  await invoke<void>("tray_popover_hide");
 }
 
 /** The page the tray left for the main window, handed over once. */

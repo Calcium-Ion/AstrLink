@@ -94,8 +94,28 @@ func anchorWithGap(b core.Bounds, gap int) core.Bounds {
 	return b
 }
 
+func (t *Tray) hasAnchor() bool {
+	return t != nil && t.anchor.Size.Width > 0 && t.anchor.Size.Height > 0
+}
+
+// WorkAreaForTray reads the display containing the tray icon's center, or
+// the primary display without an anchor. Call only on the NSGo graph.
+func WorkAreaForTray(t *Tray) Rectangle {
+	a := Current()
+	if a == nil {
+		return Rectangle{}
+	}
+	var center Rectangle
+	if t.hasAnchor() {
+		r := rectangle(t.anchor)
+		center = Rectangle{r.X + r.Width/2, r.Y + r.Height/2, 1, 1}
+	}
+	return Matching(displays(desktop.Monitors(a.scope)), center).WorkArea
+}
+
 func (t *Tray) present(s *Surface) {
-	if !t.place(s, true) {
+	s.pendingUnanchoredShow = s.fitContent && !s.fitted && !t.hasAnchor() && desktop.Capabilities(t.app.scope).Place
+	if !s.pendingUnanchoredShow && !t.place(s, true) {
 		s.window.Show()
 	}
 }
@@ -104,17 +124,26 @@ func (t *Tray) place(s *Surface, show bool) bool {
 	if !desktop.Capabilities(t.app.scope).Place {
 		return false
 	}
-	if t.anchor.Size.Width > 0 && t.anchor.Size.Height > 0 {
+	if t.hasAnchor() {
 		b := anchorWithGap(t.anchor, s.options.Gap)
 		if show {
 			return s.window.ShowAt(b, core.PlaceBottom) == nil
 		}
 		return s.window.MoveTo(b, core.PlaceBottom) == nil
 	}
-	work := Matching(displays(desktop.Monitors(t.app.scope)), Rectangle{}).WorkArea
+	work := WorkAreaForTray(t)
 	if work.Width > 0 {
 		r := s.frame
-		r.X, r.Y = work.X+(work.Width-r.Width)/2, work.Y+(work.Height-r.Height)/2
+		if s.fitContent {
+			size := s.contentSize()
+			r.Width, r.Height = points(size.Width), points(size.Height)
+		}
+		r.X = max(work.X, work.X+(work.Width-r.Width)/2)
+		r.Y = max(work.Y, work.Y+(work.Height-r.Height)/2)
+		if s.fitContent {
+			// Move only. A resize here would compete with NSGo's next fit.
+			r.Width, r.Height = 0, 0
+		}
 		s.window.SetFrame(r.frame(true))
 	}
 	return false

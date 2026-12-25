@@ -192,8 +192,6 @@
     "TrajectoryInspector.UpdateTrajectoryInspector",
     "Tray.TakeTrayNavigation",
     "Tray.TrayAction",
-    "Tray.TrayPopoverHide",
-    "Tray.TrayPopoverResize",
     "Tray.TrayState",
     "Usage.GetImageCompressionTotals",
     "Usage.GetModelStats",
@@ -353,8 +351,6 @@
     "toys_snapshot",
     "trajectory_inspector_state",
     "tray_action",
-    "tray_popover_hide",
-    "tray_popover_resize",
     "tray_state",
     "uninstall_agent_debug",
     "unlock_raw",
@@ -392,7 +388,6 @@
     "toys:screen",
     "trajectory-inspector:select",
     "tray:navigate",
-    "tray:state",
     "window:resized"
   ]
 }

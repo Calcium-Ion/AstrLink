@@ -1,0 +1,84 @@
+package shell
+
+import (
+	"log"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
+)
+
+// NativeMount builds the panel on the graph. Use enqueue for ordered worker
+// callbacks, including any operation that dispatches back to the graph.
+type NativeMount func(cx *core.Scope, enqueue func(func())) core.Node
+
+type NativePanelOptions struct {
+	Width, Height int
+	FitContent    bool
+	Transparent   bool
+	Material      desktop.WindowMaterial
+	HideOnBlur    bool
+	Tray          *Tray
+	Gap           int
+}
+
+type nativePanel struct {
+	NativePanelOptions
+	mount NativeMount
+}
+
+// NewNativePanel opens a hidden Go view tree without a WebView or bridge.
+func NewNativePanel(label string, o NativePanelOptions, mount NativeMount) *Surface {
+	return newSurface(label, WindowOptions{
+		Panel: true, Width: o.Width, Height: o.Height, Transparent: o.Transparent,
+		Tray: o.Tray, Gap: o.Gap,
+	}, &nativePanel{o, mount})
+}
+
+func (o NativePanelOptions) open(cx *core.Scope, s *Surface) *desktop.Window {
+	// GTK material is window-only. A whole-window material would also
+	// fill the clear margins of a transparent card on other platforms.
+	if cx.Env().OS() == core.OSLinux {
+		o.Transparent = o.Transparent && desktop.Capabilities(cx).Transparent
+		o.Material = desktop.WindowMaterialNone
+	}
+	if o.Transparent {
+		o.Material = desktop.WindowMaterialNone
+	}
+	s.options.Transparent = o.Transparent
+	s.fitContent = o.FitContent
+	return desktop.OpenPanel(cx, desktop.PanelOptions{
+		Width: core.Points(o.Width), Height: core.Points(o.Height), FitContent: o.FitContent,
+		Transparent: o.Transparent, Material: o.Material, HideOnBlur: o.HideOnBlur,
+	}, nil)
+}
+
+func (s *Surface) IsNative() bool { return s != nil && s.native }
+
+// OnHidden observes a visible-to-hidden transition, including explicit Hide.
+// A tray with only OnClosing registered retains its original blur policy.
+func (s *Surface) OnHidden(fn func()) { s.do(func() { s.onHidden = fn }) }
+
+// OnPlacementError reports an asynchronous native placement failure on the
+// worker. NSGo leaves the panel hidden and remembers the rejected anchor.
+func (s *Surface) OnPlacementError(fn func(error)) {
+	s.do(func() { s.onPlacementError = fn })
+}
+
+func (s *Surface) placementFailed(err error) {
+	if fn := s.onPlacementError; fn != nil {
+		s.enqueue(func() { fn(err) })
+	} else {
+		log.Printf("astrlink: place %s: %v", s.Label, err)
+	}
+}
+
+func (s *Surface) enqueue(fn func()) {
+	if fn == nil || s.IsDestroyed() {
+		return
+	}
+	s.app.callbacks.add(func() {
+		if !s.IsDestroyed() {
+			fn()
+		}
+	})
+}

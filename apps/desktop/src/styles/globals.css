@@ -1073,16 +1073,6 @@
   padding-top: max(8px, calc(var(--workspace-top) - 2rem));
 }
 
-/* The tray popover is a transparent window; the panel draws its own surface. */
-:root[data-surface="tray-popover"] {
-  --window-chrome-height: 0px;
-  background: transparent;
-}
-
-:root[data-surface="tray-popover"] body {
-  background: transparent;
-}
-
 /* Desktop toys draw on transparent, click-through windows. */
 :root[data-surface="toy"] {
   --window-chrome-height: 0px;

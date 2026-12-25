@@ -10,7 +10,7 @@ declare global {
 }
 
 export interface CurrentWindow {
-  /** The window's role: main, tray-popover, trajectory-inspector-N… */
+  /** The WebView window's role, such as main or trajectory-inspector-N. */
   readonly label: string;
   close(): Promise<void>;
   minimize(): Promise<void>;
