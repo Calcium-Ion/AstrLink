@@ -6060,9 +6060,23 @@
       "dependencyList": "Dependency list",
       "scripts": "Install scripts of these dependencies did not run: {{packages}}",
       "warnings": {
+        "icon_unavailable": "Could not download the plugin icon ({{detail}}).",
         "version_mismatch": "package.json and the plugin declare different versions ({{detail}}).",
         "build_warning": "Build note: {{detail}}",
         "route_unsupported": "AstrLink cannot relay the route {{detail}} yet (the plugin converts it itself, or AstrLink does not serve that endpoint). It stays inactive after install."
+      },
+      "failuresNoDetail": {
+        "repository_not_found": "The repository could not be found. Private repositories are not supported yet.",
+        "ref_not_found": "The requested branch, tag, or commit was not found in the repository.",
+        "source_unavailable": "Could not download the source code.",
+        "too_large": "The plugin or its dependencies exceed the size limit.",
+        "lockfile_unsupported": "This lock file format is not supported.",
+        "dependency_unsupported": "Only dependencies from npm registries are supported.",
+        "integrity_failed": "A downloaded dependency does not match the hash in the lock file.",
+        "registry_unavailable": "Could not download a dependency from the npm registries.",
+        "native_module": "A dependency contains a native module, which plugins cannot use.",
+        "incompatible": "The plugin is incompatible with this version of AstrLink.",
+        "folder_not_found": "The folder could not be found."
       },
       "failures": {
         "invalid_link": "This is neither a GitHub repository link AstrLink can read nor the full path of a folder on this computer.",

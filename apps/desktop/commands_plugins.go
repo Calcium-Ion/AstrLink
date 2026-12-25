@@ -7,19 +7,19 @@ import (
 	"github.com/QuantumNous/astrlink/desktop/internal/ui"
 )
 
-// registerPluginCommands binds the plugin page, its confirmation window and
+// registerPluginCommands binds the plugin page and
 // the request metadata (src/native-host/commands-plugins.ts).
 func registerPluginCommands(router bridge.Router, caller control.Caller, app *ui.App) error {
 	api := &control.API{Caller: caller}
-	approvals := &control.PluginApprovals{}
-	app.SetPluginApprovals(approvals)
+	plugins := control.Plugins{
+		API:       api,
+		Approvals: &control.PluginApprovals{},
+		Owner:     host.CallerLabel,
+		Window:    app.PluginApprovalWindow(),
+	}
+	app.SetPluginReview(control.NewPluginReview(plugins, app.PluginReviewLive))
 	return router.Bind(
-		control.Plugins{
-			API:       api,
-			Approvals: approvals,
-			Owner:     host.CallerLabel,
-			Window:    app.PluginApprovalWindow(),
-		},
+		plugins,
 		control.Metadata{API: api},
 		PluginFolders{},
 	)

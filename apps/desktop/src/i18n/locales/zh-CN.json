@@ -6060,9 +6060,23 @@
       "dependencyList": "依赖列表",
       "scripts": "这些依赖带安装脚本，没有运行：{{packages}}",
       "warnings": {
+        "icon_unavailable": "无法下载插件图标（{{detail}}）。",
         "version_mismatch": "package.json 和插件声明的版本不一致（{{detail}}）。",
         "build_warning": "构建提示：{{detail}}",
         "route_unsupported": "{{detail}} 这条路由 AstrLink 暂时不能转发（需要插件自己转换，或者不是 AstrLink 接收的接口），装上后这条路由不生效。"
+      },
+      "failuresNoDetail": {
+        "repository_not_found": "找不到仓库。暂不支持私有仓库。",
+        "ref_not_found": "仓库里没有指定的分支、标签或提交。",
+        "source_unavailable": "下载源码失败。",
+        "too_large": "插件或依赖超出了大小限制。",
+        "lockfile_unsupported": "不支持这种锁文件格式。",
+        "dependency_unsupported": "暂时只支持来自 npm 源的依赖。",
+        "integrity_failed": "下载的依赖与锁文件里的哈希值不符。",
+        "registry_unavailable": "无法从 npm 源下载依赖。",
+        "native_module": "依赖中包含插件无法使用的原生模块。",
+        "incompatible": "插件与当前版本的 AstrLink 不兼容。",
+        "folder_not_found": "找不到文件夹。"
       },
       "failures": {
         "invalid_link": "这不是能识别的 GitHub 仓库链接，也不是本机文件夹的完整路径。",

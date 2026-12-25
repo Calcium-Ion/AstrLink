@@ -7,7 +7,7 @@ import (
 	"github.com/nsgo-dev/nsgo/desktop"
 )
 
-// NativeMount builds the panel on the graph. Use enqueue for ordered worker
+// NativeMount builds the native view on the graph. Use enqueue for ordered worker
 // callbacks, including any operation that dispatches back to the graph.
 type NativeMount func(cx *core.Scope, enqueue func(func())) core.Node
 
@@ -21,9 +21,35 @@ type NativePanelOptions struct {
 	Gap           int
 }
 
-type nativePanel struct {
-	NativePanelOptions
-	mount NativeMount
+type nativeSurface struct {
+	mount      NativeMount
+	open       func(*core.Scope, *Surface) *desktop.Window
+	fitContent bool
+}
+
+type NativeWindowOptions struct {
+	Title                  string
+	Width, Height          int
+	MinWidth, MinHeight    int
+	AlwaysOnTop, Resizable bool
+}
+
+// NewNativeWindow opens a hidden, independent Go window with system chrome.
+func NewNativeWindow(label string, o NativeWindowOptions, mount NativeMount) *Surface {
+	return newSurface(label, WindowOptions{
+		Title: o.Title, Width: o.Width, Height: o.Height, MinWidth: o.MinWidth, MinHeight: o.MinHeight,
+		AlwaysOnTop: o.AlwaysOnTop,
+	}, &nativeSurface{mount: mount, open: o.open})
+}
+
+func (o NativeWindowOptions) open(cx *core.Scope, _ *Surface) *desktop.Window {
+	return desktop.OpenWindow(cx, desktop.WindowOptions{
+		Title: o.Title, Width: core.Points(o.Width), Height: core.Points(o.Height),
+		Hidden: true, TitleBar: desktop.TitleBarDefault,
+		Constraints: desktop.WindowConstraints{
+			MinWidth: core.Points(o.MinWidth), MinHeight: core.Points(o.MinHeight), NoResize: !o.Resizable,
+		},
+	}, nil)
 }
 
 // NewNativePanel opens a hidden Go view tree without a WebView or bridge.
@@ -31,7 +57,7 @@ func NewNativePanel(label string, o NativePanelOptions, mount NativeMount) *Surf
 	return newSurface(label, WindowOptions{
 		Panel: true, Width: o.Width, Height: o.Height, Transparent: o.Transparent,
 		Tray: o.Tray, Gap: o.Gap,
-	}, &nativePanel{o, mount})
+	}, &nativeSurface{mount: mount, open: o.open, fitContent: o.FitContent})
 }
 
 func (o NativePanelOptions) open(cx *core.Scope, s *Surface) *desktop.Window {
@@ -45,7 +71,6 @@ func (o NativePanelOptions) open(cx *core.Scope, s *Surface) *desktop.Window {
 		o.Material = desktop.WindowMaterialNone
 	}
 	s.options.Transparent = o.Transparent
-	s.fitContent = o.FitContent
 	return desktop.OpenPanel(cx, desktop.PanelOptions{
 		Width: core.Points(o.Width), Height: core.Points(o.Height), FitContent: o.FitContent,
 		Transparent: o.Transparent, Material: o.Material, HideOnBlur: o.HideOnBlur,

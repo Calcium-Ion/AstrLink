@@ -24,7 +24,11 @@ import {
   pluginInstallFailureOf,
   previewPluginInstall,
 } from "./bridge";
-import { controlErrorCode, controlErrorMessage } from "./control-error";
+import {
+  controlErrorCode,
+  controlErrorMessage,
+  pluginApprovalPendingID,
+} from "./control-error";
 import { isWebEdition } from "./edition";
 import { useT } from "./i18n";
 import {
@@ -46,7 +50,7 @@ type Phase =
   | { kind: "review"; review: PluginInstallReview }
   | { kind: "installing"; review: PluginInstallReview }
   /** The desktop's confirmation window has it. */
-  | { kind: "waiting"; review: PluginInstallReview }
+  | { kind: "waiting"; review: PluginInstallReview; approvalId: string | null }
   /** The web console's own dialog asks once more. */
   | { kind: "confirming"; review: PluginInstallReview };
 
@@ -64,12 +68,14 @@ export function PluginInstallDialog({
   onHostChange,
   onClose,
   onInstalled,
+  onReconcile,
 }: {
   link?: string;
   host: PluginHostSettings | null;
   onHostChange: (update: PluginHostSettingsUpdate) => void;
   onClose: () => void;
   onInstalled: (key: string) => void;
+  onReconcile?: (key: string) => Promise<void>;
 }) {
   const t = useT();
   const [url, setUrl] = useState(link ?? "");
@@ -82,9 +88,24 @@ export function PluginInstallDialog({
   const [registry, setRegistry] = useState(host?.npm_registry ?? "");
   // The newest preview wins; an older one's answer is dropped.
   const previewRun = useRef(0);
+  const waiting = useRef<Extract<Phase, { kind: "waiting" }> | null>(null);
+  const reconciled = useRef<{
+    review: PluginInstallReview;
+    approvalId: string | null;
+  } | null>(null);
+
+  const mountedRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   async function preview(target: string) {
     const run = ++previewRun.current;
+    waiting.current = null;
+    reconciled.current = null;
     setPhase({ kind: "previewing" });
     try {
       const review = await previewPluginInstall(target.trim());
@@ -113,13 +134,21 @@ export function PluginInstallDialog({
   }, []);
 
   async function install(review: PluginInstallReview, approved = false) {
+    reconciled.current = null;
     setPhase({ kind: "installing", review });
     try {
       const installed = await installPlugin(review.token, approved);
-      onInstalled(installed.key);
+      if (mountedRef.current) onInstalled(installed.key);
+      else await onReconcile?.(installed.key);
     } catch (error) {
+      if (!mountedRef.current) return;
       if (controlErrorCode(error) === "approval_pending") {
-        setPhase({ kind: "waiting", review });
+        waiting.current = {
+          kind: "waiting",
+          review,
+          approvalId: pluginApprovalPendingID(error),
+        };
+        setPhase(waiting.current);
         return;
       }
       if (pluginApprovalOf(error)) {
@@ -137,28 +166,42 @@ export function PluginInstallDialog({
     }
   }
 
-  // The confirmation window decides the install.
-  const waitingKey = phase.kind === "waiting" ? phase.review.key : null;
+  // The confirmation window decides the install. Stay subscribed across
+  // reconcile so a late replay after openPluginApproval() returns false still
+  // surfaces an install failure or completes installation.
   useEffect(() => {
-    if (!waitingKey) return;
+    if (phase.kind !== "waiting" && reconciled.current === null) return;
     let stop: (() => void) | undefined;
     let stopped = false;
     void listenPluginApprovalFinished((finished) => {
-      if (finished.key !== waitingKey) return;
-      if (finished.approved && !finished.error) {
-        onInstalled(finished.key);
+      if (stopped) return;
+      const active =
+        phase.kind === "waiting" && waiting.current === phase ? phase : null;
+      const target = active ?? reconciled.current;
+      if (
+        !target ||
+        finished.key !== target.review.key ||
+        (target.approvalId !== null
+          ? target.approvalId !== finished.id
+          : !isWebEdition && !!finished.id)
+      )
         return;
-      }
-      setPhase((current) => {
-        if (current.kind !== "waiting") return current;
-        if (!finished.error) return { kind: "review", review: current.review };
+      waiting.current = null;
+      reconciled.current = null;
+      if (finished.error) {
         const failure = pluginInstallFailureOf(finished.error);
-        return {
+        setPhase({
           kind: "failed",
           failure,
-          message: failure ? installFailureText(failure, t) : finished.error,
-        };
-      });
+          message: failure
+            ? installFailureText(failure, t)
+            : controlErrorMessage(finished.error, t("plugins.install.failed")),
+        });
+      } else if (finished.approved) {
+        onInstalled(finished.key);
+      } else {
+        setPhase({ kind: "review", review: target.review });
+      }
     }).then((unlisten) => {
       if (stopped) unlisten();
       else stop = unlisten;
@@ -167,7 +210,36 @@ export function PluginInstallDialog({
       stopped = true;
       stop?.();
     };
-  }, [waitingKey, onInstalled, t]);
+  }, [phase, onInstalled, t]);
+
+  async function reopenApproval() {
+    const current = waiting.current;
+    if (!current) return;
+    const stillWaiting = () =>
+      mountedRef.current && waiting.current === current;
+    try {
+      if ((await openPluginApproval()) || !stillWaiting()) return;
+      await onReconcile?.(current.review.key);
+      if (!stillWaiting()) return;
+      // The review may have finished right before this check, with its replay
+      // arriving next. Keep the dialog open on the review step instead of
+      // unmounting and dropping a late failure; never retry the staged token.
+      waiting.current = null;
+      reconciled.current = {
+        review: current.review,
+        approvalId: current.approvalId,
+      };
+      setPhase({ kind: "review", review: current.review });
+    } catch (error) {
+      if (!stillWaiting()) return;
+      waiting.current = null;
+      setPhase({
+        kind: "failed",
+        failure: null,
+        message: controlErrorMessage(error, t("plugins.install.failed")),
+      });
+    }
+  }
 
   const review =
     phase.kind === "review" ||
@@ -311,7 +383,7 @@ export function PluginInstallDialog({
           >
             <span className="flex-1">{t("plugins.install.waiting")}</span>
             <Button
-              onClick={() => void openPluginApproval()}
+              onClick={() => void reopenApproval()}
               size="xs"
               type="button"
               variant="outline"

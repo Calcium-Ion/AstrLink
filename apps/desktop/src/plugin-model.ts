@@ -172,13 +172,6 @@ export interface PluginInstalledVersion {
   replaced_at: string;
 }
 
-/** A change waiting in the plugin confirmation window. */
-export interface PendingPluginApproval {
-  id: string;
-  key: string;
-  approval: PluginApproval;
-}
-
 /** What the main window hears once a change was decided. */
 export interface PluginApprovalFinished {
   id: string;
@@ -1918,18 +1911,6 @@ export function parsePluginApproval(
         : parsePluginInstallReview(approval.install, `${path}.install`),
     rollback: plugin.optionalBoolean(approval.rollback, `${path}.rollback`),
   });
-}
-
-export function parsePendingPluginApproval(
-  value: unknown,
-): PendingPluginApproval | null {
-  if (value === null || value === undefined) return null;
-  const pending = plugin.object(value, "$");
-  return {
-    id: plugin.string(pending.id, "$.id"),
-    key: plugin.string(pending.key, "$.key"),
-    approval: parsePluginApproval(pending.approval, "$.approval"),
-  };
 }
 
 export function parsePluginApprovalFinished(

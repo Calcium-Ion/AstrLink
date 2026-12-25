@@ -45,7 +45,7 @@ describe("desktop client compatibility", () => {
       new URL("./bindings.ts", import.meta.url),
       "utf8",
     );
-    expect(source.match(/^export interface /gm)).toHaveLength(91);
+    expect(source.match(/^export interface /gm)).toHaveLength(90);
     expect(source.match(/^export type /gm)).toHaveLength(38);
   });
 

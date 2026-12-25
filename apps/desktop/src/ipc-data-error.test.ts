@@ -4,7 +4,6 @@ import { parseAuditSettings } from "./audit-settings-model";
 import { applyLocale } from "./i18n";
 import { parseLocalDataStatus } from "./local-data-model";
 import { parseRequestRecordPage } from "./request-record-model";
-import { parseRawAccessList } from "./raw-access-model";
 import { parseRawSealingStatus } from "./raw-sealing-model";
 
 afterEach(async () => {
@@ -37,9 +36,6 @@ describe("host data errors", () => {
       parseRawSealingStatus({ ...status, unlock_idle_seconds: -1 }),
     ).toThrow(
       "Invalid raw sealing data ($.unlock_idle_seconds): expected an integer of at least 0",
-    );
-    expect(() => parseRawAccessList({ items: "none" })).toThrow(
-      "Invalid raw access request data ($.items): expected an array",
     );
     expect(() => parseLocalDataStatus({ services: 1 })).toThrow(
       "Invalid local data status ($.services): unsupported field",

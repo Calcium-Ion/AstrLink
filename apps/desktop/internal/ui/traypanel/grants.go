@@ -1,11 +1,8 @@
 package traypanel
 
 import (
-	"fmt"
-	"math"
 	"slices"
 	"strconv"
-	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
@@ -124,14 +121,6 @@ func (v panel) grants(cx *core.Scope) core.Node {
 	})
 }
 
-func countdown(d time.Duration) string {
-	sec := int(math.Ceil(max(0, d.Seconds())))
-	if sec >= 3600 {
-		return fmt.Sprintf("%d:%02d:%02d", sec/3600, sec/60%60, sec%60)
-	}
-	return fmt.Sprintf("%d:%02d", sec/60, sec%60)
-}
-
 func (v panel) grantRow(cx *core.Scope, a appearance, get func() RawGrant, index func() int) core.Node {
 	p := a.Palette
 	id := func() string { return "tray.grant." + strconv.Itoa(index()) }
@@ -151,7 +140,7 @@ func (v panel) grantRow(cx *core.Scope, a appearance, get func() RawGrant, index
 		g := get()
 		expires := g.ExpiresLabel
 		if g.ExpiresAt != nil {
-			expires = a.t("rawAccess.active.remaining", "time", countdown(g.ExpiresAt.Sub(v.now.Get())))
+			expires = a.t("rawAccess.active.remaining", "time", nativeui.FormatCountdown(g.ExpiresAt.Sub(v.now.Get())))
 		} else if expires == "" {
 			expires = a.t("rawAccess.active.untilLock")
 		}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/QuantumNous/astrlink/desktop/internal/bridge"
 	"github.com/QuantumNous/astrlink/desktop/internal/buildinfo"
+	"github.com/QuantumNous/astrlink/desktop/internal/control"
 	"github.com/QuantumNous/astrlink/desktop/internal/host"
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
 	"github.com/QuantumNous/astrlink/desktop/internal/shell"
@@ -151,5 +152,60 @@ func TestTrayPopoverTransparencyFollowsCompositor(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestRawReviewRequiresNativeTrayAction(t *testing.T) {
+	f := reviewTest(t, true)
+	action := TrayAction{Kind: TrayRawAccess}
+	if err := (Tray{f.a}).TrayAction(action); err != bridge.ErrUnauthorized {
+		t.Fatalf("bound raw review returned %v", err)
+	}
+	if len(f.m.Opened) != 0 || f.r.reads.Load() != 0 {
+		t.Fatal("bound tray action opened raw review")
+	}
+	f.run(func() {
+		if err := f.a.tray.perform(action); err != nil {
+			t.Error(err)
+		}
+	})
+	assertNativeApproval(t, f.m, f.router, "id:raw.root")
+}
+
+func TestOnlyMainCanReopenPluginReview(t *testing.T) {
+	f := newPluginFixture(t, false)
+	f.p.Owner = host.CallerLabel
+	id := f.hold(t, "notes")
+	for _, label := range []string{"trajectory-inspector-1", "pet-toy", ApprovalLabel, control.PluginApprovalLabel, host.MainLabel} {
+		ctx := bridge.ContextWithCaller(t.Context(), bridge.Caller{WindowID: 1, Epoch: 1, Label: label})
+		f.run(func() {
+			ok, err := f.p.OpenPluginApproval(ctx)
+			if label == host.MainLabel {
+				if !ok || err != nil {
+					t.Errorf("main reopen: %v, %v", ok, err)
+				}
+			} else if ok || err != bridge.ErrUnauthorized {
+				t.Errorf("%s reopen: %v, %v", label, ok, err)
+			}
+		})
+		if label != host.MainLabel && len(f.m.Opened) != 0 {
+			t.Fatalf("%s opened plugin review", label)
+		}
+	}
+	assertNativeApproval(t, f.m, f.router.trayRouter, "id:plugin.root")
+	if pending := f.p.Approvals.Current(); pending == nil || pending.ID != id {
+		t.Fatal("reopening decided the plugin change")
+	}
+}
+
+func assertNativeApproval(t *testing.T, m *nsgotest.App, router *trayRouter, root string) {
+	t.Helper()
+	m.Settle()
+	w := m.Surface(root)
+	c := w.Config()
+	if len(m.Opened) != 1 || c.Kind != nsgotest.SurfaceWindow || c.TitleBar != desktop.TitleBarDefault ||
+		c.Main || c.HideOnBlur || c.NoActivate || !ordered(w) || len(w.QueryMounted(root)) != 1 ||
+		len(w.QueryMounted("id:desktop-page")) != 0 || router.attached.Load() != 0 {
+		t.Fatalf("expected a focused native approval window, got %+v, attachments %d", c, router.attached.Load())
 	}
 }

@@ -46,8 +46,10 @@ type App struct {
 	badges             approvalBadges
 	acpNotices         acpNotices
 	pluginPresentation pluginPresentation
-	pluginApprovals    *control.PluginApprovals
 	rawNotice          rawNotice
+	rawApproval        rawApprovalState
+	approvalMu         sync.Mutex
+	approvalUpdates    []*approvalUpdate
 	notifyApproval     func(context.Context, shell.NotificationOptions) error
 	// notices are the notices shown once.
 	notices notices
@@ -76,6 +78,7 @@ func New(h *host.Host) *App {
 	h.OnStarted(a.startBackground)
 	h.OnRecordsChanged(a.tray.recordsChanged)
 	h.OnPreferencesChanged(a.preferencesChanged)
+	h.OnRawSealingChanged(a.NotifyRawSealingChanged)
 
 	shell.Current().CloseNotificationsOnShutdown(ApprovalLabel, control.PluginApprovalLabel)
 	shell.Current().OnLaunch(a.ShowMain, a.secondInstance, a.openURL, a.notificationPressed)
@@ -220,22 +223,24 @@ func (a *App) start() {
 func (a *App) mainOpened(w *shell.Surface) {
 	w.OnClosing(func() { a.mainClosing(w) })
 	w.OnClosed(func() { a.windowClosed(host.MainLabel) })
+	show := w.Show
 	if a.builds.Add(1) > 1 {
 		// Built again after the hidden one was released: where it was.
 		a.startup.Restore(w)
-		w.OnReadyToShow(func() { bringToFront(w) })
-		return
+		show = func() { bringToFront(w) }
+	} else {
+		if err := a.startup.FitToDisplay(w); err != nil {
+			log.Printf("astrlink: unable to size the main window for the current display: %v", err)
+		}
+		// A deferred first build is an explicit show, just like a rebuild.
+		if a.deferredStartup.Load() {
+			show = func() { bringToFront(w) }
+		}
 	}
-	if err := a.startup.FitToDisplay(w); err != nil {
-		log.Printf("astrlink: unable to size the main window for the current display: %v", err)
-	}
-	// Login flags remain set for the process lifetime. A deferred first
-	// build is an explicit show, just like a rebuild after reclaim.
-	if a.deferredStartup.Load() {
-		w.OnReadyToShow(func() { bringToFront(w) })
-		return
-	}
-	w.OnReadyToShow(w.Show)
+	w.OnReadyToShow(func() {
+		show()
+		a.replayPluginApprovalFinished()
+	})
 }
 
 func (a *App) mainClosing(w *shell.Surface) {
@@ -437,6 +442,40 @@ func (l *linkInbox) deliver(link string) bool {
 
 // ---- Preferences and the currency ----
 
+type approvalUpdate struct {
+	preferences func(prefs.Preferences)
+	rawSealing  func()
+}
+
+// subscribeApprovalUpdates returns a cleanup for the mounted view's scope.
+// Callbacks may run on a host worker and should post updates to that scope.
+func (a *App) subscribeApprovalUpdates(preferences func(prefs.Preferences), rawSealing func()) func() {
+	sub := &approvalUpdate{preferences: preferences, rawSealing: rawSealing}
+	a.approvalMu.Lock()
+	a.approvalUpdates = append(a.approvalUpdates, sub)
+	a.approvalMu.Unlock()
+	return func() {
+		a.approvalMu.Lock()
+		a.approvalUpdates = slices.DeleteFunc(a.approvalUpdates, func(s *approvalUpdate) bool { return s == sub })
+		a.approvalMu.Unlock()
+	}
+}
+
+func (a *App) approvalSubscribers() []*approvalUpdate {
+	a.approvalMu.Lock()
+	defer a.approvalMu.Unlock()
+	return slices.Clone(a.approvalUpdates)
+}
+
+// NotifyRawSealingChanged asks live raw approval views to refresh their proof state.
+func (a *App) NotifyRawSealingChanged() {
+	for _, sub := range a.approvalSubscribers() {
+		if sub.rawSealing != nil {
+			sub.rawSealing()
+		}
+	}
+}
+
 func (a *App) preferencesChanged(previous, current prefs.Preferences) {
 	if previous.DisplayCurrency != current.DisplayCurrency || previous.UseSystemProxy != current.UseSystemProxy {
 		if rates := a.rates.Load(); rates != nil {
@@ -449,6 +488,11 @@ func (a *App) preferencesChanged(previous, current prefs.Preferences) {
 		// The pet says things.
 		if runtime := a.toys.Load(); runtime != nil {
 			runtime.PrefsChanged()
+		}
+	}
+	for _, sub := range a.approvalSubscribers() {
+		if sub.preferences != nil {
+			sub.preferences(current)
 		}
 	}
 	a.tray.preferencesChanged()

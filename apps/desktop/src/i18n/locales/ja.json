@@ -6060,9 +6060,23 @@
       "dependencyList": "依存の一覧",
       "scripts": "次の依存のインストールスクリプトは実行していません：{{packages}}",
       "warnings": {
+        "icon_unavailable": "プラグインのアイコン（{{detail}}）をダウンロードできませんでした。",
         "version_mismatch": "package.json とプラグインの宣言でバージョンが違います（{{detail}}）。",
         "build_warning": "ビルドの注意：{{detail}}",
         "route_unsupported": "ルート {{detail}} は AstrLink ではまだ中継できません（プラグイン自身の変換が必要か、AstrLink が受け付けないエンドポイントです）。インストール後もこのルートは無効です。"
+      },
+      "failuresNoDetail": {
+        "repository_not_found": "リポジトリが見つかりません。プライベートリポジトリにはまだ対応していません。",
+        "ref_not_found": "指定したブランチ、タグ、またはコミットがリポジトリに見つかりません。",
+        "source_unavailable": "ソースコードをダウンロードできませんでした。",
+        "too_large": "プラグインまたは依存パッケージがサイズの上限を超えています。",
+        "lockfile_unsupported": "このロックファイル形式には対応していません。",
+        "dependency_unsupported": "npm レジストリ以外から取得する依存パッケージにはまだ対応していません。",
+        "integrity_failed": "ダウンロードした依存パッケージのハッシュがロックファイルの値と一致しません。",
+        "registry_unavailable": "npm レジストリから依存パッケージをダウンロードできませんでした。",
+        "native_module": "依存パッケージに、プラグインでは使えないネイティブモジュールが含まれています。",
+        "incompatible": "プラグインは現在のバージョンの AstrLink とは互換性がありません。",
+        "folder_not_found": "フォルダーが見つかりません。"
       },
       "failures": {
         "invalid_link": "AstrLink が読める GitHub リポジトリのリンクでも、このコンピューターのフォルダーのフルパスでもありません。",

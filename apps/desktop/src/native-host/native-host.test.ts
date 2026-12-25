@@ -331,4 +331,30 @@ describe("native host", () => {
     await expect(result).resolves.toBe("ok");
     expect(listener).not.toHaveBeenCalled();
   });
+
+  it("buffers plugin-approval-finished events arriving before any listener subscribes", async () => {
+    const { receive } = desktop();
+    nativeRuntime();
+    receive({
+      kind: "event",
+      name: "plugin-approval-finished",
+      payload: { id: "early-1", key: "notes", approved: true },
+    });
+    const received: unknown[] = [];
+    const unlisten = await listen("plugin-approval-finished", (e) => {
+      received.push(e.payload);
+    });
+    expect(received).toEqual([{ id: "early-1", key: "notes", approved: true }]);
+    // Subsequent subscriber does not replay already drained buffer, and live events deliver once.
+    receive({
+      kind: "event",
+      name: "plugin-approval-finished",
+      payload: { id: "live-2", key: "notes", approved: false },
+    });
+    expect(received).toEqual([
+      { id: "early-1", key: "notes", approved: true },
+      { id: "live-2", key: "notes", approved: false },
+    ]);
+    unlisten();
+  });
 });

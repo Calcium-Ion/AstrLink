@@ -389,3 +389,117 @@ func TestUnanchoredFirstFit(t *testing.T) {
 		})
 	}
 }
+
+func TestNativeWindowLifetime(t *testing.T) {
+	m, a, router := testApp(t)
+	m.SetEnvironment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Lifecycle: core.LifecycleActive})
+	o := NativeWindowOptions{Title: "Review", Width: 440, Height: 620, MinWidth: 380, MinHeight: 460, Resizable: true, AlwaysOnTop: true}
+	var content *core.Scope
+	s := worker(m, func() *Surface {
+		return NewNativeWindow("review", o, func(cx *core.Scope, _ func(func())) core.Node {
+			content = cx
+			return core.View{TestID: "review.root", Style: core.Style{FlexGrow: 1}}
+		})
+	})
+	if !s.IsNative() || s.IsDestroyed() || worker(m, s.IsVisible) || s.fitContent || s.options.Panel {
+		t.Fatal("expected a hidden, live native window")
+	}
+	window := m.Surface("id:review.root")
+	cfg := window.Config()
+	if cfg.Kind != nsgotest.SurfaceWindow || !cfg.Hidden || cfg.Main || cfg.HideOnBlur || cfg.NoActivate ||
+		cfg.Title != o.Title || cfg.TitleBar != desktop.TitleBarDefault || cfg.Width != 440 || cfg.Height != 620 ||
+		cfg.Frame.Move || cfg.Constraints != (desktop.WindowConstraints{MinWidth: 380, MinHeight: 460}) {
+		t.Fatalf("wrong opening options: %+v", cfg)
+	}
+	if s.view != nil || s.page != nil || s.stopDeadline != nil || len(window.QueryMounted("id:desktop-page")) != 0 || worker(m, ReloadAll) {
+		t.Fatal("native window created or reloaded a WebView")
+	}
+	if worker(m, CanShowInactive) {
+		worker(m, func() bool { s.ShowInactive(); return true })
+		if !worker(m, s.IsVisible) || slices.ContainsFunc(window.Window(), func(r nsgotest.WindowRequest) bool {
+			return r.Action == nsgotest.WindowOrderFront
+		}) {
+			t.Fatal("inactive show must map without ordering front")
+		}
+		// Only the patched engine reports per-window focus.
+		if _, ok := any(s.window).(focusWindow); ok && worker(m, s.IsFocused) {
+			t.Fatal("inactive show took focus")
+		}
+		worker(m, func() bool { s.Hide(); return true })
+	}
+	worker(m, func() bool { s.Focus(); return true })
+	if !worker(m, s.IsVisible) || !worker(m, s.IsFocused) || !slices.ContainsFunc(window.Window(), func(r nsgotest.WindowRequest) bool {
+		return r.Action == nsgotest.WindowOrderFront
+	}) {
+		t.Fatal("explicit focus did not activate a hidden window")
+	}
+	window.BlurWindow()
+	if !worker(m, s.IsVisible) {
+		t.Fatal("ordinary window hid on blur")
+	}
+	worker(m, func() bool {
+		s.Hide()
+		s.Show()
+		s.SetTitle("检查")
+		s.SetAlwaysOnTop(false)
+		s.SetAlwaysOnTop(true)
+		return true
+	})
+	if m.Surface("title:检查") != window || !worker(m, s.IsVisible) || !window.Exists("id:review.root") {
+		t.Fatal("show or title change replaced the window")
+	}
+	var levels []core.WindowLevel
+	for _, r := range window.Window() {
+		switch r.Action {
+		case nsgotest.WindowSetLevel:
+			levels = append(levels, r.Level)
+		case nsgotest.WindowSetControls:
+			t.Fatal("native window overrode system controls")
+		}
+	}
+	if !slices.Equal(levels, []core.WindowLevel{desktop.WindowLevelFloating, desktop.WindowLevelNormal, desktop.WindowLevelFloating}) {
+		t.Fatalf("window levels = %v", levels)
+	}
+	var closing, closed atomic.Int32
+	worker(m, func() bool {
+		s.OnClosing(func() { closing.Add(1) })
+		s.OnClosed(func() { closed.Add(1) })
+		return true
+	})
+	if window.Close() {
+		t.Fatal("OnClosing did not intercept the system close")
+	}
+	drainWindowCallbacks(m, a)
+	if closing.Load() != 1 || closed.Load() != 0 || s.IsDestroyed() {
+		t.Fatal("intercepted close disposed the window")
+	}
+	worker(m, func() bool { s.Close(); s.Close(); return true })
+	drainWindowCallbacks(m, a)
+	if closing.Load() != 1 || closed.Load() != 1 || !s.IsDestroyed() || !content.Disposed() || !s.listeners.Disposed() || len(a.windows) != 0 {
+		t.Fatal("close leaked the native window or ran callbacks twice")
+	}
+	if len(router.attached) != 0 || len(router.detached) != 0 || len(router.events) != 0 {
+		t.Fatal("native window interacted with the bridge")
+	}
+}
+
+func TestNativeWindowLabels(t *testing.T) {
+	m, _, _ := testApp(t)
+	mount := func(*core.Scope, func(func())) core.Node { return core.View{TestID: "card"} }
+	o := NativeWindowOptions{Width: 460, Height: 600}
+	if !worker(m, func() bool {
+		s := NewNativeWindow("review", o, mount)
+		panel := NewNativePanel("tray", NativePanelOptions{Width: 300, Height: 120}, mount)
+		return s != nil && panel != nil && NewNativeWindow("review", o, mount) == s &&
+			NewNativePanel("review", NativePanelOptions{}, mount) == nil && NewNativeWindow("tray", o, mount) == nil &&
+			NewWindow("review", WindowOptions{}) == nil && NewNativeWindow("missing", o, nil) == nil
+	}) || len(m.Surfaces()) != 2 || !m.Surface("index:0").Config().Constraints.NoResize {
+		t.Fatal("incorrect native surface reuse or resize policy")
+	}
+	web, _ := testWindow(t, m, "main")
+	if !worker(m, func() bool {
+		return NewNativeWindow("main", o, mount) == nil && NewWindow("main", WindowOptions{Panel: true}) == nil && Lookup("main") == web
+	}) || len(m.Surfaces()) != 3 {
+		t.Fatal("kind mismatch reused a WebView label")
+	}
+}

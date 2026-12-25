@@ -21,10 +21,6 @@ import { getAppBranding } from "./app-branding";
 import { AppErrorBoundary } from "./AppErrorBoundary";
 import { getDisplayCurrency, getPreferences } from "./bridge";
 import { applyLocale, i18n, isLocale, useT } from "./i18n";
-import { PluginApprovalWindow } from "./PluginApprovalWindow";
-import { isPluginApprovalWindow } from "./plugin-approval-window";
-import { RawAccessApprovalWindow } from "./RawAccessApprovalWindow";
-import { isRawAccessApprovalWindow } from "./raw-access-approval-window";
 import { TrajectoryInspectorWindow } from "./TrajectoryInspectorWindow";
 import { isTrajectoryInspectorWindow } from "./trajectory-inspector-window";
 import { ToyWindow, toyWindowLabel } from "./toys/ToyWindow";
@@ -138,7 +134,7 @@ function LocaleGate({ children }: { children: ReactNode }) {
   return children;
 }
 
-// Every window loads this bundle; the label decides which app it becomes.
+// Every WebView loads this bundle; the label decides which app it becomes.
 const surface = isWebEdition ? (
   <ConsoleEntry>
     <App />
@@ -147,10 +143,6 @@ const surface = isWebEdition ? (
   <ToyWindow label={toy} />
 ) : isTrajectoryInspectorWindow() ? (
   <TrajectoryInspectorWindow />
-) : isRawAccessApprovalWindow() ? (
-  <RawAccessApprovalWindow />
-) : isPluginApprovalWindow() ? (
-  <PluginApprovalWindow />
 ) : (
   <App />
 );

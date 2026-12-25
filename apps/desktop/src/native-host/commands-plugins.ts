@@ -1,9 +1,8 @@
 import { Metadata, PluginFolders, Plugins } from "./bindings";
 import type { CommandTable } from "./types";
 
-// Commands bound in commands_plugins.go: the plugin page, its confirmation
-// window and the request metadata. Optional arguments the frontend leaves
-// out arrive as null, or "" for a key or a name.
+// Plugin page and request metadata commands bound in commands_plugins.go.
+// Optional arguments arrive as null, or "" for a key or a name.
 export const pluginsCommands = {
   plugin_action: (a: {
     action: string;
@@ -12,12 +11,6 @@ export const pluginsCommands = {
     input?: unknown;
   }) =>
     Plugins.pluginAction(a.action, a.key ?? "", a.name ?? "", a.input ?? null),
-  plugin_approval_pending: () => Plugins.pluginApprovalPending(),
-  plugin_approval_decide: (a: {
-    id: string;
-    approve: boolean;
-    kept?: string[];
-  }) => Plugins.pluginApprovalDecide(a.id, a.approve, a.kept ?? null),
   open_plugin_approval: () => Plugins.openPluginApproval(),
   pick_plugin_folder: (a: { start?: string | null }) =>
     PluginFolders.pickPluginFolder(a.start ?? null),

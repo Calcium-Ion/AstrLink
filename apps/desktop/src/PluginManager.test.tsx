@@ -42,6 +42,7 @@ vi.mock("./bridge", () => bridgeMocks);
 
 import { PluginManager } from "./PluginManager";
 import type {
+  PluginApprovalFinished,
   PluginDayStats,
   PluginDetail,
   PluginInstallReview,
@@ -632,7 +633,11 @@ async function type(
   });
 }
 
-let approvalFinished: ((finished: unknown) => void) | null = null;
+const approvalListeners = new Set<(event: PluginApprovalFinished) => void>();
+
+function approvalFinished(event: PluginApprovalFinished) {
+  for (const listener of approvalListeners) listener(event);
+}
 
 describe("PluginManager", () => {
   let container: HTMLDivElement;
@@ -678,10 +683,10 @@ describe("PluginManager", () => {
     bridgeMocks.getPluginStatus.mockResolvedValue(status);
     bridgeMocks.getPluginStats.mockResolvedValue(stats);
     bridgeMocks.listenPluginApprovalFinished.mockImplementation(
-      async (handler: (finished: unknown) => void) => {
-        approvalFinished = handler;
+      async (handler: (finished: PluginApprovalFinished) => void) => {
+        approvalListeners.add(handler);
         return () => {
-          approvalFinished = null;
+          approvalListeners.delete(handler);
         };
       },
     );
@@ -1177,10 +1182,12 @@ describe("PluginManager", () => {
     expect(link?.getAttribute("data-state")).not.toBe("off");
   });
 
-  it("installs a plugin from a GitHub link once the confirmation window agrees", async () => {
+  async function requestInstall() {
     bridgeMocks.previewPluginInstall.mockResolvedValue(helloReview);
     bridgeMocks.installPlugin.mockRejectedValueOnce(
-      new Error('{"error":{"code":"approval_pending","message":"waits"}}'),
+      new Error(
+        '{"error":{"code":"approval_pending","id":"approval-1","message":"waits"}}',
+      ),
     );
     await render();
     await click(button("安装插件"));
@@ -1206,6 +1213,34 @@ describe("PluginManager", () => {
       document.querySelector('[data-testid="plugin-install-waiting"]'),
     ).not.toBeNull();
 
+    return dialog;
+  }
+
+  it("refreshes the plugin list when approval arrives after the install dialog closes", async () => {
+    const dialog = await requestInstall();
+    await click(button("取消", dialog));
+    await settleClosedLayer();
+    expect(
+      document.querySelector('[data-testid="plugin-install-dialog"]'),
+    ).toBeNull();
+    const hello = { ...memory, key: "hello", name: "Hello" };
+    bridgeMocks.listPlugins.mockResolvedValue({
+      ...list,
+      plugins: [...list.plugins, hello],
+    });
+    await act(async () => {
+      approvalFinished({ id: "approval-1", key: "hello", approved: true });
+    });
+    expect(
+      document.querySelector(
+        '[data-testid="plugin-row"][data-plugin-key="hello"]',
+      ),
+    ).not.toBeNull();
+    expect(bridgeMocks.installPlugin).toHaveBeenCalledOnce();
+  });
+
+  it("installs a plugin from a GitHub link once the confirmation window agrees", async () => {
+    await requestInstall();
     // The confirmation window installed it: the page shows it.
     const hello = {
       ...memory,
@@ -1220,7 +1255,7 @@ describe("PluginManager", () => {
     });
     bridgeMocks.getPlugin.mockResolvedValue(hello);
     await act(async () => {
-      approvalFinished?.({ id: "approval-1", key: "hello", approved: true });
+      approvalFinished({ id: "approval-1", key: "hello", approved: true });
     });
     await act(async () => {});
     expect(
@@ -1539,6 +1574,666 @@ describe("PluginManager", () => {
       },
       plaintext_consent: ["http://192.0.2.1:9090"],
     });
+  });
+
+  async function startCredentialEdit() {
+    bridgeMocks.savePluginCredential.mockResolvedValue(memory);
+    await renderOpen();
+    await openTab("设置");
+    await click(button("更换"));
+  }
+
+  async function requestCredential(value: string, id?: string) {
+    bridgeMocks.updatePlugin.mockRejectedValueOnce(
+      new Error(JSON.stringify({ error: { code: "approval_pending", id } })),
+    );
+    await type(control<HTMLInputElement>("原子记忆"), value);
+    await type(
+      control<HTMLInputElement>("PowerContext 令牌"),
+      "token-" + value,
+    );
+    await click(button("保存"));
+  }
+
+  async function approveSettings(id: string) {
+    await act(async () =>
+      approvalFinished({ key: memory.key, id, approved: true }),
+    );
+  }
+
+  it.each(["before", "after"])(
+    "drops a late detail read resolving %s the newer decision",
+    async (order) => {
+      await startCredentialEdit();
+      await requestCredential("5", "first");
+      let resolve!: (detail: PluginDetail) => void;
+      bridgeMocks.getPlugin.mockReturnValueOnce(
+        new Promise<PluginDetail>((done) => {
+          resolve = done;
+        }),
+      );
+      await approveSettings("first");
+      await requestCredential("6", "second");
+      if (order === "after") await approveSettings("second");
+      await act(async () => resolve(memory));
+      if (order === "before") {
+        expect(bridgeMocks.savePluginCredential).not.toHaveBeenCalled();
+        await approveSettings("second");
+      }
+      expect(bridgeMocks.savePluginCredential).toHaveBeenCalledExactlyOnceWith(
+        memory.key,
+        "token",
+        expect.objectContaining({ secret: "token-6" }),
+      );
+    },
+  );
+
+  it("does not fall back to the previous server origin when the approved detail fails to load", async () => {
+    await startCredentialEdit();
+    await type(
+      control<HTMLInputElement>("服务器地址"),
+      "https://next.example.org",
+    );
+    await requestCredential("5", "first");
+    bridgeMocks.getPlugin.mockRejectedValueOnce(
+      new Error("detail unavailable"),
+    );
+    await approveSettings("first");
+    expect(bridgeMocks.getPlugin).toHaveBeenCalledTimes(2);
+    expect(bridgeMocks.savePluginCredential).not.toHaveBeenCalled();
+  });
+
+  it("refreshes list without resetting settings or consuming a desktop approval missing its ID", async () => {
+    await startCredentialEdit();
+    await requestCredential("5");
+    await approveSettings("unrelated");
+    expect(
+      document.querySelector('[data-testid="plugin-awaiting-approval"]'),
+    ).not.toBeNull();
+    expect(bridgeMocks.listPlugins).toHaveBeenCalledTimes(2);
+    expect(bridgeMocks.getPlugin).toHaveBeenCalledTimes(1);
+    expect(bridgeMocks.savePluginCredential).not.toHaveBeenCalled();
+  });
+
+  it("only runs the latest pending settings credentials for the matching approval", async () => {
+    await startCredentialEdit();
+    await requestCredential("5", "first");
+    await requestCredential("6", "second");
+    expect(bridgeMocks.updatePlugin).toHaveBeenCalledTimes(2);
+    const finish = (id: string) =>
+      approvalFinished({ key: memory.key, id, approved: true });
+    await act(async () => {
+      finish("first");
+    });
+    expect(
+      document.querySelector('[data-testid="plugin-awaiting-approval"]'),
+    ).not.toBeNull();
+    expect(bridgeMocks.savePluginCredential).not.toHaveBeenCalled();
+    expect(bridgeMocks.listPlugins).toHaveBeenCalledTimes(2);
+    expect(bridgeMocks.getPlugin).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      finish("second");
+      finish("second");
+    });
+    expect(
+      document.querySelector('[data-testid="plugin-awaiting-approval"]'),
+    ).toBeNull();
+    expect(bridgeMocks.savePluginCredential).toHaveBeenCalledTimes(1);
+    expect(bridgeMocks.savePluginCredential).toHaveBeenCalledWith(
+      memory.key,
+      "token",
+      expect.objectContaining({ secret: "token-6" }),
+    );
+  });
+
+  it("refreshes stale approval state without resubmitting settings and still accepts a late replay", async () => {
+    await startCredentialEdit();
+    await requestCredential("5", "lost");
+    bridgeMocks.openPluginApproval.mockResolvedValueOnce(false);
+    await click(button("打开确认窗口"));
+    expect(
+      document.querySelector('[data-testid="plugin-awaiting-approval"]'),
+    ).toBeNull();
+    expect(bridgeMocks.updatePlugin).toHaveBeenCalledTimes(1);
+    expect(bridgeMocks.savePluginCredential).not.toHaveBeenCalled();
+    // Late replay arriving after false reopen still executes the matched credential follow-up.
+    await approveSettings("lost");
+    expect(bridgeMocks.savePluginCredential).toHaveBeenCalledExactlyOnceWith(
+      memory.key,
+      "token",
+      expect.objectContaining({ secret: "token-5" }),
+    );
+  });
+
+  it("direct save invalidates an earlier pending approval so a delayed read cannot overwrite credentials", async () => {
+    let releaseFirstDetail!: (value: PluginDetail) => void;
+    await startCredentialEdit();
+    await requestCredential("5", "older-op");
+
+    // Approval finishes, but its loadDetail pauses in flight.
+    bridgeMocks.getPlugin.mockReturnValueOnce(
+      new Promise<PluginDetail>((resolve) => {
+        releaseFirstDetail = resolve;
+      }),
+    );
+    await approveSettings("older-op");
+
+    // Meanwhile a direct save writes token-6 successfully.
+    bridgeMocks.updatePlugin.mockResolvedValueOnce(memory);
+    await type(control<HTMLInputElement>("原子记忆"), "6");
+    await type(control<HTMLInputElement>("PowerContext 令牌"), "token-6");
+    await click(button("保存"));
+    expect(bridgeMocks.savePluginCredential).toHaveBeenCalledExactlyOnceWith(
+      memory.key,
+      "token",
+      expect.objectContaining({ secret: "token-6" }),
+    );
+
+    // Delayed detail response from older approval must NOT write token-5.
+    await act(async () => releaseFirstDetail(memory));
+    expect(bridgeMocks.savePluginCredential).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not clobber unsaved settings edits on an unrelated same-plugin completion", async () => {
+    await renderOpen();
+    await openTab("设置");
+    const limit = control<HTMLInputElement>("原子记忆");
+    await type(limit, "7");
+    expect(limit.value).toBe("7");
+    await approveSettings("unrelated-id");
+    expect(control<HTMLInputElement>("原子记忆").value).toBe("7");
+    expect(bridgeMocks.listPlugins).toHaveBeenCalledTimes(2);
+    expect(bridgeMocks.getPlugin).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves web-console confirmation credential callback after approved save", async () => {
+    bridgeMocks.savePluginCredential.mockResolvedValue(memory);
+    await renderOpen();
+    await openTab("设置");
+    await click(button("更换"));
+    const approval = {
+      key: memory.key,
+      name: memory.name,
+      enable: false,
+      added_capabilities: ["http"],
+      added_origins: [],
+    };
+    const err = new Error("approval_required");
+    bridgeMocks.pluginApprovalOf.mockReturnValueOnce(approval);
+    bridgeMocks.updatePlugin
+      .mockRejectedValueOnce(err)
+      .mockResolvedValueOnce(memory);
+    await type(control<HTMLInputElement>("原子记忆"), "5");
+    await type(control<HTMLInputElement>("PowerContext 令牌"), "token-web");
+    await click(button("保存"));
+    await click(button("同意"));
+    expect(bridgeMocks.savePluginCredential).toHaveBeenCalledExactlyOnceWith(
+      memory.key,
+      "token",
+      expect.objectContaining({ secret: "token-web" }),
+    );
+  });
+
+  it("serializes in-flight credential writes so a newer direct save always wins", async () => {
+    let releaseFirstCred!: (value: PluginDetail) => void;
+    const written: string[] = [];
+    bridgeMocks.savePluginCredential.mockImplementation(
+      (_key: string, _name: string, body: { secret: string }) => {
+        written.push(body.secret);
+        if (written.length === 1) {
+          return new Promise<PluginDetail>((resolve) => {
+            releaseFirstCred = resolve;
+          });
+        }
+        return Promise.resolve(memory);
+      },
+    );
+    await renderOpen();
+    await openTab("设置");
+    await click(button("更换"));
+    await requestCredential("5", "first-cred");
+    await approveSettings("first-cred");
+    // First credential write is now in flight (token-5). reloadDecided bumped revision so re-click 更换.
+    expect(written).toEqual(["token-5"]);
+    bridgeMocks.updatePlugin.mockResolvedValueOnce(memory);
+    await click(button("更换"));
+    await type(control<HTMLInputElement>("原子记忆"), "6");
+    await type(control<HTMLInputElement>("PowerContext 令牌"), "token-6");
+    await act(async () => {
+      button("保存").click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    // token-6 must wait for token-5 to settle before issuing its write so it finishes last!
+    expect(written).toEqual(["token-5"]);
+    await act(async () => {
+      releaseFirstCred(memory);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(written).toEqual(["token-5", "token-6"]);
+  });
+
+  it("delayed false reopen does not reset unsaved settings edits", async () => {
+    let releaseReopen!: (open: boolean) => void;
+    await startCredentialEdit();
+    await requestCredential("5", "reopen-unsaved");
+    bridgeMocks.openPluginApproval.mockReturnValueOnce(
+      new Promise<boolean>((resolve) => {
+        releaseReopen = resolve;
+      }),
+    );
+    await act(async () => {
+      button("打开确认窗口").click();
+      await Promise.resolve();
+    });
+    // User edits setting to 7 before false reopen resolves.
+    await type(control<HTMLInputElement>("原子记忆"), "7");
+    expect(control<HTMLInputElement>("原子记忆").value).toBe("7");
+    await act(async () => {
+      releaseReopen(false);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(control<HTMLInputElement>("原子记忆").value).toBe("7");
+    // Even a late matching replay after false reopen preserves the edited 7 while still saving token-5!
+    await approveSettings("reopen-unsaved");
+    expect(control<HTMLInputElement>("原子记忆").value).toBe("7");
+    expect(bridgeMocks.savePluginCredential).toHaveBeenCalledExactlyOnceWith(
+      memory.key,
+      "token",
+      expect.objectContaining({ secret: "token-5" }),
+    );
+  });
+
+  it("keeps approved credential callback even when a concurrent detail refresh supersedes its load", async () => {
+    let releaseApprovalDetail!: (value: PluginDetail) => void;
+    let releaseRefreshDetail!: (value: PluginDetail) => void;
+    await startCredentialEdit();
+    await requestCredential("5", "concurrent-detail");
+    await openTab("概览");
+    bridgeMocks.getPlugin
+      .mockReturnValueOnce(
+        new Promise<PluginDetail>((resolve) => {
+          releaseApprovalDetail = resolve;
+        }),
+      )
+      .mockReturnValueOnce(
+        new Promise<PluginDetail>((resolve) => {
+          releaseRefreshDetail = resolve;
+        }),
+      );
+    await approveSettings("concurrent-detail");
+    // Trigger an unrelated manual refresh while approval's loadDetail is in flight.
+    await act(async () => {
+      labelled("刷新").click();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      releaseRefreshDetail(memory);
+      releaseApprovalDetail(memory);
+    });
+    expect(bridgeMocks.savePluginCredential).toHaveBeenCalledExactlyOnceWith(
+      memory.key,
+      "token",
+      expect.objectContaining({ secret: "token-5" }),
+    );
+  });
+
+  it("ignores an older detail refresh resolving after a direct save and draft edit", async () => {
+    let releaseOldRefresh!: (value: PluginDetail) => void;
+    await renderOpen();
+    bridgeMocks.getPlugin.mockReturnValueOnce(
+      new Promise<PluginDetail>((resolve) => {
+        releaseOldRefresh = resolve;
+      }),
+    );
+    await act(async () => {
+      labelled("刷新").click();
+      await Promise.resolve();
+    });
+    await openTab("设置");
+    bridgeMocks.updatePlugin.mockResolvedValueOnce(memory);
+    await type(control<HTMLInputElement>("原子记忆"), "6");
+    await click(button("保存"));
+    await type(control<HTMLInputElement>("原子记忆"), "7");
+    await act(async () => releaseOldRefresh(memory));
+    expect(control<HTMLInputElement>("原子记忆").value).toBe("7");
+  });
+
+  it("serializes credential writes across PluginManager remounts", async () => {
+    let releaseFirstCred!: (value: PluginDetail) => void;
+    const written: string[] = [];
+    bridgeMocks.savePluginCredential.mockImplementation(
+      (_key: string, _name: string, body: { secret: string }) => {
+        written.push(body.secret);
+        if (written.length === 1) {
+          return new Promise<PluginDetail>((resolve) => {
+            releaseFirstCred = resolve;
+          });
+        }
+        return Promise.resolve(memory);
+      },
+    );
+    await renderOpen();
+    await openTab("设置");
+    await click(button("更换"));
+    await requestCredential("5", "remount-first");
+    await approveSettings("remount-first");
+    expect(written).toEqual(["token-5"]);
+
+    // Unmount and remount PluginManager while token-5 write is still in flight.
+    await act(async () => reactRoot.unmount());
+    reactRoot = createRoot(container);
+    await renderOpen();
+    await openTab("设置");
+    await click(button("更换"));
+    bridgeMocks.updatePlugin.mockResolvedValueOnce(memory);
+    await type(control<HTMLInputElement>("原子记忆"), "6");
+    await type(control<HTMLInputElement>("PowerContext 令牌"), "token-6");
+    await act(async () => {
+      button("保存").click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(written).toEqual(["token-5"]);
+    await act(async () => {
+      releaseFirstCred(memory);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(written).toEqual(["token-5", "token-6"]);
+  });
+
+  it("drops an old approval detail resolving after remount and newer direct save", async () => {
+    let releaseOldDetail!: (value: PluginDetail) => void;
+    const written: string[] = [];
+    bridgeMocks.savePluginCredential.mockImplementation(
+      (_key: string, _name: string, body: { secret: string }) => {
+        written.push(body.secret);
+        return Promise.resolve(memory);
+      },
+    );
+    await renderOpen();
+    await openTab("设置");
+    await click(button("更换"));
+    await requestCredential("5", "old-before-remount");
+    bridgeMocks.getPlugin.mockReturnValueOnce(
+      new Promise<PluginDetail>((resolve) => {
+        releaseOldDetail = resolve;
+      }),
+    );
+    await approveSettings("old-before-remount");
+
+    // Unmount and remount while old approval's detail read is still paused.
+    await act(async () => reactRoot.unmount());
+    reactRoot = createRoot(container);
+    await renderOpen();
+    await openTab("设置");
+    await click(button("更换"));
+    bridgeMocks.updatePlugin.mockResolvedValueOnce(memory);
+    await type(control<HTMLInputElement>("原子记忆"), "6");
+    await type(control<HTMLInputElement>("PowerContext 令牌"), "token-6");
+    await click(button("保存"));
+    expect(written).toEqual(["token-6"]);
+
+    // Old mount's delayed detail read resolves now: must NOT overwrite token-6.
+    await act(async () => releaseOldDetail(memory));
+    expect(written).toEqual(["token-6"]);
+  });
+
+  it("preserves draft 7 and clears saved credential when replay arrives before reopen loadList finishes", async () => {
+    let releaseList!: (value: PluginList) => void;
+    await startCredentialEdit();
+    await requestCredential("5", "mid-reopen");
+    bridgeMocks.openPluginApproval.mockResolvedValueOnce(false);
+    bridgeMocks.listPlugins.mockReturnValueOnce(
+      new Promise<PluginList>((resolve) => {
+        releaseList = resolve;
+      }),
+    );
+    await act(async () => {
+      button("打开确认窗口").click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    // Edit draft to 7 while loadList() is still pending, then matching replay arrives.
+    await type(control<HTMLInputElement>("原子记忆"), "7");
+    await approveSettings("mid-reopen");
+    await act(async () => releaseList(list));
+    expect(control<HTMLInputElement>("原子记忆").value).toBe("7");
+    expect(bridgeMocks.savePluginCredential).toHaveBeenCalledExactlyOnceWith(
+      memory.key,
+      "token",
+      expect.objectContaining({ secret: "token-5" }),
+    );
+    // Saving the remaining draft 7 must NOT resubmit the already-saved token-5.
+    bridgeMocks.updatePlugin.mockResolvedValueOnce(memory);
+    await click(button("保存"));
+    expect(bridgeMocks.savePluginCredential).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps edited settings form mounted when a late replay detail read fails", async () => {
+    await startCredentialEdit();
+    await requestCredential("5", "fail-detail-replay");
+    bridgeMocks.openPluginApproval.mockResolvedValueOnce(false);
+    await click(button("打开确认窗口"));
+    await type(control<HTMLInputElement>("原子记忆"), "7");
+    bridgeMocks.getPlugin.mockRejectedValueOnce(
+      new Error("detail unavailable"),
+    );
+    await approveSettings("fail-detail-replay");
+    expect(control<HTMLInputElement>("原子记忆").value).toBe("7");
+    expect(bridgeMocks.savePluginCredential).not.toHaveBeenCalled();
+  });
+
+  it("unmounted updatePlugin resolution does not invalidate a new mount's pending credential epoch", async () => {
+    let releaseOldUpdate!: (value: PluginDetail) => void;
+    const written: string[] = [];
+    bridgeMocks.savePluginCredential.mockImplementation(
+      (_key: string, _name: string, body: { secret: string }) => {
+        written.push(body.secret);
+        return Promise.resolve(memory);
+      },
+    );
+    await renderOpen();
+    await openTab("设置");
+    await click(button("更换"));
+    bridgeMocks.updatePlugin.mockReturnValueOnce(
+      new Promise<PluginDetail>((resolve) => {
+        releaseOldUpdate = resolve;
+      }),
+    );
+    await type(control<HTMLInputElement>("原子记忆"), "5");
+    await type(control<HTMLInputElement>("PowerContext 令牌"), "token-5");
+    await act(async () => {
+      button("保存").click();
+      await Promise.resolve();
+    });
+    // Unmount Mount #1 while its updatePlugin is still in flight; remount Mount #2.
+    await act(async () => reactRoot.unmount());
+    reactRoot = createRoot(container);
+    await renderOpen();
+    await openTab("设置");
+    await click(button("更换"));
+    await requestCredential("6", "new-mount-approval");
+    // Mount #1's delayed updatePlugin resolves now: must NOT invalidate Mount #2's token-6!
+    await act(async () => releaseOldUpdate(memory));
+    await approveSettings("new-mount-approval");
+    expect(written).toEqual(["token-6"]);
+  });
+
+  it("clears first succeeded credential even when a second credential fails during late replay", async () => {
+    const twoCreds: PluginDetail = {
+      ...memory,
+      config: { ...memory.config, secondServer: "http://192.0.2.1:9090" },
+      settings: [
+        ...memory.settings,
+        {
+          key: "secondServer",
+          label: "第二服务器",
+          type: "server",
+          group: "连接",
+          credential: "second_token",
+        },
+      ],
+      network_origins: [
+        ...memory.network_origins,
+        {
+          origin: "http://192.0.2.1:9090",
+          setting: "secondServer",
+          plaintext: true,
+          allow_plaintext: true,
+        },
+      ],
+      credentials: [
+        ...memory.credentials,
+        {
+          name: "second_token",
+          label: "第二令牌",
+          configured: false,
+          origin: "http://192.0.2.1:9090",
+        },
+      ],
+    };
+    bridgeMocks.getPlugin.mockResolvedValue(twoCreds);
+    const written: string[] = [];
+    bridgeMocks.savePluginCredential.mockImplementation(
+      (_key: string, name: string, body: { secret: string }) => {
+        written.push(name + ":" + body.secret);
+        if (name === "second_token" && written.length === 2) {
+          return Promise.reject(new Error("second failed"));
+        }
+        return Promise.resolve(twoCreds);
+      },
+    );
+    await renderOpen();
+    await openTab("设置");
+    await click(button("更换"));
+    bridgeMocks.updatePlugin.mockRejectedValueOnce(
+      new Error('{"error":{"code":"approval_pending","id":"two-cred-id"}}'),
+    );
+    await type(control<HTMLInputElement>("原子记忆"), "5");
+    await type(control<HTMLInputElement>("PowerContext 令牌"), "token-5");
+    await type(control<HTMLInputElement>("第二令牌"), "second-5");
+    await click(button("保存"));
+    bridgeMocks.openPluginApproval.mockResolvedValueOnce(false);
+    await click(button("打开确认窗口"));
+    await type(control<HTMLInputElement>("原子记忆"), "7");
+    await approveSettings("two-cred-id");
+    expect(written).toEqual(["token:token-5", "second_token:second-5"]);
+    // Saving draft 7 now must NOT resend the already-succeeded token:token-5!
+    bridgeMocks.updatePlugin.mockResolvedValueOnce(twoCreds);
+    await click(button("保存"));
+    expect(written).toEqual([
+      "token:token-5",
+      "second_token:second-5",
+      "second_token:second-5",
+    ]);
+  });
+
+  it("keeps edited replacement secret visible when an unconfigured credential becomes configured on replay", async () => {
+    const unconfigured: PluginDetail = {
+      ...memory,
+      credentials: [{ ...memory.credentials[0], configured: false, hint: "" }],
+    };
+    const configured: PluginDetail = {
+      ...memory,
+      credentials: [
+        { ...memory.credentials[0], configured: true, hint: "5555" },
+      ],
+    };
+    bridgeMocks.getPlugin
+      .mockResolvedValueOnce(unconfigured)
+      .mockResolvedValue(configured);
+    bridgeMocks.savePluginCredential.mockResolvedValue(configured);
+    await renderOpen();
+    await openTab("设置");
+    bridgeMocks.updatePlugin.mockRejectedValueOnce(
+      new Error('{"error":{"code":"approval_pending","id":"unconf-id"}}'),
+    );
+    await type(control<HTMLInputElement>("原子记忆"), "5");
+    await type(control<HTMLInputElement>("PowerContext 令牌"), "token-5");
+    await click(button("保存"));
+    bridgeMocks.openPluginApproval.mockResolvedValueOnce(false);
+    await click(button("打开确认窗口"));
+    // User edits a brand-new replacement secret before late replay configures the credential.
+    await type(control<HTMLInputElement>("PowerContext 令牌"), "token-7");
+    await approveSettings("unconf-id");
+    // Input must remain visible with token-7 rather than collapsing behind the configured badge!
+    expect(control<HTMLInputElement>("PowerContext 令牌").value).toBe(
+      "token-7",
+    );
+  });
+
+  it("clears all 17 batched succeeded credentials when the 18th fails during late replay", async () => {
+    const extraSettings = Array.from({ length: 17 }, (_, i) => ({
+      key: "extraServer" + i,
+      label: "扩展服务 " + i,
+      type: "server" as const,
+      group: "连接",
+      credential: "extra_token_" + i,
+    }));
+    const extraOrigins = Array.from({ length: 17 }, (_, i) => ({
+      origin: "http://192.0.2.1:9090",
+      setting: "extraServer" + i,
+      plaintext: true,
+      allow_plaintext: true,
+    }));
+    const extraCreds = Array.from({ length: 17 }, (_, i) => ({
+      name: "extra_token_" + i,
+      label: "扩展令牌 " + i,
+      configured: false,
+      origin: "http://192.0.2.1:9090",
+    }));
+    const manyCreds: PluginDetail = {
+      ...memory,
+      config: {
+        ...memory.config,
+        ...Object.fromEntries(
+          Array.from({ length: 17 }, (_, i) => [
+            "extraServer" + i,
+            "http://192.0.2.1:9090",
+          ]),
+        ),
+      },
+      settings: [...memory.settings, ...extraSettings],
+      network_origins: [...memory.network_origins, ...extraOrigins],
+      credentials: [...memory.credentials, ...extraCreds],
+    };
+    bridgeMocks.getPlugin.mockResolvedValue(manyCreds);
+    const written: string[] = [];
+    bridgeMocks.savePluginCredential.mockImplementation(
+      (_key: string, name: string, body: { secret: string }) => {
+        written.push(name + ":" + body.secret);
+        if (name === "extra_token_16" && written.length === 18) {
+          return Promise.reject(new Error("18th failed"));
+        }
+        return Promise.resolve(manyCreds);
+      },
+    );
+    await renderOpen();
+    await openTab("设置");
+    await click(button("更换"));
+    bridgeMocks.updatePlugin.mockRejectedValueOnce(
+      new Error('{"error":{"code":"approval_pending","id":"many-cred-id"}}'),
+    );
+    await type(control<HTMLInputElement>("原子记忆"), "5");
+    await type(control<HTMLInputElement>("PowerContext 令牌"), "token-5");
+    for (let i = 0; i < 17; i++) {
+      await type(control<HTMLInputElement>("扩展令牌 " + i), "secret-" + i);
+    }
+    await click(button("保存"));
+    bridgeMocks.openPluginApproval.mockResolvedValueOnce(false);
+    await click(button("打开确认窗口"));
+    await type(control<HTMLInputElement>("原子记忆"), "7");
+    await approveSettings("many-cred-id");
+    expect(written).toHaveLength(18);
+    // Saving draft 7 must ONLY retry the failed 18th credential, NOT resend the first!
+    bridgeMocks.updatePlugin.mockResolvedValueOnce(manyCreds);
+    await click(button("保存"));
+    expect(written).toHaveLength(19);
+    expect(written[18]).toBe("extra_token_16:secret-16");
   });
 
   it("sends a new token to its server", async () => {

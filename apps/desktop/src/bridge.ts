@@ -157,15 +157,6 @@ import {
   type RequestSessionPage,
 } from "./request-record-model";
 import {
-  parseRawAccessGrant,
-  parseRawAccessList,
-  parseRawAccessProofOutcome,
-  type RawAccessDecision,
-  type RawAccessGrant,
-  type RawAccessList,
-  type RawAccessProofOutcome,
-} from "./raw-access-model";
-import {
   parseRawSealingOutcome,
   parseRawSealingState,
   parseRawSealingStatus,
@@ -232,7 +223,6 @@ import {
   parsePluginInstallFailure,
   parsePluginInstallReview,
   parsePluginUpdateCheck,
-  parsePendingPluginApproval,
   parsePluginApprovalFinished,
   parsePluginTestResult,
   parseSessionMetadata,
@@ -252,7 +242,6 @@ import {
   type PluginInstallFailure,
   type PluginInstallReview,
   type PluginUpdateCheck,
-  type PendingPluginApproval,
   type PluginHostSettings,
   type PluginHostSettingsUpdate,
   type PluginList,
@@ -1129,40 +1118,6 @@ export async function getProjectMemoryEntry(
   requireNativeBridge();
   return parseMemoryEntryDetail(
     await invoke<unknown>("get_project_memory_entry", { query }),
-  );
-}
-
-export async function listRawAccess(): Promise<RawAccessList> {
-  requireNativeBridge();
-  return parseRawAccessList(await invoke<unknown>("list_raw_access"));
-}
-
-/**
- * Decides one agent raw access request. An approval always carries a proof:
- * the raw password, which the host forwards once and keeps no copy of, or a
- * request for Touch ID, which the host prompts for itself. Denying carries
- * none.
- */
-export async function decideRawAccess(
-  grantId: string,
-  decision: RawAccessDecision,
-  proof?: RawProof,
-): Promise<RawAccessProofOutcome> {
-  requireNativeBridge();
-  return parseRawAccessProofOutcome(
-    await invoke<unknown>("decide_raw_access", {
-      grantId,
-      decision,
-      proof: decision === "deny" ? null : (proof ?? null),
-    }),
-  );
-}
-
-/** Ends a running lasting grant before it ends on its own. */
-export async function revokeRawGrant(grantId: string): Promise<RawAccessGrant> {
-  requireNativeBridge();
-  return parseRawAccessGrant(
-    await invoke<unknown>("revoke_raw_grant", { grantId }),
   );
 }
 
@@ -2064,26 +2019,7 @@ export function pluginApprovalOf(error: unknown): PluginApproval | null {
   }
 }
 
-/** The change waiting in the plugin confirmation window, for that window. */
-export async function pendingPluginApproval(): Promise<PendingPluginApproval | null> {
-  requireNativeBridge();
-  return parsePendingPluginApproval(
-    await invoke<unknown>("plugin_approval_pending"),
-  );
-}
-
-/**
- * Decides the change waiting for confirmation, from the confirmation window
- * alone. `kept` are the added capabilities the user left ticked.
- */
-export async function decidePluginApproval(
-  id: string,
-  approve: boolean,
-  kept?: string[],
-): Promise<void> {
-  requireNativeBridge();
-  await invoke<unknown>("plugin_approval_decide", { id, approve, kept });
-}
+export { pluginApprovalPendingID } from "./control-error";
 
 /** Brings the confirmation window back; false when nothing waits in it. */
 export async function openPluginApproval(): Promise<boolean> {
@@ -2103,14 +2039,6 @@ export async function listenPluginApprovalFinished(
       // A malformed announcement changes nothing.
     }
   });
-}
-
-/** Calls onChange when a newer change replaced the one waiting. */
-export async function listenPluginApprovalChanged(
-  onChange: () => void,
-): Promise<() => void> {
-  if (isWebEdition || !hasNativeBridge()) return () => {};
-  return listen("plugin-approval-changed", () => onChange());
 }
 
 /**

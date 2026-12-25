@@ -169,7 +169,6 @@ export type TrayAction =
   | { kind: "copy_address" }
   | { kind: "core"; op: "start" | "stop" | "restart" }
   | { kind: "refresh" }
-  | { kind: "raw_access" }
   | { kind: "quit" };
 
 const phases = new Set<CorePhase>([

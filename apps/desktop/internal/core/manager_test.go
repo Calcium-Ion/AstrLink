@@ -95,6 +95,34 @@ func (m *Manager) setReadyForTest(generation uint64, ready Ready) {
 	m.s.controlToken = "local-test-token"
 }
 
+func TestViewGenerationAcrossCoalescedRestart(t *testing.T) {
+	m, _ := newTestManager(t)
+	ready := mustReady(t, "http://127.0.0.1:43210")
+	m.setReadyForTest(1, ready)
+	before, changed := m.View()
+	m.lock()
+	m.s.phase = PhaseStopped
+	m.unlock()
+	m.setReadyForTest(2, ready)
+	select {
+	case <-changed:
+	default:
+		t.Fatal("restart did not wake watcher")
+	}
+	after, _ := m.View()
+	if before.Phase != PhaseReady || after.Phase != PhaseReady || before.Generation != 1 || after.Generation != 2 {
+		t.Fatalf("coalesced views: %+v -> %+v", before, after)
+	}
+	first, err := json.Marshal(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := json.Marshal(after)
+	if err != nil || string(first) != string(second) {
+		t.Fatalf("generation changed the serialized view: %s -> %s (%v)", first, second, err)
+	}
+}
+
 func mustReady(t *testing.T, controlURL string) Ready {
 	t.Helper()
 	ready, err := parseReady(readyLine(controlURL))

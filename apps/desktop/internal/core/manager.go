@@ -64,7 +64,10 @@ type Snapshot struct {
 // compare: no capabilities, no health payload, no countdown that ticks on
 // its own.
 type View struct {
-	Phase Phase `json:"phase"`
+	// Generation identifies the Core process even if a native watcher
+	// misses the intervening stop. It is local to the desktop host.
+	Generation uint64 `json:"-"`
+	Phase      Phase  `json:"phase"`
 	// InferenceURL is the client-facing inference address
 	// (client_inference_url), which the tray shows, copies, and syncs into
 	// client configs.
@@ -241,6 +244,7 @@ func (m *Manager) View() (View, <-chan struct{}) {
 func (s *state) view(now time.Time) View {
 	ready := s.phase == PhaseReady
 	view := View{
+		Generation:            s.generation,
 		Phase:                 s.phase,
 		InferencePortFallback: s.inferencePortFallback(),
 		LastError:             optional(s.lastError),

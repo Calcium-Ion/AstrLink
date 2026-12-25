@@ -11,7 +11,6 @@ import (
 
 	"github.com/nsgo-dev/nsgo/core"
 
-	"github.com/QuantumNous/astrlink/desktop/internal/bridge"
 	"github.com/QuantumNous/astrlink/desktop/internal/control"
 	desktopcore "github.com/QuantumNous/astrlink/desktop/internal/core"
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
@@ -133,29 +132,41 @@ func TestApprovalNotificationReviewRoutes(t *testing.T) {
 		{acpPermissionPrefix + "turn/ask", acpActivityPage}, {acpPermissionPrefix + "config-42", "acpChanges"},
 	} {
 		t.Run(tt.id, func(t *testing.T) {
-			m, a, run := windowModel(t, core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop})
+			f := newPluginFixture(t, false)
+			m, a, run := f.m, f.a, f.run
 			var calls recordedCalls
 			shell.Current().OnNotificationAction(func(e shell.NotificationActionEvent) { a.notificationAction(&calls, e) })
-			run(func() {
-				if err := shell.Notify(t.Context(), shell.NotificationOptions{ID: tt.id, Title: "Review", Actions: []shell.NotificationAction{reviewAction(prefs.LocaleEn)}}); err != nil {
-					t.Error(err)
-				}
-			})
-			m.ChooseNotificationAction(tt.id, "open", "")
+			id := tt.id
+			if id == control.PluginApprovalLabel {
+				id = pluginNotificationID(f.hold(t, "notes"))
+			} else {
+				run(func() {
+					if err := shell.Notify(t.Context(), shell.NotificationOptions{ID: id, Title: "Review", Actions: []shell.NotificationAction{reviewAction(prefs.LocaleEn)}}); err != nil {
+						t.Error(err)
+					}
+				})
+			}
+			m.WaitUntil(time.Second, func() bool { return len(m.Notifications) == 1 })
+			m.ChooseNotificationAction(id, "open", "")
 			m.WaitUntil(time.Second, func() bool { return len(m.Opened) == 1 })
-			readyAndFocused(t, m, "index:0")
 			if tt.page != "" {
+				readyAndFocused(t, m, "index:0")
 				if page := (Tray{a}).TakeTrayNavigation(); page == nil || *page != tt.page || a.h.MainWindow() == nil {
 					t.Fatalf("expected main window on %s", tt.page)
 				}
 			} else {
+				w := m.Surface("index:0")
+				m.WaitUntil(time.Second, func() bool { return ordered(w) })
+				if f.router.attached.Load() != 0 || len(w.QueryMounted("id:desktop-page")) != 0 {
+					t.Fatal("native review attached a WebView")
+				}
 				run(func() {
 					if w := windowByLabel(tt.id); w == nil || !w.IsFocused() {
 						t.Errorf("expected focused %s window", tt.id)
 					}
 				})
 			}
-			if len(calls) != 0 {
+			if len(calls) != 0 || len(f.router.finished) != 0 || len(f.caller.apply) != 0 {
 				t.Fatal("review submitted a decision")
 			}
 		})
@@ -163,23 +174,19 @@ func TestApprovalNotificationReviewRoutes(t *testing.T) {
 }
 
 func TestRawAndPluginNotificationsClearIndependently(t *testing.T) {
-	m, a, run := windowModel(t, core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop})
-	plugin := a.PluginApprovalWindow()
-	run(func() {
-		if err := plugin.Open(false); err != nil {
-			t.Error(err)
-		}
-	})
+	f := newPluginFixture(t, true)
+	m, a, run := f.m, f.a, f.run
+	id := f.hold(t, "notes")
 	m.WaitUntil(time.Second, func() bool { return len(m.Notifications) == 1 && m.Badge == 1 })
 	n := m.Notifications[0]
-	if n.ID != control.PluginApprovalLabel || n.Title != prefs.T(a.locale(), "host.pluginApproval.notificationTitle") ||
+	if n.ID != pluginNotificationID(id) || n.Title != prefs.T(a.locale(), "host.pluginApproval.notificationTitle") ||
 		n.Body != prefs.T(a.locale(), "host.pluginApproval.notificationBody") || len(n.Actions) != 1 || n.Actions[0].ID != "open" {
 		t.Fatal(n)
 	}
 	var watcher coreWatcher
 	update := func(view desktopcore.View) {
 		step := watcher.observe(view)
-		run(func() { a.updateRawApprovals(t.Context(), watcher.pendingRaws, step) })
+		run(func() { a.updateRawApprovals(t.Context(), watcher.pendingRaws, watcher.generation, step) })
 		m.Settle()
 	}
 	view := readyView()
@@ -191,10 +198,11 @@ func TestRawAndPluginNotificationsClearIndependently(t *testing.T) {
 	}
 	view.Phase = desktopcore.PhaseStopping
 	update(view)
-	if m.Badge != 1 || len(m.Notifications) != 1 || m.Notifications[0].ID != control.PluginApprovalLabel {
+	if m.Badge != 1 || len(m.Notifications) != 1 || m.Notifications[0].ID != pluginNotificationID(id) {
 		t.Fatal(m.Badge, m.Notifications)
 	}
-	run(func() { plugin.Decided(control.PluginApprovalFinished{}) })
+	m.Surface("id:plugin.root").Press("id:plugin.deny")
+	f.checkFinished(t, id, "notes", false, false)
 	m.Settle()
 	if m.Badge != 0 || len(m.Notifications) != 0 {
 		t.Fatal(m.Badge, m.Notifications)
@@ -305,7 +313,8 @@ func TestACPDenyConflictReconcilesAgainstLiveSnapshot(t *testing.T) {
 func TestApprovalResolutionDoesNotWaitForNativeDelivery(t *testing.T) {
 	for _, source := range []string{"acp", "raw", "plugin"} {
 		t.Run(source, func(t *testing.T) {
-			m, a, run := windowModel(t, core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop})
+			f := newPluginFixture(t, true)
+			m, a, run := f.m, f.a, f.run
 			started := make(chan context.Context, 1)
 			release := make(chan struct{})
 			delivered := make(chan error, 1)
@@ -338,21 +347,23 @@ func TestApprovalResolutionDoesNotWaitForNativeDelivery(t *testing.T) {
 						view.PendingRawAccess = 1
 					}
 					step := watcher.observe(view)
-					a.updateRawApprovals(t.Context(), watcher.pendingRaws, step)
-				case "plugin":
-					if pending {
-						if err := a.PluginApprovalWindow().Open(false); err != nil {
-							t.Error(err)
-						}
-					} else {
-						a.PluginApprovalWindow().Decided(control.PluginApprovalFinished{})
-					}
+					a.updateRawApprovals(t.Context(), watcher.pendingRaws, watcher.generation, step)
 				}
 			}
-			run(func() { update(true) })
+			var pluginID string
+			if source == "plugin" {
+				pluginID = f.hold(t, "notes")
+			} else {
+				run(func() { update(true) })
+			}
 			m.WaitUntil(time.Second, func() bool { return len(started) == 1 && m.Badge == 1 })
 			ctx := <-started
-			run(func() { update(false) })
+			if source == "plugin" {
+				m.Surface("id:plugin.root").Press("id:plugin.deny")
+				f.checkFinished(t, pluginID, "notes", false, false)
+			} else {
+				run(func() { update(false) })
+			}
 			m.Settle()
 			if ctx.Err() == nil || m.Badge != 0 || a.badges.total() != 0 {
 				t.Fatal("pending prompt blocked resolution or was not canceled")
@@ -366,84 +377,45 @@ func TestApprovalResolutionDoesNotWaitForNativeDelivery(t *testing.T) {
 	}
 }
 
-type approvalRouter struct {
-	bridge.Router
-	changed int
-}
-
-func (r *approvalRouter) Emit(caller bridge.Caller, event string, payload any) error {
-	if event == "plugin-approval-changed" {
-		r.changed++
-	}
-	return r.Router.Emit(caller, event, payload)
-}
-
 func TestPluginReviewPreservesChoicesAndOldDecisionLeavesReplacement(t *testing.T) {
-	router := &approvalRouter{Router: bridge.NewRouter()}
-	m, a, run := windowModelWithRouter(t, core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}, router)
-	approvals := &control.PluginApprovals{}
-	a.SetPluginApprovals(approvals)
-	caller := approvalCaller(func(req control.Request) (control.Response, error) {
-		return control.Response{Status: http.StatusConflict, Body: []byte(`{"error":{"code":"approval_required"},"approval":{}}`)}, nil
+	f := newPluginFixture(t, true)
+	m, a, run := f.m, f.a, f.run
+	first := f.hold(t, "first")
+	m.WaitUntil(time.Second, func() bool {
+		return len(m.Notifications) == 1 && m.Notifications[0].ID == pluginNotificationID(first)
 	})
-	plugins := control.Plugins{API: &control.API{Caller: caller}, Approvals: approvals, Window: a.PluginApprovalWindow(), Owner: func(context.Context) string { return control.PluginApprovalLabel }}
-	hold := func(key string) string {
-		t.Helper()
-		run(func() {
-			_, err := plugins.PluginAction(t.Context(), "update", key, "", []byte("{}"))
-			if err == nil || err.Error() != control.PluginApprovalPendingError {
-				t.Errorf("hold: %v", err)
-			}
-		})
-		pending := approvals.Current()
-		if pending == nil {
-			t.Fatal("no pending change")
-		}
-		m.WaitUntil(time.Second, func() bool {
-			return len(m.Notifications) == 1 && m.Notifications[0].ID == pluginNotificationID(pending.ID)
-		})
-		return pending.ID
-	}
-	first := hold("first")
-	if len(m.Opened) == 0 {
-		run(func() {
-			if err := plugins.Window.Open(true); err != nil {
-				t.Error(err)
-			}
-		})
-	}
-	page := m.Surface("index:0")
-	page.PostMessage("id:desktop-page", `{"v":1,"kind":"ready","document":"plugin"}`)
-	var window *shell.Surface
-	run(func() {
-		a.notificationPressed(pluginNotificationID(first))
-		window = windowByLabel(control.PluginApprovalLabel)
-		if window == nil || !window.IsFocused() || router.changed != 0 {
-			t.Error("review reset choices or failed to focus")
-			return
-		}
-		window.Hide()
-	})
-	second := hold("second")
-	if router.changed != 1 {
-		t.Fatal("replacement did not refresh confirmation window")
-	}
-	run(func() { plugins.Window.Decided(control.PluginApprovalFinished{ID: first}) })
+	w := m.Surface("id:plugin.root")
+	w.Press("id:plugin.cap.0")
+	run(func() { a.notificationPressed(pluginNotificationID(first)) })
 	m.Settle()
-	if m.Badge != 1 || window.IsDestroyed() || len(m.Notifications) != 1 || m.Notifications[0].ID != pluginNotificationID(second) {
+	if !ordered(w) || w.Find("id:plugin.cap.0").Props.Checked {
+		t.Fatal("review reset choices or failed to focus")
+	}
+	run(func() { windowByLabel(control.PluginApprovalLabel).Hide() })
+	second := f.hold(t, "second")
+	m.WaitUntil(time.Second, func() bool {
+		return len(m.Notifications) == 1 && m.Notifications[0].ID == pluginNotificationID(second)
+	})
+	if !w.Find("id:plugin.cap.0").Props.Checked || len(m.Opened) != 1 {
+		t.Fatal("replacement did not reset the existing window")
+	}
+	run(func() { a.PluginApprovalWindow().Decided(control.PluginApprovalFinished{ID: first}) })
+	m.Settle()
+	if m.Badge != 1 || len(m.Surfaces()) != 1 || len(m.Notifications) != 1 || m.Notifications[0].ID != pluginNotificationID(second) {
 		t.Fatal("earlier decision cleared replacement")
 	}
-	run(func() {
-		if err := plugins.PluginApprovalDecide(t.Context(), second, false, nil); err != nil {
-			t.Error(err)
-		}
-	})
-	m.WaitUntil(time.Second, func() bool { return window.IsDestroyed() && m.Badge == 0 && len(m.Notifications) == 0 })
+	if len(f.router.finished) != 1 || (<-f.router.finished).ID != first {
+		t.Fatal("missing earlier completion")
+	}
+	f.review(t)
+	w.Press("id:plugin.deny")
+	f.checkFinished(t, second, "second", false, false)
+	m.WaitUntil(time.Second, func() bool { return len(m.Surfaces()) == 0 && m.Badge == 0 && len(m.Notifications) == 0 })
 }
 
 func TestPluginStaleReviewOpensNothing(t *testing.T) {
-	m, a, run := windowModel(t, core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop})
-	a.SetPluginApprovals(&control.PluginApprovals{})
+	f := newPluginFixture(t, false)
+	m, a, run := f.m, f.a, f.run
 	a.badges.setPlugin(1)
 	id := pluginNotificationID("old")
 	run(func() {
@@ -468,7 +440,7 @@ func TestCoreReadyDismissesPreviousRunApprovals(t *testing.T) {
 			}
 		}
 		var watcher coreWatcher
-		a.updateRawApprovals(t.Context(), 0, watcher.observe(readyView()))
+		a.updateRawApprovals(t.Context(), 0, watcher.generation, watcher.observe(readyView()))
 	})
 	m.Settle()
 	if len(m.Notifications) != 0 {

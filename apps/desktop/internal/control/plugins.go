@@ -1,16 +1,19 @@
 package control
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 
+	"github.com/QuantumNous/astrlink/core/contract"
 	desktopbridge "github.com/QuantumNous/astrlink/desktop/internal/bridge"
 )
 
@@ -24,13 +27,18 @@ import (
 // that window sends it again, confirmed. Plugin interface code runs in the
 // main window, which can neither decide there nor click for the user.
 
-// PluginApprovalLabel is the confirmation window's label
-// (PLUGIN_APPROVAL_LABEL in the frontend).
+// PluginApprovalLabel identifies the native confirmation window.
 const PluginApprovalLabel = "plugin-approval"
 
 // PluginApprovalPendingError is what the main window gets for a change that
 // waits in the confirmation window.
-const PluginApprovalPendingError = `{"error":{"code":"approval_pending","message":"the change waits for the user's confirmation in the plugin confirmation window"}}`
+func PluginApprovalPendingError(id string) string {
+	data, _ := json.Marshal(map[string]map[string]string{"error": {
+		"code": "approval_pending", "id": id,
+		"message": "the change waits for the user's confirmation in the plugin confirmation window",
+	}})
+	return string(data)
+}
 
 // PluginApprovalWindow is the confirmation window (package ui).
 type PluginApprovalWindow interface {
@@ -72,14 +80,16 @@ type PluginApprovalFinished struct {
 // PluginApprovals holds the one change waiting for confirmation; a newer
 // one replaces it.
 type PluginApprovals struct {
-	mu      sync.Mutex
-	pending *PendingPluginApproval
+	mu       sync.Mutex
+	pending  *PendingPluginApproval
+	inFlight map[string]bool
 }
 
 func (a *PluginApprovals) hold(key string, approval json.RawMessage, change pendingPluginChange) string {
 	id := newApprovalID()
 	a.mu.Lock()
-	a.pending = &PendingPluginApproval{ID: id, Key: key, Approval: approval, change: change}
+	change.input = bytes.Clone(change.input)
+	a.pending = &PendingPluginApproval{ID: id, Key: key, Approval: bytes.Clone(approval), change: change}
 	a.mu.Unlock()
 	return id
 }
@@ -91,8 +101,7 @@ func (a *PluginApprovals) Current() *PendingPluginApproval {
 	if a.pending == nil {
 		return nil
 	}
-	held := *a.pending
-	return &held
+	return &PendingPluginApproval{ID: a.pending.ID, Key: a.pending.Key, Approval: bytes.Clone(a.pending.Approval)}
 }
 
 // take hands over the change id names, so it is decided once.
@@ -104,7 +113,24 @@ func (a *PluginApprovals) take(id string) (PendingPluginApproval, bool) {
 	}
 	held := *a.pending
 	a.pending = nil
+	if a.inFlight == nil {
+		a.inFlight = make(map[string]bool)
+	}
+	a.inFlight[id] = true
 	return held, true
+}
+
+// InFlight includes taken changes until their outcomes have been published.
+func (a *PluginApprovals) InFlight() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return len(a.inFlight) != 0
+}
+
+func (a *PluginApprovals) finish(id string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.inFlight, id)
 }
 
 func newApprovalID() string {
@@ -124,26 +150,29 @@ func narrowGrants(input json.RawMessage, added, kept []string) json.RawMessage {
 	if !ok {
 		return input
 	}
-	grants, ok := asArray(settings["granted_capabilities"])
-	if !ok {
+	// Core decodes struct fields case-insensitively. Apply the same filter to
+	// every accepted spelling so an unchecked grant cannot survive a replay.
+	changed := false
+	for field, value := range settings {
+		if !strings.EqualFold(field, "granted_capabilities") {
+			continue
+		}
+		grants, ok := asArray(value)
+		if !ok {
+			continue
+		}
+		narrowed := slices.DeleteFunc(grants, func(grant any) bool {
+			name, ok := asString(grant)
+			return ok && slices.Contains(added, name) && !slices.Contains(kept, name)
+		})
+		if len(narrowed) != len(grants) {
+			settings[field] = narrowed
+			changed = true
+		}
+	}
+	if !changed {
 		return input
 	}
-	contains := func(list []string, name string) bool {
-		for _, item := range list {
-			if item == name {
-				return true
-			}
-		}
-		return false
-	}
-	narrowed := []any{}
-	for _, grant := range grants {
-		name, ok := asString(grant)
-		if ok && (!contains(added, name) || contains(kept, name)) {
-			narrowed = append(narrowed, grant)
-		}
-	}
-	settings["granted_capabilities"] = narrowed
 	return encodeValue(settings)
 }
 
@@ -180,7 +209,7 @@ type Plugins struct {
 // renderer's cache key. Core checks the current plugin and ui.code grant.
 func (p Plugins) PluginAsset(ctx context.Context, req desktopbridge.PluginAssetRequest) (desktopbridge.PluginAssetResponse, error) {
 	var asset desktopbridge.PluginAssetResponse
-	if p.Owner == nil || p.Owner(ctx) != "main" {
+	if ctx == nil || p.Owner == nil || p.Owner(ctx) != "main" {
 		return asset, desktopbridge.ErrUnauthorized
 	}
 	key, file := req.Key, req.File
@@ -240,11 +269,11 @@ func (p Plugins) PluginAction(ctx context.Context, action, key, name string, inp
 			Plugin string `json:"plugin"`
 		}
 		_ = json.Unmarshal(outcome.approval, &named)
-		if named.Plugin != "" {
+		if action == "source_install" && key == "" {
 			key = named.Plugin
 		}
-		if key == "" {
-			return nil, errors.New("invalid plugin")
+		if !pluginKeyOK(key) || (action != "source_install" && action != "source_rollback") {
+			return nil, errors.New("invalid plugin approval")
 		}
 		return nil, p.hold(key, outcome.approval, pendingPluginChange{action: action, input: input})
 	}
@@ -262,50 +291,79 @@ func (p Plugins) PluginAction(ctx context.Context, action, key, name string, inp
 // hold keeps a change for the confirmation window and opens it; the main
 // window hears that the change waits there.
 func (p Plugins) hold(key string, approval json.RawMessage, change pendingPluginChange) error {
-	p.Approvals.hold(key, approval, change)
+	id := p.Approvals.hold(key, approval, change)
 	if err := p.Window.Open(false); err != nil {
 		return err
 	}
-	return errors.New(PluginApprovalPendingError)
+	return errors.New(PluginApprovalPendingError(id))
 }
 
-// PluginApprovalPending is the change waiting in the confirmation window,
-// for that window alone.
-func (p Plugins) PluginApprovalPending(ctx context.Context) (*PendingPluginApproval, error) {
-	if p.Owner(ctx) != PluginApprovalLabel {
-		return nil, errors.New("only the plugin confirmation window reads the change it confirms")
+// PluginReview is held only by the native controller. Never bind it to a router.
+type PluginReview struct {
+	plugins Plugins
+	live    func(uint64, string) bool
+}
+
+func NewPluginReview(p Plugins, live func(surfaceGen uint64, approvalID string) bool) *PluginReview {
+	return &PluginReview{plugins: p, live: live}
+}
+
+func (r *PluginReview) Current() *PendingPluginApproval {
+	if r == nil || r.plugins.Approvals == nil {
+		return nil
 	}
-	return p.Approvals.Current(), nil
+	return r.plugins.Approvals.Current()
 }
 
-// PluginApprovalDecide decides the change waiting for confirmation. Only
-// the confirmation window may: what runs in the main window cannot confirm
-// for the user. kept are the added capabilities the user left ticked; nil
-// keeps them all.
-func (p Plugins) PluginApprovalDecide(ctx context.Context, id string, approve bool, kept *[]string) error {
-	if p.Owner(ctx) != PluginApprovalLabel {
-		return errors.New("only the plugin confirmation window confirms a plugin change")
+func hostReviewContext(ctx context.Context) bool {
+	if ctx == nil || ctx.Err() != nil {
+		return false
+	}
+	_, caller := desktopbridge.CallerFromContext(ctx)
+	return !caller
+}
+
+func (r *PluginReview) GetPluginSettings(ctx context.Context, key string) (json.RawMessage, error) {
+	if r == nil || !hostReviewContext(ctx) || r.plugins.API == nil || r.plugins.Caller == nil {
+		return nil, desktopbridge.ErrUnauthorized
+	}
+	return r.plugins.PluginAction(ctx, "get", key, "", nil)
+}
+
+// Decide reports only pre-take failures to the native view. Once taken, even
+// a failed replay finishes the change and is reported through Decided.
+func (r *PluginReview) Decide(ctx context.Context, surfaceGen uint64, id string, approve bool, kept *[]string) error {
+	if r == nil || !hostReviewContext(ctx) || r.live == nil || id == "" || !r.live(surfaceGen, id) || ctx.Err() != nil {
+		return desktopbridge.ErrUnauthorized
+	}
+	p := r.plugins
+	if p.Approvals == nil || p.Window == nil || (approve && (p.API == nil || p.Caller == nil)) {
+		return desktopbridge.ErrUnauthorized
 	}
 	pending, ok := p.Approvals.take(id)
 	if !ok {
 		return errors.New("the change was already decided or replaced")
 	}
+	// Keep reopen requests waiting through the call to Decided.
+	defer p.Approvals.finish(pending.ID)
 	finished := PluginApprovalFinished{ID: pending.ID, Key: pending.Key, Approved: approve}
 	if approve {
 		var outcome pluginOutcome
 		var err error
 		if pending.change.action == "" {
 			input := pending.change.input
+			var grants []string
 			if kept != nil {
-				input = narrowGrants(input, addedCapabilities(pending.Approval), *kept)
+				grants = *kept
 			}
+			input = narrowGrants(input, addedCapabilities(pending.Approval), grants)
 			outcome, err = p.updatePlugin(ctx, pending.Key, input, true)
 		} else {
 			outcome, err = p.pluginChange(ctx, pending.change.action, pending.Key, pending.change.input, true)
 		}
 		switch {
 		case err != nil:
-			message := err.Error()
+			message := safePluginApprovalError(pending.change.action, err)
 			finished.Error = &message
 		case outcome.approval != nil:
 			message := "Core asked for the confirmation again"
@@ -316,10 +374,76 @@ func (p Plugins) PluginApprovalDecide(ctx context.Context, id string, approve bo
 	return nil
 }
 
+// Approval events reach every renderer. Only closed sets of codes can cross
+// that boundary, even when Core echoes settings in an otherwise valid failure.
+func safePluginApprovalError(action string, err error) string {
+	install := action == "source_install" || action == "source_rollback"
+	// StatusError prefixes the JSON body with the request and HTTP status.
+	message := err.Error()
+	var body struct {
+		Error   json.RawMessage `json:"error"`
+		Failure struct {
+			Reason string `json:"reason"`
+			Code   string `json:"code"`
+		} `json:"failure"`
+	}
+	if start := strings.IndexByte(message, '{'); start >= 0 && json.Unmarshal([]byte(message[start:]), &body) == nil {
+		var problem struct {
+			Code string `json:"code"`
+		}
+		_ = json.Unmarshal(body.Error, &problem)
+		if install {
+			reason := body.Failure.Reason
+			if reason == "" {
+				reason = body.Failure.Code
+			}
+			if reason == "" {
+				reason = problem.Code
+			}
+			switch reason {
+			case contract.PluginInstallInvalidLink, contract.PluginInstallRepositoryNotFound,
+				contract.PluginInstallFolderNotFound, contract.PluginInstallRefNotFound,
+				contract.PluginInstallRateLimited, contract.PluginInstallUnavailable,
+				contract.PluginInstallTooLarge, contract.PluginInstallNoPlugin,
+				contract.PluginInstallNoLockfile, contract.PluginInstallLockfileUnsupported,
+				contract.PluginInstallDependencyUnsupported, contract.PluginInstallIntegrity,
+				contract.PluginInstallRegistryUnavailable, contract.PluginInstallNativeModule,
+				contract.PluginInstallBuildFailed, contract.PluginInstallInvalidPlugin,
+				contract.PluginInstallIncompatible, contract.PluginInstallExpired, contract.PluginInstallBusy,
+				"repo_not_found", "manifest_missing", "manifest_invalid", "install_failed",
+				"rollback_unavailable", "staging_expired", "dependency_failed", "plugin_exists":
+				return `{"failure":{"reason":"` + reason + `"}}`
+			}
+		}
+		switch problem.Code {
+		case "approval_required", "not_found", "conflict", "invalid_request", "plugin_disabled",
+			"invalid_plugin_settings", "invalid_credential", "credential_unavailable",
+			"metadata_attribute_conflict", "metadata_unavailable", "plaintext_consent_required",
+			"plugin_unavailable", "plugin_reload_failed", "plugin_not_installed", "plugin_version_not_found",
+			"plugin_install_failed", "plugin_install_busy", "plugin_install_expired", "plugin_install_unavailable":
+			return `{"error":{"code":"` + problem.Code + `"}}`
+		}
+	}
+	if action == "source_install" {
+		return "Core could not install the plugin"
+	}
+	return "Core could not apply the plugin change"
+}
+
 // OpenPluginApproval brings the confirmation window back, for a change
-// still waiting; false when none waits.
-func (p Plugins) OpenPluginApproval() (bool, error) {
-	if p.Approvals.Current() == nil {
+// still waiting. A decision being applied also counts as waiting.
+func (p Plugins) OpenPluginApproval(ctx context.Context) (bool, error) {
+	if ctx == nil || p.Owner == nil || p.Owner(ctx) != "main" {
+		return false, desktopbridge.ErrUnauthorized
+	}
+	if p.Approvals == nil || p.Approvals.Current() == nil {
+		if p.Approvals != nil && p.Approvals.InFlight() {
+			return true, nil
+		}
+		// The caller may have missed the decision while its page was absent.
+		if window, ok := p.Window.(interface{ ReplayPluginApprovalFinished() }); ok {
+			window.ReplayPluginApprovalFinished()
+		}
 		return false, nil
 	}
 	if err := p.Window.Open(true); err != nil {
