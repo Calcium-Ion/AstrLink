@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -975,8 +976,12 @@ func checkProbeCancelled(t *testing.T, conn net.Conn) {
 	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.Read(make([]byte, 1)); err != io.EOF {
-		t.Fatalf("blocked probe did not exit on cancellation: %v", err)
+	// On Windows, terminating a process closes its open TCP sockets with a
+	// connection reset rather than a graceful EOF.
+	n, err := conn.Read(make([]byte, 1))
+	var netErr net.Error
+	if n != 0 || err == nil || (errors.As(err, &netErr) && netErr.Timeout()) {
+		t.Fatalf("blocked probe did not exit on cancellation: n=%d err=%v", n, err)
 	}
 }
 
