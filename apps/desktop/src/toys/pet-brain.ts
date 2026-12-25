@@ -13,8 +13,7 @@ import type { ClientType } from "../request-record-model";
 import { gearAt, type Gear } from "./pet-gear";
 import { kitOf, kitSize, type Face } from "./pet-kit";
 import { cfg, motion } from "./toy-config";
-import type { IdleReading } from "./toy-feed";
-import type { Frames } from "./toy-frames";
+import type { IdleReading, Frames } from "./toy-frames";
 import { clamp, live, pace, puff, waving } from "./toy-kit";
 
 /** The rig's unit in px: 178 px tall, her cells on half pixels. */

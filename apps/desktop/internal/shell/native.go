@@ -21,6 +21,14 @@ type NativePanelOptions struct {
 	Gap           int
 }
 
+type NativeOverlayOptions struct {
+	Bounds      Rectangle
+	AlwaysOnTop bool
+	// NSGo's zero value is Auto. Start click-through unless Painted is
+	// requested explicitly. A grab can switch to Auto on the mounted scope.
+	PointerEvents desktop.WindowPointerEvents
+}
+
 type nativeSurface struct {
 	mount      NativeMount
 	open       func(*core.Scope, *Surface) *desktop.Window
@@ -75,6 +83,39 @@ func (o NativePanelOptions) open(cx *core.Scope, s *Surface) *desktop.Window {
 		Width: core.Points(o.Width), Height: core.Points(o.Height), FitContent: o.FitContent,
 		Transparent: o.Transparent, Material: o.Material, HideOnBlur: o.HideOnBlur,
 	}, nil)
+}
+
+// NewNativeOverlay opens a hidden, nonactivating panel in desktop points.
+// The mount can track desktop.Transparent(cx) and set pointer routing on cx.
+func NewNativeOverlay(label string, o NativeOverlayOptions, mount NativeMount) *Surface {
+	b := o.Bounds
+	return newSurface(label, WindowOptions{
+		X: b.X, Y: b.Y, Width: b.Width, Height: b.Height, Positioned: true,
+		Panel: true, Transparent: true, NoActivate: true, AlwaysOnTop: o.AlwaysOnTop,
+	}, &nativeSurface{mount: mount, open: o.open})
+}
+
+func (o NativeOverlayOptions) open(cx *core.Scope, _ *Surface) *desktop.Window {
+	mode := o.PointerEvents
+	if mode != desktop.WindowPointerPainted {
+		mode = desktop.WindowPointerNone
+	}
+	return desktop.OpenPanel(cx, desktop.PanelOptions{
+		Frame: o.Bounds.frame(true), Transparent: true, NoActivate: true,
+		NoAnimation: true, PointerEvents: mode,
+	}, nil)
+}
+
+// The initial environment echoes the request. Only after attachment can
+// the platform report an opaque panel, including after compositor loss.
+func (s *Surface) watchOverlay(cx *core.Scope) {
+	cx.Effect(func() {
+		if !desktop.Transparent(cx) {
+			desktop.SetWindowPointerEvents(cx, desktop.WindowPointerNone)
+			s.window.Hide()
+			s.enqueue(s.Close)
+		}
+	})
 }
 
 func (s *Surface) IsNative() bool { return s != nil && s.native }

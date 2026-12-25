@@ -508,18 +508,6 @@ export interface EditorStatus {
   entries: EditorEntry[];
 }
 
-/** Feed is the activity every toy window reads. */
-export interface Feed {
-  activity: unknown;
-  /** Today is the day's usage; nil before the first read. */
-  today: Today | null;
-  /**
-   * Sample is debug builds only: the toys play the sample conversations
-   * instead.
-   */
-  sample: boolean;
-}
-
 /** FileChanges is what a write or removal changes in one file. */
 export interface FileChanges {
   path: string;
@@ -536,48 +524,8 @@ export interface FileChanges {
   lines: DiffLine[];
 }
 
-export interface FrameDock {
-  x0: number;
-  x1: number;
-  y: number;
-}
-
-/** FrameWin is another app's window as a pet sees it. */
-export interface FrameWin {
-  id: number;
-  kind: string;
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
-
-/** Frames is what a pet sees on her screen, in her window's points. */
-export interface Frames {
-  wins: FrameWin[];
-  dock: FrameDock | null;
-  floor: number;
-  top: number;
-  full: boolean;
-  w: number;
-  h: number;
-}
-
 export interface HealthResponse {
   status: string;
-}
-
-/**
- * HitRect is a part of a toy window, in its own points, that hovers or
- * takes clicks.
- */
-export interface HitRect {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-  /** Click takes clicks; otherwise only hover is reported. */
-  click?: boolean;
 }
 
 /** InferenceListen is which network interfaces the inference port answers. */
@@ -1033,13 +981,6 @@ export interface Skipped {
   detail: string | null;
 }
 
-/** Snapshot is what a toy's page needs once it has loaded. */
-export interface Snapshot {
-  prefs: unknown;
-  feed: Feed;
-  frames: Frames | null;
-}
-
 /** SnippetFile is one file of a manual setup. */
 export interface SnippetFile {
   /** Path is where the file goes, from the home. */
@@ -1116,19 +1057,6 @@ export type TerminalClient = "claude" | "codex";
 
 /** ThemePreference is the theme the user chose. */
 export type ThemePreference = "system" | "light" | "dark";
-
-/** Today is the day's usage the pet shows and celebrates. */
-export interface Today {
-  tokens: number;
-  /**
-   * Hours are the tokens of each local hour, 0 to 23; empty when the
-   * summary had none.
-   */
-  hours: number[];
-  /** Model and Client used the most tokens; nil when unknown. */
-  model: string | null;
-  client: string | null;
-}
 
 /** Tool is an agent tool whose config files the import reads. */
 export type Tool = "claude" | "codex" | "pi";
@@ -2180,22 +2108,8 @@ export const TrajectoryInspector = {
 
 /** Toys are the desktop pet's commands. */
 export const Toys = {
-  /**
-   * ToysHit takes which parts of the calling toy window hover or take
-   * clicks; hold keeps all of it taking the mouse while something is pressed
-   * or dragged, and carry (hold if null) lets a dragged pet take her window
-   * to another screen.
-   */
-  toysHit(
-    rects: HitRect[],
-    hold: boolean,
-    carry: boolean | null,
-  ): Promise<void> {
-    return call("Toys.ToysHit", rects, hold, carry);
-  },
-  /** ToysSnapshot is what the calling toy window's page needs once loaded. */
-  toysSnapshot(): Promise<Snapshot> {
-    return call("Toys.ToysSnapshot");
+  importLegacyPetMemo(raw: string): Promise<boolean> {
+    return call("Toys.ImportLegacyPetMemo", raw);
   },
   /** UpdateDesktopToys saves the pet's preferences and applies them at once. */
   updateDesktopToys(input: DesktopToysPreferences): Promise<SettingsSnapshot> {
@@ -2721,15 +2635,4 @@ export const events = {
    * state again (getCurrentWindow().onResized).
    */
   windowResized: event<{}>("window:resized"),
-  /**
-   * The desktop pet's window hears its feed, preferences, the mouse over
-   * it, the other windows on its screen, the idle time and a move to
-   * another screen (internal/toys owns the payloads).
-   */
-  toysFeed: event<unknown>("toys:feed"),
-  toysPrefs: event<unknown>("toys:prefs"),
-  toysPointer: event<unknown>("toys:pointer"),
-  toysFrames: event<unknown>("toys:frames"),
-  toysIdle: event<unknown>("toys:idle"),
-  toysScreen: event<unknown>("toys:screen"),
 } as const;

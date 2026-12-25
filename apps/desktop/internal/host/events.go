@@ -44,16 +44,6 @@ var (
 	// went into or out of full screen, so a custom title bar reads its
 	// state again (getCurrentWindow().onResized).
 	WindowResized = newEvent[struct{}]("window:resized")
-
-	// The desktop pet's window hears its feed, preferences, the mouse over
-	// it, the other windows on its screen, the idle time and a move to
-	// another screen (internal/toys owns the payloads).
-	ToysFeed    = newEvent[any]("toys:feed")
-	ToysPrefs   = newEvent[any]("toys:prefs")
-	ToysPointer = newEvent[any]("toys:pointer")
-	ToysFrames  = newEvent[any]("toys:frames")
-	ToysIdle    = newEvent[any]("toys:idle")
-	ToysScreen  = newEvent[any]("toys:screen")
 )
 
 // Event keeps the payload type at the Go call site. The surface selects the

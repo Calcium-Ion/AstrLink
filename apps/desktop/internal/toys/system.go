@@ -1,27 +1,18 @@
 package toys
 
 import (
-	"log"
+	"context"
 	"math"
 	"runtime"
+	"time"
 
-	"github.com/QuantumNous/astrlink/desktop/internal/bridge"
-	"github.com/QuantumNous/astrlink/desktop/internal/host"
 	"github.com/QuantumNous/astrlink/desktop/internal/shell"
 )
 
 // desktopSystem adapts NSGo surface points to the toy runtime.
-type desktopSystem struct {
-	// preload is the script the pet's page runs first.
-	preload func(label string) string
-	// closed is told when a toy window closes on its own.
-	closed   func(label string)
-	detached func(bridge.Caller)
-}
+type desktopSystem struct{}
 
-func (desktopSystem) available() bool { return platformAvailable() && shell.CanOverlay() }
-
-func (desktopSystem) minTop() float64 { return platformMinTop }
+func (desktopSystem) available() bool { return platformAvailable() && shell.CanNativeOverlay() }
 
 func rectOf(r shell.Rectangle) rect {
 	return rect{float64(r.X), float64(r.Y), float64(r.Width), float64(r.Height)}
@@ -42,112 +33,24 @@ func (desktopSystem) geometry() (geometry, bool) {
 		screen.scale = d.scale
 		g.screens = append(g.screens, screen)
 	}
-	g.main = g.screens[0].frame
+
 	return g, true
 }
 
-// desktopWindow is a toy window and its label.
-type desktopWindow struct {
-	w     *shell.Surface
-	label string
+// desktopProbe reads the mouse through NSGo and the button, the idle time from the system.
+type desktopProbe struct {
+	ctx    context.Context
+	os     osProbe
+	ticker *time.Ticker
 }
 
-var events = map[string]*host.Event[any]{
-	FeedEvent:    host.ToysFeed,
-	PrefsEvent:   host.ToysPrefs,
-	PointerEvent: host.ToysPointer,
-	FramesEvent:  host.ToysFrames,
-	IdleEvent:    host.ToysIdle,
-	ScreenEvent:  host.ToysScreen,
+func (desktopSystem) openProbe(ctx context.Context) (probe, <-chan time.Time) {
+	t := time.NewTicker(tick)
+	return desktopProbe{ctx, openOSProbe(), t}, t.C
 }
-
-func (m desktopWindow) ID() uint64 { return m.w.ID }
-
-func (m desktopWindow) IsDestroyed() bool { return m.w.IsDestroyed() }
-
-func (m desktopWindow) SetIgnoreMouseEvents(caller bridge.Caller, ignore bool) {
-	m.w.SetIgnoreMouseEvents(caller, ignore)
-}
-
-func (m desktopWindow) Emit(event string, payload any) {
-	if e := events[event]; e != nil && !m.w.IsDestroyed() {
-		if err := e.Emit(m.w, payload); err != nil {
-			log.Printf("astrlink: unable to update the desktop toy %s: %v", m.label, err)
-		}
-	}
-}
-
-func (m desktopWindow) Destroy() { m.w.Destroy() }
-
-// build opens the pet's window: hidden, the mouse let through, on her
-// screen and shown without focus once her page is ready.
-func (s desktopSystem) build(label string, _ geometry, frame rect) (window, bool) {
-	if !s.available() {
-		// A see-through window needs a compositor; without one she would
-		// be a black sheet over the screen.
-		log.Printf("astrlink: desktop toys: transparent overlays unavailable; the pet stays in")
-		return nil, false
-	}
-	preload := ""
-	if s.preload != nil {
-		preload = s.preload(label)
-	}
-	b := windowFrame(frame)
-	options := petWindowOptions(b, preload)
-	options.OnDetach = s.detached
-	w := shell.NewWindow(label, options)
-	if w == nil {
-		return nil, false
-	}
-	w.OnClosed(func() {
-		if s.closed != nil && shell.Lookup(label) == nil {
-			s.closed(label)
-		}
-	})
-	w.OnReadyToShow(func() {
-		// Keep the placement when the panel maps for the first time.
-		w.SetBounds(b)
-		preventActivation(w)
-		w.ShowInactive()
-		styleWindow(w)
-		frontRegardless(w)
-	})
-	return desktopWindow{w, label}, true
-}
-
-func petWindowOptions(b shell.Rectangle, preload string) shell.WindowOptions {
-	return shell.WindowOptions{Title: "AstrLink", Preload: preload, X: b.X, Y: b.Y, Width: b.Width, Height: b.Height,
-		Positioned: true, Panel: true, NoActivate: true, Transparent: true, AlwaysOnTop: true}
-}
-
-func (desktopSystem) setFrame(w window, frame rect) {
-	if m, ok := w.(desktopWindow); ok && !m.w.IsDestroyed() {
-		m.w.SetBounds(windowFrame(frame))
-	}
-}
-
-func (desktopSystem) origin(w window) (rect, float64, bool) {
-	m, ok := w.(desktopWindow)
-	if !ok || m.w.IsDestroyed() {
-		return rect{}, 0, false
-	}
-	b := rectOf(m.w.Bounds())
-	for _, d := range transforms(shell.Displays(), runtime.GOOS) {
-		if d.bounds.holds(b.middle()) {
-			return d.pixels(b), d.scale, true
-		}
-	}
-	return rect{}, 0, false
-}
-
-// desktopProbe reads the mouse through NSGo and the button, the idle time
-// and the other windows from the system.
-type desktopProbe struct{ os osProbe }
-
-func (desktopSystem) openProbe() probe { return desktopProbe{openOSProbe()} }
 
 func (p desktopProbe) pointer() (point, bool, bool) {
-	at, ok := shell.Cursor()
+	at, ok := shell.Cursor(p.ctx)
 	if !ok {
 		return point{}, false, false
 	}
@@ -170,12 +73,10 @@ func (p desktopProbe) idleSeconds() (float64, bool) {
 	if seconds, ok := p.os.idleSeconds(); ok {
 		return seconds, true
 	}
-	return shell.IdleTime()
+	return shell.IdleTime(p.ctx)
 }
 
-func (p desktopProbe) otherWindows() []otherWindow { return p.os.otherWindows() }
-
-func (p desktopProbe) close() { p.os.close() }
+func (p desktopProbe) close() { p.ticker.Stop(); p.os.close() }
 
 // NSGo's Windows virtual desktop divides monitor origins by the smallest
 // display scale. Distances within each monitor use that monitor's own scale.

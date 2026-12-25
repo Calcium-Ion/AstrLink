@@ -143,8 +143,6 @@ func (p osProbe) idleSeconds() (float64, bool) {
 	return float64((*screenSaverInfo)(info).idle) / 1000, true
 }
 
-func (osProbe) otherWindows() []otherWindow { return nil }
-
 func (p osProbe) close() {
 	if p.display != 0 {
 		xlib.close(p.display)

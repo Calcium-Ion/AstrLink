@@ -176,7 +176,7 @@ func TestOnlyMainCanReopenPluginReview(t *testing.T) {
 	f := newPluginFixture(t, false)
 	f.p.Owner = host.CallerLabel
 	id := f.hold(t, "notes")
-	for _, label := range []string{"trajectory-inspector-1", "pet-toy", ApprovalLabel, control.PluginApprovalLabel, host.MainLabel} {
+	for _, label := range []string{"trajectory-inspector-1", ApprovalLabel, control.PluginApprovalLabel, host.MainLabel} {
 		ctx := bridge.ContextWithCaller(t.Context(), bridge.Caller{WindowID: 1, Epoch: 1, Label: label})
 		f.run(func() {
 			ok, err := f.p.OpenPluginApproval(ctx)

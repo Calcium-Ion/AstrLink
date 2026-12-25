@@ -139,8 +139,7 @@ func (a *App) startBackground() {
 	a.tray.start(ctx)
 	shell.Current().Observe(a.watchResetCredits)
 	shell.Current().Observe(a.watchACPPermissions)
-	// Enabled Desktop Toys intentionally render their own overlay, independent
-	// of the main window. With toys off a silent login needs no WebView.
+	// The native pet can run at silent login without creating any WebView.
 	a.startToys(ctx)
 	lock := a.sessionLock()
 	watch := a.watchSession

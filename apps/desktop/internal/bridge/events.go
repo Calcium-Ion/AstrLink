@@ -7,19 +7,11 @@ import (
 	"slices"
 )
 
-// Snapshot events need only their latest queued value. toys:screen carries
-// relative movement, so it must stay in the ordered stream.
-var snapshotEvents = [...]string{
-	"toys:pointer", "toys:frames", "toys:feed", "toys:prefs", "toys:idle",
-	EventWindowResized, EventWindowFocus,
-}
+// Reserve one inline snapshot per window event and one in flight.
+var snapshotEvents = [...]string{EventWindowResized, EventWindowFocus}
 
-// Leave room for the latest snapshot per name plus one in flight. The toy
-// feed can include a full ordinary Core activity response. Other snapshots
-// are small window state updates. Larger encodings share the main pool.
 const (
-	feedAllowance    = 8<<20 + InlineLimitBytes
-	snapshotHeadroom = (len(snapshotEvents)-1)*InlineLimitBytes + 2*feedAllowance
+	snapshotHeadroom = (len(snapshotEvents) + 1) * InlineLimitBytes
 	maxDocumentBytes = 6 * 128 // every byte in a document ID escaped as \uXXXX
 )
 
@@ -132,11 +124,7 @@ func (p *page) enqueue(msg Envelope, size int) error {
 	}
 	next := queuedEvent{msg: msg, charge: eventCharge{size: size}}
 	if slices.Contains(snapshotEvents[:], msg.Name) {
-		allowance := InlineLimitBytes
-		if msg.Name == "toys:feed" {
-			allowance = feedAllowance
-		}
-		next.charge.protected = min(size, allowance)
+		next.charge.protected = min(size, InlineLimitBytes)
 		for i, e := range p.events {
 			if e.msg.Name == msg.Name {
 				if !p.transfers.replaceEvent(e.charge, next.charge) {

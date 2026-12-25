@@ -15,12 +15,6 @@ export const eventTable = {
   "quota-display-mode-changed": events.quotaDisplayModeChanged,
   "theme-preference-changed": events.themePreferenceChanged,
   "plugin-approval-finished": events.pluginApprovalFinished,
-  "toys:feed": events.toysFeed,
-  "toys:prefs": events.toysPrefs,
-  "toys:pointer": events.toysPointer,
-  "toys:frames": events.toysFrames,
-  "toys:idle": events.toysIdle,
-  "toys:screen": events.toysScreen,
 } satisfies Record<string, HostEvent<unknown>>;
 
 export type EventName = keyof typeof eventTable;

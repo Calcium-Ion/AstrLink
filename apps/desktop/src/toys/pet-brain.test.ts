@@ -15,8 +15,7 @@ import { gearAt, gearOf } from "./pet-gear";
 import { build, kitOf, kitPx, onScreen } from "./pet-kit";
 import { petWords } from "./pet-words";
 import { cfg } from "./toy-config";
-import { readIdle, readScreenMove } from "./toy-feed";
-import type { Frames } from "./toy-frames";
+import { readIdle, readScreenMove, type Frames } from "./toy-frames";
 import type { Pen } from "../live-crew-draw";
 import { defaultDesktopToys } from "../preferences-model";
 

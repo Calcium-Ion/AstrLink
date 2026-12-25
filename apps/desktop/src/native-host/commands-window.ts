@@ -7,7 +7,6 @@ import {
   Tray,
   Window,
   type DesktopToysPreferences,
-  type HitRect,
   type TrayAction,
   type TrayPreferences,
 } from "./bindings";
@@ -51,9 +50,8 @@ export const windowCommands = {
   set_trajectory_inspector_wide: (a: { wide: boolean }) =>
     TrajectoryInspector.setTrajectoryInspectorWide(a.wide),
 
-  toys_snapshot: () => Toys.toysSnapshot(),
+  import_legacy_pet_memo: (a: { raw: string }) =>
+    Toys.importLegacyPetMemo(a.raw),
   update_desktop_toys: (a: { input: DesktopToysPreferences }) =>
     Toys.updateDesktopToys(a.input),
-  toys_hit: (a: { rects: HitRect[]; hold: boolean; carry?: boolean | null }) =>
-    Toys.toysHit(a.rects, a.hold, a.carry ?? null),
 } satisfies CommandTable;
