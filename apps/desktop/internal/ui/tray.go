@@ -121,7 +121,9 @@ type trayController struct {
 	menuKey  string
 	digest   *UsageDigest
 	digestAt time.Time
-	// subscriptionsAt is when the cached plans were read, zero for none.
+	// Keep successful reads separate from attempts so failures do not
+	// make old numbers look fresh or retry on every local tick.
+	subscriptionsAttemptAt  time.Time
 	subscriptionsAt         time.Time
 	lastClickRefresh        time.Time
 	refreshing              bool
@@ -129,6 +131,7 @@ type trayController struct {
 	sourceGeneration        uint64
 	coreGeneration          uint64
 	session                 *trayNativeSession
+	quotaPanel              *quotaPanelSession
 	presented               bool
 	presentation            uint64
 	acpTurns, acpConfigs    int
@@ -150,8 +153,13 @@ type trayController struct {
 	// widgetPlans is the last plan read the widget can show, read at
 	// widgetReadAt (zero for none). It outlives the digest: a stopped
 	// gateway leaves the widget its last numbers, which it marks as old.
-	widgetPlans  []SubscriptionDigest
-	widgetReadAt time.Time
+	widgetPlans      []SubscriptionDigest
+	widgetReadAt     time.Time
+	widgetPublishSeq uint64
+
+	// Never take mu while publishing. Snapshot order is reserved under mu.
+	widgetPublishMu      sync.Mutex
+	lastWidgetPublishSeq uint64
 }
 
 func newTray(a *App) *trayController {
@@ -287,14 +295,27 @@ func (t *trayController) refreshChrome() {
 	t.model = &model
 	t.menuKey = menuKey
 	plans, readAt := t.widgetPlans, t.widgetReadAt
+	t.widgetPublishSeq++
+	seq := t.widgetPublishSeq
 	t.mu.Unlock()
+	t.pushQuotaPanel()
 	if !readAt.IsZero() {
 		values := t.preferences()
-		t.widgetFeed().Publish(widget.NewSnapshot(widgetPlans(plans), readAt, values.Locale, values.QuotaDisplayMode))
+		t.publishWidget(seq, widget.NewSnapshot(widgetPlans(plans), readAt, values.Locale, values.QuotaDisplayMode))
 	}
 	if tray != nil && (changed || menuChanged) {
 		t.render(tray, model, menu)
 	}
+}
+
+func (t *trayController) publishWidget(seq uint64, snapshot widget.Snapshot) {
+	t.widgetPublishMu.Lock()
+	defer t.widgetPublishMu.Unlock()
+	if seq <= t.lastWidgetPublishSeq {
+		return
+	}
+	t.widgetFeed().Publish(snapshot)
+	t.lastWidgetPublishSeq = seq
 }
 
 func (t *trayController) render(tray *shell.Tray, model TrayModel, menu []shell.MenuItem) {
@@ -670,6 +691,9 @@ func (t *trayController) requestRefresh(immediate bool, plans planRefresh) {
 	// A local-only refresh after a records change must neither consume
 	// nor be suppressed by the debounce for clicks that refresh plans.
 	t.mu.Lock()
+	if plans.kind == planForce {
+		t.subscriptionsAttemptAt = time.Time{}
+	}
 	if !immediate && plans.kind != planReuse {
 		now := t.now()
 		if !t.lastClickRefresh.IsZero() && now.Sub(t.lastClickRefresh) < clickRefreshDebounce {
@@ -703,14 +727,14 @@ func (t *trayController) tickPlan(visible bool, menubar prefs.TrayMenubarText) (
 	t.mu.Lock()
 	now := t.now()
 	localDue := t.digestAt.IsZero() || now.Sub(t.digestAt) >= localRefreshHidden
-	plansDue := t.subscriptionsAt.IsZero() || now.Sub(t.subscriptionsAt) >= planRefreshBackground
+	plansDue := t.subscriptionsAttemptAt.IsZero() || now.Sub(t.subscriptionsAttemptAt) >= planRefreshBackground
 	t.mu.Unlock()
 	if !localDue {
 		return planRefresh{}, false
 	}
-	// The menu bar title and a placed desktop widget show plan figures,
+	// The menu bar, floating panel and placed widget show plan figures,
 	// so they get a background cadence, and nothing faster.
-	if (menubar == prefs.MenubarSubscription || t.widgetFeed().Placed()) && plansDue {
+	if (menubar == prefs.MenubarSubscription || t.widgetFeed().Placed() || t.quotaPanelOpen()) && plansDue {
 		return ifOlderThan(planRefreshBackground), true
 	}
 	return planRefresh{kind: planReuse}, true
@@ -731,12 +755,19 @@ func (t *trayController) schedule(ctx context.Context) {
 	}
 }
 
+func (t *trayController) readyGeneration(start uint64) bool {
+	cur := t.view()
+	return cur.Phase == core.PhaseReady && (start == 0 || cur.Generation == 0 || cur.Generation == start)
+}
+
 // refreshUsage collects the digest while the gateway is ready and shows
 // it. One runs at a time.
 func (t *trayController) refreshUsage(ctx context.Context, plans planRefresh) {
-	if t.view().Phase != core.PhaseReady {
+	startView := t.view()
+	if startView.Phase != core.PhaseReady {
 		return
 	}
+	startCoreGen := startView.Generation
 	t.mu.Lock()
 	if t.mergeRefreshLocked(plans) {
 		t.mu.Unlock()
@@ -744,33 +775,62 @@ func (t *trayController) refreshUsage(ctx context.Context, plans planRefresh) {
 	}
 	t.refreshing = true
 	t.retryPlans = plans
-	generation := t.sourceGeneration
+	generation, coreGen := t.sourceGeneration, t.coreGeneration
 	var previous []SubscriptionDigest
 	previousAt := t.subscriptionsAt
 	if t.digest != nil {
 		previous = t.digest.Subscriptions
 	}
 	t.mu.Unlock()
+	usage := collectedUsage(t.preferences().Tray, t.widgetFeed().Placed() || t.quotaPanelOpen())
+	// Local reads can outlive the panel that requested the plans.
+	beginSubscriptions := func() bool {
+		popoverVisible := t.popoverVisible()
+		tray := t.preferences().Tray
+		activeConsumer := (popoverVisible && tray.Usage.SubscriptionWindows) ||
+			tray.MenubarText == prefs.MenubarSubscription ||
+			t.widgetFeed().Placed()
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		if generation != t.sourceGeneration || !t.readyGeneration(startCoreGen) {
+			return false
+		}
+		demand := activeConsumer || t.quotaPanel.open() || (plans.kind == planForce && tray.Usage.SubscriptionWindows)
+		usage.SubscriptionWindows = demand
+		if !demand {
+			return false
+		}
+		now := t.now()
+		if plans.kind == planIfOlder && !t.subscriptionsAttemptAt.IsZero() && now.Sub(t.subscriptionsAttemptAt) < plans.maxAge {
+			return false
+		}
+		t.subscriptionsAttemptAt = now
+		return true
+	}
 	// Whatever happens below, the next refresh must be allowed to run.
 	defer func() {
 		t.mu.Lock()
 		t.refreshing = false
 		retryPlans := t.retryPlans
-		retry := generation != t.sourceGeneration || retryPlans != plans
+		// Opening the panel may have joined a collection with an equally
+		// strong policy but no consumer when usage was selected.
+		missedPlans := !usage.SubscriptionWindows && t.quotaPanel.open()
+		retry := generation != t.sourceGeneration || retryPlans != plans || missedPlans
 		t.mu.Unlock()
 		t.pushNative()
+		t.pushQuotaPanel()
 		if retry && ctx.Err() == nil && t.view().Phase == core.PhaseReady {
 			t.requestRefresh(true, retryPlans)
 		}
 	}()
 
 	t.pushNative()
-	usage := collectedUsage(t.preferences().Tray, t.widgetFeed().Placed())
+	t.pushQuotaPanel()
 	var digest *UsageDigest
 	var subscriptionsAt time.Time
 	if usage.NeedsAnything() {
 		collectCtx, cancel := context.WithTimeout(ctx, digestTimeout)
-		collected, at := collectDigest(collectCtx, &t.usageAPI, usage, previous, previousAt, plans, t.now())
+		collected, at := collectDigest(collectCtx, &t.usageAPI, usage, previous, previousAt, plans, t.now(), beginSubscriptions)
 		timedOut := errors.Is(collectCtx.Err(), context.DeadlineExceeded)
 		cancel()
 		if timedOut {
@@ -782,28 +842,49 @@ func (t *trayController) refreshUsage(ctx context.Context, plans planRefresh) {
 		}
 		digest, subscriptionsAt = &collected, at
 	}
-	if t.view().Phase != core.PhaseReady {
+	if !t.readyGeneration(startCoreGen) {
 		return
 	}
-	if t.storeDigest(generation, digest, previousAt, subscriptionsAt) {
+	if stored, plansStored := t.storeDigest(generation, coreGen, startCoreGen, digest, previousAt, subscriptionsAt); stored {
 		t.refresh()
+	} else if plansStored {
+		t.refreshChrome()
+		t.pushNative()
+		t.pushQuotaPanel()
 	}
 }
 
 // Core, records and preferences can change while collection waits for upstream.
-func (t *trayController) storeDigest(generation uint64, digest *UsageDigest, previousAt, subscriptionsAt time.Time) bool {
+// Presentation-only preference changes do not invalidate valid subscription
+// results from the same Core process.
+func (t *trayController) storeDigest(generation, coreGen, startCoreGen uint64, digest *UsageDigest, previousAt, subscriptionsAt time.Time) (stored, plansStored bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.sourceGeneration != generation {
-		return false
+	if t.coreGeneration != coreGen || !t.readyGeneration(startCoreGen) {
+		return false, false
 	}
-	if digest != nil {
+	now := t.now()
+	if digest != nil && (t.sourceGeneration == generation || digest.subscriptionServices != nil) {
 		if plans, ok := widgetRead(*digest, previousAt, subscriptionsAt); ok {
-			t.widgetPlans, t.widgetReadAt = plans, t.now()
+			t.widgetPlans, t.widgetReadAt = plans, now
+			t.subscriptionsAt = subscriptionsAt
+			plansStored = true
+			if t.sourceGeneration != generation {
+				if t.digest != nil {
+					updated := *t.digest
+					updated.Subscriptions = plans
+					t.digest = &updated
+				} else {
+					t.digest = &UsageDigest{Subscriptions: plans}
+				}
+			}
 		}
 	}
-	t.digest, t.digestAt, t.subscriptionsAt = digest, t.now(), subscriptionsAt
-	return true
+	if t.sourceGeneration != generation {
+		return false, plansStored
+	}
+	t.digest, t.digestAt, t.subscriptionsAt = digest, now, subscriptionsAt
+	return true, plansStored
 }
 
 // widgetRead is the plans a refresh just read for the desktop widget: a
@@ -839,7 +920,7 @@ func widgetPlans(plans []SubscriptionDigest) []widget.Plan {
 // collectDigest reads only what the enabled cards need. Local numbers are
 // always read; plan windows follow plans against the cached ones.
 func collectDigest(ctx context.Context, api *control.API, usage prefs.TrayUsagePreferences,
-	previous []SubscriptionDigest, previousAt time.Time, plans planRefresh, now time.Time) (UsageDigest, time.Time) {
+	previous []SubscriptionDigest, previousAt time.Time, plans planRefresh, now time.Time, beginSubscriptions func() bool) (UsageDigest, time.Time) {
 	digest := newDigest()
 	windows := localWindowsAt(now, localTimeZone())
 	summaries := control.Usage{API: api}
@@ -916,32 +997,20 @@ func collectDigest(ctx context.Context, api *control.API, usage prefs.TrayUsageP
 		}
 	}
 
-	var subscriptionsAt time.Time
-	if usage.SubscriptionWindows {
-		// Only a non-empty result counts as cached: an empty one usually
-		// means the lookups failed, as right after start-up, before
-		// upstream auth settles.
-		cached := len(previous) > 0 && !previousAt.IsZero()
-		reuse := false
-		switch plans.kind {
-		case planReuse:
-			reuse = cached
-		case planIfOlder:
-			reuse = cached && now.Sub(previousAt) < plans.maxAge
-		}
-		switch {
-		case reuse:
-			digest.Subscriptions, subscriptionsAt = previous, previousAt
-		case plans.kind == planReuse:
-		default:
-			subscriptions, listed := collectSubscriptions(ctx, control.Services{API: api}, plans.kind == planForce)
-			digest.Subscriptions, digest.subscriptionServices = subscriptions, listed
-			if len(subscriptions) > 0 {
-				subscriptionsAt = now
-			}
-		}
+	// A skipped lookup keeps the cache, including when the last consumer
+	// disappeared during a local read. Only successful reads advance its age.
+	digest.Subscriptions = previous
+	if !usage.SubscriptionWindows || plans.kind == planReuse ||
+		(plans.kind == planIfOlder && len(previous) > 0 && !previousAt.IsZero() && now.Sub(previousAt) < plans.maxAge) ||
+		!beginSubscriptions() {
+		return digest, previousAt
 	}
-	return digest, subscriptionsAt
+	subscriptions, listed := collectSubscriptions(ctx, control.Services{API: api}, plans.kind == planForce)
+	digest.Subscriptions, digest.subscriptionServices = subscriptions, listed
+	if len(subscriptions) > 0 || listed != nil && *listed == 0 {
+		return digest, now
+	}
+	return digest, previousAt
 }
 
 // collectSubscriptions reads the plans of the plan-backed services side by
@@ -996,6 +1065,7 @@ func (t *trayController) resetCoreLocked(generation uint64) {
 	t.acpTurns, t.acpConfigs = 0, 0
 	t.clearGrantsLocked()
 	t.digest, t.digestAt, t.subscriptionsAt = nil, time.Time{}, time.Time{}
+	t.subscriptionsAttemptAt = time.Time{}
 }
 
 // watchCore follows Core's view until ctx ends: it opens the approval

@@ -387,24 +387,26 @@ func TestNativeProjection(t *testing.T) {
 }
 
 func TestNativeTrayDiscardsStaleDigest(t *testing.T) {
-	f := nativeTray(t, core.View{Phase: core.PhaseStopped})
+	f := nativeTray(t, core.View{Phase: core.PhaseReady})
 	c := f.a.tray
-	gen := c.sourceGeneration
+	gen, coreGen := c.sourceGeneration, c.coreGeneration
 	previous := c.digest
+	c.refreshing = true // Coalesce the preference change into this in-flight read.
 	c.preferencesChanged()
+	c.refreshing = false
 	stale := &UsageDigest{Today: &UsageTotals{Requests: 555}}
-	if c.storeDigest(gen, stale, time.Time{}, f.clock.Now()) || c.digest != previous || !c.widgetReadAt.IsZero() {
+	if stored, plansStored := c.storeDigest(gen, coreGen, 0, stale, time.Time{}, f.clock.Now()); stored || plansStored || c.digest != previous || !c.widgetReadAt.IsZero() {
 		t.Fatal("previous preferences overwrote current data")
 	}
-	gen = c.sourceGeneration
+	gen, coreGen = c.sourceGeneration, c.coreGeneration
 	c.acpTurns, c.acpConfigs = 3, 2
 	c.mu.Lock()
 	c.clearCoreLocked()
 	c.mu.Unlock()
-	if c.storeDigest(gen, stale, time.Time{}, f.clock.Now()) || c.digest != nil || !c.digestAt.IsZero() || c.acpTurns+c.acpConfigs != 0 || !c.widgetReadAt.IsZero() {
+	if stored, plansStored := c.storeDigest(gen, coreGen, 0, stale, time.Time{}, f.clock.Now()); stored || plansStored || c.digest != nil || !c.digestAt.IsZero() || c.acpTurns+c.acpConfigs != 0 || !c.widgetReadAt.IsZero() {
 		t.Fatal("previous Core overwrote current data")
 	}
-	if !c.storeDigest(c.sourceGeneration, previous, time.Time{}, time.Time{}) || c.digest != previous {
+	if stored, _ := c.storeDigest(c.sourceGeneration, c.coreGeneration, 0, previous, time.Time{}, time.Time{}); !stored || c.digest != previous {
 		t.Fatal("fresh data rejected")
 	}
 }

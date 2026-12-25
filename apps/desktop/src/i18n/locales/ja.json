@@ -3840,6 +3840,12 @@
     "close": "閉じる"
   },
   "tray": {
+    "toggleQuotas": "利用枠を表示・非表示",
+    "quotaTitle": "利用枠",
+    "quotaOpen": "開く",
+    "quotaUnread": "利用枠のデータを待っています",
+    "quotaEmpty": "サブスクリプションがありません",
+    "quotaStale": "古いデータ · {{ago}}",
     "panelLabel": "AstrLink トレイパネル",
     "open": "AstrLink を開く",
     "settings": "設定",

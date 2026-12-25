@@ -95,17 +95,23 @@ func (s trayProjection) model() *traypanel.Model {
 			m.ShowPrivacy = m.Privacy != nil
 		}
 		if u.SubscriptionWindows {
-			for _, plan := range d.Subscriptions {
-				service := traypanel.PlanService{ID: plan.ID, Name: plan.Name, Provider: plan.Kind}
-				for i, w := range plan.Windows {
-					service.Windows = append(service.Windows, s.planWindow(i, w))
-				}
-				m.Plans = append(m.Plans, service)
-			}
+			m.Plans = s.planServices(d.Subscriptions)
 			m.ShowPlans = len(m.Plans) > 0
 		}
 	}
 	return m
+}
+
+func (s trayProjection) planServices(plans []SubscriptionDigest) []traypanel.PlanService {
+	var out []traypanel.PlanService
+	for _, plan := range plans {
+		service := traypanel.PlanService{ID: plan.ID, Name: plan.Name, Provider: plan.Kind}
+		for i, w := range plan.Windows {
+			service.Windows = append(service.Windows, s.planWindow(i, w))
+		}
+		out = append(out, service)
+	}
+	return out
 }
 
 func cloneTime(at *time.Time) *time.Time {

@@ -122,7 +122,7 @@ type Model struct {
 
 // Actions run on the NSGo graph. Enqueue any blocking work in the controller.
 type Actions struct {
-	OpenMain, OpenSettings, Close, Quit                                       func()
+	OpenMain, OpenSettings, ToggleQuotaPanel, Close, Quit                     func()
 	CopyURL, Refresh                                                          func()
 	StartCore, StopCore, RestartCore                                          func()
 	OpenFailures, OpenPrivacy, OpenRawAccess, OpenACPActivity, OpenACPChanges func()

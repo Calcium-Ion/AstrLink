@@ -43,9 +43,7 @@ func snapshot(m *Model) *Model {
 	return m
 }
 
-// Mount binds goroutine-safe submitters. Posted work and timers belong to the
-// surface scope, so late updates after the surface closes have no effect.
-func Mount(cx *core.Scope, initial *Model, actions Actions, bind func(update func(*Model), reset func())) core.Node {
+func newPanel(cx *core.Scope, initial *Model, actions Actions) panel {
 	v := panel{model: core.NewSignal(cx, snapshot(initial)), expanded: core.NewSignal(cx, false), now: core.NewSignal(cx, cx.WallTime()), actions: actions}
 	v.look = core.NewMemo(cx, func() appearance {
 		m := v.model.Get()
@@ -63,11 +61,18 @@ func Mount(cx *core.Scope, initial *Model, actions Actions, bind func(update fun
 		}
 		return true
 	})
+	return v
+}
+
+// Mount binds goroutine-safe submitters. Posted work and timers belong to the
+// surface scope, so late updates after the surface closes have no effect.
+func Mount(cx *core.Scope, initial *Model, actions Actions, bind func(update func(*Model), reset func())) core.Node {
+	v := newPanel(cx, initial, actions)
 	scroll := &core.Ref{}
 	if bind != nil {
-		bind(func(m *Model) { cx.Post(func() { v.model.Set(snapshot(m)); v.now.Set(cx.WallTime()) }) },
+		bind(func(m *Model) { cx.Post(func() { v.model.Set(snapshot(m)); v.syncNow(cx) }) },
 			func() {
-				cx.Post(func() { v.expanded.Set(false); v.now.Set(cx.WallTime()); scroll.ScrollTo(core.Point{}, false) })
+				cx.Post(func() { v.expanded.Set(false); v.syncNow(cx); scroll.ScrollTo(core.Point{}, false) })
 			})
 	}
 	body := core.View{TestID: "tray.body", Children: []core.Node{
@@ -76,28 +81,13 @@ func Mount(cx *core.Scope, initial *Model, actions Actions, bind func(update fun
 			return core.Group{
 				v.region(func(m *Model) bool { return m.ShowUsage }, v.usage),
 				v.region(func(m *Model) bool { return m.ShowPrivacy && m.Privacy != nil }, v.privacy),
-				v.plans(cx),
+				v.plans(cx, false),
 			}
 		}},
 	}}
 	return core.View{
 		TestID: "tray.root", Role: core.RoleRegion, LabelFunc: func() string { return v.look.Get().t("tray.panelLabel") },
-		StyleFunc: func() core.Style {
-			p, m := v.look.Get(), v.model.Get()
-			height := m.MaxHeight
-			if height <= 0 {
-				height = 720
-			}
-			bg := p.Popover
-			if m.UseMaterial {
-				bg = p.CardTranslucent
-			}
-			return core.Style{
-				Width: core.Pt(m.width(cx)), MaxHeight: core.Pt(core.Points(height)),
-				Background: bg, Color: p.Foreground, Language: string(p.locale),
-				BorderColor: p.Border, BorderWidth: 1, CornerRadius: p.Radii.XL, Overflow: core.Hidden,
-			}
-		},
+		StyleFunc: v.cardStyle(cx),
 		Children: []core.Node{
 			v.header(cx),
 			core.Scroll{Ref: scroll, TestID: "tray.scroll", AnchorContent: true,
@@ -105,6 +95,25 @@ func Mount(cx *core.Scope, initial *Model, actions Actions, bind func(update fun
 				Children: []core.Node{body}},
 			v.footer(cx),
 		},
+	}
+}
+
+func (v panel) cardStyle(cx *core.Scope) func() core.Style {
+	return func() core.Style {
+		p, m := v.look.Get(), v.model.Get()
+		height := m.MaxHeight
+		if height <= 0 {
+			height = 720
+		}
+		bg := p.Popover
+		if m.UseMaterial {
+			bg = p.CardTranslucent
+		}
+		return core.Style{
+			Width: core.Pt(m.width(cx)), MaxHeight: core.Pt(core.Points(height)),
+			Background: bg, Color: p.Foreground, Language: string(p.locale),
+			BorderColor: p.Border, BorderWidth: 1, CornerRadius: p.Radii.XL, Overflow: core.Hidden,
+		}
 	}
 }
 
@@ -131,19 +140,29 @@ func (m *Model) width(cx *core.Scope) core.Points {
 	return min(core.Points(m.MaxWidth), 360*core.Points(scale))
 }
 
+func clockRunning(cx *core.Scope) bool {
+	window := cx.CurrentWindow()
+	return (window == nil || window.Visible()) && cx.Env().Lifecycle() != core.LifecycleBackground
+}
+
+// Model updates may arrive while a retained panel is hidden or backgrounded.
+func (v panel) syncNow(cx *core.Scope) {
+	if clockRunning(cx) {
+		v.now.Set(cx.WallTime())
+	}
+}
+
 // Each run owns its timer. Hiding a retained panel disposes that run, and
 // showing it seeds a fresh time before scheduling the next tick.
 func (v panel) clock(cx *core.Scope) {
-	window := cx.CurrentWindow()
-	if window != nil {
-		cx.Effect(func() {
-			if window.Visible() {
-				v.now.Set(cx.WallTime())
-			}
-		})
-	}
+	running := core.NewMemo(cx, func() bool { return clockRunning(cx) })
 	cx.Effect(func() {
-		if window != nil && !window.Visible() {
+		if running.Get() {
+			v.now.Set(cx.WallTime())
+		}
+	})
+	cx.Effect(func() {
+		if !running.Get() {
 			return
 		}
 		now := v.now.Get()
@@ -157,7 +176,7 @@ func (v panel) clock(cx *core.Scope) {
 		if interval > time.Second && m.DigestAt == nil && !m.ShowPlans && !m.ShowUsage {
 			return
 		}
-		cx.AfterFunc(interval, func() { v.now.Set(cx.WallTime()) })
+		cx.AfterFunc(interval, func() { v.syncNow(cx) })
 	})
 }
 

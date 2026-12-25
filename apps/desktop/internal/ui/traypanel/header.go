@@ -38,6 +38,10 @@ func (v panel) header(cx *core.Scope) core.Node {
 				Icon:    lucide.Settings,
 				OnPress: v.actions.OpenSettings,
 			}),
+			nativeui.IconButton(cx, p, nativeui.IconButtonProps{
+				TestID: "tray.quotas", Label: a.t("tray.toggleQuotas"),
+				Icon: lucide.Gauge, OnPress: v.actions.ToggleQuotaPanel,
+			}),
 			refresh,
 			nativeui.IconButton(cx, p, nativeui.IconButtonProps{TestID: "tray.close", Label: a.t("common.close"), Icon: lucide.X, OnPress: v.actions.Close}))
 		return core.View{TestID: "tray.header", Style: core.Style{Padding: core.Symmetric(9, 16), Gap: 2, FlexShrink: core.Shrink(0)},

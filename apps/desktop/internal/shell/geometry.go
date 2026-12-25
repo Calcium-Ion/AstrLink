@@ -72,6 +72,13 @@ func Matching(all []Display, r Rectangle) Display {
 	return chosen
 }
 
+// WindowDisplay runs on the window graph, without dispatching back to it.
+func WindowDisplay(cx *core.Scope, frame core.WindowFrame) Display {
+	return Matching(displays(desktop.Monitors(cx)), Rectangle{
+		X: points(frame.X), Y: points(frame.Y), Width: points(frame.Width), Height: points(frame.Height),
+	})
+}
+
 func DisplayMatching(r Rectangle) Display { return Matching(Displays(), r) }
 
 func PrimaryDisplay() Display { return DisplayMatching(Rectangle{}) }
