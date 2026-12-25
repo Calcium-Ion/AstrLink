@@ -176,7 +176,11 @@ async function openTab(label: string) {
 }
 
 beforeEach(async () => {
+  (
+    globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+  ).IS_REACT_ACT_ENVIRONMENT = true;
   vi.clearAllMocks();
+  bridge.changeRelay.mockReset();
   await applyLocale("en");
   container = document.createElement("div");
   document.body.append(container);
@@ -1003,8 +1007,405 @@ const reviewRole = {
   revision: "role-rev",
 };
 
+const savedOptions = {
+  [reviewer.id]: {
+    current: { model: "large", effort: "high", mode: "read-only" },
+    models: ["large", "small"],
+    efforts: ["low", "high"],
+    modes: ["read-only"],
+  },
+};
+
+function deferProbe() {
+  let finish!: (next: RelayStatus) => void;
+  bridge.changeRelay.mockReturnValueOnce(
+    new Promise<RelayStatus>((resolve) => {
+      finish = resolve;
+    }),
+  );
+  return finish;
+}
+
+function refreshOptions() {
+  return roleEditor().querySelector<HTMLButtonElement>(
+    '[aria-label="Refresh session options"]',
+  )!;
+}
+
+function settingInput(label: string) {
+  return [...roleEditor().querySelectorAll("label")]
+    .find((el) => el.textContent?.includes(label))!
+    .querySelector("input")!;
+}
+
+it.each(["setup", "activity", "changes"] as const)(
+  "does not probe hidden roles on %s",
+  async (view) => {
+    bridge.getRelayStatus.mockResolvedValue(relay({ roles: [reviewRole] }));
+    await render(true, view);
+    expect(roleEditor().querySelector("#role-name")).not.toBeNull();
+    expect(bridge.changeRelay).not.toHaveBeenCalled();
+  },
+);
+
+const smallRole = {
+  ...reviewRole,
+  id: "small-review",
+  name: "Small reviewer",
+  model: "small",
+  revision: "small-rev",
+};
+
+async function chooseRole(name: string) {
+  const row = [...roleEditor().querySelectorAll("button span[title]")]
+    .find((el) => el.textContent === name)
+    ?.closest("button");
+  await act(async () => row!.click());
+}
+
+it("ignores inherited sessionOptions properties for an executor named constructor", async () => {
+  const route = { ...reviewer, id: "constructor" };
+  const status = relay({
+    agents: [route],
+    roles: [{ ...reviewRole, executor: route.id }],
+    sessionOptions: {},
+  });
+  bridge.getRelayStatus.mockResolvedValue(status);
+  bridge.changeRelay.mockResolvedValueOnce(status);
+  await render(true, "setup");
+  expect(
+    container.querySelector("[data-slot=acp-agents]")?.textContent,
+  ).toContain(route.name);
+  await openTab("Tasks");
+  expect(container.textContent).toContain("No calls yet");
+  await openTab("Roles");
+  expect(roleSelect("Executor")?.textContent).toContain(route.id);
+  expect(bridge.changeRelay).toHaveBeenCalledExactlyOnceWith({
+    action: "probeOptions",
+    agent: route.id,
+    model: "large",
+  });
+});
+
+it.each(["bridge", "checking"] as const)(
+  "restarts a preempted model on A → B → A while waiting for %s",
+  async (stage) => {
+    const status = relay({ roles: [reviewRole, smallRole] });
+    bridge.getRelayStatus.mockResolvedValue(status);
+    const checking = (model: string) => ({
+      ...status,
+      agents: [
+        { ...reviewer, optionProbe: { state: "checking" as const, model } },
+      ],
+    });
+    const finishA = stage === "bridge" ? deferProbe() : undefined;
+    if (!finishA) bridge.changeRelay.mockResolvedValueOnce(checking("large"));
+    const finishB = stage === "bridge" ? deferProbe() : undefined;
+    if (!finishB) bridge.changeRelay.mockResolvedValueOnce(checking("small"));
+    bridge.changeRelay.mockResolvedValueOnce(checking("large"));
+    await render(true, "roles");
+    await chooseRole(smallRole.name);
+    await chooseRole(reviewRole.name);
+    await act(async () => {
+      finishA?.(checking("large"));
+      finishB?.(checking("small"));
+    });
+    expect(
+      bridge.changeRelay.mock.calls.map(([action]) => action.model),
+    ).toEqual(["large", "small", "large"]);
+    expect(refreshOptions().disabled).toBe(true);
+  },
+);
+
+it("keeps a model probe failure local to that role and keeps caller controls available", async () => {
+  const detail = "Model discovery failed";
+  const status = relay({
+    agents: [
+      { ...reviewer, optionProbe: { state: "failed", model: "large", detail } },
+    ],
+    roles: [reviewRole, smallRole],
+  });
+  bridge.getRelayStatus.mockResolvedValue(status);
+  bridge.changeRelay.mockResolvedValueOnce({ ...status, agents: [reviewer] });
+  await render(true, "roles");
+  expect(roleEditor().textContent).toContain(detail);
+  expect(bridge.changeRelay).not.toHaveBeenCalled();
+  await openTab("Tool access");
+  expect(
+    container.querySelector("[data-slot=acp-agents]")?.textContent,
+  ).not.toContain(detail);
+  const callers = container.querySelector("[data-slot=acp-callers]")!;
+  expect(buttonIn(callers, "Install").disabled).toBe(false);
+  await openTab("Roles");
+  await chooseRole(smallRole.name);
+  expect(roleEditor().textContent).not.toContain(detail);
+  await chooseRole(reviewRole.name);
+  expect(bridge.changeRelay).toHaveBeenCalledExactlyOnceWith({
+    action: "probeOptions",
+    agent: reviewer.id,
+    model: "small",
+  });
+});
+
+it("waits for the handshake even when the option probe is for another model", async () => {
+  const status = relay({
+    roles: [reviewRole],
+    agents: [
+      {
+        ...reviewer,
+        probe: { state: "preparing" },
+        optionProbe: { state: "checking", model: "small" },
+      },
+    ],
+  });
+  bridge.getRelayStatus.mockResolvedValue(status);
+  bridge.changeRelay.mockResolvedValueOnce({
+    ...status,
+    sessionOptions: savedOptions,
+  });
+  vi.useFakeTimers();
+  try {
+    await render(true, "roles");
+    expect(bridge.changeRelay).not.toHaveBeenCalled();
+    await pollRelay({
+      ...status,
+      agents: [
+        { ...reviewer, optionProbe: { state: "checking", model: "small" } },
+      ],
+    });
+    expect(bridge.changeRelay).toHaveBeenCalledExactlyOnceWith({
+      action: "probeOptions",
+      agent: reviewer.id,
+      model: "large",
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(["rejected", "failed"] as const)(
+  "allows editing after a %s forced refresh of unsupported options",
+  async (outcome) => {
+    const status = relay({
+      agents: [{ ...reviewer, optionProbe: { state: "ok", model: "large" } }],
+      roles: [{ ...reviewRole, mode: "", effort: "" }],
+      sessionOptions: {
+        [reviewer.id]: {
+          ...savedOptions[reviewer.id],
+          requestedModel: "large",
+          modes: [],
+          efforts: [],
+        },
+      },
+    });
+    bridge.getRelayStatus.mockResolvedValue(status);
+    if (outcome === "rejected")
+      bridge.changeRelay.mockRejectedValueOnce(new Error("Refresh failed"));
+    else
+      bridge.changeRelay.mockResolvedValueOnce({
+        ...status,
+        agents: [
+          {
+            ...reviewer,
+            optionProbe: {
+              state: "failed",
+              model: "large",
+              detail: "Refresh failed",
+            },
+          },
+        ],
+      });
+    vi.useFakeTimers();
+    try {
+      await render(true, "roles");
+      const fields = ["Session mode / file access", "Thinking level"];
+      for (const label of fields)
+        expect(settingInput(label).disabled).toBe(true);
+      await act(async () => refreshOptions().click());
+      expect(roleEditor().textContent).toContain("Refresh failed");
+      for (const label of fields)
+        expect(settingInput(label).disabled).toBe(false);
+      // An intervening poll returning the prior ok snapshot must not re-disable
+      // the fallback inputs after a bridge rejection.
+      if (outcome === "rejected") {
+        await pollRelay({ ...status });
+        for (const label of fields)
+          expect(settingInput(label).disabled).toBe(false);
+      }
+      bridge.changeRelay.mockResolvedValueOnce({ ...status });
+      await act(async () => refreshOptions().click());
+      for (const label of fields)
+        expect(settingInput(label).disabled).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("does not display a late manual refresh error on another role with the same executor and model", async () => {
+  const sibling = {
+    ...reviewRole,
+    id: "sibling-review",
+    name: "Sibling Review",
+    revision: "rev-sibling",
+  };
+  const status = relay({
+    roles: [reviewRole, sibling],
+    sessionOptions: savedOptions,
+  });
+  bridge.getRelayStatus.mockResolvedValue(status);
+  let reject!: (cause: Error) => void;
+  bridge.changeRelay.mockReturnValueOnce(
+    new Promise<RelayStatus>((_, fail) => {
+      reject = fail;
+    }),
+  );
+
+  await render(true, "roles");
+  await act(async () => refreshOptions().click());
+  await chooseRole(sibling.name);
+  await act(async () => reject(new Error("Old refresh failed")));
+  expect(
+    roleEditor().querySelector<HTMLInputElement>("#role-name")?.value,
+  ).toBe(sibling.name);
+  expect(bridge.changeRelay).toHaveBeenCalledTimes(1);
+  expect(roleEditor().textContent).not.toContain("Old refresh failed");
+});
+
+it("does not leak explicit-model choices into an inherited role when default probe fails", async () => {
+  const inherited = { ...reviewRole, model: "", effort: "", mode: "" };
+  const status = relay({
+    roles: [inherited],
+    sessionOptions: {
+      [reviewer.id]: {
+        ...savedOptions[reviewer.id],
+        requestedModel: "large",
+        models: ["large", "explicit-only"],
+      },
+    },
+  });
+  bridge.getRelayStatus.mockResolvedValue(status);
+  bridge.changeRelay.mockResolvedValueOnce({
+    ...status,
+    agents: [
+      {
+        ...reviewer,
+        optionProbe: { state: "failed", detail: "default probe failed" },
+      },
+    ],
+  });
+  await render(true, "roles");
+  expect(roleSelect("Model")).toBeNull();
+  expect(settingInput("Model").disabled).toBe(false);
+});
+
+it("drops the former default model when the CLI default changes", async () => {
+  const status = relay({ roles: [reviewRole], sessionOptions: savedOptions });
+  bridge.getRelayStatus.mockResolvedValue(status);
+  const next = {
+    ...status,
+    sessionOptions: {
+      [reviewer.id]: {
+        ...savedOptions[reviewer.id],
+        current: { ...savedOptions[reviewer.id].current, model: "small" },
+      },
+    },
+  };
+  bridge.changeRelay.mockResolvedValueOnce(next);
+  vi.useFakeTimers();
+  try {
+    await render(true, "roles");
+    expect(bridge.changeRelay).not.toHaveBeenCalled();
+    await pollRelay(next);
+    expect(bridge.changeRelay).toHaveBeenCalledExactlyOnceWith({
+      action: "probeOptions",
+      agent: reviewer.id,
+      model: "large",
+    });
+    expect(roleSelect("Thinking level")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("uses an empty model list from the selected probe instead of older models", async () => {
+  const status = relay({
+    roles: [reviewRole, smallRole],
+    sessionOptions: savedOptions,
+  });
+  bridge.getRelayStatus.mockResolvedValue(status);
+  bridge.changeRelay.mockResolvedValueOnce({
+    ...status,
+    sessionOptions: {
+      [reviewer.id]: {
+        ...savedOptions[reviewer.id],
+        requestedModel: "small",
+        models: [],
+      },
+    },
+  });
+  await render(true, "roles");
+  expect(roleSelect("Model")).not.toBeNull();
+  await chooseRole(smallRole.name);
+  expect(roleSelect("Model")).toBeNull();
+  expect(settingInput("Model").value).toBe("small");
+});
+
+it("evicts the oldest requested model after eight entries for an executor", async () => {
+  const roles = Array.from({ length: 9 }, (_, i) => ({
+    ...reviewRole,
+    id: "role-" + i,
+    name: "Role " + i,
+    model: "m" + i,
+    revision: "rev-" + i,
+  }));
+  const status = relay({ roles });
+  bridge.getRelayStatus.mockResolvedValue(status);
+  bridge.changeRelay.mockImplementation(async ({ model }) => ({
+    ...status,
+    sessionOptions: {
+      [reviewer.id]: { ...savedOptions[reviewer.id], requestedModel: model },
+    },
+  }));
+  await render(true, "roles");
+  for (const role of roles.slice(1)) await chooseRole(role.name);
+  await chooseRole(roles[1].name);
+  expect(bridge.changeRelay).toHaveBeenCalledTimes(9);
+  await chooseRole(roles[0].name);
+  expect(bridge.changeRelay).toHaveBeenCalledTimes(10);
+  expect(bridge.changeRelay).toHaveBeenLastCalledWith({
+    action: "probeOptions",
+    agent: reviewer.id,
+    model: "m0",
+  });
+});
+
+it("derives a new ID until edited and keeps a fallback for non-Latin names", async () => {
+  bridge.getRelayStatus.mockResolvedValue(
+    relay({ sessionOptions: savedOptions }),
+  );
+  await render(true, "roles");
+  const create = async () => act(async () => button("New role").click());
+  await create();
+  const id = () =>
+    roleEditor().querySelector<HTMLInputElement>("#role-id")!.value;
+  const fallback = id();
+  await fillRoleField("name", "Dual Reviewer");
+  expect(id()).toBe("dual-reviewer");
+  await fillRoleField("name", "评审");
+  expect(id()).toBe(fallback);
+  expect(id()).toMatch(/^[a-z0-9][a-z0-9_-]{0,63}$/);
+  await fillRoleField("id", "custom");
+  await fillRoleField("name", "Another name");
+  expect(id()).toBe("custom");
+  await act(async () => button("Cancel").click());
+  await create();
+  await fillRoleField("name", "New reviewer");
+  expect(id()).toBe("new-reviewer");
+});
+
 it("keeps a draft across tabs, separates instructions from role selection and saves the expected revision", async () => {
-  const status = relay({ roles: [reviewRole] });
+  const status = relay({ roles: [reviewRole], sessionOptions: savedOptions });
   bridge.getRelayStatus.mockResolvedValue(status);
   bridge.changeRelay.mockResolvedValue(
     relay({
@@ -1014,6 +1415,10 @@ it("keeps a draft across tabs, separates instructions from role selection and sa
     }),
   );
   await render(true, "roles");
+  expect(roleEditor().querySelector("#role-id")).toBeNull();
+  expect(
+    roleEditor().querySelector("[data-slot=panel-header] code")?.textContent,
+  ).toBe(reviewRole.id);
   expect(container.querySelector<HTMLTextAreaElement>("#role-use")?.value).toBe(
     reviewRole.whenToUse,
   );
@@ -1047,30 +1452,169 @@ it("keeps a draft across tabs, separates instructions from role selection and sa
   expect(buttonIn(scope, "Save").disabled).toBe(true);
 });
 
-it("loads the selected model's own session options without discarding the draft", async () => {
-  const status = relay({ roles: [reviewRole] });
+it("automatically probes on opening Roles and keeps editing available while loading", async () => {
+  const status = relay({ roles: [{ ...reviewRole, mode: "", effort: "" }] });
   bridge.getRelayStatus.mockResolvedValue(status);
-  bridge.changeRelay.mockResolvedValue({
-    ...status,
-    sessionOptions: {
-      [reviewer.id]: {
-        current: { model: "large", effort: "low", mode: "plan" },
-        models: ["large"],
-        efforts: ["low", "high"],
-        modes: ["plan", "read-only"],
-      },
-    },
-  });
-  await render(true, "roles");
-  await act(async () => button("Load session options").click());
+  const finish = deferProbe();
+  await render(true, "setup");
+  await openTab("Roles");
   expect(bridge.changeRelay).toHaveBeenCalledExactlyOnceWith({
     action: "probeOptions",
     agent: reviewer.id,
     model: "large",
   });
+  expect(refreshOptions().disabled).toBe(true);
+  expect(roleSelect("Executor")?.disabled).toBe(false);
+  expect(roleSelect("Tool approval")?.disabled).toBe(false);
   expect(
-    container.querySelector('[aria-label="Thinking level"]')?.textContent,
-  ).toContain("high");
+    roleEditor().querySelector("#role-name:disabled, textarea:disabled"),
+  ).toBeNull();
+  const effort = settingInput("Thinking level");
+  expect(effort.disabled).toBe(true);
+  expect(effort.placeholder).toBe("Loading…");
+  await fillRoleField("name", "Edited during load");
+  await fillRoleField("instructions", "Pending review");
+  expect(buttonIn(roleEditor(), "Save").disabled).toBe(false);
+  await act(async () => finish({ ...status, sessionOptions: savedOptions }));
+  expect(roleSelect("Thinking level")).not.toBeNull();
+  expect(
+    roleEditor().querySelector<HTMLInputElement>("#role-name")?.value,
+  ).toBe("Edited during load");
+  expect(
+    roleEditor().querySelector<HTMLTextAreaElement>("#role-instructions")
+      ?.value,
+  ).toBe("Pending review");
+});
+
+it("disables unsupported settings but lets the user clear previously configured values", async () => {
+  const status = relay({
+    agents: [piRoute],
+    roles: [{ ...reviewRole, executor: piRoute.id, mode: "" }],
+  });
+  bridge.getRelayStatus.mockResolvedValue(status);
+  bridge.changeRelay.mockResolvedValueOnce({
+    ...status,
+    sessionOptions: {
+      [piRoute.id]: {
+        ...savedOptions[reviewer.id],
+        efforts: [],
+        modes: [],
+      },
+    },
+  });
+  await render(true, "roles");
+  const mode = settingInput("Session mode / file access");
+  expect(mode.disabled).toBe(true);
+  expect(mode.placeholder).toBe("Inherit from CLI (not supported)");
+  expect(settingInput("Thinking level").disabled).toBe(false);
+});
+
+it("debounces custom models, avoids repeated attempts and surfaces manual refresh errors", async () => {
+  bridge.getRelayStatus.mockResolvedValue(relay({ roles: [reviewRole] }));
+  bridge.changeRelay.mockRejectedValue(new Error("Probe unavailable"));
+  vi.useFakeTimers();
+  try {
+    await render(true, "roles");
+    expect(bridge.changeRelay).toHaveBeenCalledTimes(1);
+    expect(roleEditor().textContent).not.toContain("Probe unavailable");
+    const model = settingInput("Model");
+    const type = async (value: string) =>
+      act(async () => {
+        Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          "value",
+        )!.set!.call(model, value);
+        model.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    await type("custom");
+    await act(async () => vi.advanceTimersByTimeAsync(300));
+    await type("custom-2");
+    await act(async () => vi.advanceTimersByTimeAsync(349));
+    expect(bridge.changeRelay).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(bridge.changeRelay).toHaveBeenLastCalledWith({
+      action: "probeOptions",
+      agent: reviewer.id,
+      model: "custom-2",
+    });
+    await act(async () => refreshOptions().click());
+    expect(roleEditor().textContent).toContain("Probe unavailable");
+    await act(async () => vi.advanceTimersByTimeAsync(2500));
+    expect(bridge.changeRelay).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps a save made while an automatic probe is in flight", async () => {
+  const status = relay({ roles: [reviewRole] });
+  bridge.getRelayStatus.mockResolvedValue(status);
+  const finish = deferProbe();
+  bridge.changeRelay.mockResolvedValueOnce({
+    ...status,
+    roles: [{ ...reviewRole, name: "Saved", revision: "saved" }],
+  });
+  await render(true, "roles");
+  await fillRoleField("name", "Saved");
+  await act(async () => buttonIn(roleEditor(), "Save").click());
+  expect(bridge.changeRelay).toHaveBeenLastCalledWith(
+    expect.objectContaining({ action: "saveRole" }),
+  );
+  await act(async () => finish(status));
+  expect(
+    roleEditor().querySelector<HTMLInputElement>("#role-name")?.value,
+  ).toBe("Saved");
+  expect(roleEditor().textContent).not.toContain("Unsaved");
+});
+
+it("immediately probes the new executor's default model on a switch", async () => {
+  const status = relay({
+    roles: [reviewRole],
+    agents: [reviewer, piRoute],
+    sessionOptions: savedOptions,
+  });
+  bridge.getRelayStatus.mockResolvedValue(status);
+  bridge.changeRelay.mockResolvedValueOnce({
+    ...status,
+    agents: [reviewer, { ...piRoute, probe: { state: "checking" } }],
+  });
+  await render(true, "roles");
+  await selectRoleOption("Executor", "Pi");
+  expect(bridge.changeRelay).toHaveBeenCalledExactlyOnceWith({
+    action: "probeOptions",
+    agent: piRoute.id,
+    model: "",
+  });
+  expect(settingInput("Model").disabled).toBe(true);
+  expect(settingInput("Model").placeholder).toBe("Loading…");
+});
+
+it("ignores a late probe after a newer poll and probes a changed route revision", async () => {
+  const status = relay({ roles: [reviewRole] });
+  bridge.getRelayStatus.mockResolvedValue(status);
+  const finish = deferProbe();
+  vi.useFakeTimers();
+  try {
+    await render(true, "roles");
+    const newer = {
+      ...status,
+      roles: [{ ...reviewRole, name: "Updated role", revision: "next" }],
+    };
+    await pollRelay({ ...newer, sessionOptions: savedOptions });
+    await act(async () => finish(status));
+    expect(
+      roleEditor().querySelector<HTMLInputElement>("#role-name")?.value,
+    ).toBe("Updated role");
+    const changed = {
+      ...newer,
+      agents: [{ ...reviewer, revision: "changed" }],
+    };
+    bridge.changeRelay.mockResolvedValueOnce(changed);
+    await pollRelay(changed);
+    expect(bridge.changeRelay).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it.each([
@@ -1137,6 +1681,7 @@ it("shows a blocked role task with requested and reported settings in task detai
   bridge.getRelayStatus.mockResolvedValue(
     relay({
       turns: [turn],
+      sessionOptions: savedOptions,
       roles: [{ ...reviewRole, id: "other", name: "Another role" }, reviewRole],
     }),
   );
@@ -1263,7 +1808,6 @@ it("shows rich options only for the probed model and preserves the mode ID acros
     },
   });
   await render(true, "roles");
-  await act(async () => button("Load session options").click());
   const mode = "Session mode / file access";
   expect(roleSelect(mode)?.textContent).toBe("Auto review");
   expect(container.textContent).toContain(description);
@@ -1280,6 +1824,7 @@ it("shows rich options only for the probed model and preserves the mode ID acros
   );
   expect(roleSelect(mode)?.textContent).toBe("Full access");
   expect(container.textContent).toContain("Allow all file operations.");
+  const finish = deferProbe();
   const models = await selectRoleOption("Model", "Fast model");
   expect(models).toContain("legacy");
   expect(roleSelect("Model")?.textContent).toBe("Fast model");
@@ -1291,25 +1836,27 @@ it("shows rich options only for the probed model and preserves the mode ID acros
   expect(modeInput?.value).toBe("agent-full-access");
   expect(container.textContent).not.toContain(description);
   expect(container.textContent).not.toContain("Allow all file operations.");
-  bridge.changeRelay.mockResolvedValueOnce({
-    ...status,
-    sessionOptions: {
-      [reviewer.id]: {
-        current: { model: "small", effort: "low", mode: "agent" },
-        models: ["large", "small"],
-        efforts: ["low"],
-        modes: ["agent", "agent-full-access"],
-        modeOptions: [
-          {
-            value: "agent-full-access",
-            name: "Full access",
-            description: "Full access on the small model.",
-          },
-        ],
+  await act(async () =>
+    finish({
+      ...status,
+      sessionOptions: {
+        [reviewer.id]: {
+          requestedModel: "small",
+          current: { model: "small", effort: "low", mode: "agent" },
+          models: ["large", "small"],
+          efforts: ["low"],
+          modes: ["agent", "agent-full-access"],
+          modeOptions: [
+            {
+              value: "agent-full-access",
+              name: "Full access",
+              description: "Full access on the small model.",
+            },
+          ],
+        },
       },
-    },
-  });
-  await act(async () => button("Load session options").click());
+    }),
+  );
   expect(bridge.changeRelay).toHaveBeenLastCalledWith({
     action: "probeOptions",
     agent: reviewer.id,
@@ -1317,6 +1864,19 @@ it("shows rich options only for the probed model and preserves the mode ID acros
   });
   expect(roleSelect(mode)?.textContent).toBe("Full access");
   expect(container.textContent).toContain("Full access on the small model.");
+  expect(bridge.changeRelay).toHaveBeenCalledTimes(2);
+  await selectRoleOption("Model", "large");
+  expect(roleSelect(mode)?.textContent).toBe("Full access");
+  expect(container.textContent).toContain("Allow all file operations.");
+  expect(bridge.changeRelay).toHaveBeenCalledTimes(2);
+  await act(async () => refreshOptions().click());
+  expect(bridge.changeRelay).toHaveBeenCalledTimes(3);
+  expect(bridge.changeRelay).toHaveBeenLastCalledWith({
+    action: "probeOptions",
+    agent: reviewer.id,
+    model: "large",
+    force: true,
+  });
 });
 
 it("uses only a default probe for inherited effort and mode choices", async () => {
@@ -1344,11 +1904,15 @@ it("uses only a default probe for inherited effort and mode choices", async () =
     })
     .mockResolvedValueOnce({
       ...status,
-      sessionOptions: { [reviewer.id]: options },
+      sessionOptions: {
+        [reviewer.id]: {
+          ...options,
+          modeOptions: [{ value: reviewRole.mode, name: "CLI default" }],
+        },
+      },
     });
   await render(true, "roles");
   const mode = "Session mode / file access";
-  await act(async () => button("Load session options").click());
   expect(bridge.changeRelay).toHaveBeenLastCalledWith({
     action: "probeOptions",
     agent: reviewer.id,
@@ -1358,27 +1922,26 @@ it("uses only a default probe for inherited effort and mode choices", async () =
   expect(roleSelect(mode)?.textContent).toBe("Read only");
   expect(roleEditor().textContent).toContain("Only inspect files.");
   await selectRoleOption("Model", "Inherit from CLI");
-  expect(roleSelect("Thinking level")).toBeNull();
-  expect(roleSelect(mode)).toBeNull();
-  expect(roleEditor().textContent).not.toContain("Only inspect files.");
 
-  await act(async () => button("Load session options").click());
   expect(bridge.changeRelay).toHaveBeenLastCalledWith({
     action: "probeOptions",
     agent: reviewer.id,
     model: "",
   });
   expect(roleSelect("Thinking level")).not.toBeNull();
-  expect(roleSelect(mode)?.textContent).toBe("Read only");
-  expect(roleEditor().textContent).toContain("Only inspect files.");
+  expect(roleSelect(mode)?.textContent).toBe("CLI default");
+  expect(roleEditor().textContent).not.toContain("Only inspect files.");
   await selectRoleOption("Model", reviewRole.model);
+  expect(bridge.changeRelay).toHaveBeenCalledTimes(2);
   expect(roleSelect("Thinking level")).not.toBeNull();
   expect(roleSelect(mode)?.textContent).toBe("Read only");
   expect(roleEditor().textContent).toContain("Only inspect files.");
 });
 
 it("saves automatic tool approval on a role", async () => {
-  bridge.getRelayStatus.mockResolvedValue(relay({ roles: [reviewRole] }));
+  bridge.getRelayStatus.mockResolvedValue(
+    relay({ roles: [reviewRole], sessionOptions: savedOptions }),
+  );
   bridge.changeRelay.mockResolvedValue(
     relay({ roles: [{ ...reviewRole, approval: "auto" }] }),
   );
@@ -1392,44 +1955,47 @@ it("saves automatic tool approval on a role", async () => {
   });
 });
 
-it("unlocks CLI role edits, counts down, locks on request and expires without a poll", async () => {
-  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
-  try {
-    const locked = relay();
-    const unlocked = relay({
-      roleEditUnlockedUntil: new Date(Date.now() + 900_000).toISOString(),
-    });
-    bridge.getRelayStatus.mockResolvedValue(locked);
-    bridge.changeRelay
-      .mockResolvedValueOnce(unlocked)
-      .mockResolvedValueOnce(locked)
-      .mockResolvedValueOnce(unlocked);
-    await render(true, "roles");
-    const unlock = "Unlock CLI edits (15m)";
-    const header = container.querySelector('[data-slot="page-header"]')!;
-    const timers = vi.getTimerCount();
-    await act(async () => button(unlock).click());
-    expect(bridge.changeRelay).toHaveBeenLastCalledWith({
-      action: "unlockRoleEdits",
-    });
-    expect(header.textContent).toContain("15:00");
-    await act(async () => vi.advanceTimersByTimeAsync(1000));
-    expect(header.textContent).toContain("14:59");
-    await act(async () => button("14:59 Lock CLI edits").click());
-    expect(bridge.changeRelay).toHaveBeenLastCalledWith({
-      action: "lockRoleEdits",
-    });
-    expect(vi.getTimerCount()).toBe(timers);
-    await act(async () => button(unlock).click());
-    vi.setSystemTime(Date.now() + 898_000);
-    await act(async () => vi.advanceTimersByTimeAsync(1000));
-    expect(header.textContent).toContain(unlock);
-    expect(vi.getTimerCount()).toBe(timers);
-    expect(bridge.changeRelay).toHaveBeenCalledTimes(3);
-  } finally {
-    vi.useRealTimers();
-  }
-});
+it.each(["roles", "changes"] as const)(
+  "unlocks CLI role edits on %s, counts down, locks and expires without a poll",
+  async (view) => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    try {
+      const locked = relay();
+      const unlocked = relay({
+        roleEditUnlockedUntil: new Date(Date.now() + 900_000).toISOString(),
+      });
+      bridge.getRelayStatus.mockResolvedValue(locked);
+      bridge.changeRelay
+        .mockResolvedValueOnce(unlocked)
+        .mockResolvedValueOnce(locked)
+        .mockResolvedValueOnce(unlocked);
+      await render(true, view);
+      const unlock = "Unlock CLI edits (15m)";
+      const header = container.querySelector('[data-slot="page-header"]')!;
+      const timers = vi.getTimerCount();
+      await act(async () => button(unlock).click());
+      expect(bridge.changeRelay).toHaveBeenLastCalledWith({
+        action: "unlockRoleEdits",
+      });
+      expect(header.textContent).toContain("15:00");
+      await act(async () => vi.advanceTimersByTimeAsync(1000));
+      expect(header.textContent).toContain("14:59");
+      await act(async () => button("14:59 Lock CLI edits").click());
+      expect(bridge.changeRelay).toHaveBeenLastCalledWith({
+        action: "lockRoleEdits",
+      });
+      expect(vi.getTimerCount()).toBe(timers);
+      await act(async () => button(unlock).click());
+      vi.setSystemTime(Date.now() + 898_000);
+      await act(async () => vi.advanceTimersByTimeAsync(1000));
+      expect(header.textContent).toContain(unlock);
+      expect(vi.getTimerCount()).toBe(timers);
+      expect(bridge.changeRelay).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
 
 const roleUpdate: ConfigChange = {
   ...pendingRole,
@@ -1663,7 +2229,9 @@ async function fillRoleField(id: string, value: string) {
 
 it("creates a parallel group with only single roles and clears executor settings", async () => {
   const roles = [reviewRole, writerRole, groupRole];
-  bridge.getRelayStatus.mockResolvedValue(relay({ roles }));
+  bridge.getRelayStatus.mockResolvedValue(
+    relay({ roles, sessionOptions: savedOptions }),
+  );
   bridge.changeRelay.mockResolvedValue(
     relay({
       roles: [
@@ -1681,7 +2249,7 @@ it("creates a parallel group with only single roles and clears executor settings
   await selectRoleOption("Tool approval", "Auto-approve");
   await act(async () => buttonIn(scope, "Parallel group").click());
   expect(scope.textContent).not.toContain("Executor");
-  expect(scope.textContent).not.toContain("Load session options");
+  expect(refreshOptions()).toBeNull();
   expect(scope.textContent).not.toContain("Model");
   expect(scope.textContent).not.toContain("Tool approval");
   expect(scope.textContent).toContain("Group instructions");
@@ -1761,7 +2329,9 @@ it("shows group names and retains group editing with no members checked, up to e
 });
 
 it("explains why a parallel group needs more saved single roles", async () => {
-  bridge.getRelayStatus.mockResolvedValue(relay({ roles: [reviewRole] }));
+  bridge.getRelayStatus.mockResolvedValue(
+    relay({ roles: [reviewRole], sessionOptions: savedOptions }),
+  );
   await render(true, "roles");
   await act(async () => buttonIn(roleEditor(), "New role").click());
   await act(async () => buttonIn(roleEditor(), "Parallel group").click());
@@ -1866,6 +2436,7 @@ it("switches parallel reviewers in deterministic order and opens the saved group
   expect(
     roleEditor().querySelector<HTMLInputElement>("#role-name")?.value,
   ).toBe(groupRole.name);
+  expect(bridge.changeRelay).not.toHaveBeenCalled();
   expect(memberChecks().map((c) => c.getAttribute("aria-checked"))).toEqual([
     "true",
     "true",
@@ -1988,12 +2559,14 @@ it.each([
 ])(
   "cancels deletion if a poll shows the original role was $reason",
   async ({ roles }) => {
-    bridge.getRelayStatus.mockResolvedValue(relay({ roles: [reviewRole] }));
+    bridge.getRelayStatus.mockResolvedValue(
+      relay({ roles: [reviewRole], sessionOptions: savedOptions }),
+    );
     vi.useFakeTimers();
     try {
       await render(true, "roles");
       await act(async () => buttonIn(roleEditor(), "Delete").click());
-      await pollRelay(relay({ roles }));
+      await pollRelay(relay({ roles, sessionOptions: savedOptions }));
     } finally {
       vi.useRealTimers();
     }
@@ -2009,7 +2582,7 @@ it.each([
 
 it("deletes only the confirmed role after polling reorders the list", async () => {
   bridge.getRelayStatus.mockResolvedValue(
-    relay({ roles: [reviewRole, writerRole] }),
+    relay({ roles: [reviewRole, writerRole], sessionOptions: savedOptions }),
   );
   bridge.changeRelay.mockResolvedValue(relay({ roles: [writerRole] }));
   vi.useFakeTimers();

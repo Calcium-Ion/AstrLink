@@ -315,7 +315,7 @@ export function RawAccessApprovalWindow() {
   return (
     <main className="flex h-dvh min-h-0 flex-col overflow-hidden pt-[var(--window-chrome-height)]">
       <div
-        className="grid min-h-0 flex-1 content-start gap-4 overflow-y-auto overscroll-contain px-4 pt-2 pb-4"
+        className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 pt-2 pb-4"
         data-slot="raw-access-approval-body"
       >
         {loadError !== null ? (
@@ -409,7 +409,7 @@ export function RawAccessApprovalWindow() {
       </div>
       {grant ? (
         <footer
-          className="grid gap-3 border-t bg-muted/40 px-4 py-3"
+          className="grid shrink-0 gap-3 border-t bg-muted/40 px-4 py-3 [@media(max-height:680px)]:gap-2 [@media(max-height:680px)]:py-2"
           data-slot="raw-access-decision"
         >
           {!unreachable ? (

@@ -45,19 +45,20 @@ type RouteDraft struct {
 
 // Agent is the desktop view. Environment values stay in Core.
 type Agent struct {
-	Projects  []string `json:"projects,omitempty"`
-	Managed   bool     `json:"managed,omitempty"`
-	ClientID  string   `json:"clientId,omitempty"`
-	Probe     *Probe   `json:"probe,omitempty"`
-	ID        string   `json:"id"`
-	Name      string   `json:"name"`
-	Command   string   `json:"command"`
-	Args      []string `json:"args"`
-	EnvKeys   []string `json:"envKeys"`
-	Path      string   `json:"path"`
-	Available bool     `json:"available"`
-	Enabled   bool     `json:"enabled"`
-	Revision  string   `json:"revision"`
+	Projects    []string `json:"projects,omitempty"`
+	Managed     bool     `json:"managed,omitempty"`
+	ClientID    string   `json:"clientId,omitempty"`
+	Probe       *Probe   `json:"probe,omitempty"`
+	OptionProbe *Probe   `json:"optionProbe,omitempty"`
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Command     string   `json:"command"`
+	Args        []string `json:"args"`
+	EnvKeys     []string `json:"envKeys"`
+	Path        string   `json:"path"`
+	Available   bool     `json:"available"`
+	Enabled     bool     `json:"enabled"`
+	Revision    string   `json:"revision"`
 }
 
 type Destination struct {
@@ -322,6 +323,12 @@ func (r *Relay) updateRoute(a Action, drain bool) error {
 		return err
 	}
 	delete(r.options, a.Agent)
+	delete(r.optionCache, a.Agent)
+	delete(r.optionProbes, a.Agent)
+	if active := r.probing[a.Agent]; active != nil {
+		active.cancel()
+		delete(r.probing, a.Agent)
+	}
 	if !next[a.Agent].Enabled || (a.Action == "update" && !existing.Managed) {
 		if probe := r.probes[a.Agent]; probe != nil && probe.cancel != nil {
 			probe.cancel()
@@ -343,6 +350,7 @@ func (r *Relay) catalog() []Agent {
 	for _, id := range slices.Sorted(maps.Keys(r.routes)) {
 		a := r.routes[id].view(r.locate, r.adapters)
 		a.Probe = r.probes[id]
+		a.OptionProbe = r.optionProbes[id]
 		agents = append(agents, a)
 	}
 	return agents

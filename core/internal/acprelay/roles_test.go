@@ -7,22 +7,36 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
-// This child has no account, credentials, project files or network access.
+// This child uses no account, credentials, project files or external services.
 // The requested effort only becomes available after a model switch.
 func TestRoleFixtureProcess(t *testing.T) {
 	if os.Getenv("ROLE_FIXTURE") != "yes" {
 		return
 	}
+	if path := os.Getenv("ROLE_PROBE_STARTS"); path != "" {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+		if err != nil {
+			os.Exit(10)
+		}
+		if _, err := f.WriteString("+"); err != nil || f.Close() != nil {
+			os.Exit(11)
+		}
+	}
 	rd, out := bufio.NewReader(os.Stdin), json.NewEncoder(os.Stdout)
 	model, effort, mode := "small", "low", "plan"
+	if os.Getenv("ROLE_READ_ONLY") != "" {
+		mode = "read-only"
+	}
 	for {
 		var msg message
 		if readJSON(rd, &msg, frameLimit) != nil {
@@ -39,6 +53,17 @@ func TestRoleFixtureProcess(t *testing.T) {
 				switch q.ConfigID {
 				case "pick":
 					model = q.Value
+					if addr := os.Getenv("ROLE_PROBE_BARRIER"); addr != "" {
+						conn, err := net.Dial("tcp", addr)
+						if err != nil {
+							os.Exit(12)
+						}
+						_, err = io.ReadFull(conn, make([]byte, 1))
+						conn.Close()
+						if err != nil {
+							os.Exit(13)
+						}
+					}
 				case "level":
 					if os.Getenv("ROLE_MISMATCH") == "" {
 						effort = q.Value
@@ -767,6 +792,294 @@ func TestLocalAccessResourceConflicts(t *testing.T) {
 		t.Fatal("approved concurrent editor changes")
 	}
 	status(duplicate, "conflict")
+}
+
+func optionProbeRelay(t *testing.T) *Relay {
+	t.Helper()
+	t.Setenv("ROLE_FIXTURE", "yes")
+	t.Setenv("ROLE_PROBE_STARTS", filepath.Join(t.TempDir(), "starts"))
+	r := setupRelay(t, os.Args[0], "-test.run=^TestRoleFixtureProcess$")
+	enableAgent(t, r, "oi", true)
+	// These tests call Apply directly. Stop the accept loop so wg.Wait
+	// joins just the probes, including any superseded ones.
+	if err := r.listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r.wg.Wait()
+	return r
+}
+
+func checkOptionProbe(t *testing.T, r *Relay, requested, current, mode string, starts int) {
+	t.Helper()
+	r.wg.Wait()
+	got := r.sessionOptions()["oi"]
+	if p := r.optionProbes["oi"]; p == nil || p.State != "ok" || r.probing["oi"] != nil ||
+		got.RequestedModel != requested || got.Current.Model != current || got.Current.Mode != mode {
+		t.Fatalf("probe %+v, options %+v", p, got)
+	}
+	data, err := os.ReadFile(os.Getenv("ROLE_PROBE_STARTS"))
+	if err != nil || len(data) != starts {
+		t.Fatalf("got %d process starts, want %d: %v", len(data), starts, err)
+	}
+}
+
+func TestProbeOptionsModelCache(t *testing.T) {
+	r := optionProbeRelay(t)
+	probe := func(model string, force bool, requested, current, mode string, starts int) {
+		t.Helper()
+		if err := r.Apply(Action{Action: "probeOptions", Agent: "oi", Model: model, Force: force}); err != nil {
+			t.Fatal(err)
+		}
+		checkOptionProbe(t, r, requested, current, mode, starts)
+		if got := r.optionProbes["oi"].Model; got != model {
+			t.Fatalf("option status model %q, want %q", got, model)
+		}
+	}
+	probe("", false, "", "small", "plan", 1)
+	probe("large", false, "large", "large", "plan", 2)
+	probe("small", false, "", "small", "plan", 2) // reported default, provenance intact
+	probe("small", true, "small", "small", "plan", 3)
+	probe("", false, "", "small", "plan", 3)
+	probe("large", false, "large", "large", "plan", 3)
+	probe("small", false, "small", "small", "plan", 3)
+	t.Setenv("ROLE_READ_ONLY", "yes")
+	probe("large", true, "large", "large", "read-only", 4)
+	probe("small", false, "small", "small", "plan", 4)
+	probe("large", false, "large", "large", "read-only", 4)
+}
+
+func TestOptionProbePreservesHandshake(t *testing.T) {
+	r := optionProbeRelay(t)
+	r.probes["oi"] = &Probe{State: "ok", Detail: "ready"}
+	check := func(handshake, state, model string) {
+		t.Helper()
+		for _, a := range r.Snapshot().Agents {
+			if a.ID == "oi" {
+				if a.Probe == nil || a.Probe.State != handshake || a.Probe.Model != "" ||
+					a.OptionProbe == nil || a.OptionProbe.State != state || a.OptionProbe.Model != model {
+					t.Fatalf("handshake %+v, option probe %+v", a.Probe, a.OptionProbe)
+				}
+				return
+			}
+		}
+		t.Fatal("executor missing from snapshot")
+	}
+
+	conn := blockOptionProbe(t, r)
+	check("ok", "checking", "large")
+	if _, err := conn.Write([]byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	r.wg.Wait()
+	check("ok", "ok", "large")
+	if err := r.Apply(Action{Action: "probeOptions", Agent: "oi", Model: "unsupported"}); err != nil {
+		t.Fatal(err)
+	}
+	r.wg.Wait()
+	check("ok", "failed", "unsupported")
+
+	r.probes["oi"] = &Probe{State: "failed", Detail: "unavailable"}
+	if err := r.Apply(Action{Action: "probeOptions", Agent: "oi", Model: "large"}); err != nil {
+		t.Fatal(err)
+	}
+	check("failed", "ok", "large")
+	checkOptionProbe(t, r, "large", "large", "plan", 2)
+}
+
+func TestOptionProbeWorkerLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// Hold each worker inside sessionProbe even after cancellation. Route
+		// reservations alone would allow all eight to enter concurrently.
+		entered := make(chan struct{}, 8)
+		release := make(chan struct{})
+		defer close(release)
+		r := &Relay{
+			ctx:    t.Context(),
+			routes: map[string]Route{"oi": {ID: "oi", Command: "fixture", Enabled: true}},
+			locate: func(string) string {
+				entered <- struct{}{}
+				<-release
+				return ""
+			},
+		}
+		for i := range 8 {
+			if err := r.Apply(Action{Action: "probeOptions", Agent: "oi", Model: fmt.Sprint(i)}); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+			if got, want := len(entered), min(i+1, 4); got != want {
+				t.Fatalf("after request %d, %d workers entered, want %d", i, got, want)
+			}
+		}
+		// Only the latest request should still be waiting. Release a second
+		// slot to catch any superseded waiter that starts after cancellation.
+		for range 2 {
+			release <- struct{}{}
+			synctest.Wait()
+			if got := len(entered); got != 5 {
+				t.Fatalf("got %d worker starts, want four originals and one replacement", got)
+			}
+		}
+	})
+}
+
+func TestOptionCacheEvictionAndRevision(t *testing.T) {
+	r := &Relay{}
+	route := Route{ID: "oi", Revision: "v1"}
+	for i := range 8 {
+		r.cacheOptions(route, Capabilities{RequestedModel: fmt.Sprint(i)})
+	}
+	r.cacheOptions(route, Capabilities{RequestedModel: "0"})
+	r.cacheOptions(route, Capabilities{RequestedModel: "8"})
+	c := r.optionCache["oi"]
+	if len(c.entries) != 8 {
+		t.Fatalf("cached %d models", len(c.entries))
+	}
+	for i := range 9 {
+		if _, ok := c.lookup("v1", fmt.Sprint(i)); ok != (i != 1) {
+			t.Fatalf("unexpected cache presence for model %d: %v", i, ok)
+		}
+	}
+	if _, ok := c.lookup("v2", "8"); ok {
+		t.Fatal("reused options from a different route revision")
+	}
+}
+
+// The fixture connects only after receiving the change to "large". It
+// cannot reply until released, and killing it closes its end of the socket.
+func blockOptionProbe(t *testing.T, r *Relay) net.Conn {
+	t.Helper()
+	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	t.Setenv("ROLE_PROBE_BARRIER", ln.Addr().String())
+	if err := r.Apply(Action{Action: "probeOptions", Agent: "oi", Model: "large"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ln.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	t.Setenv("ROLE_PROBE_BARRIER", "")
+	return conn
+}
+
+func checkProbeCancelled(t *testing.T, conn net.Conn) {
+	t.Helper()
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("blocked probe did not exit on cancellation: %v", err)
+	}
+}
+
+func TestProbeOptionsInFlight(t *testing.T) {
+	r := optionProbeRelay(t)
+	conn := blockOptionProbe(t, r)
+	if _, err := r.inspectOptions(&configRequest{ID: "oi"}); err == nil {
+		t.Fatal("CLI inspection preempted an operator probe")
+	}
+	if err := r.Apply(Action{Action: "probeOptions", Agent: "oi", Model: "large"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Write([]byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	checkOptionProbe(t, r, "large", "large", "plan", 1)
+}
+
+func TestProbeOptionsPreemption(t *testing.T) {
+	for _, tc := range []struct {
+		name, model   string
+		cached, force bool
+	}{
+		{"switch", "small", false, false},
+		{"cache hit", "small", true, false},
+		{"force same model", "large", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := optionProbeRelay(t)
+			if tc.cached {
+				if err := r.Apply(Action{Action: "probeOptions", Agent: "oi", Model: tc.model}); err != nil {
+					t.Fatal(err)
+				}
+				checkOptionProbe(t, r, tc.model, tc.model, "plan", 1)
+			}
+			conn := blockOptionProbe(t, r)
+			if err := r.Apply(Action{Action: "probeOptions", Agent: "oi", Model: tc.model, Force: tc.force}); err != nil {
+				t.Fatal(err)
+			}
+			checkProbeCancelled(t, conn)
+			checkOptionProbe(t, r, tc.model, tc.model, "plan", 2)
+		})
+	}
+}
+
+func TestOptionProbeReservations(t *testing.T) {
+	r := optionProbeRelay(t)
+	for _, state := range []string{"preparing", "checking"} {
+		r.probes["oi"] = &Probe{State: state}
+		if err := r.Apply(Action{Action: "probeOptions", Agent: "oi", Force: true}); err == nil || err.Error() != "a handshake is already in progress" {
+			t.Fatalf("handshake %s: %v", state, err)
+		}
+	}
+	delete(r.probes, "oi")
+	_, cli, err := r.reserveProbe("oi", "", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cli.cancel()
+	if err := r.Apply(Action{Action: "probeOptions", Agent: "oi", Force: true}); err == nil || cli.ctx.Err() != nil {
+		t.Fatal("operator preempted a CLI probe")
+	}
+	delete(r.probing, "oi")
+	// Three other routes occupy slots while the operator switches models.
+	for i := range 3 {
+		r.probing[fmt.Sprint(i)] = &activeProbe{}
+	}
+	enableAgent(t, r, "antigravity", true)
+	conn := blockOptionProbe(t, r)
+	if err := r.Apply(Action{Action: "probeOptions", Agent: "antigravity"}); err == nil {
+		t.Fatal("admitted a fifth route")
+	}
+	if err := r.Apply(Action{Action: "probeOptions", Agent: "oi", Model: "small"}); err != nil {
+		t.Fatal(err)
+	}
+	checkProbeCancelled(t, conn)
+	checkOptionProbe(t, r, "small", "small", "plan", 2)
+}
+
+func TestRouteChangeCancelsOptionProbe(t *testing.T) {
+	disabled := false
+	for _, change := range []Action{
+		{Action: "update", Agent: "oi", Route: &RouteDraft{ID: "oi", Name: "Changed", Command: os.Args[0], Args: []string{"-test.run=^TestRoleFixtureProcess$"}}},
+		{Action: "enable", Agent: "oi", Enabled: &disabled},
+		{Action: "remove", Agent: "oi"},
+	} {
+		t.Run(change.Action, func(t *testing.T) {
+			r := optionProbeRelay(t)
+			if err := r.Apply(Action{Action: "probeOptions", Agent: "oi"}); err != nil {
+				t.Fatal(err)
+			}
+			checkOptionProbe(t, r, "", "small", "plan", 1)
+			conn := blockOptionProbe(t, r)
+			if err := r.Apply(change); err != nil {
+				t.Fatal(err)
+			}
+			checkProbeCancelled(t, conn)
+			r.wg.Wait()
+			if _, ok := r.options["oi"]; ok || r.optionCache["oi"] != nil || r.probing["oi"] != nil || r.optionProbes["oi"] != nil || r.probes["oi"] != nil {
+				t.Fatal("route change retained session options or probe state")
+			}
+		})
+	}
 }
 
 func TestSessionOptionsBudget(t *testing.T) {

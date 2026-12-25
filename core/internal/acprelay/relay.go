@@ -27,18 +27,23 @@ type Relay struct {
 	roleEditUnlockedUntil time.Time
 	roleEditUnlockGen     uint64
 
-	adapters    *adapterStore
-	candidates  []Candidate
-	scanned     time.Time
-	mu          sync.Mutex
-	instance    string
-	routes      map[string]Route
-	roles       map[string]Role
-	changes     map[string]*roleChange
-	options     map[string]Capabilities
-	probing     map[string]bool
+	adapters   *adapterStore
+	candidates []Candidate
+	scanned    time.Time
+	mu         sync.Mutex
+	instance   string
+	routes     map[string]Route
+	roles      map[string]Role
+	changes    map[string]*roleChange
+
+	probes       map[string]*Probe
+	options      map[string]Capabilities
+	optionCache  map[string]*routeOptionCache
+	optionProbes map[string]*Probe
+	probeSlots   chan struct{}
+	probing      map[string]*activeProbe
+
 	cipher      DesktopStore
-	probes      map[string]*Probe
 	settings    string
 	path        string
 	key         string
@@ -131,6 +136,7 @@ type Action struct {
 	ChangeID   string      `json:"changeId,omitempty"`
 	Failure    string      `json:"failure,omitempty"`
 	Model      string      `json:"model,omitempty"`
+	Force      bool        `json:"force,omitempty"`
 	Action     string      `json:"action"`
 	Route      *RouteDraft `json:"route,omitempty"`
 	Revision   string      `json:"revision,omitempty"`
@@ -448,7 +454,7 @@ func (r *Relay) Apply(a Action) error {
 	case "approveChange", "rejectChange", "completeChange":
 		return r.operatorChange(a)
 	case "probeOptions":
-		return r.probeOptions(a.Agent, a.Model)
+		return r.probeOptions(a.Agent, a.Model, a.Force)
 	case "addLocal":
 		return r.addLocal(a.Agent)
 	case "rescan":

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { isWebEdition } from "./edition";
 import { RemoteACPSetup } from "./RemoteACPSetup";
 import { PageHeader } from "./PageHeader";
@@ -186,6 +186,7 @@ export function ACPRelayPanel({
   const [clearing, setClearing] = useState(false);
   const [busy, setBusy] = useState(false);
   const generation = useRef(0);
+  const probeGeneration = useRef(0);
   const [view, setView] = useState<ACPRelayView | undefined>(request?.view);
   const [filter, setFilter] = useState<ActivityFilter>("all");
   const [cursors, setCursors] = useState<string[]>([]);
@@ -244,6 +245,7 @@ export function ACPRelayPanel({
       try {
         const next = await getRelayStatus();
         if (active && epoch === generation.current) {
+          probeGeneration.current++;
           setStatus(next);
           setPollError("");
         }
@@ -302,6 +304,25 @@ export function ACPRelayPanel({
   useEffect(() => {
     if (status) onPendingChange?.(pending.length + changeCount);
   }, [status, pending.length, changeCount, onPendingChange]);
+
+  // A probe can be superseded by a poll or save, but must never cancel one.
+  const probeOptions = useCallback(
+    async (agent: string, model: string, force = false) => {
+      const epoch = generation.current;
+      const probe = ++probeGeneration.current;
+      const next = await changeRelay({
+        action: "probeOptions",
+        agent,
+        model,
+        ...(force ? { force: true } : {}),
+      });
+      if (epoch === generation.current && probe === probeGeneration.current) {
+        setStatus(next);
+        setPollError("");
+      }
+    },
+    [],
+  );
 
   async function save(action: RelayAction) {
     const epoch = ++generation.current;
@@ -401,7 +422,7 @@ export function ACPRelayPanel({
         }
         actions={
           <>
-            {!isWebEdition && view === "roles" && (
+            {!isWebEdition && (view === "roles" || view === "changes") && (
               <RoleEditButton
                 key={status?.roleEditUnlockedUntil}
                 until={status?.roleEditUnlockedUntil}
@@ -525,10 +546,12 @@ export function ACPRelayPanel({
       {!isWebEdition && (
         <TabsContent
           forceMount
-          className="min-h-0 data-[state=inactive]:hidden"
+          className="flex min-h-0 flex-col overflow-hidden data-[state=inactive]:hidden"
           value="roles"
         >
           <ACPRoles
+            active={view === "roles"}
+            onProbe={probeOptions}
             requestedRole={requestedRole}
             status={status}
             busy={busy}
@@ -537,7 +560,11 @@ export function ACPRelayPanel({
           />
         </TabsContent>
       )}
-      <TabsContent ref={activityRef} value="activity" className="min-h-0">
+      <TabsContent
+        ref={activityRef}
+        value="activity"
+        className="flex min-h-0 flex-col overflow-hidden"
+      >
         {view === "changes" ? (
           <ACPConfigChanges
             changes={status?.changes ?? []}
