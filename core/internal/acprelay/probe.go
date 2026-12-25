@@ -17,6 +17,7 @@ const adapterStartupTimeout = 2 * time.Minute
 
 type Probe struct {
 	State  string `json:"state"`
+	Model  string `json:"model,omitempty"`
 	Detail string `json:"detail,omitempty"`
 	cancel context.CancelFunc
 }

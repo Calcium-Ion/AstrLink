@@ -52,7 +52,7 @@ export function PanelHeader({
   return (
     <div
       className={cn(
-        "flex min-w-0 justify-between gap-3 border-b",
+        "flex min-w-0 shrink-0 justify-between gap-3 border-b",
         size === "sm" ? "items-center px-3 py-1.5" : "items-start px-4 py-3",
         className,
       )}
@@ -112,7 +112,7 @@ export function PanelFooter({
   return (
     <div
       className={cn(
-        "mt-auto flex min-w-0 flex-wrap items-center justify-between gap-3 border-t bg-muted/40 px-4 py-3",
+        "mt-auto flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-3 border-t bg-muted/40 px-4 py-3",
         className,
       )}
       data-slot="panel-footer"

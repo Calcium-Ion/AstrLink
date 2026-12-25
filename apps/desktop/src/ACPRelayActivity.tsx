@@ -602,7 +602,7 @@ function TurnDetail({
           ].join(" · ")}
         </p>
       </PanelHeader>
-      <PanelBody className="grid grid-cols-1 content-start gap-5">
+      <PanelBody className="space-y-5">
         {groupSwitcher}
         {permission && onAction && (
           <FormMessage
@@ -660,7 +660,7 @@ function TurnDetail({
         {turn.role && (
           <RoleReceipt run={turn.role} roles={status?.roles} onRole={onRole} />
         )}
-        <section className="grid grid-cols-1 gap-2">
+        <section className="space-y-2">
           <h3 className="text-xs font-medium text-muted-foreground">
             {t("acpRelay.activity.task")}
           </h3>
@@ -675,7 +675,7 @@ function TurnDetail({
           </FormMessage>
         )}
         {full && (
-          <section className="grid grid-cols-1 gap-2" data-slot="acp-reply">
+          <section className="space-y-2" data-slot="acp-reply">
             <h3 className="text-xs font-medium text-muted-foreground">
               {t("acpRelay.activity.reply")}
             </h3>
@@ -690,7 +690,7 @@ function TurnDetail({
             <Attachments blocks={full.replyAttachments} />
           </section>
         )}
-        <section className="grid grid-cols-1 gap-2">
+        <section className="space-y-2">
           <h3 className="text-xs font-medium text-muted-foreground">
             {t("acpRelay.activity.progress")}
           </h3>
@@ -804,7 +804,7 @@ export function ACPRelayActivity({
     else groups.push({ label, turns: [turn] });
   }
   return (
-    <SplitWorkspace className="grid-rows-[minmax(0,1fr)] overflow-hidden @[720px]:grid-cols-[minmax(21rem,2fr)_minmax(0,3fr)]">
+    <SplitWorkspace className="flex-1 grid-rows-[minmax(0,1fr)] overflow-hidden @[720px]:grid-cols-[minmax(21rem,2fr)_minmax(0,3fr)]">
       <Panel
         className={cn(
           "@container/acp-turns flex min-h-0 flex-col",

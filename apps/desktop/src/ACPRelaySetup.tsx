@@ -607,7 +607,7 @@ function FirstUse({
   const agent = sample[0] ?? "Codex";
   return (
     <div
-      className="grid min-h-0 flex-1 content-start gap-3 p-3 @[720px]:overflow-y-auto @[720px]:overscroll-contain"
+      className="min-h-0 flex-1 space-y-3 p-3 @[720px]:overflow-y-auto @[720px]:overscroll-contain"
       data-tab-scroller
     >
       <section className="grid gap-2 rounded-md border p-4">

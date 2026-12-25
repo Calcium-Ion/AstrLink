@@ -76,6 +76,12 @@ export interface ConfigChange {
   activeTasks?: number;
   error?: string;
 }
+interface RelayProbe {
+  state: "preparing" | "checking" | "ok" | "failed" | "prepareFailed";
+  detail?: string;
+  model?: string;
+}
+
 export interface RelayRoute {
   projects?: string[];
   managed?: boolean;
@@ -89,10 +95,8 @@ export interface RelayRoute {
   enabled: boolean;
   available: boolean;
   revision: string;
-  probe?: {
-    state: "preparing" | "checking" | "ok" | "failed" | "prepareFailed";
-    detail?: string;
-  };
+  probe?: RelayProbe;
+  optionProbe?: RelayProbe;
 }
 
 export interface RouteDraft {
@@ -193,7 +197,7 @@ export type RelayAction =
       role: Omit<RelayRole, "available">;
       revision: string;
     }
-  | { action: "probeOptions"; agent: string; model: string }
+  | { action: "probeOptions"; agent: string; model: string; force?: boolean }
   | { action: "approveChange" | "rejectChange"; changeId: string }
   | { action: "unlockRoleEdits" }
   | { action: "lockRoleEdits" }

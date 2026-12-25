@@ -1,10 +1,19 @@
-import { useEffect, useId, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import type {
   RelayEditorChange,
   RelayStatus,
   RelayAction,
   RelayRole,
   RelaySelectOption,
+  RelayOptions,
+  RelayRoute,
   RoleRun,
   ConfigChange,
 } from "./acp-relay-model";
@@ -46,6 +55,7 @@ import { FormMessage } from "@/components/FormMessage";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { cn } from "@/lib/utils";
 import {
+  RefreshCw,
   Boxes,
   Plus,
   ChevronRight,
@@ -55,7 +65,7 @@ import {
 } from "@/components/icons";
 
 const split =
-  "grid-rows-[minmax(0,1fr)] overflow-hidden @[720px]:grid-cols-[minmax(14.75rem,0.85fr)_minmax(0,2fr)]";
+  "flex-1 grid-rows-[minmax(0,1fr)] overflow-hidden @[720px]:grid-cols-[minmax(14.75rem,0.85fr)_minmax(0,2fr)]";
 const shell = "flex min-h-0 flex-col";
 const title = "flex min-w-0 items-center gap-2 text-sm font-semibold";
 const sub = "text-xs text-text-secondary";
@@ -63,6 +73,7 @@ const row =
   "flex h-auto w-full items-center justify-start rounded-none border-b px-3 py-3 text-left font-normal whitespace-normal last:border-b-0 aria-[current=true]:bg-accent";
 const pair = "grid grid-cols-1 items-end gap-3 @[430px]/editor:grid-cols-2";
 const cell = "whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-xs";
+const tableCell = cn(cell, "align-top");
 const groupSettings = {
   executor: "",
   model: "",
@@ -94,46 +105,51 @@ function Pick({
   choices,
   onChange,
   disabled = false,
+  action,
 }: {
   label: string;
   value: string;
   choices: [string, string, RelaySelectOption?][];
   onChange: (v: string) => void;
   disabled?: boolean;
+  action?: ReactNode;
 }) {
   return (
     <Field group label={label}>
-      <Select value={value} onValueChange={onChange} disabled={disabled}>
-        <SelectTrigger aria-label={label} className="w-full min-w-0">
-          <SelectValue>
-            <span className="truncate">
-              {choices.find(([id]) => id === value)?.[1]}
-            </span>
-          </SelectValue>
-        </SelectTrigger>
-        <SelectContent>
-          {choices.map(([id, name, option]) => (
-            <SelectItem key={id} value={id} textValue={name}>
-              <span className="grid min-w-0 max-w-[min(26rem,75vw)] gap-0.5 [overflow-wrap:anywhere]">
-                <span>
-                  {name}
-                  {option &&
-                    name.toLowerCase() !== option.value.toLowerCase() && (
-                      <span className="ml-2 text-xs text-muted-foreground">
-                        {option.value}
-                      </span>
-                    )}
-                </span>
-                {option?.description && (
-                  <span className="text-xs text-muted-foreground">
-                    {option.description}
-                  </span>
-                )}
+      <div className="flex min-w-0 items-center gap-2">
+        <Select value={value} onValueChange={onChange} disabled={disabled}>
+          <SelectTrigger aria-label={label} className="min-w-0 flex-1">
+            <SelectValue>
+              <span className="truncate">
+                {choices.find(([id]) => id === value)?.[1]}
               </span>
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+            </SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            {choices.map(([id, name, option]) => (
+              <SelectItem key={id} value={id} textValue={name}>
+                <span className="grid min-w-0 max-w-[min(26rem,75vw)] gap-0.5 [overflow-wrap:anywhere]">
+                  <span>
+                    {name}
+                    {option &&
+                      name.toLowerCase() !== option.value.toLowerCase() && (
+                        <span className="ml-2 text-xs text-muted-foreground">
+                          {option.value}
+                        </span>
+                      )}
+                  </span>
+                  {option?.description && (
+                    <span className="text-xs text-muted-foreground">
+                      {option.description}
+                    </span>
+                  )}
+                </span>
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {action}
+      </div>
     </Field>
   );
 }
@@ -142,12 +158,18 @@ function Setting({
   value,
   options,
   richOptions,
+  loading,
+  unsupported,
+  disabled,
   onChange,
 }: {
   label: string;
   value: string;
   options?: string[];
   richOptions?: RelaySelectOption[];
+  loading?: boolean;
+  unsupported?: boolean;
+  disabled?: boolean;
   onChange: (v: string) => void;
 }) {
   const t = useT();
@@ -165,7 +187,14 @@ function Setting({
       <Field label={label} htmlFor={id}>
         <Input
           id={id}
-          placeholder={inherit}
+          disabled={disabled || (!value && (loading || unsupported))}
+          placeholder={
+            !value && loading
+              ? t("acpRelay.roles.probing")
+              : !value && unsupported
+                ? t("acpRelay.roles.unsupportedOption")
+                : inherit
+          }
           value={value}
           maxLength={256}
           onChange={(e) => onChange(e.target.value)}
@@ -175,6 +204,7 @@ function Setting({
   return (
     <Pick
       label={label}
+      disabled={disabled}
       value={value ? "id:" + value : "inherit"}
       choices={[
         ["inherit", inherit],
@@ -193,13 +223,214 @@ function Setting({
 }
 
 type Props = {
+  active: boolean;
+  onProbe: (agent: string, model: string, force?: boolean) => Promise<void>;
   requestedRole?: { id: string };
   status: RelayStatus | null;
   busy: boolean;
   onSave: (action: RelayAction) => Promise<void>;
   onSetup: () => void;
 };
+
+function routePrefix(route: RelayRoute) {
+  return route.id + "|" + route.revision + "|";
+}
+
+type OptionCache = {
+  status: RelayStatus | null;
+  options: Map<string, RelayOptions>;
+  failedKeys: Set<string>;
+};
+
+function rememberFailure(keys: Set<string>, key: string) {
+  keys.delete(key);
+  keys.add(key);
+  if (keys.size > 32) keys.delete(keys.values().next().value!);
+}
+
+// Core exposes only the latest probe per executor. Retain up to eight
+// requested models per revision. Resolve the default model only at lookup.
+function cacheOptions(
+  status: RelayStatus | null,
+  previous?: OptionCache,
+): OptionCache {
+  const options = new Map(previous?.options);
+  const failedKeys = new Set(previous?.failedKeys);
+  const agents = status?.agents ?? [];
+  const prefixes = agents.map(routePrefix);
+  for (const entries of [options, failedKeys]) {
+    for (const key of entries.keys()) {
+      if (!prefixes.some((prefix) => key.startsWith(prefix)))
+        entries.delete(key);
+    }
+  }
+  const prevAgents = new Map(
+    (previous?.status?.agents ?? []).map((route) => [
+      routePrefix(route),
+      route,
+    ]),
+  );
+  for (const route of agents) {
+    const prefix = routePrefix(route);
+    const probe = route.optionProbe;
+    const prevProbe = prevAgents.get(prefix)?.optionProbe;
+    const probeKey = prefix + (probe?.model ?? "");
+    if (probe?.state === "failed") rememberFailure(failedKeys, probeKey);
+    if (
+      !status?.sessionOptions ||
+      !Object.hasOwn(status.sessionOptions, route.id)
+    )
+      continue;
+    const caps = status.sessionOptions[route.id];
+    if (!caps) continue;
+    const key = prefix + (caps.requestedModel ?? "");
+    const hadKey = options.has(key);
+    options.delete(key);
+    options.set(key, caps);
+    const keys = [...options.keys()].filter((k) => k.startsWith(prefix));
+    if (keys.length > 8) options.delete(keys[0]);
+    // Only clear a remembered failure on new data or a fresh transition to ok,
+    // not when a later poll repeats an older snapshot after a bridge failure.
+    const freshOk =
+      probe?.state === "ok" &&
+      (prevProbe?.state !== "ok" || prevProbe.model !== probe.model);
+    if (
+      probe?.state !== "failed" &&
+      (!hadKey || (freshOk && key === probeKey))
+    ) {
+      failedKeys.delete(key);
+    }
+    if (freshOk && !caps.requestedModel && caps.current.model === probe.model) {
+      failedKeys.delete(probeKey);
+    }
+  }
+  return { status, options, failedKeys };
+}
+
+function useSessionOptions(
+  status: RelayStatus | null,
+  executor: RelayRoute | undefined,
+  model: string,
+  active: boolean,
+  typing: boolean,
+  onProbe: Props["onProbe"],
+) {
+  const [cache, setCache] = useState(() => cacheOptions(status));
+  if (cache.status !== status) setCache(cacheOptions(status, cache));
+
+  const agent = executor?.id ?? "";
+  const prefix = executor ? routePrefix(executor) : "";
+  const probeKey = prefix + model;
+  const exact = cache.options.get(probeKey);
+  const defaultCaps = cache.options.get(prefix);
+  const probedCaps =
+    exact ??
+    (model && defaultCaps?.current.model === model ? defaultCaps : undefined);
+  let modelCaps = probedCaps ?? defaultCaps;
+  if (!modelCaps && model && prefix) {
+    for (const [key, caps] of cache.options) {
+      if (key.startsWith(prefix)) modelCaps = caps;
+    }
+  }
+
+  // The bridge request ends before Core's asynchronous check. A new model
+  // preempts only this route's request, including when returning to A from B.
+  const [pending, setPending] = useState(new Map<string, { key: string }>());
+  const activeProbeRef = useRef(pending);
+  const request = pending.get(prefix);
+  const handshake =
+    executor?.probe?.state === "checking" ||
+    executor?.probe?.state === "preparing";
+  const optionProbe =
+    (executor?.optionProbe?.model ?? "") === model
+      ? executor?.optionProbe
+      : undefined;
+  const checking =
+    optionProbe?.state === "checking" || optionProbe?.state === "preparing";
+  const probing = handshake || (request ? request.key === probeKey : checking);
+  const optionFailed =
+    optionProbe?.state === "failed" || cache.failedKeys.has(probeKey);
+  const available = active && executor?.enabled && executor.available;
+  const debounce = typing && !!model && !modelCaps?.models.includes(model);
+
+  const probe = useCallback(
+    async (force: boolean) => {
+      if (activeProbeRef.current.get(prefix)?.key === probeKey) return;
+      const token = { key: probeKey };
+      activeProbeRef.current = new Map(activeProbeRef.current).set(
+        prefix,
+        token,
+      );
+      setPending(activeProbeRef.current);
+      if (force) {
+        setCache((prev) => {
+          const failedKeys = new Set(prev.failedKeys);
+          failedKeys.delete(probeKey);
+          return { ...prev, failedKeys };
+        });
+      }
+      try {
+        await onProbe(agent, model, force);
+      } catch (cause) {
+        if (activeProbeRef.current.get(prefix) !== token) return;
+        setCache((prev) => {
+          if (
+            !prev.status?.agents.some((route) => routePrefix(route) === prefix)
+          )
+            return prev;
+          const failedKeys = new Set(prev.failedKeys);
+          rememberFailure(failedKeys, probeKey);
+          return { ...prev, failedKeys };
+        });
+        throw cause;
+      } finally {
+        if (activeProbeRef.current.get(prefix) === token) {
+          const next = new Map(activeProbeRef.current);
+          next.delete(prefix);
+          activeProbeRef.current = next;
+          setPending(next);
+        }
+      }
+    },
+    [agent, model, prefix, probeKey, onProbe],
+  );
+
+  useEffect(() => {
+    if (!available || probedCaps || optionFailed || handshake) return;
+    const inFlight = activeProbeRef.current.get(prefix);
+    if (inFlight ? inFlight.key === probeKey : checking) return;
+    const load = () => {
+      void probe(false).catch(() => {});
+    };
+    if (!debounce) return load();
+    const timer = setTimeout(load, 350);
+    return () => clearTimeout(timer);
+  }, [
+    available,
+    probedCaps,
+    optionFailed,
+    handshake,
+    checking,
+    prefix,
+    probeKey,
+    debounce,
+    probe,
+  ]);
+
+  return {
+    modelCaps,
+    probedCaps,
+    probing,
+    optionFailed,
+    optionProbe,
+    probeKey,
+    refresh: () => probe(true),
+  };
+}
+
 export function ACPRoles({
+  active,
+  onProbe,
   status,
   busy,
   onSave,
@@ -208,8 +439,13 @@ export function ACPRoles({
 }: Props) {
   const t = useT();
   const [selected, select] = useState("");
+  const [handledRequest, setHandledRequest] =
+    useState<Props["requestedRole"]>();
   const [draft, edit] = useState<RelayRole | null>(null);
   const [narrow, show] = useState(false);
+  const [idEdited, setIdEdited] = useState(false);
+  const fallbackId = useRef("");
+  const [typingModel, setTypingModel] = useState(false);
   const [confirm, setConfirm] = useState<
     | { kind: "delete"; role: RelayRole }
     | { kind: "discard"; destination?: RelayRole }
@@ -234,17 +470,29 @@ export function ACPRoles({
   const members = item?.members ?? [];
   const missingMembers = members.filter((id) => !roleNames.has(id));
   const executor = agents.find((a) => a.id === item?.executor);
-  const caps = executor && status?.sessionOptions?.[executor.id];
-  const modelMatchesProbe =
-    !!caps &&
-    (item?.model ? caps.current.model === item.model : !caps.requestedModel);
-  const probedCaps = modelMatchesProbe ? caps : undefined;
+  const {
+    modelCaps,
+    probedCaps,
+    probing,
+    optionFailed,
+    optionProbe,
+    probeKey,
+    refresh,
+  } = useSessionOptions(
+    status,
+    executor,
+    item?.model ?? "",
+    active && requestedRole === handledRequest && !isGroup && !!item,
+    typingModel,
+    onProbe,
+  );
+  const editorTarget =
+    (item ? `${item.revision || "new"}|${item.id}` : "") + "|" + probeKey;
+  const currentEditorRef = useRef(editorTarget);
+  currentEditorRef.current = editorTarget;
   const modeDescription = probedCaps?.modeOptions?.find(
     (option) => option.value === (item?.mode || probedCaps.current.mode),
   )?.description;
-  const probing =
-    executor?.probe?.state === "checking" ||
-    executor?.probe?.state === "preparing";
   const conflict =
     !!draft?.revision &&
     roles.find((r) => r.id === draft.id)?.revision !== draft.revision;
@@ -257,6 +505,7 @@ export function ACPRoles({
   }
   // Navigation always goes through the same draft-discard confirmation.
   useEffect(() => {
+    setHandledRequest(requestedRole);
     if (!requestedRole) return;
     const found = roles.find((role) => role.id === requestedRole.id);
     if (found) choose(found);
@@ -267,6 +516,8 @@ export function ACPRoles({
     if (role) select(role.id);
     else {
       const next = start(defaultExecutor);
+      setIdEdited(false);
+      fallbackId.current = next.id;
       if (!agents.length) next.members = [];
       edit(next);
     }
@@ -278,6 +529,7 @@ export function ACPRoles({
   }
   function reset() {
     edit(null);
+    setTypingModel(false);
     setError("");
     setConfirm(null);
   }
@@ -285,7 +537,6 @@ export function ACPRoles({
     setError("");
     try {
       await onSave(action);
-      if (action.action === "probeOptions") return;
       select(action.action === "deleteRole" ? "" : item.id);
       reset();
       if (action.action === "deleteRole") show(false);
@@ -484,6 +735,14 @@ export function ACPRoles({
                       : "acpRelay.roles.new",
                   )}
                 </h2>
+                {item.revision && (
+                  <code
+                    className="truncate rounded bg-muted px-1.5 py-0.5 text-xs font-normal text-muted-foreground"
+                    title={item.id}
+                  >
+                    {item.id}
+                  </code>
+                )}
                 {draft && (
                   <StatusBadge tone="pending">
                     {t("acpRelay.roles.draft")}
@@ -491,10 +750,7 @@ export function ACPRoles({
                 )}
               </div>
             </PanelHeader>
-            <PanelBody
-              key={item.revision || "new"}
-              className="flex flex-col gap-3 py-3"
-            >
+            <PanelBody key={item.revision || "new"} className="space-y-3 py-3">
               {!item.revision && (
                 <div>
                   <SegmentedControl
@@ -519,25 +775,39 @@ export function ACPRoles({
                   />
                 </div>
               )}
-              <div className={pair}>
+              <div className={item.revision ? undefined : pair}>
                 <Field label={t("acpRelay.roles.name")} htmlFor="role-name">
                   <Input
                     id="role-name"
                     value={item.name}
                     maxLength={80}
                     disabled={busy}
-                    onChange={(e) => change({ name: e.target.value })}
+                    onChange={(e) => {
+                      const name = e.target.value;
+                      if (item.revision || idEdited) return change({ name });
+                      const slug = name
+                        .toLowerCase()
+                        .replace(/[^a-z0-9]+/g, "-")
+                        .replace(/^-+|-+$/g, "")
+                        .slice(0, 64);
+                      change({ name, id: slug || fallbackId.current });
+                    }}
                   />
                 </Field>
-                <Field label={t("acpRelay.roles.id")} htmlFor="role-id">
-                  <Input
-                    id="role-id"
-                    disabled={!!item.revision || busy}
-                    maxLength={64}
-                    value={item.id}
-                    onChange={(e) => change({ id: e.target.value })}
-                  />
-                </Field>
+                {!item.revision && (
+                  <Field label={t("acpRelay.roles.id")} htmlFor="role-id">
+                    <Input
+                      id="role-id"
+                      disabled={busy}
+                      maxLength={64}
+                      value={item.id}
+                      onChange={(e) => {
+                        setIdEdited(true);
+                        change({ id: e.target.value });
+                      }}
+                    />
+                  </Field>
+                )}
               </div>
               <Field label={t("acpRelay.roles.use")} htmlFor="role-use">
                 <Textarea
@@ -574,59 +844,75 @@ export function ACPRoles({
                 </Field>
               ) : (
                 <>
-                  <div className={pair}>
-                    <Pick
-                      label={t("acpRelay.roles.executor")}
-                      value={item.executor}
-                      disabled={busy}
-                      choices={agents.map((a) => [a.id, a.name + " · " + a.id])}
-                      onChange={(executor) =>
-                        change({ executor, model: "", effort: "", mode: "" })
-                      }
-                    />
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      title={t("acpRelay.roles.probeHint")}
-                      disabled={
-                        busy ||
-                        probing ||
-                        !executor?.enabled ||
-                        !executor.available
-                      }
-                      onClick={() =>
-                        void submit({
-                          action: "probeOptions",
-                          agent: item.executor,
-                          model: item.model,
-                        })
-                      }
-                    >
-                      {t(
-                        probing
-                          ? "acpRelay.roles.probing"
-                          : "acpRelay.roles.probe",
-                      )}
-                    </Button>
-                  </div>
+                  <Pick
+                    label={t("acpRelay.roles.executor")}
+                    value={item.executor}
+                    disabled={busy}
+                    choices={agents.map((a) => [a.id, a.name + " · " + a.id])}
+                    onChange={(executor) => {
+                      setTypingModel(false);
+                      change({ executor, model: "", effort: "", mode: "" });
+                    }}
+                    action={
+                      <Button
+                        type="button"
+                        size="icon-sm"
+                        variant="outline"
+                        aria-label={t("acpRelay.roles.probe")}
+                        title={t(
+                          probing
+                            ? "acpRelay.roles.probing"
+                            : "acpRelay.roles.probeHint",
+                        )}
+                        disabled={
+                          busy ||
+                          probing ||
+                          !executor?.enabled ||
+                          !executor.available
+                        }
+                        onClick={() => {
+                          setError("");
+                          const origin = editorTarget;
+                          void refresh().catch((e) => {
+                            if (currentEditorRef.current === origin)
+                              setError(String(e));
+                          });
+                        }}
+                      >
+                        <RefreshCw className={cn(probing && "animate-spin")} />
+                      </Button>
+                    }
+                  />
                   {!executor?.enabled || !executor.available ? (
                     <FormMessage tone="warning">
                       {t("acpRelay.roles.unavailable")}
                     </FormMessage>
                   ) : routeChecks?.state === "failed" ? (
                     <FormMessage tone="error">{routeChecks.detail}</FormMessage>
+                  ) : optionProbe?.state === "failed" ? (
+                    <FormMessage tone="error">{optionProbe.detail}</FormMessage>
                   ) : null}
                   <div className={pair}>
                     <Setting
                       label={t("acpRelay.roles.model")}
                       value={item.model}
-                      options={caps?.models}
-                      richOptions={caps?.modelOptions}
-                      onChange={(model) => change({ model, effort: "" })}
+                      disabled={busy}
+                      loading={probing}
+                      options={modelCaps?.models}
+                      richOptions={modelCaps?.modelOptions}
+                      onChange={(model) => {
+                        setTypingModel(true);
+                        change({ model, effort: "" });
+                      }}
                     />
                     <Setting
                       label={t("acpRelay.roles.effort")}
                       value={item.effort}
+                      disabled={busy}
+                      loading={probing && !probedCaps}
+                      unsupported={
+                        !optionFailed && probedCaps?.efforts.length === 0
+                      }
                       options={probedCaps?.efforts}
                       richOptions={probedCaps?.effortOptions}
                       onChange={(effort) => change({ effort })}
@@ -636,6 +922,11 @@ export function ACPRoles({
                     <Setting
                       label={t("acpRelay.roles.mode")}
                       value={item.mode}
+                      disabled={busy}
+                      loading={probing && !probedCaps}
+                      unsupported={
+                        !optionFailed && probedCaps?.modes.length === 0
+                      }
                       options={probedCaps?.modes}
                       richOptions={probedCaps?.modeOptions}
                       onChange={(mode) => change({ mode })}
@@ -643,6 +934,7 @@ export function ACPRoles({
                     <Pick
                       label={t("acpRelay.roles.approval")}
                       value={item.approval}
+                      disabled={busy}
                       choices={[
                         ["manual", t(approvalLabel("manual"))],
                         ["caller", t(approvalLabel("caller"))],
@@ -1073,10 +1365,7 @@ export function ACPConfigChanges({
             </FormMessage>
           </PanelBody>
         ) : (
-          <PanelBody
-            key={entry.changeId}
-            className="grid grid-cols-1 content-start gap-3"
-          >
+          <PanelBody key={entry.changeId} className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <code className="text-xs break-all">
                 astrlink-acp {entry.resource} {entry.operation} {entry.target}
@@ -1120,16 +1409,16 @@ export function ACPConfigChanges({
                 <TableBody>
                   {fields.map((k) => (
                     <TableRow key={k}>
-                      <TableCell className={cell}>
+                      <TableCell className={tableCell}>
                         {changeLabel(k, entry.resource)
                           ? t(changeLabel(k, entry.resource))
                           : k}
                       </TableCell>
-                      <TableCell className={cell}>
+                      <TableCell className={tableCell}>
                         <Value field={k} value={entry.before?.[k]} />
                       </TableCell>
                       <TableCell
-                        className={cn(cell, "font-medium text-primary")}
+                        className={cn(tableCell, "font-medium text-primary")}
                       >
                         <Value field={k} value={entry.after?.[k]} />
                       </TableCell>
@@ -1220,10 +1509,7 @@ export function RoleReceipt({
     </>
   );
   return (
-    <section
-      data-slot="acp-role-receipt"
-      className="grid min-w-0 grid-cols-1 gap-2"
-    >
+    <section data-slot="acp-role-receipt" className="min-w-0 space-y-2">
       <div className="flex flex-wrap items-center gap-2">
         <ShieldCheck className="size-4" />
         {saved && onRole ? (
@@ -1342,18 +1628,18 @@ export function RoleReceipt({
           <TableBody>
             {(["model", "effort", "mode"] as const).map((k) => (
               <TableRow key={k}>
-                <TableCell className={cell}>
+                <TableCell className={tableCell}>
                   {t("acpRelay.roles." + k)}
                 </TableCell>
-                <TableCell className={cell}>
+                <TableCell className={tableCell}>
                   {run.configured[k] || t("acpRelay.roles.inherit")}
                 </TableCell>
-                <TableCell className={cell}>
+                <TableCell className={tableCell}>
                   {run.requested[k] || t("acpRelay.roles.inherit")}
                 </TableCell>
                 <TableCell
                   className={cn(
-                    cell,
+                    tableCell,
                     run.state === "blocked" &&
                       run.requested[k] &&
                       run.requested[k] !== run.reported[k] &&

@@ -18,6 +18,8 @@ import (
 
 const (
 	maxSelectOptions       = 512
+	maxCachedModels        = 8
+	maxSessionProbes       = 4
 	optionNameBytes        = 80
 	optionDescriptionBytes = 200
 	sessionOptionsBudget   = 512 << 10
@@ -288,14 +290,17 @@ func (d *delegate) configure(session string, initial json.RawMessage, want Sessi
 	return cfg.capabilities(), nil
 }
 
-// Explicit, opt-in session probe. The ordinary automatic handshake remains
-// initialize-only. Never send a prompt or open the caller's workspace.
+// Session probes use a temporary workspace and never send a prompt.
+// The ordinary handshake remains initialize-only.
 func (r *Relay) sessionProbe(parent context.Context, route Route, model string) (Capabilities, error) {
 	var empty Capabilities
 	ctx, cancel := context.WithTimeout(parent, adapterStartupTimeout)
 	defer cancel()
 	launch, err := r.prepare(ctx, route)
 	if err != nil {
+		return empty, err
+	}
+	if err := ctx.Err(); err != nil {
 		return empty, err
 	}
 	dir, err := os.MkdirTemp("", "acp-options-*")
@@ -402,38 +407,147 @@ func compactOptions(options []SelectOption, detail optionDetail) []SelectOption 
 	return out
 }
 
-func (r *Relay) reserveProbe(id, model string) (Route, error) {
-	route, ok := r.routes[id]
-	if r.ctx.Err() != nil || !ok || !route.Enabled || !validSetting(model) {
-		return Route{}, errors.New("session probing requires an enabled executor and valid model")
-	}
-	if p := r.probes[id]; p != nil && (p.State == "checking" || p.State == "preparing") {
-		return Route{}, errors.New("a handshake is already in progress")
-	}
-	if r.probing[id] || len(r.probing) >= 4 {
-		return Route{}, errors.New("a probe is already running or probe capacity reached")
-	}
-	if r.probing == nil {
-		r.probing = map[string]bool{}
-	}
-	r.probing[id] = true
-	return route, nil
+type routeOptionCache struct {
+	revision string
+	entries  []Capabilities // oldest first, keyed by RequestedModel
 }
 
-func (r *Relay) finishProbe(route Route, model string) (Capabilities, error) {
-	opts, err := r.sessionProbe(r.ctx, route, model)
-	opts.RequestedModel = model
+func (c *routeOptionCache) lookup(revision, model string) (Capabilities, bool) {
+	if c == nil || c.revision != revision {
+		return Capabilities{}, false
+	}
+	var fallback Capabilities
+	for _, opts := range c.entries {
+		if opts.RequestedModel == model {
+			return opts, true
+		}
+		// An explicit selection may reuse the reported default, but never
+		// infer the default from a probe that selected a specific model.
+		if opts.RequestedModel == "" && opts.Current.Model == model {
+			fallback = opts
+		}
+	}
+	return fallback, fallback.Current.Model != ""
+}
+
+func (r *Relay) cacheOptions(route Route, opts Capabilities) {
+	if r.options == nil {
+		r.options = map[string]Capabilities{}
+	}
+	r.options[route.ID] = opts
+	if r.optionCache == nil {
+		r.optionCache = map[string]*routeOptionCache{}
+	}
+	c := r.optionCache[route.ID]
+	if c == nil || c.revision != route.Revision {
+		c = &routeOptionCache{revision: route.Revision}
+		r.optionCache[route.ID] = c
+	}
+	c.entries = slices.DeleteFunc(c.entries, func(old Capabilities) bool {
+		return old.RequestedModel == opts.RequestedModel
+	})
+	if len(c.entries) == maxCachedModels {
+		c.entries = slices.Delete(c.entries, 0, 1)
+	}
+	c.entries = append(c.entries, opts)
+}
+
+type activeProbe struct {
+	ctx         context.Context
+	cancel      context.CancelFunc
+	model       string
+	optionProbe bool // only operator probes may preempt one another
+}
+
+// Called with r.mu held. A nil reservation without an error means the
+// operator's request was satisfied by the cache or a matching active probe.
+func (r *Relay) reserveProbe(id, model string, optionProbe, force bool) (Route, *activeProbe, error) {
+	route, ok := r.routes[id]
+	if r.ctx.Err() != nil || !ok || !route.Enabled || !validSetting(model) {
+		return Route{}, nil, errors.New("session probing requires an enabled executor and valid model")
+	}
+	prev := r.probing[id]
+	if p := r.probes[id]; p != nil && (p.State == "checking" || p.State == "preparing") {
+		return Route{}, nil, errors.New("a handshake is already in progress")
+	}
+	if prev != nil {
+		if !optionProbe || !prev.optionProbe {
+			return Route{}, nil, errors.New("a probe is already running or probe capacity reached")
+		}
+		if !force && prev.model == model {
+			return route, nil, nil
+		}
+		prev.cancel()
+		delete(r.probing, id)
+	}
+	if optionProbe && r.optionProbes == nil {
+		r.optionProbes = map[string]*Probe{}
+	}
+	if optionProbe && !force {
+		if opts, ok := r.optionCache[id].lookup(route.Revision, model); ok {
+			r.options[id] = opts
+			r.optionProbes[id] = &Probe{State: "ok", Model: model}
+			return route, nil, nil
+		}
+	}
+	if prev == nil && len(r.probing) >= maxSessionProbes {
+		return Route{}, nil, errors.New("a probe is already running or probe capacity reached")
+	}
+	if r.probing == nil {
+		r.probing = map[string]*activeProbe{}
+	}
+	if r.probeSlots == nil {
+		r.probeSlots = make(chan struct{}, maxSessionProbes)
+	}
+	ctx, cancel := context.WithCancel(r.ctx)
+	active := &activeProbe{ctx: ctx, cancel: cancel, model: model, optionProbe: optionProbe}
+	r.probing[id] = active
+	return route, active, nil
+}
+
+// A superseded probe holds its worker slot until its subprocess exits,
+// even though the replacement already owns the route reservation.
+func (r *Relay) runSessionProbe(route Route, active *activeProbe) (Capabilities, error) {
+	select {
+	case r.probeSlots <- struct{}{}:
+		defer func() { <-r.probeSlots }()
+	case <-active.ctx.Done():
+		return Capabilities{}, active.ctx.Err()
+	}
+	// Both cases can be ready when a queued probe is superseded.
+	if err := active.ctx.Err(); err != nil {
+		return Capabilities{}, err
+	}
+	return r.sessionProbe(active.ctx, route, active.model)
+}
+
+func (r *Relay) finishProbe(route Route, active *activeProbe, checking *Probe) (Capabilities, error) {
+	defer active.cancel()
+	opts, err := r.runSessionProbe(route, active)
+	opts.RequestedModel = active.model
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	delete(r.probing, route.ID)
-	if r.routes[route.ID].Revision != route.Revision {
+	id := route.ID
+	current := r.probing[id] == active
+	if current {
+		delete(r.probing, id)
+	}
+	if r.routes[id].Revision != route.Revision {
 		return Capabilities{}, errors.New("route changed during probe")
 	}
-	if err == nil {
-		if r.options == nil {
-			r.options = map[string]Capabilities{}
+	if !current || checking != nil && r.optionProbes[id] != checking {
+		return Capabilities{}, context.Canceled
+	}
+	if checking != nil {
+		result := &Probe{State: "ok", Model: active.model}
+		if err != nil {
+			result.State = "failed"
+			result.Detail = short(err.Error(), 384)
 		}
-		r.options[route.ID] = opts
+		r.optionProbes[id] = result
+	}
+	if err == nil {
+		r.cacheOptions(route, opts)
 	}
 	return opts, err
 }
@@ -457,34 +571,23 @@ func (r *Relay) inspectOptions(q *configRequest) (any, error) {
 		}
 		return item, nil
 	}
-	route, err := r.reserveProbe(q.ID, q.field("model"))
+	route, active, err := r.reserveProbe(q.ID, q.field("model"), false, false)
 	r.mu.Unlock()
 	if err != nil {
 		return Capabilities{}, err
 	}
-	return r.finishProbe(route, q.field("model"))
+	return r.finishProbe(route, active, nil)
 }
 
-func (r *Relay) probeOptions(id, model string) error {
-	route, err := r.reserveProbe(id, model)
-	if err != nil {
+func (r *Relay) probeOptions(id, model string, force bool) error {
+	route, active, err := r.reserveProbe(id, model, true, force)
+	if err != nil || active == nil {
 		return err
 	}
-	checking := &Probe{State: "checking"}
-	r.probes[id] = checking
+	checking := &Probe{State: "checking", Model: model}
+	r.optionProbes[id] = checking
 	r.wg.Go(func() {
-		_, err := r.finishProbe(route, model)
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		if r.probes[id] != checking {
-			return
-		}
-		result := &Probe{State: "ok"}
-		if err != nil {
-			result.State = "failed"
-			result.Detail = short(err.Error(), 384)
-		}
-		r.probes[id] = result
+		_, _ = r.finishProbe(route, active, checking)
 	})
 	return nil
 }
