@@ -27,6 +27,8 @@ func TestHostKeysExistInEveryCatalog(t *testing.T) {
 	// Every key the tray icon renders must exist in every catalog; a missing
 	// one would surface as a raw key in the tooltip.
 	for _, key := range []string{
+		"host.notification.review", "host.notification.deny",
+		"host.pluginApproval.notificationTitle", "host.pluginApproval.notificationBody",
 		"host.tray.show", "host.tray.settings", "host.tray.quit", "host.tray.core.start",
 		"host.tray.core.stop", "host.tray.core.restart", "host.tray.copied", "host.tray.tooltip",
 		"host.tray.status.ready", "host.tray.status.fallback", "host.tray.status.stopped",

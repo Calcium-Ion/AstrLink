@@ -39,8 +39,8 @@ type Autostart interface {
 }
 
 // Host is the running desktop app. New only allocates it; Start, called
-// once the app is ready, loads the preferences, starts Core and opens the
-// main window.
+// once the app is ready, loads the preferences, starts Core and optionally
+// opens the main window.
 type Host struct {
 	instance  instance.Instance
 	dirs      instance.Directories
@@ -58,8 +58,9 @@ type Host struct {
 	// applyTheme sets the appearance of native UI.
 	applyTheme func(theme prefs.ThemePreference)
 	// stop ends the background polls; stopped is closed once they ended.
-	stop    context.CancelFunc
-	stopped chan struct{}
+	stop            context.CancelFunc
+	stopped         chan struct{}
+	deferMainWindow func(prefs.Preferences) bool
 	// mainOpened takes over each main window as it is built
 	// (OnMainWindowOpened).
 	mainOpened func(w *shell.Surface)
@@ -135,6 +136,10 @@ func (h *Host) OnPrivacyReleasesRead(fn func()) {
 
 // SetAutostart replaces the login item, for the area that owns it.
 func (h *Host) SetAutostart(autostart Autostart) { h.autostart = autostart }
+
+// DeferMainWindow registers a startup policy before Start. When it returns
+// true the first explicit show creates the main window.
+func (h *Host) DeferMainWindow(fn func(prefs.Preferences) bool) { h.deferMainWindow = fn }
 
 // OnMainWindowOpened hands each main window, hidden as it is built, to fn,
 // which places and shows it: at Start, and again in OpenMainWindow. Without
@@ -299,8 +304,8 @@ func (h *Host) followSystemLanguages() {
 	prefs.SetSystemLanguages(func() []string { return languages() })
 }
 
-// Start loads the preferences, starts Core and opens the main window. It
-// runs on a worker once the app is ready.
+// Start loads preferences, starts Core and opens the main window unless
+// deferred. It runs on a worker once the app is ready.
 func (h *Host) Start() {
 	h.followSystemLanguages()
 	dirs, err := h.instance.Dirs()
@@ -336,8 +341,10 @@ func (h *Host) Start() {
 		return
 	}
 
-	if h.OpenMainWindow() == nil {
-		return
+	if h.deferMainWindow == nil || !h.deferMainWindow(values) {
+		if h.OpenMainWindow() == nil {
+			return
+		}
 	}
 	h.mu.Lock()
 	started := h.started
@@ -347,8 +354,7 @@ func (h *Host) Start() {
 	}
 }
 
-// OpenMainWindow builds the main window: at Start, and again after the
-// hidden one was released.
+// OpenMainWindow builds the main window at startup or on demand.
 func (h *Host) OpenMainWindow() *shell.Surface {
 	w := h.openMainWindow()
 	h.mu.Lock()
@@ -460,7 +466,7 @@ func (h *Host) openMainWindow() *shell.Surface {
 	return w
 }
 
-// MainWindow returns the main window, or nil before Start or once it closed.
+// MainWindow returns the main window, or nil before its first build or once closed.
 func (h *Host) MainWindow() *shell.Surface {
 	h.mu.Lock()
 	defer h.mu.Unlock()

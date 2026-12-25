@@ -32,8 +32,18 @@ export function PluginApprovalWindow() {
   const [detail, setDetail] = useState<PluginDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [kept, setKept] = useState<string[]>([]);
-  const [deciding, setDeciding] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [decidingId, setDecidingId] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [decisionError, setDecisionError] = useState<{
+    id: string;
+    message: string;
+  } | null>(null);
+  const deciding = pending !== null && decidingId === pending.id;
+  const error =
+    loadError ??
+    (pending && decisionError?.id === pending.id
+      ? decisionError.message
+      : null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -41,7 +51,13 @@ export function PluginApprovalWindow() {
       const next = await pendingPluginApproval();
       setPending(next);
       setKept(next?.approval.added_capabilities ?? []);
-      setError(null);
+      setDecidingId((current) =>
+        next && current === next.id ? current : null,
+      );
+      setLoadError(null);
+      setDecisionError((current) =>
+        next && current?.id === next.id ? current : null,
+      );
       setDetail(null);
       if (next) {
         void getPlugin(next.key)
@@ -49,7 +65,7 @@ export function PluginApprovalWindow() {
           .catch(() => setDetail(null));
       }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setLoadError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setLoading(false);
     }
@@ -71,17 +87,22 @@ export function PluginApprovalWindow() {
 
   async function decide(approve: boolean) {
     if (!pending) return;
-    setDeciding(true);
-    setError(null);
+    const id = pending.id;
+    setDecidingId(id);
+    setLoadError(null);
+    setDecisionError(null);
     try {
       await decidePluginApproval(
-        pending.id,
+        id,
         approve,
         approve && !pending.approval.install ? kept : undefined,
       );
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-      setDeciding(false);
+      const message = cause instanceof Error ? cause.message : String(cause);
+      setDecisionError((current) =>
+        current && current.id !== id ? current : { id, message },
+      );
+      setDecidingId((current) => (current === id ? null : current));
     }
   }
 

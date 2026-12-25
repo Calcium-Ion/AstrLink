@@ -1,9 +1,11 @@
 import { afterEach, it, expect, vi } from "vitest";
-import { spawn, type SpawnOptions } from "node:child_process";
+import { execFileSync, spawn, type SpawnOptions } from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import {
   mkdirSync,
   mkdtempSync,
+  readdirSync,
+  readFileSync,
   rmSync,
   writeFileSync,
   existsSync,
@@ -12,6 +14,7 @@ import path from "node:path";
 import { tmpdir } from "node:os";
 import {
   nativePlatform,
+  testDesktop,
   buildArgs,
   normalize,
   targets,
@@ -24,6 +27,12 @@ import {
   stop,
 } from "./nsgo.mjs";
 import { desktopProfile } from "./desktop-profile.mjs";
+import {
+  moduleName,
+  moduleSource,
+  stageTestModfile,
+  version,
+} from "./stage-nsgo.mjs";
 
 const dirs: string[] = [];
 function fixture() {
@@ -37,6 +46,226 @@ afterEach(() => {
   vi.useRealTimers();
   for (const dir of dirs.splice(0))
     rmSync(dir, { recursive: true, force: true });
+});
+
+it("requires a pinned module checksum before attempting a download", () => {
+  const root = fixture();
+  const sum = `${moduleName} ${version}/go.mod h1:metadata\n`;
+  writeFileSync(path.join(root, "go.mod"), "module example.com/host\n");
+  writeFileSync(path.join(root, "go.sum"), sum);
+  const execute = vi.fn();
+  expect(() => moduleSource(root, execute)).toThrow(
+    "Missing NSGo module checksum",
+  );
+  expect(execute).not.toHaveBeenCalled();
+  expect(readFileSync(path.join(root, "go.sum"), "utf8")).toBe(sum);
+});
+
+it("isolates downloads from GOFLAGS and rejects a checksum added by the download", () => {
+  const root = fixture();
+  const mod = "module example.com/host\n";
+  const sum = `${moduleName} ${version} h1:pinned\n`;
+  writeFileSync(path.join(root, "go.mod"), mod);
+  writeFileSync(path.join(root, "go.sum"), sum);
+  vi.stubEnv("GOFLAGS", "-modfile=" + path.join(root, "go.mod"));
+  const download = vi.fn((cmd, args, { cwd, env }) => {
+    expect(cmd).toBe("go");
+    expect(args).toContain("-modfile=" + path.join(cwd, "go.mod"));
+    expect(env.GOFLAGS).toBe("");
+    expect(path.dirname(cwd)).toBe(path.join(root, ".nsgo"));
+    expect(readFileSync(path.join(cwd, "go.mod"), "utf8")).toBe(mod);
+    expect(readFileSync(path.join(cwd, "go.sum"), "utf8")).toBe(sum);
+    writeFileSync(path.join(cwd, "go.mod"), "changed");
+    writeFileSync(
+      path.join(cwd, "go.sum"),
+      `${moduleName} ${version} h1:changed\n`,
+    );
+    return JSON.stringify({ Dir: root, Version: version, Sum: "h1:changed" });
+  });
+  expect(() => moduleSource(root, download)).toThrow("checksum mismatch");
+  expect(readdirSync(path.join(root, ".nsgo"))).toEqual([]);
+  expect(readFileSync(path.join(root, "go.mod"), "utf8")).toBe(mod);
+  expect(readFileSync(path.join(root, "go.sum"), "utf8")).toBe(sum);
+});
+
+it("ignores GOFLAGS redirecting staged replacements to the checkout", () => {
+  const repo = fixture();
+  const root = path.join(repo, "apps/desktop");
+  const source = path.join(repo, "patched nsgo");
+  mkdirSync(root, { recursive: true });
+  const mod = `module github.com/QuantumNous/astrlink/desktop
+replace github.com/QuantumNous/astrlink/core => ../../core
+replace github.com/QuantumNous/astrlink/convo => ../../convo
+`;
+  writeFileSync(path.join(root, "go.mod"), mod);
+  writeFileSync(path.join(root, "go.sum"), "original");
+  vi.stubEnv("GOFLAGS", "-modfile=" + path.join(root, "go.mod"));
+  const staged = stageTestModfile(root, { source });
+  const work = path.dirname(staged.modfile);
+  expect(path.dirname(work)).toBe(path.join(root, ".nsgo"));
+  expect(path.basename(work)).toMatch(/^test-/);
+  expect(staged.source).toBe(source);
+  const { Replace } = JSON.parse(
+    execFileSync("go", ["mod", "edit", "-json"], {
+      cwd: work,
+      env: { ...process.env, GOWORK: "off", GOFLAGS: "" },
+      encoding: "utf8",
+    }),
+  );
+  expect(
+    Object.fromEntries(
+      Replace.map(
+        ({ Old, New }: { Old: { Path: string }; New: { Path: string } }) => [
+          Old.Path,
+          path.normalize(New.Path),
+        ],
+      ),
+    ),
+  ).toEqual({
+    [moduleName]: source,
+    "github.com/QuantumNous/astrlink/core": path.join(repo, "core"),
+    "github.com/QuantumNous/astrlink/convo": path.join(repo, "convo"),
+  });
+  expect(readFileSync(path.join(work, "go.sum"), "utf8")).toBe("original");
+  writeFileSync(path.join(work, "go.sum"), "changed");
+  staged.clean();
+  expect(existsSync(work)).toBe(false);
+  expect(readFileSync(path.join(root, "go.mod"), "utf8")).toBe(mod);
+  expect(readFileSync(path.join(root, "go.sum"), "utf8")).toBe("original");
+});
+
+it("cleans an incomplete modfile stage when copying fails", () => {
+  const root = fixture();
+  writeFileSync(path.join(root, "go.mod"), "module example.com/host\n");
+  expect(() => stageTestModfile(root, { source: root })).toThrow(/go.sum/);
+  expect(readdirSync(path.join(root, ".nsgo"))).toEqual([]);
+});
+
+function goTestOutput(args: string[], loginAction = "pass") {
+  const filter = args[args.indexOf("-run") + 1];
+  const tests = filter.slice(2, -2).split("|");
+  const events = tests.map((Test) => ({
+    Action: Test === "TestLoginLaunchHandoff" ? loginAction : "pass",
+    Test,
+  }));
+  return (
+    [
+      ...events.filter(({ Action }) => Action !== "missing"),
+      { Action: "pass", Package: "github.com/nsgo-dev/nsgo/core" },
+    ]
+      .map((event) => JSON.stringify(event))
+      .join("\r\n") + "\r\n"
+  );
+}
+
+it.each([
+  ["darwin-arm64", null, "TestLoginLaunchHandoff"],
+  [
+    "linux-amd64",
+    "./internal/platform/linux",
+    "TestShowInactiveRefusesWithoutX11",
+  ],
+  [
+    "windows-amd64",
+    "./internal/platform/windows",
+    "TestWebFocusRespectsNoActivate",
+  ],
+])(
+  "tests the checkout and only headless NSGo cases on %s",
+  (platform, native, regression) => {
+    const root = fixture();
+    const modfile = path.join(root, ".nsgo/test-work/go.mod");
+    const source = path.join(root, "module");
+    const clean = vi.fn();
+    const stage = vi.fn(() => ({ modfile, source, clean }));
+    vi.stubEnv("GOFLAGS", "-modfile=/elsewhere");
+    const execute = vi.fn((_cmd: string, args: string[]) =>
+      args.includes("-json") ? goTestOutput(args) : undefined,
+    );
+    const args = ["-race", "-run", "TestPatchedNSGo"];
+    testDesktop(root, platform, args, { stage, execute });
+    expect(stage).toHaveBeenCalledWith(root, { platform });
+    const packages = ["-modfile=" + modfile, "./..."];
+    const env = expect.objectContaining({ GOWORK: "off", GOFLAGS: "" });
+    expect(execute.mock.calls).toEqual([
+      ["go", ["vet", ...packages], { cwd: root, stdio: "inherit", env }],
+      [
+        "go",
+        ["test", ...packages, ...args],
+        {
+          cwd: root,
+          stdio: "inherit",
+          env: expect.objectContaining({
+            GOWORK: "off",
+            GOFLAGS: "",
+            ASTRLINK_NSGO_PATCHED: "1",
+          }),
+        },
+      ],
+      [
+        "go",
+        [
+          "test",
+          "-json",
+          "-mod=readonly",
+          "-count=1",
+          "-run",
+          expect.any(String),
+          "./core",
+          "./desktop",
+          "./internal/driver",
+          "./internal/engine",
+          ...(native ? [native] : []),
+        ],
+        expect.objectContaining({
+          cwd: source,
+          env,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "inherit"],
+        }),
+      ],
+    ]);
+    const moduleArgs = execute.mock.calls[2][1];
+    const filter = new RegExp(moduleArgs[moduleArgs.indexOf("-run") + 1]);
+    expect(filter.test("TestShowInactiveNeedsGTKConfirmation")).toBe(true);
+    expect(filter.test(regression!)).toBe(true);
+    expect(filter.test("TestNativeWindow")).toBe(false);
+    expect(clean).toHaveBeenCalledOnce();
+  },
+);
+
+it.each(["missing", "skip", "fail"])(
+  "rejects a %s patched NSGo test and cleans up",
+  (action) => {
+    const clean = vi.fn();
+    const stage = () => ({ modfile: "go.mod", source: "patched", clean });
+    const execute = (_cmd: string, args: string[]) => {
+      if (!args.includes("-json")) return;
+      const stdout = goTestOutput(args, action);
+      if (action === "fail")
+        throw Object.assign(new Error("go test failed"), { stdout });
+      return stdout;
+    };
+    expect(() =>
+      testDesktop(fixture(), "darwin-arm64", [], { stage, execute }),
+    ).toThrow(
+      "Patched NSGo tests missing or not passed: TestLoginLaunchHandoff",
+    );
+    expect(clean).toHaveBeenCalledOnce();
+  },
+);
+
+it("cleans the patched modfile and stops on a failed vet", () => {
+  const clean = vi.fn();
+  const stage = () => ({ modfile: "go.mod", source: "patched", clean });
+  const execute = vi.fn(() => {
+    throw new Error("vet failed");
+  });
+  expect(() =>
+    testDesktop(fixture(), "darwin-amd64", [], { stage, execute }),
+  ).toThrow("vet failed");
+  expect(execute).toHaveBeenCalledOnce();
+  expect(clean).toHaveBeenCalledOnce();
 });
 
 it("always builds and serves the desktop edition, even in a Web Edition shell", () => {

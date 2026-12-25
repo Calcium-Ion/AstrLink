@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"os"
 	"runtime"
 	"testing"
 	"time"
@@ -19,16 +20,21 @@ import (
 // loading preferences or reading any application data.
 func windowModel(t *testing.T, env core.Environment) (*nsgotest.App, *App, func(func())) {
 	t.Helper()
+	return windowModelWithRouter(t, env, bridge.NewRouter())
+}
+
+func windowModelWithRouter(t *testing.T, env core.Environment, router bridge.Router) (*nsgotest.App, *App, func(func())) {
+	t.Helper()
 	var native *shell.App
 	m := nsgotest.StartApp(t, func(cx *core.Scope) {
-		native = shell.New(cx, buildinfo.Current(), nil, bridge.NewRouter())
+		native = shell.New(cx, buildinfo.Current(), nil, router)
 	}, nsgotest.Environment(env))
 	if err := native.RegisterWindowMethods(); err != nil {
 		t.Fatal(err)
 	}
 	native.Start(nil, nil)
 	t.Cleanup(native.Finish)
-	a := &App{h: host.New()}
+	a := &App{h: host.New(), setDockVisible: shell.SetDockVisible, notifyApproval: shell.Notify, badges: newApprovalBadges(shell.SetBadge)}
 	a.reclaim = NewReclaim(a.lookup)
 	a.tray = newTray(a)
 	run := func(fn func()) {
@@ -75,6 +81,9 @@ func TestHTMLCloseToTrayKeepsUnsavedEditsThroughReclaim(t *testing.T) {
 
 func TestInspectorFocusAllowsMainWindowNotifications(t *testing.T) {
 	if _, ok := any((*core.Window)(nil)).(interface{ Focused() bool }); !ok {
+		if os.Getenv("ASTRLINK_NSGO_PATCHED") == "1" {
+			t.Fatal("patched NSGo must provide per-window native focus")
+		}
 		t.Skip("requires per-window native focus")
 	}
 	m, a, run := windowModel(t, core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop})
@@ -100,7 +109,8 @@ func TestInspectorFocusAllowsMainWindowNotifications(t *testing.T) {
 		}
 		a.announceACPPermission(t.Context(), p)
 	})
-	if len(m.Notifications) != 1 || m.Notifications[0].ID != acpPermissionPrefix+p.turn {
+	m.WaitUntil(time.Second, func() bool { return len(m.Notifications) == 1 })
+	if m.Notifications[0].ID != acpPermissionPrefix+p.turn+"/"+p.id {
 		t.Fatal("inspector focus suppressed the ACP permission notification")
 	}
 }
@@ -108,11 +118,13 @@ func TestInspectorFocusAllowsMainWindowNotifications(t *testing.T) {
 func TestWaylandRawApprovalUsesOneLocalizedActionableNotification(t *testing.T) {
 	m, a, run := windowModel(t, core.Environment{OS: core.OSLinux, Idiom: core.IdiomDesktop})
 	run(func() { a.presentRawApproval(t.Context(), false) })
+	m.WaitUntil(time.Second, func() bool { return len(m.Notifications) == 1 })
 	if len(m.Opened) != 0 || len(m.Notifications) != 1 {
 		t.Fatalf("windows %d, notices %d", len(m.Opened), len(m.Notifications))
 	}
 	n := m.Notifications[0]
-	if n.ID != ApprovalLabel || n.Title != prefs.T(a.locale(), "host.rawAccess.notificationTitle") ||
+	if len(n.Actions) != 1 || n.Actions[0].ID != "open" || n.Actions[0].Title != prefs.T(a.locale(), "host.notification.review") ||
+		n.ID != ApprovalLabel || n.Title != prefs.T(a.locale(), "host.rawAccess.notificationTitle") ||
 		n.Body == "" || n.Body != prefs.T(a.locale(), "host.rawAccess.notificationBody") {
 		t.Fatalf("wrong approval notification: %+v", n)
 	}

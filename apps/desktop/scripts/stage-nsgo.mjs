@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  copyFileSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -20,24 +21,64 @@ import { projectConfig } from "./desktop-profile.mjs";
 export const desktop = fileURLToPath(new URL("../", import.meta.url));
 export const version = "v0.7.0";
 export const moduleName = "github.com/nsgo-dev/nsgo";
-const goEnv = { ...process.env, GOWORK: "off" };
-export function moduleSource(root = desktop) {
-  const info = JSON.parse(
-    execFileSync(
-      "go",
-      ["mod", "download", "-json", moduleName + "@" + version],
-      { cwd: root, env: goEnv, encoding: "utf8" },
-    ),
-  );
+
+// Inherited -modfile flags must never redirect staging to another module.
+export function goEnv() {
+  return { ...process.env, GOWORK: "off", GOFLAGS: "" };
+}
+
+function copyModfiles(root, prefix) {
+  const base = path.join(root, ".nsgo");
+  mkdirSync(base, { recursive: true });
+  const work = mkdtempSync(path.join(base, prefix));
+  const clean = () => rmSync(work, { recursive: true, force: true });
+  try {
+    for (const name of ["go.mod", "go.sum"])
+      copyFileSync(path.join(root, name), path.join(work, name));
+    return { work, modfile: path.join(work, "go.mod"), clean };
+  } catch (error) {
+    clean();
+    throw error;
+  }
+}
+
+export function moduleSource(root = desktop, execute = execFileSync) {
   const sums = readFileSync(path.join(root, "go.sum"), "utf8").split(/\r?\n/);
+  const prefix = `${moduleName} ${version} `;
   if (
-    !info.Dir ||
-    info.Version !== version ||
-    !info.Sum ||
-    !sums.includes(`${moduleName} ${version} ${info.Sum}`)
+    !sums.some(
+      (line) => line.startsWith(prefix) && line.slice(prefix.length).trim(),
+    )
   )
-    throw new Error("NSGo module checksum mismatch");
-  return info;
+    throw new Error("Missing NSGo module checksum in go.sum");
+
+  // Even an explicit download can update go.sum. Only trust the original pins.
+  const { work, modfile, clean } = copyModfiles(root, "download-");
+  try {
+    const info = JSON.parse(
+      execute(
+        "go",
+        [
+          "mod",
+          "download",
+          "-json",
+          "-modfile=" + modfile,
+          moduleName + "@" + version,
+        ],
+        { cwd: work, env: goEnv(), encoding: "utf8" },
+      ),
+    );
+    if (
+      !info.Dir ||
+      info.Version !== version ||
+      !info.Sum ||
+      !sums.includes(prefix + info.Sum)
+    )
+      throw new Error("NSGo module checksum mismatch");
+    return info;
+  } finally {
+    clean();
+  }
 }
 
 const expectedPatches = [
@@ -90,7 +131,7 @@ function verifyAPIs(source, platform) {
   try {
     const probe = path.resolve(tmp, "probe.go");
     writeFileSync(probe, apiProbeSource);
-    const env = { ...goEnv, CGO_ENABLED: "0" };
+    const env = { ...goEnv(), CGO_ENABLED: "0" };
     if (platform) [env.GOOS, env.GOARCH] = platform.split("-");
     execFileSync("go", ["build", "-mod=readonly", "-buildvcs=false", probe], {
       cwd: source,
@@ -146,6 +187,36 @@ export function patchedModule(root, { info, platform } = {}) {
   }
 }
 
+function replaceModules(root, work, source) {
+  execFileSync(
+    "go",
+    [
+      "mod",
+      "edit",
+      "-modfile=" + path.join(work, "go.mod"),
+      `-replace=${moduleName}=${source}`,
+      ...["core", "convo"].map(
+        (name) =>
+          `-replace=github.com/QuantumNous/astrlink/${name}=${path.resolve(root, "../..", name)}`,
+      ),
+    ],
+    { cwd: work, env: goEnv() },
+  );
+}
+
+// Keep tests in the checkout so repository-relative fixtures still resolve.
+export function stageTestModfile(root, { platform, source } = {}) {
+  source ??= patchedModule(root, { platform });
+  const { work, modfile, clean } = copyModfiles(root, "test-");
+  try {
+    replaceModules(root, work, source);
+    return { modfile, source, clean };
+  } catch (error) {
+    clean();
+    throw error;
+  }
+}
+
 export function stageModule(
   root,
   platform,
@@ -178,19 +249,7 @@ export function stageModule(
       "\n",
     );
     writeFileSync(path.join(work, "nsgo.yaml"), projectConfig(yaml, profile));
-    execFileSync(
-      "go",
-      [
-        "mod",
-        "edit",
-        `-replace=${moduleName}=${source}`,
-        ...["core", "convo"].map(
-          (name) =>
-            `-replace=github.com/QuantumNous/astrlink/${name}=${path.resolve(root, "../..", name)}`,
-        ),
-      ],
-      { cwd: work, env: goEnv },
-    );
+    replaceModules(root, work, source);
     return { work, source, clean };
   } catch (error) {
     clean();
@@ -213,7 +272,7 @@ export function resolveTarget(work, platform, profile) {
     ],
     {
       cwd: work,
-      env: { ...goEnv, GOOS, GOARCH, CGO_ENABLED: "0" },
+      env: { ...goEnv(), GOOS, GOARCH, CGO_ENABLED: "0" },
       stdio: ["ignore", "ignore", "inherit"],
     },
   );
@@ -232,7 +291,7 @@ func main(){if _, err:=project.Load("."); err!=nil{log.Fatal(err)}}
   try {
     execFileSync("go", ["run", probe], {
       cwd: work,
-      env: goEnv,
+      env: goEnv(),
       stdio: "inherit",
     });
   } finally {

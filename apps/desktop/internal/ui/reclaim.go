@@ -180,10 +180,11 @@ func (r *Reclaim) arm(label string, generation uint64) {
 // Show tells how to bring label up. The caller acts on the answer;
 // ShowBuild must be followed by Built.
 func (r *Reclaim) Show(label string) Show {
-	exists := r.Lookup(label) != nil
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.phases.show(label, exists)
+	// A concurrent build must not finish between checking for a window
+	// and reserving its label, or two callers could both get ShowBuild.
+	return r.phases.show(label, r.Lookup(label) != nil)
 }
 
 // Built ends a build Show asked for, whether or not it succeeded.

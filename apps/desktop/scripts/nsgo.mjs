@@ -15,8 +15,10 @@ import { setTimeout as delay } from "node:timers/promises";
 import { desktopProfile, devURL, linkerFlags } from "./desktop-profile.mjs";
 import {
   desktop,
+  goEnv,
   patchFiles,
   stageModule,
+  stageTestModfile,
   validateStage,
   resolveTarget,
 } from "./stage-nsgo.mjs";
@@ -85,6 +87,103 @@ const run = (cmd, args, cwd = desktop) =>
     stdio: "inherit",
     env: { ...process.env, GOWORK: "off" },
   });
+
+function runNSGoTests(execute, source, modules, tests) {
+  let output, failure;
+  try {
+    output = execute(
+      "go",
+      [
+        "test",
+        "-json",
+        "-mod=readonly",
+        "-count=1",
+        "-run",
+        "^(" + tests.join("|") + ")$",
+        ...modules,
+      ],
+      {
+        cwd: source,
+        env: goEnv(),
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "inherit"],
+      },
+    );
+  } catch (error) {
+    // A failing go test still reports individual results on stdout.
+    if (error.stdout == null) throw error;
+    output = error.stdout;
+    failure = error;
+  }
+  const pending = new Set(tests);
+  for (const line of output.toString().split(/\r?\n/)) {
+    if (!line) continue;
+    const event = JSON.parse(line);
+    if (event.Output) process.stdout.write(event.Output);
+    if (event.Action === "pass") pending.delete(event.Test);
+  }
+  if (pending.size)
+    throw new Error(
+      "Patched NSGo tests missing or not passed: " + [...pending].join(", "),
+      { cause: failure },
+    );
+  if (failure) throw failure;
+}
+
+export function testDesktop(
+  root,
+  platform,
+  args,
+  { stage = stageTestModfile, execute = execFileSync } = {},
+) {
+  const { modfile, source, clean } = stage(root, { platform });
+  try {
+    const packages = ["-modfile=" + modfile, "./..."];
+    const env = goEnv();
+    execute("go", ["vet", ...packages], { cwd: root, stdio: "inherit", env });
+    execute("go", ["test", ...packages, ...args], {
+      cwd: root,
+      stdio: "inherit",
+      env: { ...env, ASTRLINK_NSGO_PATCHED: "1" },
+    });
+
+    // These packages also contain native display tests. Only run the
+    // in-memory models, protocol checks and stubbed platform regressions.
+    const tests = [
+      "TestShowInactiveNeedsGTKConfirmation",
+      "TestWebViewConfiguresLoadsAndReports",
+      "TestTrayClickReportsCurrentBoundsWithoutChangingCallbacks",
+      "TestWindowClosingCancels",
+      "TestWindowCapabilitiesFromAppAndTrayScopes",
+      "TestValidateItemAllDeclaredKinds",
+      "TestValidateItemRejectsInvalid",
+      "TestLoginLaunchHandoff",
+    ];
+    const modules = [
+      "./core",
+      "./desktop",
+      "./internal/driver",
+      "./internal/engine",
+    ];
+    if (platform.startsWith("linux-")) {
+      modules.push("./internal/platform/linux");
+      tests.push(
+        "TestShowInactiveRefusesWithoutX11",
+        "TestLoginProgramPrefersLauncherOutsideImage",
+      );
+    } else if (platform.startsWith("windows-")) {
+      modules.push("./internal/platform/windows");
+      tests.push(
+        "TestWebFocusRespectsNoActivate",
+        "TestWebWithoutRuntimeReportsPermanentFailure",
+        "TestWindowCloseDoesNotCommitToDestruction",
+      );
+    }
+    runNSGoTests(execute, source, modules, tests);
+  } finally {
+    clean();
+  }
+}
 
 function frontendOptions(root) {
   return {
@@ -458,9 +557,10 @@ export async function main([command, ...args]) {
     }
     return;
   }
+  if (command === "test") return testDesktop(desktop, platform, args);
   if (command === "verify") return verifyDesktop(options);
   if (!["dev", "start", "build"].includes(command))
-    throw new Error("Expected dev, start, build, prepare or verify");
+    throw new Error("Expected dev, start, build, prepare, test or verify");
   patchFiles(desktop);
   if (profile.development) run("bun", ["run", "branding:sync"]);
   if (!args.includes("--staged")) run("bun", ["run", "sidecar:build"]);
