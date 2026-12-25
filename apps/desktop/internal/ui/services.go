@@ -107,16 +107,15 @@ func (t Tray) TrayState(tray *prefs.TrayPreferences) (TrayStateSnapshot, error) 
 }
 
 // TrayAction performs an action the popover asks for.
-func (t Tray) TrayAction(action TrayAction) error { return t.a.tray.perform(action) }
-
-// TrayPopoverResize follows the popover's content height, height CSS
-// pixels drawn at devicePixelRatio.
-func (t Tray) TrayPopoverResize(height, devicePixelRatio float64) error {
-	return t.a.tray.resize(height, devicePixelRatio)
+func (t Tray) TrayAction(action TrayAction) error {
+	// Native ACP links are private to the panel.
+	if action.Kind == TrayNavigate {
+		if err := checkNavigation(action.Page); err != nil {
+			return err
+		}
+	}
+	return t.a.tray.perform(action)
 }
-
-// TrayPopoverHide closes the popover: Escape or a click beside the panel.
-func (t Tray) TrayPopoverHide() { t.a.tray.dismiss() }
 
 // TakeTrayNavigation hands over the page the tray last asked the main
 // window to open, once.

@@ -257,7 +257,8 @@ func TestTheWidgetKeepsItsPlansThroughCachedAndFailedReads(t *testing.T) {
 
 func TestFormattingHelpers(t *testing.T) {
 	for tokens, want := range map[int64]string{
-		912: "912", 1_230: "1.2K", 348_000: "348K", 1_200_000: "1.2M", 48_000_000: "48M", 2_000_000_000: "2B", -5: "0",
+		912: "912", 1_000: "1K", 1_230: "1.2K", 1_250: "1.3K", 1_750: "1.8K",
+		348_000: "348K", 1_200_000: "1.2M", 48_000_000: "48M", 2_000_000_000: "2B", -5: "0",
 	} {
 		if got := formatTokens(tokens); got != want {
 			t.Fatalf("formatTokens(%d) = %s, want %s", tokens, got, want)
@@ -509,22 +510,6 @@ func TestLocalWindowsAreWholeSecondsInUTC(t *testing.T) {
 	}
 	if _, err := time.LoadLocation(localTimeZone()); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestThePopoverGrowsWithTheWindowsTextSize(t *testing.T) {
-	// 150% display scale and 110% text size: WebView2 draws at 1.65.
-	if width, height := popoverSize(400, 1.65, 1.5); math.Abs(width-PopoverWidth*1.1) > 1e-9 || math.Abs(height-440) > 1e-9 {
-		t.Fatalf("size = %v × %v", width, height)
-	}
-	// Elsewhere CSS pixels are the window's DIPs.
-	for _, c := range [][2]float64{{2, 2}, {1, 2}, {math.NaN(), 1}, {1, 0}} {
-		if width, height := popoverSize(400, c[0], c[1]); width != PopoverWidth || height != 400 {
-			t.Fatalf("%v: size = %v × %v", c, width, height)
-		}
-	}
-	if width, height := popoverSize(400, 10, 1); width != PopoverWidth*popoverMaxZoom || height != 400*popoverMaxZoom {
-		t.Fatalf("size = %v × %v", width, height)
 	}
 }
 

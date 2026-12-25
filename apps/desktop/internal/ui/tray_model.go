@@ -15,13 +15,12 @@ import (
 
 	"github.com/QuantumNous/astrlink/desktop/internal/core"
 	"github.com/QuantumNous/astrlink/desktop/internal/currency"
+	"github.com/QuantumNous/astrlink/desktop/internal/nativeui"
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
 )
 
-// The tray is the dashboard for a hidden window: a custom-drawn popover
-// (its own web page, rendered by the app's React design system) next to the
-// icon. It reads the Core view, the tray preferences and a UsageDigest the
-// tray collects on a timer while the gateway is ready. The icon, tooltip and
+// The native tray panel reads the Core view, tray preferences and a UsageDigest
+// collected on a timer while the gateway is ready. The icon, tooltip and
 // macOS status-item title are derived from the same state by trayModel.
 
 const (
@@ -37,14 +36,8 @@ const (
 	// newer ones.
 	maxPrivacyKinds = 16
 
-	// PopoverWidth is the popover page's width in CSS pixels,
-	// TRAY_POPOVER_WIDTH in the frontend.
-	PopoverWidth         = 360.0
-	popoverInitialHeight = 320.0
-	// popoverMaxZoom: Windows text size tops out at 225%; anything beyond
-	// is a bogus report.
-	popoverMaxZoom   = 3.0
-	popoverMinHeight = 96.0
+	// PopoverWidth is the native panel width before text scaling.
+	PopoverWidth = 360.0
 	// popoverMaxHeight is the bound before the work area itself clamps the
 	// window; a folded subscription list of ten rows plus today's numbers
 	// fits under it.
@@ -427,25 +420,9 @@ func truncate(text string, maxChars int) string {
 	return string(runes[:max(maxChars-1, 0)]) + "…"
 }
 
-func formatTokens(tokens int64) string {
-	value := float64(max(tokens, 0))
-	switch {
-	case value >= 1e9:
-		return trimDecimal(value/1e9, "B")
-	case value >= 1e6:
-		return trimDecimal(value/1e6, "M")
-	case value >= 1e3:
-		return trimDecimal(value/1e3, "K")
-	}
-	return strconv.FormatInt(max(tokens, 0), 10)
-}
+func formatTokens(tokens int64) string { return nativeui.FormatCompact(tokens) }
 
-func trimDecimal(value float64, unit string) string {
-	if value >= 100 {
-		return strconv.FormatInt(int64(math.Round(value)), 10) + unit
-	}
-	return strings.TrimSuffix(strconv.FormatFloat(value, 'f', 1, 64), ".0") + unit
-}
+func oneDecimal(n float64) string { return nativeui.FormatOneDecimal(n) }
 
 func percentOf(part, whole int64) uint8 {
 	if whole <= 0 {
@@ -827,22 +804,6 @@ func collectedUsage(tray prefs.TrayPreferences, widgetPlaced bool) prefs.TrayUsa
 		usage.SubscriptionWindows = true
 	}
 	return usage
-}
-
-// popoverSize is the window size for popover content height CSS pixels
-// tall, drawn at devicePixelRatio in a window of scaleFactor. Windows folds
-// its Text size accessibility setting into the page's pixel ratio but not
-// into the window's scale factor, so at 110% the page lays out 10% larger
-// than its window and loses its right and bottom edges.
-func popoverSize(height, devicePixelRatio, scaleFactor float64) (float64, float64) {
-	zoom := devicePixelRatio / scaleFactor
-	// A ratio read just before a move to a sharper monitor must not shrink
-	// the window below its content.
-	if math.IsNaN(zoom) || math.IsInf(zoom, 0) {
-		zoom = 1
-	}
-	zoom = math.Min(math.Max(zoom, 1), popoverMaxZoom)
-	return PopoverWidth * zoom, height * zoom
 }
 
 // anchorBelow: menu-bar icons sit in the top half of the work area and get

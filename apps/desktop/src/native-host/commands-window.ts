@@ -36,9 +36,6 @@ export const windowCommands = {
   tray_state: (a: { tray?: TrayPreferences | null }) =>
     Tray.trayState(a.tray ?? null),
   tray_action: (a: { action: TrayAction }) => Tray.trayAction(a.action),
-  tray_popover_resize: (a: { height: number; devicePixelRatio: number }) =>
-    Tray.trayPopoverResize(a.height, a.devicePixelRatio),
-  tray_popover_hide: () => Tray.trayPopoverHide(),
   take_tray_navigation: () => Tray.takeTrayNavigation(),
 
   show_trajectory_inspector: (a: { selection: unknown }) =>

@@ -16,28 +16,34 @@ import (
 // a fresh endpoint and cancellation scope. Mutable state belongs to the graph
 // except for the atomic liveness check used by worker and AppKit callbacks.
 type Surface struct {
-	ID                  uint64
-	Label               string
-	app                 *App
-	window              *desktop.Window
-	listeners           *core.Scope
-	view                *core.Ref
-	options             WindowOptions
-	closed              atomic.Bool
-	epoch               uint64
-	page                *endpoint
-	frame               Rectangle
-	state               windowState
-	ready               func()
-	shown               bool   // initial OnReadyToShow callback already queued
-	foreground          bool   // presentation requested and not since hidden
-	presentGen          uint64 // Hide invalidates queued failures for this presentation
-	stopDeadline        func() bool
-	webCreated          bool
-	loadFailed          bool
-	fatalInit           bool
-	failureQueued       bool
-	onClosing, onClosed func()
+	ID                    uint64
+	Label                 string
+	app                   *App
+	window                *desktop.Window
+	listeners             *core.Scope
+	view                  *core.Ref
+	native, fitContent    bool
+	fitted                bool
+	fittedSize            core.Size
+	pendingUnanchoredShow bool
+	options               WindowOptions
+	closed                atomic.Bool
+	epoch                 uint64
+	page                  *endpoint
+	frame                 Rectangle
+	state                 windowState
+	ready                 func()
+	shown                 bool   // initial OnReadyToShow callback already queued
+	foreground            bool   // presentation requested and not since hidden
+	presentGen            uint64 // Hide invalidates queued failures for this presentation
+	stopDeadline          func() bool
+	webCreated            bool
+	loadFailed            bool
+	fatalInit             bool
+	failureQueued         bool
+	onClosing, onClosed   func()
+	onHidden              func()
+	onPlacementError      func(error)
 }
 
 type endpoint struct {
@@ -96,6 +102,7 @@ func (s *Surface) detach() {
 }
 
 func (s *Surface) detachForClose() {
+	s.pendingUnanchoredShow = false
 	s.foreground = false
 	s.ready = nil
 	s.detach()

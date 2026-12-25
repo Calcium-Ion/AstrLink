@@ -2,11 +2,11 @@ package ui
 
 import (
 	"os"
-	"runtime"
 	"testing"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
 	"github.com/QuantumNous/astrlink/desktop/internal/bridge"
@@ -131,25 +131,25 @@ func TestWaylandRawApprovalUsesOneLocalizedActionableNotification(t *testing.T) 
 }
 
 func TestTrayPopoverTransparencyFollowsCompositor(t *testing.T) {
-	for _, supported := range []bool{false, true} {
-		name := "opaque"
-		if supported {
-			name = "transparent"
+	for _, os := range []core.OS{core.OSLinux, core.OSMacOS, core.OSWindows} {
+		for _, supported := range []bool{false, true} {
+			t.Run("panel", func(t *testing.T) {
+				env := core.Environment{OS: os, Idiom: core.IdiomDesktop}
+				env.WindowCapabilities.Transparent = supported
+				m, a, run := windowModel(t, env)
+				run(func() { a.tray.buildPopover(&shell.Tray{}) })
+				want := desktop.WindowMaterialPopover
+				if os == core.OSLinux {
+					want = desktop.WindowMaterialNone
+				}
+				if len(m.Opened) != 1 {
+					t.Fatalf("panel count %d", len(m.Opened))
+				}
+				panel := m.Surface("index:0")
+				if c := panel.Config(); c.Kind != nsgotest.SurfacePanel || c.Transparent || !c.HideOnBlur || c.Material != want || len(panel.QueryMounted("id:desktop-page")) != 0 || len(panel.QueryMounted("id:tray.root")) != 1 {
+					t.Fatalf("native panel on %v (transparent support %v): %+v", os, supported, c)
+				}
+			})
 		}
-		t.Run(name, func(t *testing.T) {
-			env := core.Environment{OS: core.OSLinux, Idiom: core.IdiomDesktop}
-			env.WindowCapabilities.Transparent = supported
-			m, a, run := windowModel(t, env)
-			run(func() { a.tray.buildPopover(&shell.Tray{}) })
-			_, patched := any((*core.Ref)(nil)).(interface{ SetWebTransparent(bool) })
-			want := supported && (patched || runtime.GOOS == "darwin")
-			if len(m.Opened) != 1 || m.Opened[0].Kind != nsgotest.SurfacePanel || m.Opened[0].Transparent != want {
-				t.Fatalf("popover options: %+v", m.Opened)
-			}
-			commands := m.Surface("index:0").FindMounted("id:desktop-page").WebCommands
-			if (len(commands) != 0 && commands[0].Value == "1") != (patched && want) {
-				t.Fatalf("WebView transparency commands: %+v", commands)
-			}
-		})
 	}
 }

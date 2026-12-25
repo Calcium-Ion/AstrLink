@@ -1,0 +1,391 @@
+package shell
+
+import (
+	"errors"
+	"slices"
+	"sync/atomic"
+	"testing"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
+	"github.com/nsgo-dev/nsgo/nsgotest"
+)
+
+func testNativePanel(t *testing.T, m *nsgotest.App, o NativePanelOptions, mount NativeMount) (*Surface, *nsgotest.Surface) {
+	t.Helper()
+	s := worker(m, func() *Surface { return NewNativePanel("native", o, mount) })
+	if !s.IsNative() || s.IsDestroyed() {
+		t.Fatal("missing native panel")
+	}
+	return s, m.Surface("index:0")
+}
+
+func TestNativePanelLifetime(t *testing.T) {
+	m, a, router := testApp(t)
+	m.SetEnvironment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Lifecycle: core.LifecycleActive})
+	var content *core.Scope
+	var enqueue func(func())
+	var ready, hidden, closing, closed, actions atomic.Int32
+	o := NativePanelOptions{Width: 300, Height: 140, HideOnBlur: true, Transparent: true, Material: desktop.WindowMaterialPopover}
+	s, panel := testNativePanel(t, m, o, func(cx *core.Scope, dispatch func(func())) core.Node {
+		content, enqueue = cx, dispatch
+		return core.View{TestID: "card", Style: core.Style{FlexGrow: 1}, OnPress: func(core.PressEvent) {
+			dispatch(func() {
+				if w := Lookup("native"); w != nil && w.IsVisible() {
+					actions.Add(1)
+				}
+			})
+		}}
+	})
+	if cfg := panel.Config(); cfg.Kind != nsgotest.SurfacePanel || !cfg.Hidden || !cfg.HideOnBlur || !cfg.Transparent || cfg.Material != desktop.WindowMaterialNone {
+		t.Fatalf("wrong opening options: %+v", cfg)
+	}
+	if s.view != nil || s.page != nil || len(panel.QueryMounted("id:desktop-page")) != 0 || worker(m, ReloadAll) {
+		t.Fatal("native surface created or reloaded a WebView")
+	}
+	worker(m, func() bool {
+		s.OnClosing(func() { closing.Add(1) })
+		s.OnHidden(func() { hidden.Add(1) })
+		s.OnClosed(func() { closed.Add(1) })
+		s.OnReadyToShow(func() { ready.Add(1); s.Show() })
+		return true
+	})
+	drainWindowCallbacks(m, a)
+	if ready.Load() != 1 || !worker(m, s.IsVisible) || s.stopDeadline != nil {
+		t.Fatal("native show waited for a WebView")
+	}
+	panel.Press("id:card")
+	drainWindowCallbacks(m, a)
+	if actions.Load() != 1 {
+		t.Fatal("panel action failed to round-trip through the worker")
+	}
+	panel.BlurWindow()
+	panel.BlurWindow()
+	drainWindowCallbacks(m, a)
+	if hidden.Load() != 1 || closing.Load() != 0 || worker(m, s.IsVisible) || worker(m, s.IsFocused) {
+		t.Fatal("blur did not deliver exactly one hide")
+	}
+	worker(m, func() bool {
+		s.Show()
+		s.Hide()
+		s.Hide()
+		s.Show()
+		s.Focus()
+		return true
+	})
+	drainWindowCallbacks(m, a)
+	if hidden.Load() != 2 || !worker(m, s.IsVisible) || content.Disposed() || len(m.Surfaces()) != 1 {
+		t.Fatalf("panel reuse failed, hidden = %d", hidden.Load())
+	}
+	if !worker(m, s.IsFocused) || !s.state.focused {
+		t.Fatal("focus did not return to the reopened panel")
+	}
+	if panel.Close() {
+		t.Fatal("user close bypassed OnClosing")
+	}
+	drainWindowCallbacks(m, a)
+	if closing.Load() != 1 || s.IsDestroyed() {
+		t.Fatal("intercepted close disposed the panel")
+	}
+
+	// Hold the callback queue until the surface has been retired.
+	release := make(chan struct{})
+	a.callbacks.add(func() {
+		select {
+		case <-release:
+		case <-a.ctx.Done():
+		}
+	})
+	m.Post(func() { enqueue(func() { actions.Add(1) }) })
+	m.Settle()
+	worker(m, func() bool { s.Destroy(); s.Close(); return true })
+	close(release)
+	drainWindowCallbacks(m, a)
+	if !s.IsDestroyed() || !s.listeners.Disposed() || !content.Disposed() || closed.Load() != 1 || actions.Load() != 1 || len(a.windows) != 0 {
+		t.Fatal("destroy leaked scopes, callbacks or label")
+	}
+	if len(router.attached) != 0 || len(router.detached) != 0 || len(router.events) != 0 {
+		t.Fatal("native panel interacted with the bridge")
+	}
+}
+
+func TestNativePanelLabelAndReload(t *testing.T) {
+	m, _, router := testApp(t)
+	mount := func(*core.Scope, func(func())) core.Node { return core.Text{TestID: "card", Content: "Ready"} }
+	o := NativePanelOptions{Width: 300, Height: 160, Material: desktop.WindowMaterialPopover}
+	s, panel := testNativePanel(t, m, o, mount)
+	if panel.Config().Material != o.Material {
+		t.Fatal("opaque panel lost material")
+	}
+	web, page := testWindow(t, m, "main")
+	page.PostMessage("id:desktop-page", readyMessage)
+	ep := web.page
+	if web.IsNative() || !worker(m, func() bool {
+		return NewNativePanel("native", o, mount) == s && NewWindow("native", WindowOptions{}) == nil &&
+			NewNativePanel("main", o, mount) == nil && Lookup("main") == web
+	}) || len(m.Surfaces()) != 2 {
+		t.Fatal("label collision created or returned the wrong surface")
+	}
+	worker(m, func() bool { s.Show(); return true })
+	if !worker(m, ReloadAll) || ep.ctx.Err() == nil || len(router.attached) != 1 || len(router.detached) != 1 || router.detached[0] != ep.caller {
+		t.Fatal("reload did not retire just the WebView")
+	}
+	commands := page.FindMounted("id:desktop-page").WebCommands
+	if len(commands) == 0 || commands[len(commands)-1].Command != nsgotest.WebReload {
+		t.Fatalf("sibling WebView did not reload: %+v", commands)
+	}
+	if !worker(m, s.IsVisible) || !panel.Exists("id:card") || s.page != nil || s.view != nil {
+		t.Fatal("reload disturbed the native panel")
+	}
+}
+
+func TestNativePanelPlacement(t *testing.T) {
+	for _, tc := range []struct {
+		name                       string
+		place, anchor, transparent bool
+	}{
+		{"anchored", true, true, true},
+		{"X11", true, false, false},
+		{"Wayland", false, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, _, router := testAppOn(t, core.OSLinux)
+			primary := Rectangle{20, 40, 1000, 720}
+			secondary := Rectangle{-960, 30, 960, 690}
+			bounds := func(r Rectangle) core.Bounds {
+				return core.Bounds{Origin: core.Point{X: core.Points(r.X), Y: core.Points(r.Y)}, Size: core.Size{Width: core.Points(r.Width), Height: core.Points(r.Height)}}
+			}
+			m.SetEnvironment(core.Environment{
+				OS: core.OSLinux, Idiom: core.IdiomDesktop,
+				WindowCapabilities: desktop.WindowCapabilities{Place: tc.place, Transparent: tc.transparent},
+				Displays: []core.DisplayInfo{
+					{ID: "left", Frame: bounds(Rectangle{-960, 0, 960, 720}), VisibleFrame: bounds(secondary), Scale: 2},
+					{ID: "main", Main: true, Frame: bounds(Rectangle{0, 0, 1040, 800}), VisibleFrame: bounds(primary), Scale: 1},
+				},
+			})
+			tray := worker(m, func() *Tray {
+				tray, err := NewTray(TrayOptions{Title: "Native", Click: func() {}})
+				if err != nil {
+					t.Error(err)
+				}
+				return tray
+			})
+			icon := bounds(Rectangle{-500, 4, 20, 20})
+			wantWork := primary
+			if tc.anchor {
+				m.ClickTrayTitle("Native", core.MouseButtonLeft, icon)
+				wantWork = secondary
+			}
+			var height *core.Signal[core.Points]
+			var work Rectangle
+			o := NativePanelOptions{Width: 1080, Height: 2880, FitContent: true, Transparent: true, Material: desktop.WindowMaterialPopover, Tray: tray, Gap: 2}
+			s, panel := testNativePanel(t, m, o, func(cx *core.Scope, _ func(func())) core.Node {
+				work = WorkAreaForTray(tray)
+				height = core.NewSignal(cx, core.Points(120))
+				return core.View{TestID: "card", StyleFunc: func() core.Style {
+					return core.Style{Width: core.Pt(320), Height: core.Pt(height.Get())}
+				}}
+			})
+			if work != wantWork || panel.Config().Material != desktop.WindowMaterialNone || panel.Config().Transparent != tc.transparent || s.options.Transparent != tc.transparent {
+				t.Fatalf("work area %+v, config %+v", work, panel.Config())
+			}
+			worker(m, func() bool { s.Show(); return true })
+			if !worker(m, s.IsVisible) || s.stopDeadline != nil || len(router.attached) != 0 {
+				t.Fatal("native panel did not show directly")
+			}
+			for i, h := range []int{120, 380, 80} {
+				m.Post(func() { height.Set(core.Points(h)) })
+				m.Settle()
+				got := worker(m, s.Bounds)
+				if got.Width != 320 || got.Height != h {
+					t.Fatalf("fitted frame = %+v, want 320 x %d", got, h)
+				}
+				var moves []core.WindowFrame
+				var shows []nsgotest.WindowRequest
+				for _, req := range panel.Window() {
+					switch req.Action {
+					case nsgotest.WindowSetFrame:
+						moves = append(moves, req.Frame)
+					case nsgotest.WindowShow:
+						shows = append(shows, req)
+					}
+				}
+				if len(shows) != 1 {
+					t.Fatalf("show requests: %+v", shows)
+				}
+				switch {
+				case !tc.place:
+					if len(moves) != 0 || shows[0].Placement != 0 || shows[0].AnchorBounds != (core.Bounds{}) {
+						t.Fatal("attempted absolute positioning on Wayland")
+					}
+				case tc.anchor:
+					if len(moves) != 0 || shows[0].AnchorBounds != anchorWithGap(icon, 2) || got.X != -650 || got.Y != 32 {
+						t.Fatalf("anchored frame %+v, commands %+v", got, panel.Window())
+					}
+				default:
+					want := core.WindowFrame{Move: true, X: 360, Y: core.Points(40 + (720-h)/2)}
+					if len(moves) != i+1 || moves[i] != want {
+						t.Fatalf("moves %+v, want move %d = %+v", moves, i+1, want)
+					}
+				}
+			}
+			if !slices.ContainsFunc(panel.Window(), func(req nsgotest.WindowRequest) bool {
+				return req.Action == nsgotest.WindowFitSize && req.Frame.Height == 80
+			}) {
+				t.Fatal("no fitted size after shrink")
+			}
+		})
+	}
+}
+
+func TestNativePanelTrayClosingPolicy(t *testing.T) {
+	m, a, _ := testApp(t)
+	tray := worker(m, func() *Tray {
+		tray, err := NewTray(TrayOptions{Title: "Native"})
+		if err != nil {
+			t.Error(err)
+		}
+		return tray
+	})
+	o := NativePanelOptions{Tray: tray, Width: 300, Height: 140, HideOnBlur: true}
+	s, panel := testNativePanel(t, m, o, func(*core.Scope, func(func())) core.Node { return core.Text{Content: "Tray"} })
+	var closing, failures atomic.Int32
+	err := errors.New("placement unavailable")
+	worker(m, func() bool {
+		s.OnClosing(func() { closing.Add(1) })
+		s.OnPlacementError(func(got error) {
+			if errors.Is(got, err) && !s.IsVisible() {
+				failures.Add(1)
+			}
+		})
+		s.Show()
+		s.Hide()
+		s.Show()
+		return true
+	})
+	drainWindowCallbacks(m, a)
+	if closing.Load() != 0 {
+		t.Fatal("explicit hide re-entered the tray closing policy")
+	}
+	panel.BlurWindow()
+	drainWindowCallbacks(m, a)
+	if closing.Load() != 1 {
+		t.Fatal("blur missed the existing tray closing policy")
+	}
+
+	worker(m, func() bool { s.Show(); return true })
+	// nsgotest has no placement failure event. Mirror NSGo's transition
+	// to hidden before invoking the shell handler.
+	m.Post(func() { s.window.Hide(); s.placementFailed(err) })
+	m.Settle()
+	drainWindowCallbacks(m, a)
+	if failures.Load() != 1 {
+		t.Fatal("placement failure missed worker callback")
+	}
+}
+
+func TestUnanchoredFirstFit(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		hide          bool
+		width, height core.Points
+		x, y          core.Points
+	}{
+		{"early show", false, 360, 300, 460, 210},
+		{"cancel before fit", true, 360, 300, 460, 210},
+		{"oversized", false, 1080, 800, 100, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, a, _ := testAppOn(t, core.OSLinux)
+			work := core.Bounds{Size: core.Size{Width: 1280, Height: 720}}
+			env := core.Environment{OS: core.OSLinux, Idiom: core.IdiomDesktop,
+				WindowCapabilities: desktop.WindowCapabilities{Place: true},
+				Displays:           []core.DisplayInfo{{ID: "main", Main: true, Frame: work, VisibleFrame: work, Scale: 1}},
+			}
+			m.SetEnvironment(env)
+			o := NativePanelOptions{Width: 1080, Height: 2880, FitContent: true, Tray: &Tray{app: a}}
+			var s *Surface
+			// Mount before Settle so it drains all mount-time posts before
+			// attaching and committing the new surface.
+			a.scope.Run(func() {
+				post := a.post
+				a.post = func(fn func()) { fn() }
+				defer func() { a.post = post }()
+				s = NewNativePanel("native", o, func(*core.Scope, func(func())) core.Node {
+					return core.View{Style: core.Style{Width: core.Pt(tc.width), Height: core.Pt(tc.height)}}
+				})
+				s.Show()
+				if s.fitted || !s.pendingUnanchoredShow || s.window.Visible() {
+					t.Error("show did not wait for first fit")
+				}
+				if tc.hide {
+					s.Hide()
+				}
+				s.window.Scope().Post(func() {
+					if s.fitted || s.window.Visible() {
+						t.Error("a queued post presented the panel before layout")
+					}
+				})
+			})
+			m.Settle()
+			panel := m.Surface("index:0")
+			if !s.fitted || s.pendingUnanchoredShow || worker(m, s.IsVisible) == tc.hide {
+				t.Fatal("wrong presentation state after first fit")
+			}
+			want := core.WindowFrame{Move: true, X: tc.x, Y: tc.y}
+			type command struct {
+				action nsgotest.WindowAction
+				frame  core.WindowFrame
+			}
+			expectedCommands := []command{{nsgotest.WindowFitSize, core.WindowFrame{Width: tc.width, Height: tc.height}}}
+			if !tc.hide {
+				expectedCommands = append(expectedCommands, command{nsgotest.WindowSetFrame, want}, command{nsgotest.WindowShow, core.WindowFrame{}})
+			}
+			var commands []command
+			for _, req := range panel.Window() {
+				switch req.Action {
+				case nsgotest.WindowFitSize, nsgotest.WindowSetFrame, nsgotest.WindowShow:
+					commands = append(commands, command{req.Action, req.Frame})
+				}
+			}
+			if !slices.Equal(commands, expectedCommands) {
+				t.Fatalf("first presentation %+v, want %+v", commands, expectedCommands)
+			}
+			// Simulate GTK reporting its initial, positive frame late.
+			env.WindowFrame = core.WindowFrame{Move: true, Width: 1080, Height: 2880}
+			m.SetEnvironment(env)
+			m.Post(func() {
+				if frame := s.window.Frame(); frame != env.WindowFrame {
+					t.Errorf("test did not inject stale frame: %+v", frame)
+				}
+			})
+			m.Settle()
+			if got := worker(m, s.Bounds); got.Width != int(tc.width) || got.Height != int(tc.height) {
+				t.Fatalf("stale platform size replaced fitted bounds: %+v", got)
+			}
+			worker(m, func() bool { s.Hide(); s.Show(); return true })
+			moves, shows := 0, 0
+			for _, req := range panel.Window() {
+				switch req.Action {
+				case nsgotest.WindowSetFrame:
+					if req.Frame != want {
+						t.Fatalf("move %+v, want %+v", req.Frame, want)
+					}
+					moves++
+				case nsgotest.WindowShow:
+					shows++
+					if moves != shows {
+						t.Fatal("show before move")
+					}
+				}
+			}
+			expected := 2
+			if tc.hide {
+				expected = 1
+			}
+			if shows != expected || moves != expected {
+				t.Fatalf("got %d moves, %d shows", moves, shows)
+			}
+		})
+	}
+}

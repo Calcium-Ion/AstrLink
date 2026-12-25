@@ -239,6 +239,10 @@ func (s *Surface) signalReady() {
 
 func (s *Surface) OnReadyToShow(fn func()) {
 	s.do(func() {
+		if s.native {
+			s.enqueue(fn)
+			return
+		}
 		if !s.shown {
 			s.ready = fn
 			// A foreground launch can fail before the first Show or Focus.
@@ -257,6 +261,9 @@ func ReloadAll() bool {
 	reloaded := false
 	_ = a.Do(a.ctx, func() error {
 		for _, s := range a.windows {
+			if s.view == nil {
+				continue
+			}
 			s.detach()
 			s.loadFailed = false
 			s.signalReady()

@@ -2,27 +2,14 @@
 
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
-const bridge = vi.hoisted(() => ({
-  getTrayState: vi.fn(),
-  listRawAccess: vi.fn(),
-  revokeRawGrant: vi.fn(),
-  trayAction: vi.fn(),
-  trayPopoverHide: vi.fn(),
-  trayPopoverResize: vi.fn(),
-}));
-vi.mock("./bridge", () => bridge);
-vi.mock("./native-host/event", () => ({
-  listen: vi.fn().mockResolvedValue(() => {}),
-}));
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { applyQuotaDisplayMode } from "./quota-display";
 import { applyLocale } from "./i18n";
 import { defaultTrayPreferences } from "./preferences-model";
 import { parseTrayState, type TrayAction } from "./tray-model";
 import { readyTrayState } from "./tray-model.test";
-import { TrayPopoverPanel, TrayPopoverWindow } from "./TrayPopover";
+import { TrayPopoverPanel } from "./TrayPopover";
 
 const now = new Date("2026-09-22T10:00:20Z");
 
@@ -72,83 +59,7 @@ describe("TrayPopoverPanel", () => {
     });
   }
 
-  it("hides without quitting through Close, Escape, or the transparent margin", async () => {
-    bridge.getTrayState.mockResolvedValue(parseTrayState(readyTrayState));
-    bridge.trayPopoverHide.mockReset().mockResolvedValue(undefined);
-    bridge.trayAction.mockClear();
-    await act(async () => root.render(<TrayPopoverWindow />));
-
-    const panel = container.querySelector('[data-slot="tray-panel"]')!;
-    await act(async () => {
-      panel.dispatchEvent(new Event("pointerdown", { bubbles: true }));
-    });
-    expect(bridge.trayPopoverHide).not.toHaveBeenCalled();
-
-    await act(async () => {
-      container
-        .querySelector<HTMLButtonElement>('button[aria-label="关闭"]')!
-        .click();
-    });
-    expect(bridge.trayPopoverHide).toHaveBeenCalledTimes(1);
-
-    const escape = new KeyboardEvent("keydown", {
-      key: "Escape",
-      cancelable: true,
-    });
-    await act(async () => {
-      window.dispatchEvent(escape);
-      panel.parentElement!.dispatchEvent(
-        new Event("pointerdown", { bubbles: true }),
-      );
-    });
-    expect(bridge.trayPopoverHide).toHaveBeenCalledTimes(3);
-    // Handled by the page, so the window does not close on it as well.
-    expect(escape.defaultPrevented).toBe(true);
-    expect(bridge.trayAction).not.toHaveBeenCalled();
-  });
-
-  it("reports its height with the pixel ratio it draws at", async () => {
-    // Windows at 150% scale and 110% text size.
-    let ratio = 1.65;
-    const ratioSpy = vi
-      .spyOn(window, "devicePixelRatio", "get")
-      .mockImplementation(() => ratio);
-    const resolutionListeners: (() => void)[] = [];
-    const matchMediaSpy = vi.spyOn(window, "matchMedia").mockImplementation(
-      (query) =>
-        ({
-          matches: false,
-          addEventListener: (_type: string, listener: () => void) => {
-            if (query.startsWith("(resolution:"))
-              resolutionListeners.push(listener);
-          },
-          removeEventListener: () => {},
-        }) as unknown as MediaQueryList,
-    );
-    const rectSpy = vi
-      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
-      .mockReturnValue(new DOMRect(0, 0, 360, 412.4));
-    try {
-      bridge.getTrayState.mockResolvedValue(parseTrayState(readyTrayState));
-      bridge.trayPopoverResize.mockReset().mockResolvedValue(undefined);
-      await act(async () => root.render(<TrayPopoverWindow />));
-      expect(bridge.trayPopoverResize).toHaveBeenLastCalledWith(413, 1.65);
-
-      // Raising the text size to 125% changes only the pixel ratio.
-      ratio = 1.875;
-      await act(async () => {
-        resolutionListeners.at(-1)!();
-        await new Promise((resolve) => requestAnimationFrame(resolve));
-      });
-      expect(bridge.trayPopoverResize).toHaveBeenLastCalledWith(413, 1.875);
-    } finally {
-      ratioSpy.mockRestore();
-      matchMediaSpy.mockRestore();
-      rectSpy.mockRestore();
-    }
-  });
-
-  it("opens the popover when the host snapshot includes Antigravity usage", async () => {
+  it("renders the preview when the host snapshot includes Antigravity usage", async () => {
     const snapshot = {
       ...readyTrayState,
       digest: {
@@ -171,65 +82,10 @@ describe("TrayPopoverPanel", () => {
         ],
       },
     };
-    bridge.getTrayState.mockImplementation(async () =>
-      parseTrayState(snapshot),
-    );
-    bridge.trayPopoverResize.mockResolvedValue(undefined);
-
-    await act(async () => root.render(<TrayPopoverWindow />));
-
+    await render(snapshot);
     expect(container.querySelector('[data-slot="tray-panel"]')).not.toBeNull();
     expect(container.textContent).toContain("Antigravity");
     expect(container.textContent).toContain("claude-sonnet-4-6");
-  });
-
-  it("lists running raw grants and revokes one", async () => {
-    const running = {
-      grant_id: "rawgrant_2222222222222222",
-      request_id: "req_raw_01",
-      status: "approved",
-      decision: "window_5m",
-      scope: "all_requests",
-      reason: "debugging",
-      client_name: "Codex",
-      created_at: "2026-09-28T10:00:00Z",
-      expires_at: new Date(Date.now() + 5 * 60_000).toISOString(),
-    };
-    bridge.getTrayState.mockResolvedValue(
-      parseTrayState({
-        ...readyTrayState,
-        view: { ...readyTrayState.view, active_raw_grants: 1 },
-      }),
-    );
-    bridge.listRawAccess
-      .mockReset()
-      .mockResolvedValueOnce({
-        pending: [],
-        active: [running],
-        unlocked: false,
-      })
-      .mockResolvedValue({ pending: [], active: [], unlocked: false });
-    bridge.revokeRawGrant
-      .mockReset()
-      .mockResolvedValue({ ...running, status: "revoked" });
-    await act(async () => root.render(<TrayPopoverWindow />));
-    await act(async () => {});
-
-    const grants = container.querySelector('[data-slot="active-raw-grants"]');
-    expect(grants?.textContent).toContain("可读取原文的 Agent");
-    expect(grants?.textContent).toContain("Codex");
-    expect(grants?.textContent).toContain("所有请求 · 剩余 ");
-
-    await act(async () => grants!.querySelector("button")!.click());
-    await act(async () => {});
-
-    expect(bridge.revokeRawGrant).toHaveBeenCalledExactlyOnceWith(
-      "rawgrant_2222222222222222",
-    );
-    expect(bridge.listRawAccess).toHaveBeenCalledTimes(2);
-    expect(
-      container.querySelector('[data-slot="active-raw-grants"]'),
-    ).toBeNull();
   });
 
   it("shows the gateway, today's numbers and subscription windows by default", async () => {
