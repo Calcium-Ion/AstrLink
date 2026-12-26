@@ -254,7 +254,32 @@ export interface RelayLauncher {
 }
 
 export const stdioClients = ["lody", "t3_code", "paseo"] as const;
-export type StdioPreset = (typeof stdioClients)[number] | "generic";
+export const setupClients = [...stdioClients, "generic"] as const;
+export type StdioPreset = (typeof setupClients)[number];
+
+export function mcpServerName(launcher: RelayLauncher) {
+  return launcher.instance === "dev" ? "acp-link-dev" : "acp-link";
+}
+
+/** MCP clients spawn the launcher directly. Keep every argument literal. */
+export function mcpPreset(
+  launcher: RelayLauncher,
+  host: StdioPreset,
+  role: string,
+  directory: string,
+) {
+  const name = mcpServerName(launcher);
+  const args = ["--instance", launcher.instance, "mcp"];
+  if (role) args.push("--role", role);
+  if (directory) args.push("--cwd", directory);
+  const server = {
+    ...(host === "paseo" ? { type: "stdio" } : {}),
+    command: launcher.path,
+    args,
+  };
+  const json = JSON.stringify({ mcpServers: { [name]: server } }, null, 2);
+  return { name, args, json };
+}
 
 export const editorNames: Record<RelayEditorID, string> = {
   zed: catalogClientName("zed"),
@@ -312,7 +337,7 @@ export function paseoSnippet(launcher: RelayLauncher, target: LauncherTarget) {
 export function editorSnippet(
   editor: RelayEditorID | null,
   launcher: RelayLauncher,
-  routes: RelayRoute[],
+  routes: LauncherTarget[],
   suffix: string,
 ) {
   const servers: Record<string, object> = {};

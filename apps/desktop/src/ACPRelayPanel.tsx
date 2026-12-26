@@ -539,6 +539,7 @@ export function ACPRelayPanel({
               onEditorsChanged={() => void refreshEditors()}
               onToolsChanged={() => void refreshTools()}
               onOpenActivity={openActivity}
+              onOpenRoles={() => setView("roles")}
             />
           )}
         </div>

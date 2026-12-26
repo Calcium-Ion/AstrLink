@@ -15,6 +15,7 @@ import {
   editorNames,
   sharedRoutes,
   stdioClients,
+  setupClients,
   usersOf,
   type AgentRow,
   type RelayAction,
@@ -779,51 +780,38 @@ function CallersPanel({
               hint={t("acpRelay.editors.hint")}
             />
             <ul>
-              {stdioClients.map((host) => {
-                const name = clientHostName(host);
+              {setupClients.map((preset) => {
+                const generic = preset === "generic";
+                const name = generic
+                  ? t("acpRelay.other.title")
+                  : clientHostName(preset);
                 return (
                   <CallerRow
-                    key={host}
-                    icon={<ClientHostMark clientHost={host} size={20} />}
-                    title={name}
-                    line={
-                      <p className="truncate text-xs text-text-secondary">
-                        {t(`acpRelay.other.hints.${host}`)}
-                      </p>
+                    key={preset}
+                    icon={
+                      generic ? (
+                        <Terminal className="size-5 text-text-secondary" />
+                      ) : (
+                        <ClientHostMark clientHost={preset} size={20} />
+                      )
                     }
+                    title={name}
+                    line={null}
                     action={
                       <Button
                         type="button"
                         size="sm"
                         variant="outline"
-                        aria-label={t("acpRelay.other.openPreset", { name })}
-                        onClick={() => onStdio(host)}
+                        aria-label={t("acpRelay.guide.open", { name })}
+                        onClick={() => onStdio(preset)}
                       >
-                        {t("acpRelay.other.showPreset")}
+                        {t("acpRelay.guide.setup")}
+                        <ChevronRight />
                       </Button>
                     }
                   />
                 );
               })}
-              <CallerRow
-                icon={<Terminal className="size-5 text-text-secondary" />}
-                title={t("acpRelay.other.title")}
-                line={
-                  <p className="truncate text-xs text-text-secondary">
-                    {t("acpRelay.other.hint")}
-                  </p>
-                }
-                action={
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => onStdio("generic")}
-                  >
-                    {t("acpRelay.other.action")}
-                  </Button>
-                }
-              />
             </ul>
           </section>
           <section>
@@ -880,6 +868,7 @@ export function ACPRelaySetup({
   onEditorsChanged,
   onToolsChanged,
   onOpenActivity,
+  onOpenRoles,
 }: {
   isReady: boolean;
   status: RelayStatus | null;
@@ -890,7 +879,8 @@ export function ACPRelaySetup({
   onChange: (action: RelayAction) => void;
   onEditorsChanged: () => void;
   onToolsChanged: () => void;
-  onOpenActivity: (turn: string) => void;
+  onOpenActivity: (turn: string | null) => void;
+  onOpenRoles: () => void;
 }) {
   const t = useT();
   const [detail, setDetail] = useState("");
@@ -1024,6 +1014,14 @@ export function ACPRelaySetup({
       {stdio && (
         <ACPStdioDialog
           initialPreset={stdio}
+          onRoles={() => {
+            setStdio(null);
+            onOpenRoles();
+          }}
+          onTasks={() => {
+            setStdio(null);
+            onOpenActivity(null);
+          }}
           editorSettings={
             <EditorSettings
               editors={editors}

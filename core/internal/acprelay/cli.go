@@ -26,6 +26,7 @@ const usage = `usage: astrlink-acp [--instance default|dev] role list | show ID 
        astrlink-acp [--instance default|dev | --remote profile] list
        astrlink-acp [--instance default|dev] stdio <route-id> [--cwd directory]
        astrlink-acp [--instance default|dev] stdio --role ID [--cwd directory]
+       astrlink-acp [--instance default|dev] mcp [--role ID ...] [--cwd directory]
        astrlink-acp [--instance default|dev] run <route-id> [--cwd directory] [--session id] [--caller tool] [--approval desktop|caller] [--async] -- <task>
        astrlink-acp [--instance default|dev | --remote profile] permit allow|deny|ask <ticket>
        astrlink-acp login <https://server> [--name profile] [--token-file file]
@@ -39,6 +40,7 @@ const usage = `usage: astrlink-acp [--instance default|dev] role list | show ID 
        astrlink-acp [--instance default|dev | --remote profile] watch <task-id> [--once] [--after cursor]
        astrlink-acp [--instance default|dev | --remote profile] approve|deny|ask <task-id> <request-id>
 stdio --role uses a local single role. The ACP client handles tool approvals.
+mcp serves local roles and groups over stdio. Repeat --role to limit the available roles.
 Group roles require --async and run 2 to 8 single roles in parallel.
 With --async the relay keeps the task alive. Use wait for approvals and completion, and result for the final output.
 Use watch for a stream of notification lines. Use watch --once for one event without periodic progress replies.
@@ -83,6 +85,11 @@ func runWithPaths(ctx context.Context, args []string, input io.Reader, output, l
 		return errors.New("choose a valid remote profile or a desktop instance")
 	}
 	switch args[0] {
+	case "mcp":
+		if *remote != "" {
+			return errors.New("MCP requires a local ACP Link instance")
+		}
+		return runMCP(ctx, args[1:], *instance, input, output, log, find)
 	case "worker", "login":
 		if *instance != "" || *remote != "" {
 			return errors.New("worker and login take a server address directly")

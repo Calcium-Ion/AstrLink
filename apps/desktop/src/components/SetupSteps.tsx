@@ -11,7 +11,12 @@ export function SetupSteps({
   completeLabel,
 }: {
   label: string;
-  steps: { title: string; description: string; complete: boolean }[];
+  steps: {
+    title: string;
+    description?: string;
+    complete: boolean;
+    disabled?: boolean;
+  }[];
   current: number;
   onSelect: (index: number) => void;
   completeLabel: string;
@@ -25,8 +30,10 @@ export function SetupSteps({
         <li key={step.title}>
           <Button
             aria-current={current === index ? "step" : undefined}
+            disabled={step.disabled}
             className={cn(
               "h-full w-full flex-col justify-start gap-2 px-2 py-2 text-center whitespace-normal @min-[720px]/workspace-surface:flex-row @min-[720px]/workspace-surface:gap-3 @min-[720px]/workspace-surface:px-3 @min-[720px]/workspace-surface:py-3 @min-[720px]/workspace-surface:text-left",
+              !step.description && "sm:flex-row sm:justify-center",
               current === index && "bg-accent text-accent-foreground",
             )}
             onClick={() => onSelect(index)}
@@ -55,9 +62,11 @@ export function SetupSteps({
                   <span className="sr-only"> · {completeLabel}</span>
                 ) : null}
               </span>
-              <span className="mt-1 hidden text-xs font-normal leading-relaxed text-muted-foreground @min-[720px]/workspace-surface:block">
-                {step.description}
-              </span>
+              {step.description && (
+                <span className="mt-1 hidden text-xs font-normal leading-relaxed text-muted-foreground @min-[720px]/workspace-surface:block">
+                  {step.description}
+                </span>
+              )}
             </span>
           </Button>
         </li>
