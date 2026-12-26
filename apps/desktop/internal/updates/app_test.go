@@ -1,6 +1,7 @@
 package updates
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
+	"github.com/QuantumNous/astrlink/desktop/internal/updatearchive"
 )
 
 // fakeReleases stands in for github.com, api.github.com,
@@ -194,6 +196,7 @@ func (rt rewrite) RoundTrip(r *http.Request) (*http.Response, error) {
 type fakeCore struct {
 	mu                       sync.Mutex
 	running                  bool
+	begins                   int
 	stops, starts, released  int
 	stopErr, startErr, begin error
 	// events records the install's calls in order; waitErr is what the
@@ -212,6 +215,7 @@ func (c *fakeCore) WaitForProcessTreeExit(_ context.Context, timeout time.Durati
 func (c *fakeCore) BeginUpdate() (func(), bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.begins++
 	if c.begin != nil {
 		return nil, false, c.begin
 	}
@@ -748,6 +752,35 @@ func TestAnInstallThatCannotStopCoreLeavesItRunning(t *testing.T) {
 	}
 }
 
+func TestRetryVerifiedDownloadOfflineAfterShutdownFailure(t *testing.T) {
+	h := newHarness(t, "1.0.0", nil)
+	h.releases.publish("1.1.0", false)
+	h.check()
+	ready, err := h.m.Download(t.Context())
+	if err != nil || ready.Phase != PhaseReady {
+		t.Fatalf("download: %+v %v", ready, err)
+	}
+	h.core.stopErr = errors.New("stuck")
+	if s, err := h.m.Install(t.Context()); err != nil || deref(s.ErrorCode) != "shutdown" {
+		t.Fatalf("shutdown: %+v %v", s, err)
+	}
+	h.core.stopErr = nil
+	h.m.cfg.Transport = func(bool) http.RoundTripper {
+		t.Fatal("offline retry reached the network")
+		return nil
+	}
+	before := len(h.published)
+	s, err := h.m.Download(t.Context())
+	if err != nil || s.Phase != PhaseReady || s.ErrorCode != nil || s.ErrorDetail != nil ||
+		s.DownloadedBytes != ready.DownloadedBytes || s.TotalBytes == nil || *s.TotalBytes != ready.DownloadedBytes ||
+		len(h.published) != before+1 {
+		t.Fatalf("offline retry: %+v %v", s, err)
+	}
+	if s, err := h.m.Install(t.Context()); err != nil || s.Phase != PhaseInstalling || h.relaunched != 1 {
+		t.Fatalf("offline install: %+v %v", s, err)
+	}
+}
+
 func TestACorruptedCacheIsCheckedBeforeInstalling(t *testing.T) {
 	h := newHarness(t, "1.0.0", nil)
 	h.releases.publish("1.1.0", false)
@@ -912,19 +945,32 @@ func TestALatestReleaseWithoutAManifestStillNamesItsVersion(t *testing.T) {
 	}
 }
 
-func TestFailedDeltaDownloadUsesVerifiedFullPackage(t *testing.T) {
-	h := newHarness(t, "1.0.0", func(cfg *Config) { cfg.Updater = ArchiveUpdater{} })
+// publishWithDelta offers a signed but inapplicable delta. Tests can also
+// damage the served bytes to force a fallback during download.
+func (h *harness) publishWithDelta(full []byte) manifest {
+	h.t.Helper()
 	h.releases.publish("1.1.0", false)
 	prefix := repositoryPath + "v1.1.0/"
 	name := prefix + "update-" + testTarget + ".json"
 	var m manifest
 	if err := json.Unmarshal(h.releases.files[name], &m); err != nil {
-		t.Fatal(err)
+		h.t.Fatal(err)
+	}
+	if full != nil {
+		m.Size, m.Signature = int64(len(full)), h.releases.key.sign(full)
+		h.releases.files[strings.TrimPrefix(m.URL, "https://github.com")] = full
 	}
 	file := prefix + "astrlink-1.0.0-to-1.1.0-" + testTarget + ".delta"
 	m.Deltas = []delta{{From: "1.0.0", URL: "https://github.com" + file, Signature: h.releases.key.sign([]byte("good")), Size: 4}}
-	h.releases.files[file] = []byte("evil")
+	h.releases.files[file] = []byte("good")
 	h.releases.files[name], _ = json.Marshal(m)
+	return m
+}
+
+func TestFailedDeltaDownloadUsesVerifiedFullPackage(t *testing.T) {
+	h := newHarness(t, "1.0.0", func(cfg *Config) { cfg.Updater = ArchiveUpdater{} })
+	m := h.publishWithDelta(nil)
+	h.releases.files[strings.TrimPrefix(m.Deltas[0].URL, "https://github.com")] = []byte("evil")
 	if s := h.check(); s.Phase != PhaseAvailable || h.m.pending.file.URL != m.Deltas[0].URL {
 		t.Fatalf("delta not selected: %+v", s)
 	}
@@ -935,5 +981,240 @@ func TestFailedDeltaDownloadUsesVerifiedFullPackage(t *testing.T) {
 	p := h.m.pending
 	if p.file.URL != m.URL || len(p.installer.(*archiveInstaller).offer.Deltas) != 0 || h.m.cache.verified(p.file, h.m.key) != nil {
 		t.Fatal("unverified fallback or delta still selected")
+	}
+	// The next check should use the full package without retrying the bad delta.
+	requests := h.releases.count("github.com")
+	h.setUpdates(func(u *prefs.UpdatePreferences) { u.AutoDownload = true })
+	s = h.check()
+	p = h.m.pending
+	if s.Phase != PhaseReady || s.DownloadedBytes != m.Size || s.TotalBytes == nil || *s.TotalBytes != m.Size ||
+		p.file.URL != m.URL || len(p.installer.(*archiveInstaller).offer.Deltas) != 0 ||
+		h.releases.count("github.com") != requests+2 {
+		t.Fatalf("cached fallback not reused: %+v, requests %v", s, h.releases.requests)
+	}
+}
+
+func TestArchiveFallbackPreparesBeforeCoreShutdown(t *testing.T) {
+	// Exercise the native preflight with a well-formed archive missing the
+	// platform executable (the whole application bundle on macOS).
+	src := t.TempDir()
+	if err := os.WriteFile(filepath.Join(src, "version"), []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var archive bytes.Buffer
+	if err := updatearchive.WriteArchive(&archive, src, []string{"version"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"cancel", "bad_signature", "bad_archive", "missing_executable"} {
+		t.Run(mode, func(t *testing.T) {
+			root := t.TempDir()
+			target := filepath.Join(root, "installed")
+			if err := os.Mkdir(target, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			h := newHarness(t, "1.0.0", func(cfg *Config) { cfg.Updater = ArchiveUpdater{AppPath: target} })
+			full := archive.Bytes()
+			if mode == "bad_archive" {
+				full = []byte("not an archive")
+			}
+			m := h.publishWithDelta(full)
+			if mode == "bad_signature" {
+				corrupt := bytes.Clone(full)
+				corrupt[0] ^= 1
+				h.releases.files[strings.TrimPrefix(m.URL, "https://github.com")] = corrupt
+			}
+			h.check()
+			if s, err := h.m.Download(t.Context()); err != nil || s.Phase != PhaseReady || h.m.pending.file.URL != m.Deltas[0].URL {
+				t.Fatalf("delta download: %+v %v", s, err)
+			}
+			requests := h.releases.count("github.com")
+			hold, served := make(chan struct{}), make(chan struct{}, 1)
+			h.releases.mu.Lock()
+			h.releases.hold, h.releases.served = hold, served
+			h.releases.mu.Unlock()
+			resume := sync.OnceFunc(func() { close(hold) })
+			defer resume()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan UpdateSnapshot, 1)
+			go func() {
+				s, err := h.m.Install(ctx)
+				if err != nil {
+					t.Errorf("install: %v", err)
+				}
+				done <- s
+			}()
+			select {
+			case <-served:
+			case s := <-done:
+				t.Fatalf("install finished without fallback: %+v", s)
+			case <-time.After(10 * time.Second):
+				t.Fatal("full archive download did not start")
+			}
+			h.core.mu.Lock()
+			running, begins, stops := h.core.running, h.core.begins, h.core.stops
+			h.core.mu.Unlock()
+			if !running || begins != 0 || stops != 0 {
+				t.Errorf("Core during fallback: running=%v begins=%d stops=%d", running, begins, stops)
+			}
+			if mode == "cancel" {
+				cancel()
+			} else {
+				resume()
+			}
+			var s UpdateSnapshot
+			select {
+			case s = <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("install did not finish")
+			}
+			wantPhase, wantCode := PhaseError, "install"
+			if mode == "cancel" {
+				wantPhase, wantCode = PhaseReady, "<nil>"
+			}
+			if s.Phase != wantPhase || deref(s.ErrorCode) != wantCode || !h.core.running ||
+				h.core.begins != 0 || h.core.stops != 0 || h.core.starts != 0 {
+				t.Fatalf("unexpected install result: %+v Core: %+v", s, h.core)
+			}
+			if mode == "missing_executable" && !strings.Contains(deref(s.ErrorDetail), "missing update executable") &&
+				!strings.Contains(deref(s.ErrorDetail), "invalid application bundle") {
+				t.Fatalf("expected native preflight error, got %s", deref(s.ErrorDetail))
+			}
+			if mode == "bad_signature" || mode == "cancel" {
+				p := h.m.pending
+				if p.file.URL != m.Deltas[0].URL || h.m.cache.verified(p.file, h.m.key) != nil {
+					t.Fatal("incomplete or unverified fallback displaced the signed delta")
+				}
+			}
+			if n := h.releases.count("github.com") - requests; n != 1 {
+				t.Fatalf("full archive fetched %d times", n)
+			}
+			entries, err := os.ReadDir(root)
+			if err != nil || len(entries) != 1 || entries[0].Name() != "installed" {
+				t.Fatalf("staging directory not cleaned up: %v %v", entries, err)
+			}
+		})
+	}
+}
+
+func TestArchiveFallbackRetryOffline(t *testing.T) {
+	src := t.TempDir()
+	files := []string{"astrlink", "version"}
+	for _, name := range files {
+		if err := os.WriteFile(filepath.Join(src, name), []byte("new"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var archive bytes.Buffer
+	if err := updatearchive.WriteArchive(&archive, src, files); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		mode, code            string
+		begins, stops, starts int
+	}{
+		{"ownership_conflict", "install", 0, 0, 0},
+		{"begin_failure", "shutdown", 1, 0, 0},
+		{"stop_failure", "shutdown", 1, 1, 0},
+		{"commit_failure", "install", 1, 1, 1},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			root := t.TempDir()
+			target := filepath.Join(root, "installed")
+			if err := os.Mkdir(target, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			exe := filepath.Join(target, "astrlink")
+			if err := os.WriteFile(exe, []byte("old"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := updatearchive.WriteFileList(target, []string{"astrlink"}); err != nil {
+				t.Fatal(err)
+			}
+			h := newHarness(t, "1.0.0", func(cfg *Config) { cfg.Updater = ArchiveUpdater{AppPath: target} })
+			m := h.publishWithDelta(archive.Bytes())
+			h.check()
+			if s, err := h.m.Download(t.Context()); err != nil || s.Phase != PhaseReady || h.m.pending.file.URL != m.Deltas[0].URL {
+				t.Fatalf("delta download: %+v %v", s, err)
+			}
+			p := h.m.pending
+			deltaPath := h.m.cache.path(p.file)
+			a := p.installer.(*archiveInstaller)
+			userFile := filepath.Join(target, "version")
+			switch tc.mode {
+			case "ownership_conflict":
+				if err := os.WriteFile(userFile, []byte("mine"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "begin_failure":
+				h.core.begin = errors.New("busy")
+			case "stop_failure":
+				h.core.stopErr = errors.New("stuck")
+			}
+			// Apply the portable archive on every test host, without launching
+			// a detached helper or requiring a signed macOS application bundle.
+			lateConflict := tc.mode == "commit_failure"
+			a.plan = func(work, _, target, _ string) (commitUpdate, error) {
+				dir := filepath.Join(work, "payload")
+				plan, err := planFiles(dir, target, "astrlink")
+				if err != nil {
+					return nil, err
+				}
+				return func() (bool, error) {
+					if lateConflict {
+						// An unowned file appears after preflight. The real swap
+						// must roll back the already replaced executable.
+						if err := os.WriteFile(userFile, []byte("mine"), 0o600); err != nil {
+							return false, err
+						}
+					}
+					return false, swapFiles(work, dir, target, plan, os.Rename)
+				}, nil
+			}
+			requests := h.releases.count("github.com")
+			s, err := h.m.Install(t.Context())
+			if err != nil || s.Phase != PhaseError || deref(s.ErrorCode) != tc.code || !h.core.running ||
+				h.core.begins != tc.begins || h.core.stops != tc.stops || h.core.starts != tc.starts {
+				t.Fatalf("first install: %+v %v, Core: %+v", s, err, h.core)
+			}
+			if n := h.releases.count("github.com") - requests; n != 1 || p.file.URL != m.URL ||
+				len(a.offer.Deltas) != 0 || h.m.cache.verified(p.file, h.m.key) != nil {
+				t.Fatalf("full fallback not cached and selected after %d requests: %+v", n, p.file)
+			}
+			if _, err := os.Stat(deltaPath); !os.IsNotExist(err) {
+				t.Fatalf("delta still in cache: %v", err)
+			}
+			if entries, err := os.ReadDir(root); err != nil || len(entries) != 1 || entries[0].Name() != "installed" {
+				t.Fatalf("staging directory not cleaned up: %v %v", entries, err)
+			}
+			if data, err := os.ReadFile(exe); err != nil || string(data) != "old" {
+				t.Fatalf("old executable lost: %q %v", data, err)
+			}
+			if tc.code == "install" {
+				if data, err := os.ReadFile(userFile); err != nil || string(data) != "mine" {
+					t.Fatalf("user file overwritten: %q %v", data, err)
+				}
+				if err := os.Remove(userFile); err != nil {
+					t.Fatal(err)
+				}
+			}
+			lateConflict = false
+			h.core.begin, h.core.stopErr = nil, nil
+			h.server.Close()
+			h.m.cfg.Transport = func(bool) http.RoundTripper {
+				t.Fatal("offline retry reached the network")
+				return nil
+			}
+			s, err = h.m.Download(t.Context())
+			if err != nil || s.Phase != PhaseReady || s.DownloadedBytes != m.Size || s.TotalBytes == nil || *s.TotalBytes != m.Size {
+				t.Fatalf("offline retry: %+v %v", s, err)
+			}
+			if s, err = h.m.Install(t.Context()); err != nil || s.Phase != PhaseInstalling || h.relaunched != 1 {
+				t.Fatalf("offline install: %+v %v", s, err)
+			}
+			if data, err := os.ReadFile(exe); err != nil || string(data) != "new" {
+				t.Fatalf("cached full archive not installed: %q %v", data, err)
+			}
+		})
 	}
 }

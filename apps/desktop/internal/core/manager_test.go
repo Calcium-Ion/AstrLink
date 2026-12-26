@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/QuantumNous/astrlink/desktop/internal/control"
@@ -61,15 +62,21 @@ func newTestManager(t *testing.T) (*Manager, *fakeSessions) {
 
 // fakeChild is a Core process the test drives through its events.
 type fakeChild struct {
-	pid     int
-	events  chan processEvent
-	killErr error
-	once    sync.Once
-	stdin   []byte
-	args    []string
+	pid      int
+	events   chan processEvent
+	killErr  error
+	stdinErr error
+	once     sync.Once
+	stdin    []byte
+	args     []string
 }
 
 func (c *fakeChild) Pid() int { return c.pid }
+
+func (c *fakeChild) writeStartup(payload []byte) error {
+	c.stdin = append([]byte(nil), payload...)
+	return c.stdinErr
+}
 
 func (c *fakeChild) Kill() error {
 	if c.killErr != nil {
@@ -88,7 +95,7 @@ func (c *fakeChild) terminate(how string) {
 
 func (m *Manager) setReadyForTest(generation uint64, ready Ready) {
 	m.lock()
-	defer m.unlock()
+	defer m.publishAndUnlock()
 	m.s.generation = generation
 	m.s.phase = PhaseReady
 	m.s.ready = &ready
@@ -102,7 +109,7 @@ func TestViewGenerationAcrossCoalescedRestart(t *testing.T) {
 	before, changed := m.View()
 	m.lock()
 	m.s.phase = PhaseStopped
-	m.unlock()
+	m.publishAndUnlock()
 	m.setReadyForTest(2, ready)
 	select {
 	case <-changed:
@@ -141,7 +148,7 @@ func TestTerminationClearsStaleHandshakeAndDistinguishesRequestedStop(t *testing
 	m.s.generation, m.s.phase, m.s.pid = 7, PhaseReady, 42
 	m.s.ready, m.s.health, m.s.version, m.s.capabilities = &ready, &Health{Status: "ok"}, &version, &capabilities
 	m.s.controlToken, m.s.observerToken = "control-token", "observer-token"
-	m.unlock()
+	m.publishAndUnlock()
 
 	m.handleTerminated(7, "astrlink-core exited with code 1")
 	snapshot := m.Snapshot()
@@ -152,7 +159,7 @@ func TestTerminationClearsStaleHandshakeAndDistinguishesRequestedStop(t *testing
 	m.lock()
 	tokens := m.s.controlToken + m.s.observerToken
 	m.s.generation, m.s.phase, m.s.pid = 8, PhaseStopping, 43
-	m.unlock()
+	m.publishAndUnlock()
 	if tokens != "" {
 		t.Fatal("tokens survived the exit")
 	}
@@ -177,13 +184,13 @@ func TestSnapshotReportsTheListenScopeTheRunningCoreStartedWith(t *testing.T) {
 	m.lock()
 	launch := loopbackLaunch(8317)
 	m.s.startedLaunch = &launch
-	m.unlock()
+	m.publishAndUnlock()
 	if active := m.Snapshot().InferenceListenActive; active == nil || *active != prefs.ListenLoopback {
 		t.Fatalf("active scope %v", active)
 	}
 	m.lock()
 	m.s.clearHandshake()
-	m.unlock()
+	m.publishAndUnlock()
 	if m.Snapshot().InferenceListenActive != nil {
 		t.Fatal("a cleared handshake keeps the active scope")
 	}
@@ -199,7 +206,7 @@ func TestRestartPendingTracksEveryLaunchSettingUntilTheNextStart(t *testing.T) {
 	m.lock()
 	started := m.s.launchSettings()
 	m.s.startedLaunch = &started
-	m.unlock()
+	m.publishAndUnlock()
 	changes := []func(*prefs.Preferences){
 		func(p *prefs.Preferences) { p.InferencePort++ },
 		func(p *prefs.Preferences) { p.InferenceListen = prefs.ListenAllInterfaces },
@@ -232,7 +239,7 @@ func TestRestartPendingTracksEveryLaunchSettingUntilTheNextStart(t *testing.T) {
 	m.Configure(edited)
 	m.lock()
 	m.s.clearHandshake()
-	m.unlock()
+	m.publishAndUnlock()
 	if m.Snapshot().RestartPending {
 		t.Fatal("a stopped Core has nothing to restart")
 	}
@@ -244,7 +251,7 @@ func TestFallbackNoticeTracksTheStartedPortAndClearsOnStop(t *testing.T) {
 	m.lock()
 	launch := loopbackLaunch(9000)
 	m.s.startedLaunch, m.s.ready = &launch, &ready
-	m.unlock()
+	m.publishAndUnlock()
 	// Saving new preferences must not rewrite the reason for this run's
 	// fallback.
 	saved := prefs.Default(prefs.DefaultInferencePort)
@@ -257,19 +264,19 @@ func TestFallbackNoticeTracksTheStartedPortAndClearsOnStop(t *testing.T) {
 	m.lock()
 	m.s.clearHandshake()
 	launch = loopbackLaunch(8317)
-	m.unlock()
+	m.publishAndUnlock()
 	if m.Snapshot().InferencePortFallback != nil {
 		t.Fatal("a stopped Core reports a fallback")
 	}
 	m.lock()
 	m.s.startedLaunch, m.s.ready = &launch, &ready
-	m.unlock()
+	m.publishAndUnlock()
 	if m.Snapshot().InferencePortFallback != nil {
 		t.Fatal("the saved port is not a fallback")
 	}
 }
 
-func TestEveryUnlockPublishesAChangedViewExactlyOnce(t *testing.T) {
+func TestAChangedViewIsPublishedExactlyOnce(t *testing.T) {
 	m, _ := newTestManager(t)
 	view, changed := m.View()
 	if view.Phase != PhaseStopped {
@@ -289,7 +296,7 @@ func TestEveryUnlockPublishesAChangedViewExactlyOnce(t *testing.T) {
 		t.Fatal("a change is visible while the lock is held")
 	default:
 	}
-	m.unlock()
+	m.publishAndUnlock()
 	<-changed
 	view, changed = m.View()
 	if view.Phase != PhaseSpawning || view.InferenceURL != nil {
@@ -304,7 +311,7 @@ func TestEveryUnlockPublishesAChangedViewExactlyOnce(t *testing.T) {
 	m.s.ready = &ready
 	launch := loopbackLaunch(8317)
 	m.s.startedLaunch = &launch
-	m.unlock()
+	m.publishAndUnlock()
 	<-changed
 	view, _ = m.View()
 	if view.Phase != PhaseReady || view.InferenceURL == nil || *view.InferenceURL != "http://localhost:8324" ||
@@ -317,7 +324,7 @@ func TestARawKeyVerdictReachesTheTrayOnlyWhenItChanges(t *testing.T) {
 	m, _ := newTestManager(t)
 	m.lock()
 	m.s.phase = PhaseReady
-	m.unlock()
+	m.publishAndUnlock()
 	_, changed := m.View()
 	if !m.NoteRawKeyReplaced(true) {
 		t.Fatal("the first verdict is a change")
@@ -345,7 +352,7 @@ func TestHandshakeFailureCannotOverrideInactivePhases(t *testing.T) {
 		m, _ := newTestManager(t)
 		m.lock()
 		m.s.generation, m.s.phase, m.s.pid = 7, phase, 123
-		m.unlock()
+		m.publishAndUnlock()
 		m.failGenerationAndStop(7, "late handshake failure")
 		snapshot := m.Snapshot()
 		if snapshot.Phase != phase || snapshot.PID == nil || *snapshot.PID != 123 || snapshot.LastError != nil {
@@ -364,7 +371,7 @@ func TestProcessMonitorConsumesTerminationWhileHandshakeIsInFlight(t *testing.T)
 	defer close(release)
 	m.lock()
 	m.s.generation, m.s.phase, m.s.pid = 7, PhaseWaitingForReady, 123
-	m.unlock()
+	m.publishAndUnlock()
 	events := make(chan processEvent, 2)
 	events <- processEvent{kind: processStdout, text: readyLine(server.URL)}
 	events <- processEvent{kind: processTerminated, text: "astrlink-core exited with code 0"}
@@ -388,18 +395,250 @@ func TestCommandErrorFinishesAStoppingGeneration(t *testing.T) {
 	m, _ := newTestManager(t)
 	m.lock()
 	m.s.generation, m.s.phase, m.s.pid = 7, PhaseStopping, 123
-	m.unlock()
+	m.publishAndUnlock()
 	m.handleProcessError(7, "pipe closed")
 	if snapshot := m.Snapshot(); snapshot.Phase != PhaseStopped || snapshot.PID != nil || snapshot.LastError != nil {
 		t.Fatalf("snapshot %+v", snapshot)
 	}
 }
 
+func TestStopWaitDoesNotWakeItselfOrOnUnrelatedUpdates(t *testing.T) {
+	m, _ := newTestManager(t)
+	m.lock()
+	m.s.generation, m.s.phase = 7, PhaseStopping
+	m.publishAndUnlock()
+	changed := m.stateChanged
+	m.Snapshot()
+	m.View()
+	m.NoteRawKeyReplaced(true)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if err := m.waitUntilStopped(ctx, 7, time.Hour); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("wait returned before cancellation: %v", err)
+	}
+	select {
+	case <-changed:
+		t.Fatal("a read or unrelated update woke the stop wait")
+	default:
+	}
+	m.handleTerminated(7, "exited")
+	select {
+	case <-changed:
+	default:
+		t.Fatal("termination failed to wake the stop wait")
+	}
+}
+
+func TestStopRetriesFailedKillWithOriginalChild(t *testing.T) {
+	m, _ := newTestManager(t)
+	process := &fakeChild{pid: 42, events: make(chan processEvent, 1), killErr: errors.New("access denied")}
+	m.spawn = func(spawnSpec) (child, <-chan processEvent, error) {
+		return process, process.events, nil
+	}
+	if err := m.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.StopAndWait(t.Context()); err == nil || !strings.Contains(err.Error(), "access denied") {
+		t.Fatalf("first stop: %v", err)
+	}
+	if s := m.Snapshot(); s.Phase != PhaseError || s.PID == nil || *s.PID != 42 {
+		t.Fatalf("lost original process: %+v", s)
+	}
+	process.killErr = nil
+	if err := m.StopAndWait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if s := m.Snapshot(); s.Phase != PhaseStopped || s.PID != nil {
+		t.Fatalf("retry did not reap the process: %+v", s)
+	}
+}
+
+// lostWaitChild separates a successful kill request from actual exit after
+// the original Wait has failed and closed the process event stream.
+type lostWaitChild struct {
+	*fakeChild
+	kills     int
+	exited    chan struct{}
+	waitFails int
+}
+
+func (c *lostWaitChild) Kill() error {
+	c.kills++
+	return c.killErr
+}
+
+func (c *lostWaitChild) waitForExit() (string, error) {
+	if c.waitFails > 0 {
+		c.waitFails--
+		return "", errors.New("transient wait error")
+	}
+	<-c.exited
+	return "astrlink-core exited after signal 9", nil
+}
+
+func TestStopRetryObservesExitAfterProcessError(t *testing.T) {
+	for _, waitFailsDuring := range []Phase{PhaseError, PhaseStopping} {
+		t.Run(string(waitFailsDuring), func(t *testing.T) {
+			testStopRetryAfterLostWait(t, waitFailsDuring, 0)
+		})
+	}
+	t.Run("transient_wait_error_during_stopping", func(t *testing.T) {
+		testStopRetryAfterLostWait(t, PhaseStopping, 2)
+	})
+}
+
+func testStopRetryAfterLostWait(t *testing.T, waitFailsDuring Phase, transientWaitFails int) {
+	synctest.Test(t, func(t *testing.T) {
+		m, _ := newTestManager(t)
+		process := &lostWaitChild{
+			fakeChild: &fakeChild{pid: 42, events: make(chan processEvent, 1), killErr: errors.New("access denied")},
+			exited:    make(chan struct{}),
+			waitFails: transientWaitFails,
+		}
+		m.spawn = func(spawnSpec) (child, <-chan processEvent, error) {
+			return process, process.events, nil
+		}
+		if err := m.Start(); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.StopAndWait(t.Context()); err == nil || !strings.Contains(err.Error(), "access denied") {
+			t.Fatalf("first stop: %v", err)
+		}
+		failWait := func() {
+			process.events <- processEvent{kind: processError, text: "wait failed"}
+			close(process.events)
+			synctest.Wait()
+		}
+		if waitFailsDuring == PhaseError {
+			failWait()
+		}
+		if s := m.Snapshot(); s.Phase != PhaseError || s.PID == nil || *s.PID != 42 {
+			t.Fatalf("lost original process: %+v", s)
+		}
+		if err := m.Start(); err == nil {
+			t.Fatal("started another Core before the first exited")
+		}
+
+		process.killErr = nil
+		stopped := make(chan error, 1)
+		go func() { stopped <- m.StopAndWait(t.Context()) }()
+		synctest.Wait()
+		if waitFailsDuring == PhaseStopping {
+			failWait()
+		}
+		if s := m.Snapshot(); s.Phase != PhaseStopping || s.PID == nil || *s.PID != 42 {
+			t.Fatalf("retry did not wait for exit: %+v", s)
+		}
+		select {
+		case err := <-stopped:
+			t.Fatalf("stop retry returned before exit: %v", err)
+		default:
+		}
+		close(process.exited)
+		if err := <-stopped; err != nil {
+			t.Fatalf("stop retry: %v", err)
+		}
+		if s := m.Snapshot(); s.Phase != PhaseStopped || s.PID != nil || s.LastError != nil || process.kills != 2 {
+			t.Fatalf("after retry: %+v, kills=%d", s, process.kills)
+		}
+
+		next := &fakeChild{pid: 43, events: make(chan processEvent, 1)}
+		m.spawn = func(spawnSpec) (child, <-chan processEvent, error) {
+			return next, next.events, nil
+		}
+		if err := m.Start(); err != nil {
+			t.Fatalf("restart: %v", err)
+		}
+		if s := m.Snapshot(); s.Phase != PhaseWaitingForReady || s.PID == nil || *s.PID != 43 {
+			t.Fatalf("replacement Core: %+v", s)
+		}
+		if err := m.StopAndWait(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestShutdownBlocksStartsBeforeAndAfterKeyResolution(t *testing.T) {
+	m, _ := newTestManager(t)
+	resolving, resume := make(chan struct{}), make(chan struct{})
+	reads := 0
+	m.resolveKey = func(string) keystore.ResolvedKey {
+		reads++
+		if reads == 1 {
+			close(resolving)
+			<-resume
+		}
+		return keystore.ResolvedKey{}
+	}
+	m.spawn = func(spawnSpec) (child, <-chan processEvent, error) {
+		t.Error("spawned after shutdown began")
+		return nil, nil, errors.New("unexpected spawn")
+	}
+	done := make(chan error, 1)
+	go func() { done <- m.Start() }()
+	select {
+	case <-resolving:
+	case err := <-done:
+		t.Fatalf("start skipped key resolution: %v", err)
+	case <-time.After(testWait):
+		t.Fatal("key resolution did not start")
+	}
+	release, _, err := m.BeginUpdate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.BeginShutdown()
+	release()
+	if err := m.StopAndWait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	close(resume)
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "shutting down") {
+			t.Fatalf("in-flight start: %v", err)
+		}
+	case <-time.After(testWait):
+		t.Fatal("start did not finish")
+	}
+	if err := m.Restart(t.Context()); err == nil || !strings.Contains(err.Error(), "shutting down") || reads != 1 {
+		t.Fatalf("restart after shutdown: %v, key reads: %d", err, reads)
+	}
+}
+
+func TestShutdownCancelsPendingRecoveryAndRefusesRescheduling(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m, _ := newTestManager(t)
+		m.s.started = true
+		m.resolveKey = func(string) keystore.ResolvedKey {
+			t.Error("recovery reached the keychain during shutdown")
+			return keystore.ResolvedKey{}
+		}
+		m.spawn = func(spawnSpec) (child, <-chan processEvent, error) {
+			return nil, nil, errors.New("unexpected recovery")
+		}
+		m.handleTerminated(0, "unexpected exit")
+		if view, _ := m.View(); !view.RecoveryScheduled {
+			t.Fatal("exit did not schedule recovery")
+		}
+		m.BeginShutdown()
+		m.scheduleRecovery()
+		if view, _ := m.View(); view.RecoveryScheduled {
+			t.Fatal("recovery remained scheduled during shutdown")
+		}
+		<-time.After(recoveryDelay(1))
+		synctest.Wait()
+		if view, _ := m.View(); view.Generation != 0 || view.RecoveryScheduled || view.RecoveryAttempt != 1 {
+			t.Fatalf("timer restarted recovery after shutdown: %+v", view)
+		}
+	})
+}
+
 func TestStopWaitReportsTimeoutAndKeepsPIDBlockingRestart(t *testing.T) {
 	m, _ := newTestManager(t)
 	m.lock()
 	m.s.generation, m.s.phase, m.s.pid = 7, PhaseStopping, 123
-	m.unlock()
+	m.publishAndUnlock()
 	err := m.waitUntilStopped(context.Background(), 7, time.Millisecond)
 	if err == nil || !strings.Contains(err.Error(), "PID 123") {
 		t.Fatalf("got %v", err)
@@ -420,7 +659,7 @@ func TestStopAndWaitHandlesStoppedAndUnrecoverableStates(t *testing.T) {
 	m.lock()
 	m.s.generation, m.s.phase, m.s.pid = 8, PhaseError, 99
 	m.s.lastError = "manually terminate PID 99 before retrying"
-	m.unlock()
+	m.publishAndUnlock()
 	if err := m.StopAndWait(context.Background()); err == nil || !strings.Contains(err.Error(), "PID 99") {
 		t.Fatalf("a missing process handle must remain unrecoverable: %v", err)
 	}
@@ -536,7 +775,7 @@ func TestStartHandshakeCallAndGracefulStop(t *testing.T) {
 	core := newFakeCore(t)
 	var process *fakeChild
 	m.spawn = func(spec spawnSpec) (child, <-chan processEvent, error) {
-		process = &fakeChild{pid: 4321, events: make(chan processEvent, 4), stdin: append([]byte(nil), spec.stdin...), args: spec.args}
+		process = &fakeChild{pid: 4321, events: make(chan processEvent, 4), args: spec.args}
 		process.events <- processEvent{kind: processStdout, text: strings.Replace(readyLine(core.server.URL), "http://localhost:8317", "http://127.0.0.1:8317", 1)}
 		return process, process.events, nil
 	}
@@ -602,42 +841,108 @@ func TestStartHandshakeCallAndGracefulStop(t *testing.T) {
 	}
 }
 
+type unreadableTree struct {
+	fakeTree
+	queryErr error
+}
+
+func (tree *unreadableTree) Running() (uint32, error) {
+	if tree.queryErr != nil {
+		return 0, tree.queryErr
+	}
+	return tree.fakeTree.Running()
+}
+
+func TestJobAttachedBeforeStartupAndRetainedOnQueryFailure(t *testing.T) {
+	m, _ := newTestManager(t)
+	process := &fakeChild{pid: 42, events: make(chan processEvent, 1)}
+	m.spawn = func(spawnSpec) (child, <-chan processEvent, error) {
+		return process, process.events, nil
+	}
+	unreadable := errors.New("query failed")
+	tree := &unreadableTree{queryErr: unreadable}
+	m.attachJob = func(pid int) (processTree, error) {
+		if pid != process.pid || process.stdin != nil {
+			t.Fatal("startup payload was released before job assignment")
+		}
+		return tree, nil
+	}
+	if err := m.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if len(process.stdin) == 0 {
+		t.Fatal("missing startup payload after job assignment")
+	}
+	if err := m.WaitForProcessTreeExit(t.Context(), 0); !errors.Is(err, unreadable) || tree.closed {
+		t.Fatalf("unreadable active job was ignored or released: %v", err)
+	}
+	if err := m.StopAndWait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.WaitForProcessTreeExit(t.Context(), 0); !errors.Is(err, unreadable) {
+		t.Fatalf("an unreadable job was treated as empty: %v", err)
+	}
+	if !tree.terminated || tree.closed {
+		t.Fatal("lost the unreadable job handle")
+	}
+	tree.queryErr = nil
+	tree.set(1)
+	if err := m.WaitForProcessTreeExit(t.Context(), 0); err == nil || tree.closed {
+		t.Fatal("lost a running helper after a transient query error")
+	}
+	tree.set(0)
+	if err := m.WaitForProcessTreeExit(t.Context(), 0); err != nil || !tree.closed {
+		t.Fatalf("empty job not released: %v", err)
+	}
+}
+
 func TestStartFailuresKillTheProcessAndRecordWhy(t *testing.T) {
 	tests := []struct {
-		name      string
-		spawn     func(*fakeChild) error
-		attach    error
-		wantError string
-		wantPID   bool
+		name                                   string
+		spawnErr, stdinErr, killErr, attachErr error
+		wantError                              string
 	}{
-		{name: "spawn", spawn: func(*fakeChild) error { return errors.New("no such file") }, wantError: "unable to spawn astrlink-core: no such file"},
-		{name: "stdin", spawn: func(*fakeChild) error { return errStdin{errors.New("broken pipe")} }, wantError: "unable to deliver local control token to astrlink-core: broken pipe; astrlink-core termination request succeeded"},
-		{name: "stdin with a failed kill", spawn: func(c *fakeChild) error {
-			c.killErr = errors.New("access denied")
-			return errStdin{errors.New("broken pipe")}
-		}, wantError: "manually terminate PID 77", wantPID: true},
-		{name: "job object", spawn: func(*fakeChild) error { return nil }, attach: errors.New("denied"), wantError: "unable to assign astrlink-core PID 77 to the desktop Job Object: denied"},
+		{name: "spawn", spawnErr: errors.New("no such file"), wantError: "unable to spawn astrlink-core: no such file"},
+		{name: "stdin", stdinErr: errors.New("broken pipe"), wantError: "unable to deliver local control token to astrlink-core: broken pipe; astrlink-core termination request succeeded"},
+		{name: "stdin with a failed kill", stdinErr: errors.New("broken pipe"), killErr: errors.New("access denied"), wantError: "manually terminate PID 77"},
+		{name: "job object", attachErr: errors.New("denied"), wantError: "unable to assign astrlink-core PID 77 to the desktop Job Object: denied"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			m, _ := newTestManager(t)
-			m.attachJob = func(int) (processTree, error) { return nil, tt.attach }
-			m.spawn = func(spawnSpec) (child, <-chan processEvent, error) {
-				process := &fakeChild{pid: 77, events: make(chan processEvent, 1)}
-				err := tt.spawn(process)
-				var stdin errStdin
-				if err != nil && !errors.As(err, &stdin) {
-					return nil, nil, err
+			tree := &fakeTree{}
+			m.attachJob = func(int) (processTree, error) {
+				if tt.attachErr != nil {
+					return nil, tt.attachErr
 				}
-				return process, process.events, err
+				return tree, nil
+			}
+			process := &fakeChild{pid: 77, events: make(chan processEvent, 1), stdinErr: tt.stdinErr, killErr: tt.killErr}
+			m.spawn = func(spawnSpec) (child, <-chan processEvent, error) {
+				if tt.spawnErr != nil {
+					return nil, nil, tt.spawnErr
+				}
+				return process, process.events, nil
 			}
 			err := m.Start()
 			if err == nil || !strings.Contains(err.Error(), tt.wantError) {
 				t.Fatalf("got %v, want %q", err, tt.wantError)
 			}
 			snapshot := m.Snapshot()
-			if snapshot.Phase != PhaseError || (snapshot.PID != nil) != tt.wantPID {
+			if snapshot.Phase != PhaseError || (snapshot.PID != nil) != (tt.killErr != nil) {
 				t.Fatalf("snapshot %+v", snapshot)
+			}
+			if tt.attachErr != nil && process.stdin != nil {
+				t.Fatal("startup payload sent despite failed assignment")
+			}
+			if tt.killErr != nil {
+				process.killErr = nil
+				if err := m.StopAndWait(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tt.stdinErr != nil && (!tree.terminated || !tree.closed) {
+				t.Fatal("stdin failure leaked the attached job")
 			}
 		})
 	}

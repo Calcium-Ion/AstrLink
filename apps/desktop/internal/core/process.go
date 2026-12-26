@@ -31,6 +31,8 @@ type processEvent struct {
 // child is a running Core process.
 type child interface {
 	Pid() int
+	// writeStartup releases Core from its initial read, after containment.
+	writeStartup([]byte) error
 	// Kill ends the process at once.
 	Kill() error
 }
@@ -40,26 +42,23 @@ type spawnSpec struct {
 	binary string
 	args   []string
 	env    []string
-	stdin  []byte
 }
 
-// spawnFunc starts Core and returns its events. The stdin payload is
-// delivered before it returns; a delivery failure is reported with the
-// child, which the caller then kills.
+// spawnFunc starts Core with its startup pipe open but still empty.
 type spawnFunc func(spawnSpec) (child, <-chan processEvent, error)
-
-// errStdin wraps a failure to deliver the stdin payload.
-type errStdin struct{ err error }
-
-func (e errStdin) Error() string { return e.err.Error() }
 
 type execChild struct {
 	cmd   *exec.Cmd
-	stdin io.Closer
+	stdin io.Writer
 }
 
 func (c *execChild) Pid() int    { return c.cmd.Process.Pid }
 func (c *execChild) Kill() error { return c.cmd.Process.Kill() }
+
+func (c *execChild) writeStartup(payload []byte) error {
+	_, err := c.stdin.Write(payload)
+	return err
+}
 
 // spawnProcess starts Core with os/exec. Stdout lines become events;
 // stderr is copied to the desktop's stderr. Stdin stays open, as Tauri's
@@ -124,8 +123,5 @@ func spawnProcess(spec spawnSpec) (child, <-chan processEvent, error) {
 		}
 		close(events)
 	}()
-	if _, err := stdin.Write(spec.stdin); err != nil {
-		return process, events, errStdin{err}
-	}
 	return process, events, nil
 }

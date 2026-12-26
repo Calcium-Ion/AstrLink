@@ -32,6 +32,8 @@ const MainLabel = "main"
 // watched" state honest without any push channel from Core.
 const observerPollInterval = 4 * time.Second
 
+const observerStopTimeout = 2 * time.Second
+
 // Autostart is the login item.
 type Autostart interface {
 	Enabled() (bool, error)
@@ -390,9 +392,14 @@ func (h *Host) Shutdown() {
 	if h.core == nil {
 		return
 	}
+	h.core.BeginShutdown()
 	if h.stop != nil {
 		h.stop()
-		<-h.stopped
+		select {
+		case <-h.stopped:
+		case <-time.After(observerStopTimeout):
+			log.Printf("astrlink: observer polling did not stop within %s; continuing Core shutdown", observerStopTimeout)
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

@@ -132,6 +132,13 @@ type Installer interface {
 	Install(ctx context.Context, progress func(downloaded, total int64)) error
 }
 
+// A preparer stages the update while Core can still serve requests.
+// Discard releases the staging directory if shutdown or installation fails.
+type preparer interface {
+	Prepare(ctx context.Context) error
+	Discard()
+}
+
 // Opener opens a file an update manifest names.
 type Opener func(ctx context.Context, url string) (io.ReadCloser, error)
 
@@ -199,6 +206,13 @@ type pending struct {
 	manifest  manifest
 	file      packageFile
 	installer Installer
+}
+
+func (p *pending) useFullArchive(full packageFile) {
+	p.file = full
+	if a, ok := p.installer.(*archiveInstaller); ok {
+		a.offer.Deltas = nil
+	}
 }
 
 type announcement struct{ kind, version string }
@@ -684,21 +698,27 @@ func (m *Manager) checkInner(ctx context.Context, generation uint64) error {
 			return failure("manifest", "Release and update manifest versions disagree")
 		}
 	}
-	file := update.firstFile(m.cfg.CurrentVersion)
-	cached := m.cache.verified(file, m.key) == nil
+	p := &pending{tag: selected.TagName, manifest: update, file: update.firstFile(m.cfg.CurrentVersion), installer: installer}
+	cached := m.cache.verified(p.file, m.key) == nil
 	if !cached {
-		_ = os.Remove(m.cache.path(file))
+		_ = os.Remove(m.cache.path(p.file))
+		// A prior download may have fallen back from this delta.
+		if p.file.URL != update.URL {
+			full := packageFile{update.URL, update.Size, update.Signature}
+			if m.cache.verified(full, m.key) == nil {
+				p.useFullArchive(full)
+				cached = true
+			}
+		}
 	}
 	m.publish(same(func() {
 		m.snapshot.Phase = PhaseAvailable
 		m.snapshot.DownloadedBytes = 0
 		m.snapshot.TotalBytes = nil
 		if cached {
-			m.snapshot.Phase = PhaseReady
-			m.snapshot.DownloadedBytes = file.Size
-			m.snapshot.TotalBytes = &file.Size
+			m.snapshot.ready(p.file.Size)
 		}
-		m.pending = &pending{tag: selected.TagName, manifest: update, file: file, installer: installer}
+		m.pending = p
 	}))
 	return nil
 }
@@ -722,12 +742,12 @@ func (m *Manager) fetchManifest(ctx context.Context, look lookup, endpoint strin
 	return body, nil
 }
 
-// openPackage serves the app's updater the files of the pending update:
-// the verified download, or, as when a delta fails to make the new
-// version, the release's file from where downloads come from.
+// openPackage serves the app's updater the verified download. If applying
+// a delta fails, cache the full archive before staging it so Retry can
+// still install it after the staging directory has been discarded.
 func (m *Manager) openPackage(ctx context.Context, url string) (io.ReadCloser, error) {
 	m.mu.Lock()
-	p := m.pending
+	p, generation := m.pending, m.generation
 	m.mu.Unlock()
 	if p == nil {
 		return nil, errors.New("no update is pending")
@@ -742,7 +762,15 @@ func (m *Manager) openPackage(ctx context.Context, url string) (io.ReadCloser, e
 	if !ok {
 		return nil, fmt.Errorf("%s is not a file of the release", url)
 	}
-	response, err := m.get(ctx, m.httpClient(values.UseSystemProxy, true, downloadTimeout), candidate)
+	client := m.httpClient(values.UseSystemProxy, true, downloadTimeout)
+	if url == p.manifest.URL && url != p.file.URL {
+		full := packageFile{p.manifest.URL, p.manifest.Size, p.manifest.Signature}
+		if err := m.fetchPackage(ctx, generation, client, candidate, full); err != nil {
+			return nil, err
+		}
+		return os.Open(m.cache.path(full))
+	}
+	response, err := m.get(ctx, client, candidate)
 	if err != nil {
 		return nil, err
 	}
@@ -780,12 +808,32 @@ func (m *Manager) Download(ctx context.Context) (UpdateSnapshot, error) {
 	return m.Snapshot(), nil
 }
 
+func (s *UpdateSnapshot) ready(size int64) {
+	s.Phase = PhaseReady
+	s.DownloadedBytes = size
+	s.TotalBytes = &size
+	s.ErrorCode = nil
+	s.ErrorDetail = nil
+}
+
 func (m *Manager) downloadLocked(parent context.Context, generation uint64) {
 	m.mu.Lock()
 	p, phase, generationCtx := m.pending, m.snapshot.Phase, m.generationCtx
 	stale := m.generation != generation
 	m.mu.Unlock()
 	if p == nil || phase == PhaseReady || stale {
+		return
+	}
+	same := func(change func()) func() {
+		return func() {
+			if m.generation == generation {
+				change()
+			}
+		}
+	}
+	// Retry after a shutdown or installation failure also works offline.
+	if m.cache.verified(p.file, m.key) == nil {
+		m.publish(same(func() { m.snapshot.ready(p.file.Size) }))
 		return
 	}
 	values := m.cfg.Preferences()
@@ -795,13 +843,6 @@ func (m *Manager) downloadLocked(parent context.Context, generation uint64) {
 		return
 	}
 	source := DownloadSource(candidateSource(candidate))
-	same := func(change func()) func() {
-		return func() {
-			if m.generation == generation {
-				change()
-			}
-		}
-	}
 	m.publish(same(func() {
 		m.snapshot.Phase = PhaseDownloading
 		m.snapshot.DownloadedBytes = 0
@@ -818,14 +859,6 @@ func (m *Manager) downloadLocked(parent context.Context, generation uint64) {
 		full := packageFile{p.manifest.URL, p.manifest.Size, p.manifest.Signature}
 		if raw, ok := downloadCandidate(full.URL, p.tag, values.Updates.OfficialMirror); ok {
 			err = m.fetchPackage(ctx, generation, client, raw, full)
-			if err == nil {
-				m.mu.Lock()
-				p.file = full
-				if a, ok := p.installer.(*archiveInstaller); ok {
-					a.offer.Deltas = nil
-				}
-				m.mu.Unlock()
-			}
 		}
 	}
 	cancel()
@@ -844,12 +877,7 @@ func (m *Manager) downloadLocked(parent context.Context, generation uint64) {
 		m.fail(generation, err)
 		return
 	}
-	size := p.file.Size
-	m.publish(same(func() {
-		m.snapshot.Phase = PhaseReady
-		m.snapshot.DownloadedBytes = size
-		m.snapshot.TotalBytes = &size
-	}))
+	m.publish(same(func() { m.snapshot.ready(p.file.Size) }))
 }
 
 // fetchPackage downloads f from url into the cache and checks its size and
@@ -915,11 +943,15 @@ func (m *Manager) fetchPackage(ctx context.Context, generation uint64, client *h
 	if m.generation != generation {
 		return nil
 	}
-	m.cache.clearExcept(part)
 	if err := os.Rename(part, final); err != nil {
 		return failure("verification", "%v", err)
 	}
 	committed = true
+	m.cache.clearExcept(final)
+	if p := m.pending; p != nil && f.URL == p.manifest.URL && f.URL != p.file.URL {
+		// Both a failed delta download and a failed apply come through here.
+		p.useFullArchive(f)
+	}
 	return nil
 }
 
@@ -930,15 +962,13 @@ func (p progressWriter) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-// Install stops Core, installs the verified update and starts the new
-// version; when installing fails, Core starts again if it ran.
+// Install prepares the verified update, stops Core and starts the new
+// version. When installing fails, Core starts again if it ran.
 func (m *Manager) Install(ctx context.Context) (UpdateSnapshot, error) {
 	if err := m.tryOperation(); err != nil {
 		return UpdateSnapshot{}, err
 	}
 	defer m.endOperation()
-	// An install that started finishes even if the page that asked goes.
-	ctx = context.WithoutCancel(ctx)
 	m.mu.Lock()
 	if m.snapshot.Development || m.snapshot.Phase != PhaseReady {
 		m.mu.Unlock()
@@ -958,6 +988,20 @@ func (m *Manager) Install(ctx context.Context) (UpdateSnapshot, error) {
 		m.fail(generation, failure("verification", "%v", err))
 		return m.Snapshot(), nil
 	}
+	if prep, ok := p.installer.(preparer); ok {
+		defer prep.Discard()
+		err := prep.Prepare(ctx)
+		if ctx.Err() != nil {
+			m.publish(func() { m.snapshot.ready(p.file.Size) })
+			return m.Snapshot(), nil
+		}
+		if err != nil {
+			m.fail(generation, failure("install", "%v", err))
+			return m.Snapshot(), nil
+		}
+	}
+	// Once shutdown starts, finish even if the requesting page goes away.
+	ctx = context.WithoutCancel(ctx)
 	release, running, err := m.cfg.Core.BeginUpdate()
 	if err != nil {
 		m.fail(generation, failure("shutdown", "%v", err))

@@ -134,6 +134,66 @@ func TestQuitWaitsForWorkerCleanupOnce(t *testing.T) {
 	}
 }
 
+func TestQuitAndFinishBoundAllCleanupStages(t *testing.T) {
+	for _, stage := range []string{"startup", "stop", "observer"} {
+		t.Run(stage, func(t *testing.T) {
+			var a *App
+			entered := make(chan struct{})
+			release := make(chan struct{})
+			returned := make(chan struct{})
+			block := func() {
+				close(entered)
+				<-release
+				close(returned)
+			}
+			defer func() {
+				close(release)
+				select {
+				case <-returned:
+				case <-time.After(time.Second):
+					t.Error("cleanup did not return after release")
+				}
+			}()
+			m := nsgotest.StartApp(t, func(cx *core.Scope) {
+				a = New(cx, buildinfo.Current(), nil, &testRouter{})
+				a.shutdownTimeout = 20 * time.Millisecond
+				switch stage {
+				case "startup":
+					a.Start(block, nil)
+				case "stop":
+					a.Start(nil, block)
+				case "observer":
+					a.Start(func() { a.Observe(func(context.Context) { block() }) }, nil)
+				}
+			}, nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop}))
+			if stage == "stop" {
+				m.RequestQuit(false)
+			}
+			select {
+			case <-entered:
+			case <-time.After(time.Second):
+				t.Fatal("cleanup stage was never reached")
+			}
+			if stage != "stop" {
+				m.RequestQuit(false)
+			}
+			finished := make(chan struct{})
+			go func() {
+				a.Finish()
+				close(finished)
+			}()
+			m.WaitUntil(time.Second, func() bool {
+				select {
+				case <-finished:
+					return m.Quits == 1
+				default:
+					return false
+				}
+			})
+		})
+	}
+}
+
 func TestLaunchDataIdentifiesFirstLaunch(t *testing.T) {
 	args := []string{"--autostart", "--", "x"}
 	b, err := LaunchData(args)

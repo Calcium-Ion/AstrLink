@@ -29,9 +29,10 @@ const (
 	pluginApprovalMinHeight = 420
 )
 
-// Serialize window creation and cancel any in-flight notification when the
-// change is replaced or decided, including while OS permission is pending.
 type pluginPresentation struct {
+	// Only workers serialize window operations. The graph and liveness
+	// checks may take the state lock, so never hold it across a graph call.
+	operations sync.Mutex
 	sync.Mutex
 	presentedID, notifID string
 	gen                  uint64
@@ -47,8 +48,8 @@ func (a *App) SetPluginReview(review *control.PluginReview) {
 	a.pluginPresentation.review = review
 }
 
-// PluginReviewLive runs on the decision worker. Surface callbacks never
-// acquire this mutex on the graph, including during Mount and cleanup.
+// PluginReviewLive runs on the decision worker. IsDestroyed is an atomic
+// liveness check and does not dispatch to the graph.
 func (a *App) PluginReviewLive(gen uint64, id string) bool {
 	state := &a.pluginPresentation
 	state.Lock()
@@ -129,11 +130,16 @@ func (p pluginApproval) queueClose(s *pluginSession, enqueue func(func())) {
 	id := s.displayedID
 	enqueue(func() {
 		state := &p.a.pluginPresentation
+		state.operations.Lock()
+		defer state.operations.Unlock()
 		state.Lock()
-		defer state.Unlock()
-		if state.session == s && state.presentedID == id {
-			s.window.Close()
+		if state.session != s || state.presentedID != id {
+			state.Unlock()
+			return
 		}
+		w := s.window
+		state.Unlock()
+		w.Close()
 	})
 }
 
@@ -202,8 +208,9 @@ func (p pluginApproval) Open(focus bool) error {
 
 func (p pluginApproval) present(focus, canShowInactive bool) error {
 	state := &p.a.pluginPresentation
+	state.operations.Lock()
+	defer state.operations.Unlock()
 	state.Lock()
-	defer state.Unlock()
 	current := state.review.Current()
 	if current == nil && state.review != nil {
 		// A stale notice must not resurrect a decision. A taken change
@@ -213,6 +220,7 @@ func (p pluginApproval) present(focus, canShowInactive bool) error {
 			shell.CloseNotification(control.PluginApprovalLabel)
 			p.a.badges.setPlugin(0)
 		}
+		state.Unlock()
 		return nil
 	}
 	var id string
@@ -227,13 +235,17 @@ func (p pluginApproval) present(focus, canShowInactive bool) error {
 	if !focus {
 		state.replace(id, pluginNotificationID(id))
 		p.a.badges.setPlugin(1)
-		if s == nil || !s.window.IsFocused() {
-			ctx, cancel := context.WithCancel(shell.Context())
-			state.cancel = cancel
-			go p.notify(ctx, state.gen, state.notifID, p.a.locale())
-		}
 	} else if changed {
 		state.replace(id, "")
+	}
+	state.Unlock()
+	if !focus && (s == nil || !s.window.IsFocused()) {
+		ctx, cancel := context.WithCancel(shell.Context())
+		state.Lock()
+		state.cancel = cancel
+		gen, notifID := state.gen, state.notifID
+		state.Unlock()
+		go p.notify(ctx, gen, notifID, p.a.locale())
 	}
 	if s != nil {
 		if changed {
@@ -259,7 +271,9 @@ func (p pluginApproval) present(focus, canShowInactive bool) error {
 		return errors.New("plugin confirmation window unavailable")
 	}
 	s.window = w
+	state.Lock()
 	state.session = s
+	state.Unlock()
 	w.OnClosed(func() {
 		state.Lock()
 		defer state.Unlock()
@@ -352,17 +366,21 @@ func (p pluginApproval) ReplayPluginApprovalFinished() {
 func (p pluginApproval) Decided(finished control.PluginApprovalFinished) {
 	state := &p.a.pluginPresentation
 	state.completions.publish(finished)
+	state.operations.Lock()
+	defer state.operations.Unlock()
 	state.Lock()
-	defer state.Unlock()
 	shell.CloseNotification(pluginNotificationID(finished.ID))
 	// Applying a granted change can take time. A newer one may already
 	// own the same window by the time the earlier decision returns.
 	if state.review.Current() != nil || (state.presentedID != "" && state.presentedID != finished.ID) {
+		state.Unlock()
 		return
 	}
 	state.replace("", "")
 	p.a.badges.setPlugin(0)
-	if s := state.session; s != nil {
+	s := state.session
+	state.Unlock()
+	if s != nil {
 		s.window.Close()
 	}
 }

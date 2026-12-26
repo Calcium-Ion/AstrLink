@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
@@ -22,6 +23,8 @@ import (
 // There is one NSGo application per process. The pointer is only published
 // after its immutable service handles have been captured on the graph.
 var current atomic.Pointer[App]
+
+const shutdownTimeout = 12 * time.Second
 
 type App struct {
 	Dispatcher
@@ -36,6 +39,7 @@ type App struct {
 	callbacks        callbacks
 	started, stopped chan struct{}
 	shutdown         sync.Once
+	shutdownTimeout  time.Duration
 	observers        sync.WaitGroup
 	stop             func()
 	relaunch         *exec.Cmd
@@ -73,6 +77,7 @@ func New(scope *core.Scope, p buildinfo.Profile, assets fs.FS, router bridge.Rou
 		callbacks:       callbacks{wake: make(chan struct{}, 1)},
 		started:         make(chan struct{}),
 		stopped:         make(chan struct{}),
+		shutdownTimeout: shutdownTimeout,
 		windows:         make(map[string]*Surface),
 		setBadge:        (*core.Scope).SetBadge,
 		shutdownNotices: make(map[string]bool),
@@ -133,12 +138,25 @@ func (a *App) beginShutdown() {
 		for _, w := range a.windows {
 			w.detachForClose()
 		}
+		// One deadline covers startup, the host stop hook and all observers.
+		// Only the waiter releases quit and Finish, even if cleanup finishes
+		// after the deadline.
+		cleaned := make(chan struct{})
+		deadline := time.After(a.shutdownTimeout)
 		go func() {
 			<-a.started
 			if a.stop != nil {
 				a.stop()
 			}
 			a.observers.Wait()
+			close(cleaned)
+		}()
+		go func() {
+			select {
+			case <-cleaned:
+			case <-deadline:
+				log.Printf("astrlink: desktop shutdown timed out after %s waiting for startup, host cleanup or observers; continuing quit", a.shutdownTimeout)
+			}
 			close(a.stopped)
 		}()
 	})

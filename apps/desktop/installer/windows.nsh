@@ -121,11 +121,20 @@ FunctionEnd
         StrCpy $AstrLinkHadShortcut 1
       ${EndIf}
       ; _?= runs the uninstaller in place, so ExecWait waits for it.
+      ClearErrors
       ExecWait '"$0" /S _?=$1' $2
-      ${If} $2 == 0
-        Delete "$0"
-        RMDir "$1"
+      ${If} ${Errors}
+        MessageBox MB_OK|MB_ICONSTOP "Unable to start the previous AstrLink uninstaller. Uninstall the previous version and try again." /SD IDOK
+        SetErrorLevel 1603
+        Abort
       ${EndIf}
+      ${If} $2 != 0
+        MessageBox MB_OK|MB_ICONSTOP "The previous AstrLink uninstaller failed (exit code $2). Uninstall the previous version and try again." /SD IDOK
+        SetErrorLevel 1603
+        Abort
+      ${EndIf}
+      Delete "$0"
+      RMDir "$1"
     ${EndIf}
   ${EndIf}
   ; The earlier releases' login entry, named after the product and starting
@@ -150,7 +159,8 @@ FunctionEnd
 ; `/P /UPDATE /R /ARGS <their arguments>` and quitting: they ask for no
 ; questions and for the app to start again afterwards. Such an update
 ; installs silently and, with /R, opens the app with those arguments.
-Var AstrLinkLegacyUpdate
+Var AstrLinkLegacyRelaunch
+Var AstrLinkLegacyArgs
 
 !define WEBVIEW_KEY "Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 
@@ -182,15 +192,101 @@ Function EnsureWebView2
   ${EndIf}
 FunctionEnd
 
+; Splits raw installer parameters at the first unquoted /ARGS argument
+; delimited by start/end of string, space or horizontal tab.
+; Pops raw parameters, writes the raw tail into $AstrLinkLegacyArgs, and
+; pushes the installer prefix before /ARGS.
+Function AstrLinkSplitArgs
+  Exch $0
+  Push $1 ; prefix
+  Push $3 ; index
+  Push $4 ; inQuotes
+  Push $5 ; atBoundary
+  Push $6 ; length
+  Push $7 ; current char
+  Push $8 ; slice / lookahead
+  Push $9 ; after /ARGS index
+
+  StrCpy $1 $0
+  StrCpy $AstrLinkLegacyArgs ""
+  StrCpy $3 0
+  StrCpy $4 0
+  StrCpy $5 1
+  StrLen $6 $0
+
+  ${DoWhile} $3 < $6
+    StrCpy $7 $0 1 $3
+    ${If} $7 == '"'
+      ${If} $4 = 0
+        StrCpy $4 1
+      ${Else}
+        StrCpy $4 0
+      ${EndIf}
+      StrCpy $5 0
+    ${ElseIf} $4 = 0
+      ${If} $7 == " "
+      ${OrIf} $7 == "$\t"
+        StrCpy $5 1
+      ${ElseIf} $5 = 1
+        StrCpy $8 $0 5 $3
+        ${If} $8 == "/ARGS"
+          IntOp $9 $3 + 5
+          StrCpy $8 $0 1 $9
+          ${If} $8 == ""
+          ${OrIf} $8 == " "
+          ${OrIf} $8 == "$\t"
+            ${If} $3 = 0
+              StrCpy $1 ""
+            ${Else}
+              StrCpy $1 $0 $3
+            ${EndIf}
+            ${DoWhile} $9 < $6
+              StrCpy $8 $0 1 $9
+              ${If} $8 != " "
+              ${AndIf} $8 != "$\t"
+                ${ExitDo}
+              ${EndIf}
+              IntOp $9 $9 + 1
+            ${Loop}
+            StrCpy $AstrLinkLegacyArgs $0 "" $9
+            ${ExitDo}
+          ${EndIf}
+        ${EndIf}
+        StrCpy $5 0
+      ${Else}
+        StrCpy $5 0
+      ${EndIf}
+    ${EndIf}
+    IntOp $3 $3 + 1
+  ${Loop}
+
+  StrCpy $0 $1
+  Pop $9
+  Pop $8
+  Pop $7
+  Pop $6
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $1
+  Exch $0
+FunctionEnd
+
 !macro customInit
   Push $0
   Push $1
   ClearErrors
   ${GetParameters} $0
+  Push $0
+  Call AstrLinkSplitArgs
+  Pop $0
   ${GetOptions} $0 "/UPDATE" $1
   ${IfNot} ${Errors}
-    StrCpy $AstrLinkLegacyUpdate 1
     SetSilent silent
+    ${GetOptions} $0 "/R" $1
+    ${IfNot} ${Errors}
+      StrCpy $AstrLinkLegacyRelaunch 1
+    ${EndIf}
   ${EndIf}
   ClearErrors
   Pop $1
@@ -207,28 +303,26 @@ FunctionEnd
     SetOutPath "$INSTDIR"
     CreateShortCut "$DESKTOP\${ASTRLINK_SHORTCUT}" "$INSTDIR\${ASTRLINK_EXE}"
   ${EndIf}
-  ${If} $AstrLinkLegacyUpdate == 1
-    Push $0
-    Push $1
+  ${If} $AstrLinkLegacyRelaunch == 1
+    Exec '"$INSTDIR\${ASTRLINK_EXE}" $AstrLinkLegacyArgs'
     ClearErrors
-    ${GetParameters} $0
-    ${GetOptions} $0 "/R" $1
-    ${IfNot} ${Errors}
-      ; A login launch passed --autostart, which the app still reads.
-      ClearErrors
-      ${GetOptions} $0 "/ARGS" $1
-      ${If} ${Errors}
-        StrCpy $1 ""
-      ${EndIf}
-      Exec '"$INSTDIR\${ASTRLINK_EXE}" $1'
-    ${EndIf}
-    ClearErrors
-    Pop $1
-    Pop $0
   ${EndIf}
 !macroend
 
 ; The VC runtime is shared with other applications. Never uninstall it here.
+
+; NSGo quotes paths containing spaces. Only remove the login command for
+; this copy, leaving the Startup apps setting for any other copy intact.
+Function un.AstrLinkRemoveLoginEntry
+  Push $0
+  ReadRegStr $0 HKCU "${ASTRLINK_RUN_KEY}" "com.astrlink.desktop"
+  ${If} $0 == '"$INSTDIR\AstrLink.exe" --nsgo-launched-at-login'
+  ${OrIf} $0 == '$INSTDIR\AstrLink.exe --nsgo-launched-at-login'
+    DeleteRegValue HKCU "${ASTRLINK_RUN_KEY}" "com.astrlink.desktop"
+    DeleteRegValue HKCU "${ASTRLINK_APPROVED_KEY}" "com.astrlink.desktop"
+  ${EndIf}
+  Pop $0
+FunctionEnd
 
 ; ---------------------------------------------------------------------------
 ; Running AstrLink processes
@@ -259,6 +353,38 @@ FunctionEnd
 !endif
 
 !macro ASTRLINK_PROCESS_FUNCTIONS UN
+; Reuse the same parent-first checks before waiting and just before writes
+; or deletes, since a directory can be replaced while we wait.
+Function ${UN}AstrLinkCheckManagedDirs
+  !insertmacro AstrLinkCheckPayloadPaths "${UN}"
+FunctionEnd
+
+; The payload lists bin, licenses and notices before their descendants.
+; Missing paths are normal on a fresh install or a retried uninstall.
+Function ${UN}AstrLinkCheckNotReparse
+  Exch $0
+  Push $1
+  Push $2
+  System::Call 'kernel32::GetFileAttributesW(w r0) i .r1 ?e'
+  Pop $2
+  ${If} $1 <> -1
+    IntOp $1 $1 & 0x400 ; FILE_ATTRIBUTE_REPARSE_POINT
+    ${If} $1 <> 0
+      MessageBox MB_OK|MB_ICONSTOP "Cannot continue because $0 is a link or junction." /SD IDOK
+      SetErrorLevel 1603
+      Abort
+    ${EndIf}
+  ${ElseIf} $2 <> 2 ; ERROR_FILE_NOT_FOUND
+  ${AndIf} $2 <> 3 ; ERROR_PATH_NOT_FOUND
+    MessageBox MB_OK|MB_ICONSTOP "Cannot inspect $0 (Windows error $2)." /SD IDOK
+    SetErrorLevel 1603
+    Abort
+  ${EndIf}
+  Pop $2
+  Pop $1
+  Pop $0
+FunctionEnd
+
 ; Pops a process handle with PROCESS_QUERY_LIMITED_INFORMATION access and
 ; pushes 1 when that process runs as the same user as this installer.
 Function ${UN}AstrLinkSameUser
@@ -448,83 +574,99 @@ Function ${UN}AstrLinkProcesses
   Exch $1
 FunctionEnd
 
-; Pops a path and pushes 1 when the file exists but cannot be opened for
-; writing the way File opens it, 0 otherwise.
+; Probe with GENERIC_WRITE, FILE_SHARE_READ, OPEN_EXISTING. Uninstall
+; additionally needs DELETE, which another handle can deny independently.
 Function ${UN}AstrLinkFileBusy
   Exch $0
   Push $1
-  StrCpy $1 0
-  ${If} ${FileExists} "$0"
-    ; GENERIC_WRITE, FILE_SHARE_READ, OPEN_EXISTING: never creates or
-    ; truncates the file.
-    System::Call 'kernel32::CreateFileW(w r0, i 0x40000000, i 1, p 0, i 3, i 0x80, p 0) i .r1'
-    ${If} $1 = -1
-      StrCpy $1 1
-    ${Else}
-      System::Call 'kernel32::CloseHandle(p r1)'
-      StrCpy $1 0
-    ${EndIf}
+  !if "${UN}" == "un."
+    StrCpy $1 0x40010000
+  !else
+    StrCpy $1 0x40000000
+  !endif
+  System::Call 'kernel32::CreateFileW(w r0, i r1, i 1, p 0, i 3, i 0x80, p 0) i .r1 ?e'
+  Pop $0
+  ${If} $1 <> -1
+    System::Call 'kernel32::CloseHandle(p r1)'
+    StrCpy $0 0
+  ${ElseIf} $0 = 2 ; ERROR_FILE_NOT_FOUND
+  ${OrIf} $0 = 3 ; ERROR_PATH_NOT_FOUND
+    StrCpy $0 0
+  ${Else}
+    StrCpy $0 1
   ${EndIf}
-  StrCpy $0 $1
   Pop $1
   Exch $0
 FunctionEnd
 
-; Pops a path and waits, within the deadline shared through $R4 (quarter
-; seconds, 20 s in all), until the file can be written.
+; Give each path up to 80 quarter-second retries. Return 1 when writable
+; (or absent), 0 when still locked.
 Function ${UN}AstrLinkWaitForFile
   Exch $0
   Push $1
+  Push $2
+  StrCpy $2 0
   ${Do}
     Push $0
     Call ${UN}AstrLinkFileBusy
     Pop $1
     ${If} $1 = 0
-    ${OrIf} $R4 >= 80
+      StrCpy $0 1
       ${ExitDo}
     ${EndIf}
-    ${If} $R5 != $0
+    ${If} $2 >= 80
+      DetailPrint "File is still in use: $0"
+      StrCpy $0 0
+      ${ExitDo}
+    ${EndIf}
+    ${If} $2 = 0
       DetailPrint "Waiting for $0 to be released..."
-      StrCpy $R5 $0
     ${EndIf}
     Sleep 250
-    IntOp $R4 $R4 + 1
+    IntOp $2 $2 + 1
   ${Loop}
+  Pop $2
   Pop $1
-  Pop $0
+  Exch $0
 FunctionEnd
 
-; Waits until AstrLink.exe and every file in $INSTDIR\bin can be written;
-; File reports anything still locked after that.
+; Return 0 on the first locked file, closing the search handle on failure too.
 Function ${UN}AstrLinkWaitForFiles
+  Push $2
   Push $0
   Push $1
-  Push $R4
-  Push $R5
-  StrCpy $R4 0
-  StrCpy $R5 ""
   Push "$INSTDIR\${ASTRLINK_EXE}"
   Call ${UN}AstrLinkWaitForFile
-  FindFirst $0 $1 "$INSTDIR\bin\*"
-  ${DoWhile} $1 != ""
-    ${If} $1 != "."
-    ${AndIf} $1 != ".."
-    ${AndIfNot} ${FileExists} "$INSTDIR\bin\$1\*.*"
-      Push "$INSTDIR\bin\$1"
-      Call ${UN}AstrLinkWaitForFile
+  Pop $2
+  ${If} $2 = 1
+    FindFirst $0 $1 "$INSTDIR\bin\*"
+    ${DoWhile} $1 != ""
+      ${If} $1 != "."
+      ${AndIf} $1 != ".."
+      ${AndIfNot} ${FileExists} "$INSTDIR\bin\$1\*.*"
+        Push "$INSTDIR\bin\$1"
+        Call ${UN}AstrLinkWaitForFile
+        Pop $2
+        ${If} $2 = 0
+          ${ExitDo}
+        ${EndIf}
+      ${EndIf}
+      FindNext $0 $1
+    ${Loop}
+    ${If} $0 != ""
+      FindClose $0
     ${EndIf}
-    FindNext $0 $1
-  ${Loop}
-  FindClose $0
-  Pop $R5
-  Pop $R4
+  ${EndIf}
   Pop $1
   Pop $0
+  Exch $2
 FunctionEnd
 
 ; Ends the running AstrLink processes of this install and waits until their
 ; files are free.
 Function ${UN}AstrLinkStopProcesses
+  ; Validate paths before matching running images or enumerating bin.
+  Call ${UN}AstrLinkCheckManagedDirs
   Push $R0
   Push $R4
   Push 0
@@ -556,11 +698,17 @@ Function ${UN}AstrLinkStopProcesses
     Pop $R0
     ${If} $R0 > 0
       MessageBox MB_OK|MB_ICONSTOP "${ASTRLINK_STUCK}" /SD IDOK
-      SetErrorLevel 2
-      Quit
+      SetErrorLevel 1603
+      Abort
     ${EndIf}
   ${EndIf}
   Call ${UN}AstrLinkWaitForFiles
+  Pop $R0
+  ${If} $R0 != 1
+    MessageBox MB_OK|MB_ICONSTOP "An AstrLink file is still in use. Close any programs using it and try again." /SD IDOK
+    SetErrorLevel 1603
+    Abort
+  ${EndIf}
   Pop $R4
   Pop $R0
 FunctionEnd

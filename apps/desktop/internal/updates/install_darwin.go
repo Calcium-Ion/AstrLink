@@ -10,25 +10,27 @@ import (
 	"syscall"
 )
 
-func installPlatform(work, dir, target, version string) (bool, error) {
+func preparePlatform(work, dir, target, version string) (commitUpdate, error) {
 	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
-		return false, fmt.Errorf("invalid application bundle")
+		return nil, fmt.Errorf("invalid application bundle")
 	}
 	if err := verifyBundleSignatures(dir, func(args ...string) ([]byte, error) {
 		return exec.Command("/usr/bin/codesign", args...).CombinedOutput()
 	}); err != nil {
-		return false, err
+		return nil, err
 	}
 	out, err := exec.Command("/usr/bin/plutil", "-extract", "CFBundleShortVersionString", "raw", filepath.Join(dir, "Contents/Info.plist")).Output()
 	if err != nil || strings.TrimSpace(string(out)) != version {
-		return false, fmt.Errorf("unexpected bundle version %q", out)
+		return nil, fmt.Errorf("unexpected bundle version %q", out)
 	}
-	args := []string{"-c", replaceBundle, "astrlink-update", strconv.Itoa(os.Getpid()), target, dir, work}
-	cmd := exec.Command("/bin/sh", append(args, relaunchArgs(os.Args[1:])...)...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	cmd.Dir = "/"
-	err = detach(cmd)
-	return err == nil, err
+	return func() (bool, error) {
+		args := []string{"-c", replaceBundle, "astrlink-update", strconv.Itoa(os.Getpid()), target, dir, work}
+		cmd := exec.Command("/bin/sh", append(args, relaunchArgs(os.Args[1:])...)...)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		cmd.Dir = "/"
+		err := detach(cmd)
+		return err == nil, err
+	}, nil
 }
 
 // Keep all paths and launch arguments out of the script text.
