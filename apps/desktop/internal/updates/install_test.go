@@ -103,13 +103,26 @@ func windowsUpdateScript(t *testing.T) string {
 }
 
 func TestWindowsRollbackRetriesEveryEntryBeforeRelaunch(t *testing.T) {
+	source, err := os.ReadFile("install_windows.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(source), "windows.CREATE_NO_WINDOW") || strings.Contains(string(source), "windows.DETACHED_PROCESS") {
+		t.Fatal("install_windows.go must use CREATE_NO_WINDOW and never DETACHED_PROCESS")
+	}
 	script := windowsUpdateScript(t)
+	readyTmpIdx := strings.Index(script, "[IO.File]::WriteAllText($readyTmp, \"$PID\")")
+	readyMoveIdx := strings.Index(script, "[IO.File]::Move($readyTmp, (Join-Path $work 'helper-ready'))")
+	waitIdx := strings.Index(script, "Wait-Process -Id $p.Parent")
+	if readyTmpIdx < 0 || readyMoveIdx <= readyTmpIdx || waitIdx <= readyMoveIdx {
+		t.Fatal("replaceWindows must atomically publish helper-ready before Wait-Process")
+	}
 	retry, forward, ok := strings.Cut(script, "function Move-Entry")
 	if !ok || !strings.Contains(retry, "function Move-WithRetry") || !strings.Contains(retry, "Move-Item -LiteralPath $a -Destination $b -Force") ||
 		!strings.Contains(retry, "if ($n -ge 60) { throw }; Start-Sleep -Milliseconds 250") || !strings.Contains(forward, "Move-WithRetry $a $b") {
 		t.Fatal("missing bounded retry for file moves")
 	}
-	_, rollback, ok := strings.Cut(forward, "} catch {\n  $rollbackFailed = $false\n  while ($journal.Count) {")
+	_, rollback, ok := strings.Cut(forward, "} catch {\n  $updateError = $_ | Out-String\n  try { $updateError | Set-Content -LiteralPath .\\update-error.txt -Encoding UTF8 } catch { }\n  $rollbackFailed = $false\n  while ($journal.Count) {")
 	if !ok || strings.Contains(rollback, "Move-Item") || strings.Contains(rollback, "$journal.Push") || strings.Contains(rollback, "$rollbackFailed = $false") {
 		t.Fatal("rollback must retry moves without journaling them again")
 	}
@@ -141,8 +154,16 @@ func TestWindowsRollbackFaultInjection(t *testing.T) {
 	} else if _, err := exec.LookPath(shell); err != nil {
 		t.Skip("PowerShell unavailable")
 	}
-	for name, locked := range map[string]bool{"locked": true, "restored": false} {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		locked   bool
+		logFails bool
+	}{
+		{name: "locked", locked: true},
+		{name: "restored"},
+		{name: "log_write_fails", logFails: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			work := t.TempDir()
 			target, dir := filepath.Join(work, "installed"), filepath.Join(work, "payload")
 			for root, version := range map[string]string{target: "old", dir: "new"} {
@@ -157,7 +178,7 @@ func TestWindowsRollbackFaultInjection(t *testing.T) {
 			}
 			// The last forward move fails after both replacements are in place.
 			plan, err := json.Marshal(map[string]any{
-				"Target": target, "Dir": dir, "Parent": os.Getpid(), "Locked": locked,
+				"Target": target, "Dir": dir, "Parent": os.Getpid(), "Locked": tc.locked, "LogFails": tc.logFails,
 				"Old": []string{"AstrLink.exe", "bin"}, "New": []string{"AstrLink.exe", "bin", "missing"},
 			})
 			if err != nil {
@@ -166,12 +187,21 @@ func TestWindowsRollbackFaultInjection(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(work, "plan.json"), plan, 0600); err != nil {
 				t.Fatal(err)
 			}
-			// Exercise the real retry loop, journal and filesystem. Inject a
-			// sharing violation only on the inverse move of the replacement bin.
+			// Exercise the real retry loop, journal, best-effort error logging
+			// and filesystem. Inject a sharing violation on inverse move or a
+			// disk-full error while recording update-error.txt.
 			const harness = `
 function Wait-Process { }
 function Start-Sleep { }
-function Start-Process { Set-Content -LiteralPath .\started -Value yes }
+function Start-Process { Microsoft.PowerShell.Management\Set-Content -LiteralPath .\started -Value yes }
+function Set-Content($LiteralPath, $Encoding, [Parameter(ValueFromPipeline=$true)]$Value) {
+  process {
+    if ($p.LogFails -and $LiteralPath -eq '.\update-error.txt') {
+      throw 'disk full'
+    }
+    Microsoft.PowerShell.Management\Set-Content -LiteralPath $LiteralPath -Encoding $Encoding -Value $Value
+  }
+}
 function Move-Item($LiteralPath, $Destination, [switch]$Force) {
   if ($p.Locked -and $LiteralPath -eq (Join-Path $p.Target 'bin') -and $Destination -eq (Join-Path $p.Dir 'bin')) {
     throw 'replacement bin locked'
@@ -193,7 +223,7 @@ function Move-Item($LiteralPath, $Destination, [switch]$Force) {
 				}
 			}
 			check("installed/AstrLink.exe", "old")
-			if locked {
+			if tc.locked {
 				if _, err := os.Stat(filepath.Join(work, "started")); !os.IsNotExist(err) {
 					t.Fatal("started a partially restored installation")
 				}
@@ -204,6 +234,9 @@ function Move-Item($LiteralPath, $Destination, [switch]$Force) {
 			} else {
 				check("installed/bin/worker", "old")
 				check("started", "yes")
+				if !tc.logFails {
+					check("update-error.txt", "missing")
+				}
 			}
 		})
 	}
