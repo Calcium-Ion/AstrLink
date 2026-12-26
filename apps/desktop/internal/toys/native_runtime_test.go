@@ -542,3 +542,44 @@ func TestConcurrentLegacyImportsDuringPlatformCloseAcknowledgeOnce(t *testing.T)
 		}
 	}
 }
+
+func TestClickThroughCanBeRestoredWithoutReopeningPanel(t *testing.T) {
+	f := testPet(t)
+	f.prefs.Pet.ClickThrough = true
+	f.apply()
+	s := f.Surface("id:toy-root")
+	p := f.p
+	check := func(want core.WindowPointerEvents) {
+		t.Helper()
+		if f.p != p || mode(s) != want || (len(s.QueryMounted("id:toy-ink")) == 0) != (want == desktop.WindowPointerNone) {
+			t.Fatalf("panel changed or incorrect input area for pointer mode %v, got %v", want, mode(s))
+		}
+	}
+	check(desktop.WindowPointerNone)
+	f.prefs.Pet.ClickThrough = false
+	f.apply()
+	check(desktop.WindowPointerPainted)
+	s.RightClick(body)
+	if !p.frame.Menu.Open {
+		t.Fatal("menu did not open")
+	}
+	f.prefs.Pet.ClickThrough = true
+	f.apply()
+	check(desktop.WindowPointerNone)
+	if p.frame.Menu.Open {
+		t.Fatal("menu left open")
+	}
+	f.prefs.Pet.ClickThrough = false
+	f.apply()
+	s.MouseDown(body, core.MouseButtonLeft)
+	check(desktop.WindowPointerAuto)
+	f.prefs.Pet.ClickThrough = true
+	f.apply()
+	check(desktop.WindowPointerNone)
+	if p.frame.HoldActive || s.Exists("id:toy-capture") {
+		t.Fatal("capture survived click-through")
+	}
+	f.prefs.Pet.ClickThrough = false
+	f.apply()
+	check(desktop.WindowPointerPainted)
+}

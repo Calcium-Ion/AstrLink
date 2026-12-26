@@ -115,6 +115,34 @@ describe("drawing the big pet", () => {
 });
 
 describe("the chips over her head", () => {
+  it("keeps both tool and rate visible beside a large pet in the short preview", () => {
+    vi.stubGlobal("window", { devicePixelRatio: 2 });
+    cfg.prefs.pet.size = "large";
+    const lead = member({
+      act: "bash",
+      tool: "mcp__github__get_pull_request",
+      count: 2,
+    });
+    expect(statusOf("bash", lead, true)).toEqual([
+      "github · get pull request ×2",
+      "0 tok/s",
+    ]);
+    const brain = new PetBrain({ W: 347, H: 240, members: () => [lead] });
+    brain.setFrames({ wins: [], dock: null, floor: 238, top: 0, full: false });
+    brain.x = 243;
+    brain.foot = 226;
+    const pet = fakeBoard();
+    const chip = vi.fn();
+    pet.pen.chip = chip;
+    const painted = paint(brain, pet, fakeBoard(), 0.1);
+    expect(chip).toHaveBeenCalledTimes(2);
+    for (const [, x, y] of chip.mock.calls) {
+      expect(x + painted.box.x).toBeLessThan(brain.x - brain.half());
+      expect(y + painted.box.y).toBeGreaterThanOrEqual(12);
+      expect(y + painted.box.y).toBeLessThanOrEqual(228);
+    }
+  });
+
   it("stacks the tool over the tokens per second", () => {
     throughput.rate = 41.6;
     const lead = member({ act: "read", tool: "Read", count: 2 });

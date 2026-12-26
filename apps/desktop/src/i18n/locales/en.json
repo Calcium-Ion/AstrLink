@@ -6813,9 +6813,9 @@
       "lively": "Lively"
     },
     "levelText": {
-      "calm": "Pets work where they stand: no hops, no confetti, a 3-second wave after a reply.",
-      "normal": "Walks or hops to each new task, hops once after a reply and waves for 7 seconds.",
-      "lively": "Hops and wanders even when idle, walks faster, and throws twice the sparks and confetti."
+      "calm": "Gentle movements, with no automatic hops or confetti.",
+      "normal": "Changes poses while working and waves after a reply.",
+      "lively": "Moves faster, jumps higher and celebrates with more confetti."
     },
     "character": {
       "label": "Character",
@@ -6840,12 +6840,14 @@
     "toys": {
       "pet": {
         "name": "Big pet",
-        "hint": "Floats wherever you drop her, full screen too. Pat her, poke her or pick her up and throw her"
+        "hint": "Floats wherever you drop her, full screen too. Pat her, poke her or pick her up and throw her",
+        "throughHint": "Clicks on the pet and her bubbles go to the window underneath. Turn off Click through to interact again."
       }
     },
     "opts": {
       "play": "Play",
       "grab": "Pick up and throw",
+      "clickThrough": "Click through",
       "bubble": "Speaks up",
       "reply": "Reply written",
       "failover": "Route switched",

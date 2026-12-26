@@ -2,6 +2,13 @@
   "w": 84,
   "h": 124,
   "palette": {
+    "0": "#fbe08a",
+    "1": "#e7a93b",
+    "2": "#a8661f",
+    "3": "#ffffff",
+    "4": "#e4f3fb",
+    "5": "#8a5532",
+    "6": "#5a3320",
     "A": "#391c2c",
     "B": "#442439",
     "C": "#483275",
@@ -45,14 +52,7 @@
     "o": "#e5d8f0",
     "p": "#ede5f5",
     "q": "#f2ecf7",
-    "r": "#f7f3fa",
-    "0": "#fbe08a",
-    "1": "#e7a93b",
-    "2": "#a8661f",
-    "3": "#ffffff",
-    "4": "#e4f3fb",
-    "5": "#8a5532",
-    "6": "#5a3320"
+    "r": "#f7f3fa"
   },
   "base": [
     "....................................................................................",
@@ -182,47 +182,41 @@
   ],
   "frames": {
     "type": {
-      "x": 23,
+      "x": 24,
       "y": 54,
       "rows": [
-        "          nOOKf           O  K",
-        "       fK  n n  c        n",
-        "       KnnnnnnKfOc       nnnnn",
-        "      dnnnnnnnnOKf    K nnnnnnnnK",
-        "         ABBAnnnK      nnAAAAA  m",
-        "        AAAAAAAA       AABAAAAA",
-        "        giriiCAA      AAg irggi",
-        "         r C rr        rr  C r",
-        "          CCCCrC      CCrCCCr",
-        "          C NCLJ      JJCCrJr",
-        "           NWZR        RRWWR",
-        "            k             k",
+        "         nOOKf           O  K",
+        "      fK  n n  c        n",
+        "      KnnnnnnKfOc       nnnnn",
+        "     dnnnnnnnnOKf    K nnnnnnnnK",
+        "        ABBAnnnK      nnAAAAA  m",
+        "       AAAAAAAA       AABAAAAA",
+        "       gii irAA      AAg irggi",
+        "        rCC rrr       rr  C r",
+        "        CrCCCrr      CCrCCCr",
+        "        JCCrNrr      JJCCrJr",
+        "         RWWR         RRWWR",
+        "           k             k",
         "",
         "",
         "",
-        "       fO   D",
-        "       BBE rg       H",
-        "     KaXaXaEErq       F",
-        "     KKKKKKKKE      Frrr",
-        "     KKKKKK  Eq    IrI  qqI",
-        "     KlKKK KK EVRJ IIaqqqqqq",
-        "     KKgKKKKKKErRJIrrrreqqq",
-        "      KKKiKKKKE RnMMMq",
-        "     KKKKKKKKKSEHnnnMMqoa",
-        "     KKKKKKKKKKEKHMMnHira",
-        "    EEEKKKKKKKKEKIeMHHEiX",
-        "   EEKHHHHEEEEKEeeaeKKKE",
-        "  IXIHnnnMnHKKKKKKKIEEEE g",
-        "   IqVMMHMMMEEEEEEEgggNI",
-        " c  q i   r SiJIiggigiNgI",
-        "G GIqqa r  i FJgiJLi  Jg I",
-        " GGFiqqqbaap IJJ      J i",
-        "    FiqqqqqiigJJ",
-        "    .F ggggiI",
-        "    .EIFIIF",
-        "    F gggggi",
-        "   .",
-        "   F"
+        "",
+        "",
+        "",
+        " EEEEEEEEEEE",
+        "ENZZZZZZZZZZEq  igggi pqqqqq  I",
+        "EJNNNNNNNNNREqqIqgggqIiqqqqpp I",
+        "EJNNNNrNNNNREqqHHHLqq gHHH  qqI",
+        " EJNNNNNZNNNREHmnnHLqIHnnmHqig",
+        " EJNNNNr3rNNREHmnnnHqHnnnmHiggI",
+        " EJNNNNNZNNNREHmnndHqHdnnmH gII",
+        "  EJNNNNNNZNNREHHHHEEEHHHHggIII",
+        "  EJJJNNNNNNNRERRRJRRJRIIIII I",
+        "   EJJJJJNNNNREqJ  J  Jq Jg  I",
+        "   EJJJJJJJJJJJEJJNJJNJJNJJ  I",
+        "   EEEEEEEEEEEEEZJRZZZZRJRZJE",
+        "   EJRZRRRJJJJRRRRRRRRRRRRRZE",
+        "    EEEEEEEEEEEEEEEEEEEEEEEE"
       ]
     },
     "read": {
@@ -244,25 +238,25 @@
         "               n",
         "",
         "",
-        "             n               n",
-        "            I H qD      DHqq  B",
-        "            FFnnqqq HHHqqqqqnFEg",
-        "          g FQQQEEnnnDHnnqEZNNEKc",
-        "           KENNNQNDnkHnEENNPPLEq",
-        "            ENNNNNQPEHPLNNNNNNE",
-        "             QNNNNNNNQQLNNNNNNEi",
-        "            rnHNQNNNJJLLNpNNNPKr",
-        "            rnnHNNNNNNNLNNNNDnn",
-        "             VnnNNNNNNNLNNNNnnS",
-        "              SnHNNNNNNLNNNHnS",
-        "              rSILNLJNJLNNIG r",
-        "     aq       rpFECLLJJLCCI",
-        " e FGIq       lgFIWEEPEEWoFio            ef",
-        "Geb .Iq        oErW  i  WrFl       oqIFGbeG",
-        ".bbe  q         IrW     Wqq         qG bbF.",
-        " .GG  Gq        qq      JqqFi      qq GFF.",
-        "  ... I                   qqi     qiI ..",
-        "                           q     iiG",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "         I  qqqqq  igggi pqqqqq  I",
+        "         I  IIIIIIqigggiqIIIIII  I",
+        "        IqppIrrrrlIIIgII lr rrIppqI",
+        "        Iq  EJJJJJrrli rrJJJJJE  qI",
+        "        Ig HHHNNNNJJrErJJNNNNHHH gI",
+        "          HmnnHNNNNJJCJJNNNNHnnmHgI",
+        "        I HnnnnHNNNNJCJNVNNHnnnnHgI",
+        "     aq IIIkmnkHNNNNJCJVrVNHknmkIII",
+        " e FGIq Iq  ImmHNNNNJCJNVNNHmmI   I      ef",
+        "Geb .IqI q   IIJJNNNJCJNNNJJII     IqIFGbeG",
+        ".bbe  qI       IEJJJJEJJJJEI q     IqG bbF.",
+        " .GG  GqIip   iI EEEEEEEEE Iigq piIqq GFF.",
+        "  ... I  IggiI               IiggI iI ..",
+        "          III              q  IIIiiG",
         "                                iII",
         "                                 iE",
         "                                  i",
@@ -300,29 +294,42 @@
       ]
     },
     "sketch": {
-      "x": 31,
-      "y": 71,
+      "x": 28,
+      "y": 53,
       "rows": [
-        "             I p",
-        "         II  I p pi",
-        "       igEJrWEJFJpqqq",
-        "       HGq q qqqJqRGEEg",
-        "      nnHqq qqqqqqq GiE",
-        "     rKnHqqqqqQ     G pE",
-        "     ppKEaT qqQq    Epp",
-        "     ppeEAq  qq      p",
-        "     agGnVq  qqP",
-        "      gEqqq  qqq",
-        "    pgEmqq    IIF",
-        "    ggEq      Iqqq",
-        "    g EYY   HHIpqq       p",
-        "  i  FEEEYYdGnKqq      ppqE",
-        " iiiGFFiggggGhK qp    pppiE G",
-        " iEEiRF  qqpiGI gpqqqppiiE",
-        "giggqRF  L ppgFoagqqqiggG",
-        "  qqqRF     pp  Giggi iG.",
-        "     I           FGFEFggE",
-        "                  geigggE"
+        "                     O",
+        "   g n  n           n    g",
+        "  g   n n           n    Og",
+        " g nnnnnn           nnnnn K",
+        " dnnn AAkk       K hnAA nnnd",
+        "S   AAAAAAn       nAAAAAA  nS",
+        "   AAiiiiiB       AAiiiiAA",
+        "    lrrrCro       irr rrlo",
+        "    r C rrr       Cr  C r",
+        "     rCCCCC       CCCCCC",
+        "     JJNCJJ        LCCR",
+        "     CRRZR",
+        "        n",
+        "",
+        "",
+        "",
+        "",
+        "    EEE",
+        "   E00ZEE",
+        "    E3NZZEE",
+        "     EENNHHEEgggi pqqqqq",
+        "     qqEHmnHZEEEEEEEEqqq",
+        "    pIIHmnnnHZZErrrr EE",
+        "   II  HnnnmHNNZErrrr  E",
+        "        HmddHEEN0EgrrrrE",
+        "  qi     HHHgIrEE0rrrrr E",
+        "  qig     igIrrrrEErrrrHHH",
+        "  qiiggggggIqrrrrrrrrrHmnnH",
+        "  qgiiIIIgggg     qrrHmnnnH",
+        "      ENRRRRRgggggg gHnnnmH",
+        "       EJNNNNRRRRR0ZRRHmddH",
+        "        EEEEJJJJJR0NNNNHHH",
+        "            EEEEEJJEEEEE"
       ]
     },
     "lens": {
@@ -370,332 +377,168 @@
       ]
     },
     "think": {
-      "x": 24,
+      "x": 26,
       "y": 68,
       "rows": [
-        "          MM",
-        "        DMnM",
-        "       K KMM B",
-        "       qq IIe",
-        "    QGeqqqroIr",
-        "    qq  eqrqI",
-        "   Gqq   qbi",
-        "   qqqq  q",
-        "  Iqqqq",
-        " XGrqqq",
-        "  Igqqq",
-        "  qgq q",
-        "E qq",
-        "FIqq",
-        "GGGr",
-        "GG l",
-        " G F"
+        "        HHH",
+        "       Hm  H",
+        "      HmnnnnH",
+        "      HmnnnmH",
+        "     I      II",
+        "    I  qqqqq  I",
+        "    IpggkkggqqqI",
+        "    Igqq   qqqqqI",
+        "   Iq        qqqI",
+        "   Ig       qqqiI",
+        "             qigI",
+        "  TIi p      giI",
+        " TTTIigp   ig",
+        "aZWWTIiiigiiI",
+        "IZXWWWIIIIII",
+        " ZXWWWTIi ig",
+        "  IXXTWK",
+        "   I XXIGI",
+        "     g"
       ]
     },
     "coffee": {
-      "x": 27,
-      "y": 54,
+      "x": 26,
+      "y": 72,
       "rows": [
-        "     Knn n           n   n",
-        "   f   n n           n      c",
-        "    nnnnnn           nnnnn  bP",
-        "  hnnnnnnnn         nnnnnnnnn c",
-        "cKnnnnnnnnnn     K nnnnnnnnnnK",
-        " OnnnnBBBBnn       nnBBABnnnnO",
-        " cn BBBAB Bn       nBBBABBBBnO",
-        "  BBBnnnnnnB       BnnnnnnBBBb",
-        "  bBnnnnnnnn       nnnnnnnnB",
-        "    nnnnnnn         nnnnnnn",
-        "      khnn            nhkn",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "            FBo   F",
-        "            EEooEEEp",
-        "         bgErHMMiMrEeeqpq",
-        "        qH Mrqr rqo  Hqqpi",
-        "         OdnqqrrqqpnmO oE",
-        "          nnMqrNrrMnnK i",
-        "          pnMqqNqqMn",
-        "          ppMqqr qM",
-        "           pFEr",
-        "            G F",
-        "             q"
+        "       q  I IIIIIIII I  qI",
+        "    I  qqqqIr   qq  Iqqqqq I",
+        "   Ip  qqqqIKHHHHHHKIqqqqq pI  P",
+        "  Iqqqqq HHHqqqq qqiHHHq  qqqIFT",
+        "  Igq   HmnnHqqVqqqHnnmH q  gIFTX",
+        "  Igq   HmnnHqV VqqHnnmHq   gI",
+        "  Igq   HmnhHqqV  pHhnmH    gI PZ",
+        "   gq    HHiIpgppgiIiHH     gITP",
+        "  ipq    giI I IIIIiIig     p IT",
+        "aIigq  pggI        IiIggp   g IZa",
+        "IZIiggigiIl         aiIigiggiIXZI",
+        " ZXIIIIII ig         giIIIIIIWXZ",
+        "  IXXTWK              iggKWTXXI",
+        "   I XXIGI             IGIXXiI",
+        "     g                     gi I"
       ]
     },
     "coffee-sip": {
       "x": 26,
-      "y": 54,
+      "y": 55,
       "rows": [
-        "     g n mO           Km m g",
-        "    g mmn m           nmmmmOg",
-        "   O mmmnnnmO        mmmmmm  O",
-        "   dmmmmmmmmm       mmnnnmnnmn",
-        "   nmmmmmnmmmm    K mnnnnmnnmn",
-        " fOhnmmmnnndmmm   mmnmmnnmmnmmOf",
-        "ffOdnBBABBAmnmm   mmnmBABAABndOff",
-        "ffAB BBABBABBm     mBBBABAAA BAff",
-        " ffAAnmnmmmmB       BmmnmnnnAAe",
-        "  g  Omnmmmm         mOrmmmO  e",
-        "       kkmn            rkk",
+        "      mm mm           mmmmm",
+        "     mmmmmmm         mmmmmmm",
+        "   hmmmmmmmmm       mmmmmmmmmm",
+        " c mmmmmmmmmmm      mmmmmmmmmm",
+        "  Ommmmmmmmmmm     mmmmmmmmmmmK",
+        "   KmnmBBB Bmm     mmmBBBBmmmk",
+        "   KBBBBBBBBBm     mBBBBBBBBBB",
+        "     Bmmmmmmm      mmmmmmmnBB",
+        "     dmmmmmmm       mmmmmmmn",
+        "       mmmmm         mmmmm",
         "",
-        "",
-        "          k Irq    qI k",
-        "         kkIoqqq qqqiIM",
-        "        KM MMqqqRppqMM MI",
-        "         OOnkpqqRTqpknOO",
-        "           OKOqqqqpO Kr",
-        "           ppIqqqqpI p",
-        "           q IVXXXVKp",
-        "            aKgXXXFK",
-        "             IIIFFF",
-        "              I  JIK",
-        "               p oT",
-        "",
-        "",
-        "",
-        "",
-        "                           p p",
-        "                       gg ggggg",
-        "                      pIIgggggII",
-        "                     piqgIIIII.",
-        "                      pip i G.",
-        "                        pppgI",
-        "                         pppl",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "  G",
-        "  Iq  p",
-        "  .I qpp",
-        "   . IIp",
-        "     ..  G",
-        "       .",
-        "",
-        "                     mh",
-        "                  m mm d",
-        "                 HH mHU",
-        "                  . ...",
-        "                       .I",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "           q a",
-        "           G   pp",
-        "           .G   F.",
-        "            .GGFF",
-        "             ..."
+        "            IIIIIIII",
+        "           IrqqqqqqqI",
+        "           IKHHHHHHKI",
+        "         HHHqqqqqqqiHHH",
+        "        HmnnHqqVqqq nnmH",
+        "        HmnnHqVRVqqHnnmH",
+        "       qHmnhH qVqqpHhnmHqI",
+        "    IIpqqHHIIpgppgiIIHHqqpII",
+        "   IpIggqppIIIIIII IIppqggIpI  P",
+        "  Iqq qq ppII       Ippq   qqIFT",
+        "  Igq    gg I      I gg  q  gIFTX",
+        "  Igq      iI       i   q   gI",
+        "  Igq     piIl      ip      gI PZ",
+        "   gq    pgiI      Iigp     gITP",
+        "  ipq    giI       iIig     p IT",
+        "aIigq  pggI        IiIggp   g IZa",
+        "IZIiggigiIl         aiIigiggiIXZI",
+        " ZXIIIIII ig         giIIIIIIWXZ",
+        "  IXXTWK              iggKWTXXI",
+        "   I XXIGI             IGIXXiI",
+        "     g                     gi I"
       ]
     },
     "greet": {
-      "x": 16,
-      "y": 51,
-      "rows": [
-        "     M",
-        "  HnHnM",
-        "HHMmHnM",
-        " nMnnnn",
-        "HMnnnhn",
-        "nmnnKqq",
-        " HKrqqqq",
-        " Iqqqqqqa",
-        " Kqqqpaqqqq",
-        " Ilpaqqqqqqq",
-        "  KqqqqqqqqqK",
-        "  ppqqqqqqqqqb",
-        " IpppqqqiqqqIc",
-        " Ipppppiipqqq b         MMHMM",
-        "  ipppiiiqqqqI K        MUHHHD",
-        "  IiioiiqqqqqoIO        UddYY",
-        "   IiiiiqqqqeqI         ddYdY",
-        "   Iiiiiqqqqegq          YYY",
-        "     ii pqqqgqqI",
-        "    FI   ppqgqqpb",
-        "          ppgqqq",
-        "          pppq q",
-        "         lpppq",
-        "         iippp",
-        "         Iiiilp",
-        "          Igi",
-        "  bb       Ig",
-        " b GG      TIg",
-        " b .Fb     TTI",
-        " GF.Gcc    TTQ g",
-        " FF.FcccGZ TTQIS                            G",
-        "  GGFcccGZ XTQQ                          qXZGb",
-        "     c  GIZXXOI                          IXG bb",
-        "     Fb F.GXXX                          qFI.EeF",
-        "      FFbG GFIq                        qgF FFF",
-        "            . qq                   qqq gF",
-        "           .Iqqq                 IgggigG",
-        "           . pq                   gIIIF.",
-        "           G p                      gffG",
-        "          .                           iF",
-        "          F",
-        "",
-        "                                      gg",
-        "                                       F",
-        "                                     giF.FF.",
-        "                                    a E Fa E",
-        "                                      F.FWaF",
-        "                                    qg FbGF",
-        "                                   gFFeaG",
-        "                                  DEFFIF",
-        "                                   FE.",
-        "                                    GI",
-        "                                      F",
-        "",
-        "                               nhUj",
-        "                           HnnnhUddOX",
-        "                          H HHH G aX qF",
-        "                          D      FgppF",
-        "                           .      FFF",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "                     r a a E",
-        "                     F     E",
-        "                     Fqq qqE",
-        "                      EgqgE",
-        "                       EEE"
-      ]
+      "x": 40,
+      "y": 65,
+      "rows": ["H   H"]
     },
     "glad": {
-      "x": 18,
-      "y": 54,
+      "x": 26,
+      "y": 55,
       "rows": [
-        "              Knn n           n   K",
-        "            fK  n n           n",
-        "            Knnnnnn          mnnnnn            G",
-        " Fg        dnnnnnnnn K     K mnnnnnnnn     f  gF",
-        " GHnHMH    nnnnnnnnnn     K nnnnnnnnnn    HHHnHG",
-        "HHHnnHnf fOnnnnAAAAAn      mnnAAAAnnnnO   nHnnHnH",
-        " nnnnnnIIf mnnAAAnAAA       AAAnAAAmnnf IGnnnnnn",
-        "HHnnnnrqo bOBAAmmnnnA       AnnnnnAAnK frrqnknnHH",
-        "HnnnKrqrgIGO Annnnnnn    m  nnnnnnnAkOGIgqqq nnnH",
-        " HKKrqqraqqI nnnnnnn         nnnnnnnKIqqqrqqqIKH",
-        " FqrrqqaqqqqI nhhkn   DDDDD    khhn IqqqqqqqqqiE",
-        " Eirqqqqqqqqqm        DdddD         qqqqqqqqqqiE",
-        "  FaqqqqqqqqqG        HdddD         qqqqqqqqqaE",
-        "  Iqqqqqqqqqqb         DHD          qqqqqqqqqqF",
-        "  ElqqqqqqqqqbM                    eqqqqqqqqqi",
-        "  EEiqqqqqqqqaqH                  qbqqqqqqq iE",
-        "  EEi  qqqqqqqqq                 qqqqqqqqq   EF",
-        "  Fb    iiqqqqi                   qqqqqii",
-        "        iiiq q                     qqqii",
-        "        iiiq                          i",
-        "       Eiiqq",
-        "        Fiqqq",
-        "         Ei q",
-        "          Eii                        i",
-        "           Ei                      iiEW",
-        "         WTEii                    iiETW",
-        "         QWTTii                  iiiETWW",
-        "        aZWWTEi                  iiETWWT",
-        "        aZWWWEl                   ETWWWZ",
-        "         ZXWWE                    ETWWWZ",
-        "         FZXWG                   q WWWZF",
-        "          FFEqq                    EWFF",
-        "          ..qqqq                qqqEE.",
-        "         ..Eqqq                 qqqq",
-        "         .Fqqq                   qqqG.",
-        "         .  q                      qqE",
-        "        .F",
-        "        .",
-        "        .",
-        "        Fq",
-        "                                     E",
-        "                                      .FF.",
-        "                                    E Ea F",
-        "                                    F.IWaF",
-        "                                  qiEabF",
-        "                                 EEEfEF",
-        "                                  EFG",
-        "                                   F"
+        "        n m           n",
+        "     mmmnnnm         mnnnnn",
+        "   kmmnnnnnm        mmnnnnnnmn",
+        "   nnmmnnAnmmm     mmnnnAnmnnmd",
+        "  KmnnAAAAAAn       mAABAABBnmK",
+        "   KnBBAAnABBm      BBAmnABBmm",
+        "   ABBnmmnmnB      mBmmmnmnABB",
+        "     mnnnmnnmm      nmmnmmmnB",
+        "     Onnnnnm         nnnmmmO",
+        "       mnnm    UUU     nmm",
+        "              UdddU",
+        "               ddd",
+        "              mmd m",
+        "              m",
+        "",
+        "",
+        "        III    HHH    III",
+        "    Iqqq  gIIIHHnmHIIIg qqqqI",
+        "   Ir  qqqqq IHH nHI qqqqq  rI",
+        "  IqppppqqqqqgIHnm gqqqqqppppqIP",
+        "  Iqqgppgg qqgIHhhIgqqqggpp qqIT",
+        "  Iqq    gi  qgIHIg   ig q  qq TX",
+        "  Igq     giqqgI Igqqig q    gI",
+        "  Igq        pgI Igpq        gIPZ",
+        " Ii p        giI Iig        pqiI",
+        "  i p      ig     Iigi      pqi",
+        "aZIig    gig       Iigig    g IZa",
+        "IZIigggggiII        aIIigggggiIZI",
+        " ZXIIIIIIIig         giIIIIIIIXZ",
+        "  IXXTWK              iggKWTXXI",
+        "   I XXIGI             IGIXXiI",
+        "     g                     gi I"
       ]
     },
     "stretch": {
-      "x": 22,
-      "y": 30,
+      "x": 26,
+      "y": 55,
       "rows": [
-        "      H                           HH",
-        "   HHHnH                         HnHHH",
-        "   HnHnHnH                     HnHnHnH",
-        "  HHnnnnnH                      nnnnnHH",
-        "  Hnnnknn                       HnnknnH",
-        "   HnnIrKKI G                  IIIKInM",
-        "    KlqiqiKFc               cFKiqqqlKK",
-        "   IqqqibaKb                 cKlqiqqqI",
-        " G IgqbpppoO                 clpppbbgI G",
-        "GG Ialppppp                   ppppppaG  Z",
-        " F IrqqqiI                     IrqqiII",
-        "  EEERR iI                     IrqRR EF",
-        "  W     iI                     Ir",
-        "        iI                     Ir",
-        "        I                      Ir",
-        "       iI                      Irq",
-        "      qiI                      Irqq",
-        "   IrqqiI                      IrqqqiI",
-        "   IrqqiI                      IrqqqiI",
-        "   IrqqiI                      IrqqqiI",
-        "   IrqqiI                      IrqqqiI",
-        "   IrqqqiI                     IrqqqiI",
-        "   IrqqqiI                     IrqqqiI",
-        "   IrqqqiI I                 I IrqqqiI",
-        "   IrqqqiIKOO n           n OOIIrqqiI",
-        "   IrqqqiI  n nI         In    IrqqiI",
-        "   IrqqqiInnnnn         I nnnnnIrqqiI",
-        "    IrqqiInnnnnn I     K nnnnnnIrqqiI",
-        "    IrqqiInnnnnkn n   K nhnnnnIrqqqiI",
-        "   pIrqqqiIAAAABn       nAAAAAIrqqqiIqq",
-        " qppIrqqq IAAmnAB       BAnnABIrqqqiIqqq",
-        "OlpqIrqqqiInnnnnn       nnnnnnI qqqiIqqlO",
-        "blpqIrqqqiInnnnnn       nnnnnnI qqqiIqqla",
-        "ZKlqIrqqqiIhhhmn         nnhhhI qqqiIqoKZ",
-        "GOlpiIrqqiIhhhh            hhhIrqqiIHqoOF",
-        "c KllIrqqiI                   IrqqiIipKbb",
-        " bKloIrqqqiI                 IrqqqiIplKb",
-        "     IrqqqiI                 IrqqqiI lb",
-        "     IrqqqiI                 IrqqqiI",
-        "     IrqqqiI                 IrqqqiI",
-        "      IrqqiI                 IrqqiI",
-        "",
-        "",
-        "",
-        "                                 i",
-        "                                 IW",
-        "                               iiIW",
-        "       W                      iiIXWW",
-        "      WWI                     iiIWXW",
-        "     TWWIi                     iIWX",
-        "     ZWWWir                    iWWXW",
-        "     ZWWWI                     lWWWZ",
-        "     ZWWWii                   riWWWZ",
-        "     ZZWIii                   rIWWXZ",
-        "      ZWFii                   rrIWZ",
-        "      GGFi                    rrIWG",
-        "      .                      rrrG.",
-        "     .Iqii                    rrF",
-        "     .Gr                       rr.",
-        "     Grr                        rG",
-        "    .rr",
-        "    Gr"
+        "      mm mm           mmmmm",
+        "     mmmmmmm         mmmmmmm",
+        "   hmmmmmmmmm       mmmmmmmmmm",
+        " c mmmmmmmmmmm      mmmmmmmmmm",
+        "  Ommmmmmmmmmm     mmmmmmmmmmmK",
+        "   KmnmBBB Bmm     mmmBBBBmmmk",
+        "   KBBBBBBBBBm     mBBBBBBBBBB",
+        "     Bmmmmmmm      mmmmmmmnBB",
+        "     dmmmmmmm       mmmmmmmn",
+        "       mmmmm         mmmmm",
+        "               HH",
+        "              Hdh",
+        "              HdhH",
+        "               HH",
+        "     HHH                 HHH",
+        "    HmnnH               HnnmH",
+        "   HmnnnnH             HnnnnmH",
+        "   HmnnnmH             HmnnnmH",
+        "  III  qqII           IIqq  III",
+        " Iqq   qqqqI        UIqqqq   qqI",
+        " Ip gkkgg  qI      UIqqqggkkg pI",
+        " Igqq        I     I     q  qqgIX",
+        "Iqqqq       qI      q   q    qqqI",
+        "Igqqq       iI      i        qqgI",
+        "Igq q      igI     Igi       qqgI",
+        "Ii pq     giI      iIig      p iI",
+        "aIigp   igiI       IiIigi   pgiIa",
+        "IZIi igiiII         aiIIiigiiiIZI",
+        " ZXIIIIII ig         gi IIIIIIXZ",
+        "  IXXTWK              iggKWTXXI",
+        "   I XXIGI             IGIXXiI",
+        "     g                     gi I"
       ]
     },
     "doze": {
@@ -844,6 +687,554 @@
         "            .....",
         "             ..."
       ]
+    },
+    "greet-out": {
+      "from": "greet",
+      "x": 22,
+      "y": 55,
+      "rows": [
+        "            n m           n",
+        "         mmmnnnm         mnnnnn",
+        "       kmmnnnnnm        mmnnnnnnmn",
+        "       nnmmnnAnmmm     mmnnnAnmnnmd",
+        "      KmnnAAAAAAn       mAABAABBnmK",
+        "       KnBBAAnABBm      BBAmnABBmm",
+        "       ABBnmmnmnB      mBmmmnmnABB",
+        "         mnnnmnnmm      nmmnmmmnB",
+        "         Onnnnnm         nnnmmmO",
+        "  HHH      mnnm    UUU     nmm",
+        " Hnn H            UdddU",
+        "Hmnn  H            ddd",
+        "HmnnnmH           mmd m",
+        " HmnnmH           m",
+        " IqqqqII",
+        "IqrqqqqqI",
+        "IpqqqqqqqII",
+        "Ipggkkgq qq I",
+        " Ipqqqqq   qqII",
+        "  Iipqqq   qqqqI",
+        "   Iigqqqqqq   pI",
+        "    Iipqq      pI",
+        "     Igqq      iI",
+        "      Iip     piIl",
+        "      TIig    glI",
+        "     TTTIigggiiI",
+        "    aZWWTIIIIII",
+        "    IZXWWWKi  l",
+        "     ZXWWWTIi ig",
+        "      IXXTWK",
+        "       I XXIGI",
+        "         g"
+      ]
+    },
+    "greet-in": {
+      "from": "greet",
+      "x": 25,
+      "y": 55,
+      "rows": [
+        "         n m           n",
+        "      mmmnnnm         mnnnnn",
+        "    kmmnnnnnm        mmnnnnnnmn",
+        "    nnmmnnAnmmm     mmnnnAnmnnmd",
+        "   KmnnAAAAAAn       mAABAABBnmK",
+        "    KnBBAAnABBm      BBAmnABBmm",
+        "    ABBnmmnmnB      mBmmmnmnABB",
+        "      mnnnmnnmm      nmmnmmmnB",
+        "      Onnnnnm         nnnmmmO",
+        "        mnnm    UUU     nmm",
+        "  HHH          UdddU",
+        " H nnH          ddd",
+        "HmnnnnH        mmd m",
+        "HmnnnmnH       m",
+        "HnIIIIIH",
+        "IIqqrqqII",
+        "Iqrqqqqq I",
+        "Iqqppppqq I",
+        "IpgkkkggqqqI",
+        " Iqqq   qqqqI",
+        " Igqqqqqq   pI",
+        "  Iqqq      pI",
+        "  Igqq      iI",
+        "   Iip     piIl",
+        "   TIig    glI",
+        "  TTTIigggiiI",
+        " aZWWTIIIIII",
+        " IZXWWWKi  l",
+        "  ZXWWWTIi ig",
+        "   IXXTWK",
+        "    I XXIGI",
+        "      g"
+      ]
+    },
+    "type-left": {
+      "from": "type",
+      "x": 38,
+      "y": 75,
+      "rows": [
+        " qIq",
+        "qqgIL",
+        "qHHHLq",
+        "    Hq",
+        " mnnnH",
+        " mnnmH",
+        " HHHH",
+        "   qq"
+      ]
+    },
+    "type-right": {
+      "from": "type",
+      "x": 45,
+      "y": 75,
+      "rows": [
+        "  ggq",
+        " giqqq q",
+        "IiHHHqqi",
+        "IH    i g",
+        "HnnnmHqg",
+        "HmnnmHgI",
+        " HHHH",
+        "  qq"
+      ]
+    },
+    "type-left-mid": {
+      "from": "type",
+      "x": 38,
+      "y": 75,
+      "rows": [" qgI", "qHHHL", "    Hq", "    n", " mnndH", " HHHH"]
+    },
+    "type-right-mid": {
+      "from": "type",
+      "x": 45,
+      "y": 75,
+      "rows": ["  ggq", " iHHHq", "IH", " n", "HdnnmH", " HHHH"]
+    },
+    "read-lift": {
+      "from": "read",
+      "x": 33,
+      "y": 73,
+      "rows": [" KKKK", "KllrrlKK", "    lrlrK"]
+    },
+    "read-curl": {
+      "from": "read",
+      "x": 34,
+      "y": 73,
+      "rows": [" KKKK", "KrrrrlKK", "  llrrrlK", "      l"]
+    },
+    "read-rise": {
+      "from": "read",
+      "x": 36,
+      "y": 72,
+      "rows": [" KKK", "KlrrKK", "KrrlrrK", "   llrrK", "      l"]
+    },
+    "read-high": {
+      "from": "read",
+      "x": 38,
+      "y": 72,
+      "rows": [" KK", "KrlrK", " KrlrK", "  KlrrK", "    l"]
+    },
+    "read-turn": {
+      "from": "read",
+      "x": 40,
+      "y": 72,
+      "rows": [" KK", "KrlK", "KrllK", " KrllK", "  l"]
+    },
+    "read-pass": {
+      "from": "read",
+      "x": 41,
+      "y": 72,
+      "rows": ["   KK", "  KrlK", " KrllK", "KrrlK", " l"]
+    },
+    "read-cross": {
+      "from": "read",
+      "x": 42,
+      "y": 72,
+      "rows": ["    KKK", "  KKrrlK", " KrrllrK", "Krrr lK"]
+    },
+    "read-fall": {
+      "from": "read",
+      "x": 43,
+      "y": 73,
+      "rows": ["   KKKK", " KKlrrrrK", "Klrr ll", " l"]
+    },
+    "read-settle": {
+      "from": "read",
+      "x": 44,
+      "y": 73,
+      "rows": ["   KKKK", " KKrrllK", "lr l"]
+    },
+    "sketch-dash": {
+      "from": "sketch",
+      "x": 30,
+      "y": 70,
+      "rows": [
+        " E  q",
+        "E0 ZE q",
+        " E3NZ E q",
+        "  E N H E i",
+        "    EHmnHZE",
+        "    Hmn  HZ Er",
+        "    Hn  mHN ZEr",
+        "     Hmd HE N0Eg",
+        "      H  i  E 0r",
+        "              E J"
+      ]
+    },
+    "sketch-dash-mid": {
+      "from": "sketch",
+      "x": 30,
+      "y": 70,
+      "rows": [
+        " E  q",
+        "E0 ZE q",
+        " E3NZ Eqq",
+        "  E N H Eqi",
+        "    EHmnHEE",
+        "    Hmn  HZErr",
+        "    Hn  mHNZErr",
+        "     Hmd HEN0Egg",
+        "      H  i EE0rr",
+        "             EEJJ"
+      ]
+    },
+    "sketch-dash-end": {
+      "from": "sketch",
+      "x": 30,
+      "y": 70,
+      "rows": [
+        " E  q",
+        "E0 ZE q",
+        " E3NZ E q",
+        "  E N H E i",
+        "    EHmnHZE",
+        "    Hmn  HZ rr",
+        "    Hn  mHN EEr",
+        "     Hmd HE 00gg",
+        "      H  i  E  r",
+        "              JJJ"
+      ]
+    },
+    "sketch-space": {
+      "from": "sketch",
+      "x": 29,
+      "y": 69,
+      "rows": [
+        "  E",
+        " E0  q",
+        "E03ZZE q",
+        " EENNZHH",
+        "   E Hmn Z",
+        "    HmnnnHZ",
+        "    HnnnmHNNEEr",
+        "     HmddHEE00rr",
+        "      H HqIr  Egg",
+        "        gigIr rrr",
+        "        igIr   JJJ",
+        "         Iq"
+      ]
+    },
+    "sketch-word": {
+      "from": "sketch",
+      "x": 29,
+      "y": 70,
+      "rows": [
+        " EE eq",
+        "E00ZEEqq",
+        " E3NZZEEqq",
+        "  EENNHHEEqi",
+        "    EHmnHZEE",
+        "    Hmnn HZErrr",
+        "    Hnn mHN0Egrr",
+        "     HmddHEE0rrgg",
+        "      HH igIEErrr",
+        "        igIr   JJJ",
+        "         Iq"
+      ]
+    },
+    "sketch-word-mid": {
+      "from": "sketch",
+      "x": 28,
+      "y": 70,
+      "rows": [
+        " EEEKeq",
+        "E00ZEEqqq",
+        " E3NZZEEqqq",
+        "  EENNHHEEqqi",
+        "    EHmn ZEEE",
+        "    HmnnnHZErrrr",
+        "    HnnnmHN0Eggrr",
+        "     HmddHEE0rrrgg",
+        "      HHHigIEEJrrr",
+        "        igIrr   JJJ",
+        "         Iqq"
+      ]
+    },
+    "sketch-word-end": {
+      "from": "sketch",
+      "x": 28,
+      "y": 70,
+      "rows": [
+        " EEEKeq",
+        "E00ZEEqqq",
+        " E3NZZEqqqq",
+        "  EENNHHEqqqi",
+        "    EHmn EEEE",
+        "    HmnnnHErrrrr",
+        "    HnnnmH0Egggrr",
+        "     HmddHE0rrrrgg",
+        "      HHHigEEJJrrr",
+        "        igIrr   JJJ",
+        "         Iqq"
+      ]
+    },
+    "sketch-pause": {
+      "from": "sketch",
+      "x": 28,
+      "y": 70,
+      "rows": [
+        " EEEKeq",
+        "E00ZEEqqq",
+        " E3NZZEEqqq",
+        "  EENNHHEEqqi",
+        "    EHmn ZEEE",
+        "    HmnnnHEErrrr",
+        "    HnnnmH00gggrr",
+        "     HmddHEEErrrgg",
+        "      HHHigIJJJrrr",
+        "        igIrr   JJJ",
+        "         Iqq"
+      ]
+    },
+    "sketch-lift": {
+      "from": "sketch",
+      "x": 28,
+      "y": 69,
+      "rows": [
+        "  E",
+        " E0E  q",
+        "E03ZZZE q",
+        " EENNNHHE",
+        "   EEHmnHZZqi",
+        "    HmnnnHNEE",
+        "    Hnnn HE00rrr",
+        "     HmddHrEEEgrr",
+        "      HH qIrrrrrgg",
+        "        gigIJJJrrr",
+        "        igIrr   JJJ",
+        "         Iqq"
+      ]
+    },
+    "sketch-return": {
+      "from": "sketch",
+      "x": 28,
+      "y": 69,
+      "rows": [
+        "  E",
+        " E0E  q",
+        "E03ZZZE",
+        " EENNNZHH  E",
+        "   EE Hmn ZZi",
+        "     HmnnnHNE",
+        "     HnnnmHE00gr",
+        "      HmddHrEEErggg",
+        "       H HqIRRRrrrr",
+        "         gigIr rRRR",
+        "         igIr    rr",
+        "          Iq"
+      ]
+    },
+    "sketch-align": {
+      "from": "sketch",
+      "x": 29,
+      "y": 69,
+      "rows": [
+        "  E",
+        " E0  q",
+        "E03ZZE q",
+        " EENNZHH",
+        "   E Hmn Z",
+        "    HmnnnHZ",
+        "    HnnnmHNNEEr",
+        "     HmddHEE00rr",
+        "      H HqIr  Egg",
+        "        gigIr rrr",
+        "        igIr    rr",
+        "         Iq"
+      ]
+    },
+    "sketch-ready": {
+      "from": "sketch",
+      "x": 30,
+      "y": 69,
+      "rows": [
+        "  E",
+        " E0",
+        "E03Z",
+        " E N  HH E",
+        "     Hmn Z E",
+        "    Hmnn   Z",
+        "    Hnn mHNNE",
+        "      mddHEE00r",
+        "       HHqIr EEg",
+        "       qgi   rrr",
+        "               rr"
+      ]
+    },
+    "sketch-lower": {
+      "from": "sketch",
+      "x": 30,
+      "y": 69,
+      "rows": [
+        "  E",
+        " E0",
+        "E03Z",
+        " E N  HH",
+        "     Hmn",
+        "    Hmnn",
+        "    Hnn mHN  r",
+        "      mddHE  E",
+        "       HHqI  0 g",
+        "       qgi     E",
+        "               rr"
+      ]
+    },
+    "lens-shine": {
+      "from": "lens",
+      "x": 36,
+      "y": 53,
+      "rows": [" 3", "030", " 3"]
+    },
+    "lens-flash": {
+      "from": "lens",
+      "x": 35,
+      "y": 52,
+      "rows": ["  3", " 030", "33333", " 030", "  3"]
+    },
+    "think-glance": {
+      "from": "think",
+      "x": 32,
+      "y": 58,
+      "rows": [
+        "C r Cr         r C r",
+        "   rCr         rC  r",
+        "   BCr            Jr",
+        "r CRLr        LC r",
+        "LRWZRr        RW RLr"
+      ]
+    },
+    "doze-breath": {
+      "from": "doze",
+      "x": 41,
+      "y": 67,
+      "rows": ["HhhH", " hh"]
+    },
+    "greet-ready": {
+      "from": "greet",
+      "x": 26,
+      "y": 69,
+      "rows": [
+        "     HHH",
+        "    HmnnH",
+        "   HmnnnnH",
+        "   HmnnnmH",
+        "  III  qqII",
+        " Iqq   qqqqI",
+        " Ip gkkgg  qI",
+        " Igqq        I",
+        "Iqqqq       qI",
+        "Igqqq       iI",
+        "Igq q      igI",
+        "Ii pq     giI",
+        "aIigp   igiI",
+        "IZIi igiiII",
+        " ZXIIIIII ig",
+        "  IXXTWK",
+        "   I XXIGI",
+        "     g"
+      ]
+    },
+    "greet-mid": {
+      "from": "greet",
+      "x": 23,
+      "y": 55,
+      "rows": [
+        "           n m           n",
+        "        mmmnnnm         mnnnnn",
+        "      kmmnnnnnm        mmnnnnnnmn",
+        "      nnmmnnAnmmm     mmnnnAnmnnmd",
+        "     KmnnAAAAAAn       mAABAABBnmK",
+        "      KnBBAAnABBm      BBAmnABBmm",
+        "      ABBnmmnmnB      mBmmmnmnABB",
+        "        mnnnmnnmm      nmmnmmmnB",
+        "        Onnnnnm         nnnmmmO",
+        "          mnnm    UUU     nmm",
+        "   HHH           UdddU",
+        "  H nnH           ddd",
+        " HmnnmnH         mmd m",
+        " HmnnnmH         m",
+        " HmnnnmH",
+        " IqqrqqII",
+        "IqrqqqqqqIII",
+        "Iqqpppp qqq I",
+        "Ipgkkkgg  qqqI",
+        " Iqqqqq   qqqqI",
+        " Igpqqqqqqq   pI",
+        "  Iipqqq      pI",
+        "    Igqq      iI",
+        "     Iip     piIl",
+        "     TIig    glI",
+        "    TTTIigggiiI",
+        "   aZWWTIIIIII",
+        "   IZXWWWKi  l",
+        "    ZXWWWTIi ig",
+        "     IXXTWK",
+        "      I XXIGI",
+        "        g"
+      ]
+    },
+    "stretch-up": {
+      "from": "stretch",
+      "x": 25,
+      "y": 65,
+      "rows": [
+        "  HHH                         HHH",
+        " H nnH                       HnnmH",
+        "HmnnnnH                     HnnnnmH",
+        "HmnnnmnH                   HnmnnnmH",
+        "HnIIIII D                 D IIIIInH",
+        "IIqqrqqIIq               iIIqqrqqII",
+        "IqrqqqqqqIq             qIqqqqqqrqI",
+        "IqqppppqqqI             IqqqppppqqI",
+        "Ipgkkkgg  q             q  ggkkkgpI",
+        " Iq                             qI",
+        " Igqqqqqqq  p         p  qqqqqqqgI",
+        "   q        pIi     iIp        q",
+        " XIg        iIp     pIi        gIX",
+        " ZPIip     piIl     lIip     piIPZ",
+        " ZPTIig    glIi     iIlg    giITPZ",
+        " ZTTTIigggiiIq       qIiigggiITTTZ",
+        "  ZWWTIIIIIIq         qIIIIIITWWZ",
+        "   XWWWK qql           lqq KWWWX",
+        "    WWWT i               i TWWW"
+      ]
+    },
+    "coffee-lift": {
+      "from": "coffee",
+      "x": 34,
+      "y": 69,
+      "rows": [
+        "    IIIIIIII",
+        "   IrqqqqqqqI",
+        "   IKHHHHHHKI",
+        " HHHqqqqqqqiHHH",
+        "HmnnH  V   HnnmH",
+        "HmnnHqVRVqqHnnmH",
+        "HmnhH  V  pHhnmH",
+        "qHHqIpgppgiIqHHq",
+        "qqqiIIIIIIIIiqqq",
+        "qqpiIlIW  WIipqq",
+        " pg  iGWqqW  gp",
+        "     i WqqW"
+      ]
     }
   },
   "clips": {
@@ -856,47 +1247,307 @@
     "type": [
       {
         "frame": "type",
-        "ms": 1000
+        "ms": 245
+      },
+      {
+        "frame": "type-right-mid",
+        "ms": 100
+      },
+      {
+        "frame": "type-right",
+        "ms": 120
+      },
+      {
+        "frame": "type-right-mid",
+        "ms": 95
+      },
+      {
+        "frame": "type-left-mid",
+        "ms": 100
+      },
+      {
+        "frame": "type-left",
+        "ms": 140
+      },
+      {
+        "frame": "type-left-mid",
+        "ms": 105
+      },
+      {
+        "frame": "type",
+        "ms": 470
+      },
+      {
+        "frame": "type-right-mid",
+        "ms": 80
+      },
+      {
+        "frame": "type-right",
+        "ms": 100
+      },
+      {
+        "frame": "type-right-mid",
+        "ms": 85
+      },
+      {
+        "frame": "type-left-mid",
+        "ms": 90
+      },
+      {
+        "frame": "type-left",
+        "ms": 95
+      },
+      {
+        "frame": "type-left-mid",
+        "ms": 85
+      },
+      {
+        "frame": "type-right-mid",
+        "ms": 75
+      },
+      {
+        "frame": "type-right",
+        "ms": 90
+      },
+      {
+        "frame": "type-right-mid",
+        "ms": 85
+      },
+      {
+        "frame": "type-left-mid",
+        "ms": 90
+      },
+      {
+        "frame": "type-left",
+        "ms": 120
+      },
+      {
+        "frame": "type-left-mid",
+        "ms": 110
+      },
+      {
+        "frame": "type",
+        "ms": 220
       }
     ],
     "read": [
       {
         "frame": "read",
-        "ms": 1000
+        "ms": 1750
+      },
+      {
+        "frame": "read-lift",
+        "ms": 110
+      },
+      {
+        "frame": "read-curl",
+        "ms": 95
+      },
+      {
+        "frame": "read-rise",
+        "ms": 90
+      },
+      {
+        "frame": "read-high",
+        "ms": 85
+      },
+      {
+        "frame": "read-turn",
+        "ms": 85
+      },
+      {
+        "frame": "read-pass",
+        "ms": 85
+      },
+      {
+        "frame": "read-cross",
+        "ms": 90
+      },
+      {
+        "frame": "read-fall",
+        "ms": 95
+      },
+      {
+        "frame": "read-settle",
+        "ms": 110
+      },
+      {
+        "frame": "read",
+        "ms": 1905
       }
     ],
     "sketch": [
       {
         "frame": "sketch",
-        "ms": 1000
+        "ms": 310
+      },
+      {
+        "frame": "sketch-dash",
+        "ms": 125
+      },
+      {
+        "frame": "sketch-dash-mid",
+        "ms": 105
+      },
+      {
+        "frame": "sketch-dash-end",
+        "ms": 140
+      },
+      {
+        "frame": "sketch-space",
+        "ms": 185
+      },
+      {
+        "frame": "sketch-word",
+        "ms": 120
+      },
+      {
+        "frame": "sketch-word-mid",
+        "ms": 130
+      },
+      {
+        "frame": "sketch-word-end",
+        "ms": 220
+      },
+      {
+        "frame": "sketch-pause",
+        "ms": 520
+      },
+      {
+        "frame": "sketch-lift",
+        "ms": 185
+      },
+      {
+        "frame": "sketch-return",
+        "ms": 155
+      },
+      {
+        "frame": "sketch-align",
+        "ms": 140
+      },
+      {
+        "frame": "sketch-ready",
+        "ms": 165
+      },
+      {
+        "frame": "sketch-lower",
+        "ms": 200
+      },
+      {
+        "frame": "sketch",
+        "ms": 200
       }
     ],
     "lens": [
       {
         "frame": "lens",
-        "ms": 1000
+        "ms": 1340
+      },
+      {
+        "frame": "lens-shine",
+        "ms": 140
+      },
+      {
+        "frame": "lens-flash",
+        "ms": 150
+      },
+      {
+        "frame": "lens-shine",
+        "ms": 140
+      },
+      {
+        "frame": "lens",
+        "ms": 350
       }
     ],
     "think": [
       {
         "frame": "think",
-        "ms": 1000
+        "ms": 1140
+      },
+      {
+        "frame": "think-glance",
+        "ms": 760
+      },
+      {
+        "frame": "think",
+        "ms": 750
       }
     ],
     "coffee": [
       {
         "frame": "coffee",
-        "ms": 2600
+        "ms": 2260
+      },
+      {
+        "frame": "coffee-lift",
+        "ms": 190
       },
       {
         "frame": "coffee-sip",
-        "ms": 1400
+        "ms": 990
+      },
+      {
+        "frame": "coffee-lift",
+        "ms": 190
+      },
+      {
+        "frame": "coffee",
+        "ms": 370
       }
     ],
     "greet": [
       {
         "frame": "greet",
-        "ms": 1000
+        "ms": 105
+      },
+      {
+        "frame": "greet-ready",
+        "ms": 135
+      },
+      {
+        "frame": "greet-in",
+        "ms": 125
+      },
+      {
+        "frame": "greet-mid",
+        "ms": 95
+      },
+      {
+        "frame": "greet-out",
+        "ms": 160
+      },
+      {
+        "frame": "greet-mid",
+        "ms": 95
+      },
+      {
+        "frame": "greet-in",
+        "ms": 145
+      },
+      {
+        "frame": "greet-mid",
+        "ms": 95
+      },
+      {
+        "frame": "greet-out",
+        "ms": 150
+      },
+      {
+        "frame": "greet-mid",
+        "ms": 90
+      },
+      {
+        "frame": "greet-in",
+        "ms": 115
+      },
+      {
+        "frame": "greet-ready",
+        "ms": 130
+      },
+      {
+        "frame": "greet",
+        "ms": 180
       }
     ],
     "glad": [
@@ -908,12 +1559,24 @@
     "stretch": [
       {
         "frame": "stretch",
-        "ms": 1000
+        "ms": 190
+      },
+      {
+        "frame": "stretch-up",
+        "ms": 520
+      },
+      {
+        "frame": "stretch",
+        "ms": 180
       }
     ],
     "doze": [
       {
         "frame": "doze",
+        "ms": 1550
+      },
+      {
+        "frame": "doze-breath",
         "ms": 1000
       }
     ],
@@ -934,11 +1597,11 @@
         "  hmmmmmmmmm       mmmmmmmmmm",
         "c mmmmmmmmmmm      mmmmmmmmmm",
         " Ommmmmmmmmmm     mmmmmmmmmmmK",
-        "  KmnmBBB Bmm     mmmBBBBmmmk",
+        "  KmnmBBBBBmm     mmmBBBBmmmk",
         "  KBBBBBBBBBm     mBBBBBBBBBB",
         "    Bmmmmmmm      mmmmmmmnBB",
-        "    dmmmmmmm       mmmmmmmn",
-        "      mmmmm         mmmmm"
+        "    dmmmmmmm      nmmmmmmmn",
+        "      mmmmm        nmmmmm"
       ]
     },
     "happy": {
@@ -962,23 +1625,23 @@
       ]
     },
     "shy": {
-      "x": 29,
+      "x": 27,
       "y": 55,
       "rows": [
-        "   mm mm           mmmm",
-        "   mmnmkk         kkkmmnm",
-        "Yhm  BA B         k BA  mnd",
-        "   AAiAAA        AABAAAAB  d",
-        "B Aiiiiiii      mBiiiiiiA  A",
-        "   iii Cii      miiiiiiiiB B",
-        "  orIIIJrrm     kCrrFIFri A",
-        "    JJICrrI      IrrIJJ",
-        "  OJJJCCEJ       JJCCJ J",
-        "   md RC   m mmm   CW  n",
-        "   dddddd  m mmmm  ddddd",
-        "   dddddd m m  H  hddddd",
-        "   hddddd   mmmm   ddddd",
-        "    khh       m     hhh"
+        "     mm mm           mmmmm",
+        "    mmmmmmm         mmmmmmm",
+        "  hmmmmmmmmm       mmmmmmmmmm",
+        "c mmmmmmmmmmm      mmmmmmmmmm",
+        " OmmmmDAAADmm     mmDAAADmmmmK",
+        "  KmBBAAAAABm     mBAAAAABBmk",
+        "  KABBmmmmmBB     BBmmmmmBBAm",
+        "    mmmmmmmm      mmmmmmmnmm",
+        "    dmmmmmmm       mmmmmmmn",
+        "      mmmmm         mmmmm",
+        "     dddddd  H   H   ddddd",
+        "     dddddd         hddddd",
+        "     hddddd          ddddd",
+        "      khh             hhh"
       ]
     },
     "sparkle": {
@@ -1052,6 +1715,7 @@
   "ownFace": [
     "type",
     "read",
+    "sketch",
     "lens",
     "coffee",
     "coffee-sip",
@@ -1066,7 +1730,6 @@
     "y": 121
   },
   "crown": 26,
-  "head": 34,
   "curl": {
     "x": 40,
     "y": 26,
@@ -1088,7 +1751,81 @@
     }
   ],
   "hand": {
-    "x": 24,
-    "y": 50
+    "x": 26,
+    "y": 68
+  },
+  "gear": {
+    "star": {
+      "x": 52,
+      "y": 45,
+      "rows": [
+        "   F",
+        "  FrF",
+        "  F00F  FFF",
+        "  Fr00FF01F",
+        "FFF0000012F",
+        "Fr0000112F",
+        " FF11111F",
+        "  F01F112F",
+        "  F12F F2F",
+        "  FFF   FF"
+      ]
+    },
+    "flower": {
+      "x": 52,
+      "y": 45,
+      "rows": [
+        "  KK",
+        " KrpK",
+        " KjjUK KKK",
+        "KKppjUKrrjK",
+        "KrjjU00UjjK",
+        "KpjU011UUK",
+        " KKUj1UjKK",
+        " KrpjUKrpjK",
+        " KpjUKKjjUK",
+        "  KKK  KKK"
+      ]
+    },
+    "bow": {
+      "x": 31,
+      "y": 26,
+      "rows": [
+        "..FFFF...........FFFF..",
+        " FrjrrFF.......FFrrjrF.",
+        "FrjrjjjjF.....FjjjjrjrF",
+        "FjjjjjjjUFFFFFUjjjjjjjF",
+        "FjjjUUUUF0rr0rFUUUUjjjF",
+        "FjUHHjjUF00100FUjjHHUjF",
+        "FUjjjUUUF01110FUUUjjjUF",
+        "FHHUUHFFF11211FFFHUUHHF",
+        "FUHHFFUHUFFFFFUHUFFHHUF",
+        " FFFFjjHHF   FHHjjFFFF",
+        "    FjjUF     FUjjF",
+        "   FjrUUF     FUUrjF",
+        "  FjjjUF       FUjjjF",
+        "  FFFFUF       FUFFFF",
+        "      F         F"
+      ]
+    },
+    "crown": {
+      "x": 30,
+      "y": 26,
+      "rows": [
+        "............F............",
+        "...........FrF...........",
+        ".FF.......Fr0rF.......FF.",
+        "Fr0F......F010F......F0rF",
+        "F001F....F00100F....F100F",
+        ".F011F..F0011100F..F110F.",
+        ".F0011FFF111F111FFF1100F.",
+        "..F11000111FrF11100011F..",
+        "  F0r00011FrNrF11000r0F",
+        "   F111111FNJNF111111F",
+        "   F2211111FLF1111122F",
+        "   F00r00100100100r00F",
+        "    FFFFFFFFFFFFFFFFF"
+      ]
+    }
   }
 }

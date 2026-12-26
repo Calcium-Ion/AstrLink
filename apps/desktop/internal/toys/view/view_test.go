@@ -1,9 +1,10 @@
 package view
 
 import (
-	"crypto/sha256"
 	"fmt"
+	"math"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,71 +14,6 @@ import (
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
 	"github.com/QuantumNous/astrlink/desktop/internal/toys/scene"
 )
-
-// SHA-256 of concatenated straight RGBA from pet-kit.ts build() on
-// a fresh kit per pose (the JS cache aliases bow and crown by length), with
-// pet-gear.ts badgesOf(). The idle samples use pace 1 at 0, .5, 1.5, 2,
-// 2.5 and 3.5 seconds. Coffee at 3 seconds is the sip frame.
-func TestKitsMatchPreview(t *testing.T) {
-	for id, want := range map[prefs.PetCharacter]string{
-		prefs.PetClaudeCode:      "b218832f9dd373534827ccd3557454c49ec0c16e4a7046b236206a6d4e3c2762",
-		prefs.PetCodex:           "4fcce5aa55f63381455441b28165f669227764d6bff62ac2d73e6f02f22770d0",
-		prefs.PetDeepseekHarness: "398fafa2325a47633a2efbf451b1d4e206ba845fb0ec11bbb89be347d2962f40",
-		prefs.PetGeminiCLI:       "e5cd45be4b8af4d878600d17ab2136859a2e5a89002f1f49a3e387243a515a2a",
-	} {
-		t.Run(string(id), func(t *testing.T) {
-			var cache spriteCache
-			h := sha256.New()
-			add := func(p scene.Pose) {
-				p.KitID = id
-				img := cache.get(p)
-				if img == nil || len(img.Pix) != 84*124*4 {
-					t.Fatal("missing sprite")
-				}
-				h.Write(img.Pix)
-			}
-			for _, clip := range []string{"idle", "type", "read", "sketch", "lens", "think", "coffee", "greet", "glad", "stretch", "doze", "held"} {
-				frame := clip
-				if clip == "idle" {
-					frame = ""
-				}
-				add(scene.Pose{Clip: clip, Frame: frame, Face: "happy", LegLift: -1})
-			}
-			add(scene.Pose{Clip: "coffee", Frame: "coffee-sip", Face: "shy", LegLift: -1})
-			for _, face := range []string{"", "blink", "happy", "shy", "sparkle", "pout", "wow", "wince"} {
-				for _, gear := range []int{1, 3, 5, 7} {
-					for _, step := range [][2]int{{0, 0}, {0, 1}, {-1, -1}, {1, 0}, {1, 1}, {-1, -1}} {
-						add(scene.Pose{Clip: "idle", Face: face, GearStage: gear, LegLift: step[0], CurlSway: step[1]})
-					}
-				}
-			}
-			if got := fmt.Sprintf("%x", h.Sum(nil)); got != want {
-				t.Errorf("RGBA = %s, want %s", got, want)
-			}
-		})
-	}
-}
-
-func TestSpriteFIFO(t *testing.T) {
-	var cache spriteCache
-	p := scene.Pose{KitID: prefs.PetGeminiCLI, GearStage: 3}
-	first := cache.get(p)
-	p.GearStage = 4
-	if cache.get(p) != first {
-		t.Fatal("unchanged badges missed cache")
-	}
-	if n := testing.AllocsPerRun(100, func() { cache.get(p) }); n != 0 {
-		t.Errorf("cache hit allocated %v", n)
-	}
-	for i := range maxSprites {
-		q := p
-		q.Clip = fmt.Sprint(i)
-		cache.get(q)
-	}
-	if len(cache.frames) != maxSprites || cache.get(p) == first || !slices.Equal(first.Pix, cache.get(p).Pix) {
-		t.Fatal("eviction or immutable sprite mismatch")
-	}
-}
 
 func TestVendorMarks(t *testing.T) {
 	for model, want := range map[string]string{
@@ -125,9 +61,11 @@ type fixture struct {
 }
 
 func example() scene.Frame {
-	return scene.Frame{RenderKey: 1, Geometry: scene.Geometry{W: 960, H: 720, DPR: 1},
+	f := scene.Frame{RenderKey: 1, Geometry: scene.Geometry{W: 960, H: 720, DPR: 1},
 		Pose:     scene.Pose{KitID: prefs.PetClaudeCode, Anchor: scene.Point{X: 480, Y: 520}, CellSize: 1.5, LegLift: -1, Facing: 1, GrabEnabled: true},
 		HitRects: scene.HitRects{Body: scene.Rect{X: 430, Y: 360, W: 100, H: 164}}}
+	f.Pose.Pixels = new(scene.SpriteCache).Get(f.Pose)
+	return f
 }
 
 func start(t *testing.T, f scene.Frame) *fixture {
@@ -152,7 +90,11 @@ func (m *fixture) checkHit(t *testing.T, id string, r scene.Rect) {
 	v := m.Find("id:toy-hit-" + id)
 	b := v.Bounds()
 	got := scene.Rect{X: float64(b.Origin.X), Y: float64(b.Origin.Y), W: float64(b.Size.Width), H: float64(b.Size.Height)}
-	if got != r || !(v.Events.Has(nsgotest.EventMouseMove) || v.Events.Has(nsgotest.EventPress)) {
+	interactive := v.Events.Has(nsgotest.EventMouseMove) || v.Events.Has(nsgotest.EventPress)
+	if id == "body" {
+		interactive = v.Props.PointerEvents == core.PointerEventsBoxNone && len(m.Query("id:toy-ink")) > 0
+	}
+	if got != r || !interactive {
 		t.Fatalf("%s bounds %+v want %+v, events %v", id, got, r, v.Events)
 	}
 }
@@ -169,8 +111,15 @@ func TestBody(t *testing.T) {
 	if m.Find(body).Style.Cursor != core.CursorGrab {
 		t.Fatal("grab cursor missing")
 	}
-	at := core.Point{X: 12, Y: 20}
-	p := scene.Point{X: 442, Y: 380}
+	// Empty hair margins must not activate a hold or consume clicks.
+	empty := core.Point{X: 12, Y: 20}
+	m.MouseDownAt(body, empty, core.MouseButtonLeft)
+	m.MouseUpAt(body, empty, core.MouseButtonLeft)
+	if len(m.gestures) != 0 {
+		t.Fatal("transparent margin handled input", m.gestures)
+	}
+	at := core.Point{X: 50, Y: 65}
+	p := scene.Point{X: 480, Y: 425}
 	m.HoverAt(body, at)
 	m.MouseDownAt(body, at, core.MouseButtonLeft)
 	f.Pose.Held = true
@@ -205,6 +154,7 @@ func TestHoldCapturesWholeOverlay(t *testing.T) {
 	f := example()
 	f.Geometry.W = 1600
 	f.HitRects.Body.X = 1030
+	f.Pose.Anchor.X = 1080
 	m := start(t, f)
 	const capture = "id:toy-capture"
 	if m.Exists(capture) {
@@ -470,21 +420,20 @@ func TestSceneLayoutRoundTrip(t *testing.T) {
 }
 
 func TestSpriteDevicePixels(t *testing.T) {
-	cache := new(spriteCache)
 	p := example().Pose
 	p.Anchor = scene.Point{X: 100, Y: 200}
-	raw := cache.get(p)
-	k := kits()[p.KitID]
+	raw := p.Pixels
 	for scale, step := range map[float64]int{1: 1, 1.5: 2, 2: 3} {
 		d := new(core.Drawing)
-		cache.draw(d, p, scale)
+		p.CellSize = float64(step) / scale
+		drawSprite(d, p)
 		img, err := nsgotest.Render(d, core.Size{Width: 200, Height: 210}, scale)
 		if err != nil {
 			t.Fatal(err)
 		}
-		x0, y0 := int(p.Anchor.X*scale)-k.Anchor.X*step, int(p.Anchor.Y*scale)-k.Anchor.Y*step
-		for y := range k.H * step {
-			for x := range k.W * step {
+		x0, y0 := int(p.SpriteBounds().X*scale), int(p.SpriteBounds().Y*scale)
+		for y := range raw.Rect.Dy() * step {
+			for x := range raw.Rect.Dx() * step {
 				want := raw.RGBAAt(x/step, y/step)
 				if got := img.RGBAAt(x0+x, y0+y); got.A != want.A || got != img.RGBAAt(x0+x-x%step, y0+y-y%step) {
 					t.Fatalf("%gx: nonuniform cell or incorrect alpha at %d,%d: %v, source %v", scale, x, y, got, want)
@@ -536,6 +485,96 @@ func TestOversizedSpeechBubbleClampedToViewport(t *testing.T) {
 		top, bottom := core.Points(f.Geometry.Top+8), core.Points(f.Geometry.H-8)
 		if b.Origin.Y < top || b.Origin.Y+b.Size.Height > bottom || b.Size.Height > bottom-top {
 			t.Fatalf("width %g: native bubble out of bounds %+v (allowed Y [%v, %v])", width, b, top, bottom)
+		}
+	}
+}
+
+func TestHitRunsFollowEveryOpaqueCell(t *testing.T) {
+	var cache scene.SpriteCache
+	for _, id := range []prefs.PetCharacter{prefs.PetClaudeCode, prefs.PetCodex, prefs.PetDeepseekHarness, prefs.PetGeminiCLI} {
+		for _, frame := range []string{"", "type-right", "greet-out", "held"} {
+			p := scene.Pose{KitID: id, Frame: frame, Anchor: scene.Point{X: 300.5, Y: 421.5}, CellSize: 1.5, LegLift: -1, GearStage: 7}
+			p.Pixels = cache.Get(p)
+			bounds := p.SpriteBounds()
+			img := p.Pixels
+			w, h := img.Rect.Dx(), img.Rect.Dy()
+			hit := make([]int, w*h)
+			for _, r := range opaqueRuns(img) {
+				for y := r.Min.Y; y < r.Max.Y; y++ {
+					for x := r.Min.X; x < r.Max.X; x++ {
+						hit[y*w+x]++
+					}
+				}
+			}
+			for y := range h {
+				for x := range w {
+					at := scene.Point{X: bounds.X + (float64(x)+.5)*p.CellSize, Y: bounds.Y + (float64(y)+.5)*p.CellSize}
+					want := img.RGBAAt(x, y).A != 0
+					if n := hit[y*w+x]; n > 1 || (n == 1) != want || p.Contains(at) != want {
+						t.Fatalf("%s %q cell %d,%d: painted %t, covered %d times", id, frame, x, y, want, n)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestNativeHitMaskFollowsAnimatedSprite(t *testing.T) {
+	f := example()
+	f.Geometry.DPR = 2
+	m := start(t, f)
+	var cache scene.SpriteCache
+	for _, frame := range []string{"greet-out", "greet-in", "doze-breath"} {
+		p := &f.Pose
+		p.Frame = frame
+		p.Clip, _, _ = strings.Cut(frame, "-")
+		p.Anchor.X += 10.5
+		p.Anchor.Y -= 4.5
+		p.Pixels = cache.Get(*p)
+		f.RenderKey++
+		m.publish(f)
+		bounds := p.SpriteBounds()
+		// Project the mounted native views back to sprite cells, including
+		// the hair and hand that can extend beyond the resting body box.
+		covered := make([]bool, p.Pixels.Rect.Dx()*p.Pixels.Rect.Dy())
+		cell := func(point core.Points, origin float64) int {
+			return int(math.Round((float64(point) - origin) / p.CellSize))
+		}
+		for _, v := range m.Query("id:toy-ink") {
+			b := v.Bounds()
+			for y := cell(b.Origin.Y, bounds.Y); y < cell(b.Origin.Y+b.Size.Height, bounds.Y); y++ {
+				for x := cell(b.Origin.X, bounds.X); x < cell(b.Origin.X+b.Size.Width, bounds.X); x++ {
+					covered[y*p.Pixels.Rect.Dx()+x] = true
+				}
+			}
+		}
+		for i, hit := range covered {
+			if hit != (p.Pixels.Pix[i*4+3] != 0) {
+				t.Fatalf("%s mounted mask disagrees at cell %d", frame, i)
+			}
+		}
+	}
+}
+
+func TestLongToolChipStaysWithinScreen(t *testing.T) {
+	for _, x := range []float64{12, 308} {
+		d := new(core.Drawing)
+		drawChip(pixelPen{d, 2}, scene.Chip{Text: strings.Repeat("工具 · long tool ", 30), Anchor: scene.Point{X: x, Y: 20}}, scene.Rect{W: 320, H: 40}, 320)
+		img, err := nsgotest.Render(d, core.Size{Width: 320, Height: 40}, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lo, hi := img.Rect.Dx(), 0
+		for y := range img.Rect.Dy() {
+			for u := range img.Rect.Dx() {
+				if img.RGBAAt(u, y).A > 0 {
+					lo = min(lo, u)
+					hi = max(hi, u)
+				}
+			}
+		}
+		if lo < 6 || hi >= img.Rect.Dx()-6 || hi-lo < 100 {
+			t.Fatalf("chip at %g spans device pixels %d..%d", x, lo, hi)
 		}
 	}
 }

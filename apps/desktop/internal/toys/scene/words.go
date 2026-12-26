@@ -33,6 +33,12 @@ func (e *PetEngine) name(client string) string {
 }
 
 func (e *PetEngine) label(m *member) string {
+	if m.failed {
+		return prefs.T(e.cfg.Locale, "status."+string(cmp.Or(m.status, "failed")))
+	}
+	if m.act == "wait" && !m.waiting {
+		return e.tr("acts.leave")
+	}
 	if m.waving(e.motion().wave) {
 		return e.tr("waved")
 	}
@@ -103,7 +109,7 @@ func (e *PetEngine) compact(n int64) string {
 }
 
 func (e *PetEngine) words(b bubble) Speech {
-	s := Speech{Visible: true, Kind: b.kind, Clickable: b.clickable()}
+	s := Speech{Visible: true, Kind: b.kind, Clickable: b.clickable() && !e.cfg.Pet.ClickThrough}
 	if s.Clickable {
 		s.Action = e.tr("pet.look")
 	}

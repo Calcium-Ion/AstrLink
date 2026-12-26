@@ -143,8 +143,7 @@ func (e *PetEngine) bodyHit() Rect {
 }
 
 func (e *PetEngine) hit(p Point) bool {
-	half, _ := e.shape()
-	return math.Abs(p.X-e.pos.X) < half-6 && p.Y > e.top()-6 && p.Y < round(e.pos.Y)+4
+	return !e.cfg.Pet.ClickThrough && e.pose().Contains(p)
 }
 
 func (e *PetEngine) point(p Pointer, at time.Time) {

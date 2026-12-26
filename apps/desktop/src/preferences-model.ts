@@ -127,6 +127,7 @@ export interface DesktopToysPreferences {
     size: ToySize;
     character: PetCharacter;
     grab: boolean;
+    click_through: boolean;
     /** A bubble when a reply is written. */
     reply: boolean;
     /** A bubble when a call switches route. */
@@ -158,6 +159,7 @@ export function defaultDesktopToys(): DesktopToysPreferences {
       size: "normal",
       character: "auto",
       grab: true,
+      click_through: false,
       reply: true,
       failover: true,
       rate: true,
@@ -223,6 +225,7 @@ export function parseDesktopToys(
     "size",
     "character",
     "grab",
+    "click_through",
     "reply",
     "failover",
     "rate",

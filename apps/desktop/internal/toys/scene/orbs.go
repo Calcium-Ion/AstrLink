@@ -53,25 +53,46 @@ func ModelVendor(model string) string {
 	return "brain"
 }
 
+// Move the whole pair of columns inward at an edge. Flipping individual
+// slots can put two models in the same place, especially in corners.
 func (e *PetEngine) slot(i int) Point {
-	half, _ := e.shape()
-	side := float64((i%2)*2 - 1)
-	row := float64(i / 2)
-	reach := half + 58 + row*14
-	x, y := e.pos.X+side*reach, e.top()+52-row*50
-	if x < 24 || x > e.geometry.W-24 {
-		x = e.pos.X - side*reach
-		y += 50
+	half, tall := e.shape()
+	g := e.geometry
+	const margin = 24
+	rows := (len(e.crew.members) + 1) / 2
+	gap := clamp((tall-24)/2, 40, 48)
+	span := float64(rows-1) * gap
+	y := clamp(e.top()+tall*.5-span/2, g.Top+margin, g.H-margin-span)
+	reach := half + 70
+	left, right := max(margin, e.pos.X-reach), min(g.W-margin, e.pos.X+reach)
+	if e.pos.X-left < half+24 {
+		left = min(right, g.W-margin-48)
+		right = left + 48
+	} else if right-e.pos.X < half+24 {
+		right = max(left, margin+48)
+		left = right - 48
 	}
-	return Point{x, max(e.geometry.Top+24, y)}
+	x := left
+	if i%2 != 0 {
+		x = right
+	}
+	return Point{x, y + float64(i/2)*gap}
 }
 
 func (e *PetEngine) stepOrbs(dt float64) {
-	hover := ""
+	if len(e.crew.members) == 0 {
+		e.hoverID = ""
+		return
+	}
+	var targets [maxOrbs]Point
+	var next [maxOrbs]Point
+	g := e.geometry
+	half, _ := e.shape()
+	snap := false
 	for i, m := range e.crew.members {
 		to := e.slot(i)
 		if m.orb == nil {
-			m.orb = &orbState{Point: Point{to.X, to.Y - 120}}
+			m.orb = &orbState{Point: to}
 			m.orb.swap(m.model)
 		}
 		o := m.orb
@@ -83,13 +104,53 @@ func (e *PetEngine) stepOrbs(dt float64) {
 		speed := 5.0
 		if o.hold > 0 {
 			p := e.pose()
-			to = Point{e.pos.X + float64(p.Facing)*(p.Body.W/2+22), p.Hand.Y - 8}
+			side := float64(p.Facing)
+			x := e.pos.X + side*(half+22)
+			if x < 24 || x > g.W-24 {
+				x = e.pos.X - side*(half+22)
+			}
+			hand := Point{x, clamp(p.Hand.Y-8, g.Top+24, g.H-24)}
+			clear := x >= 24 && x <= g.W-24
+			for j := range e.crew.members {
+				slot := e.slot(j)
+				if i != j && math.Hypot(hand.X-slot.X, hand.Y-slot.Y) < 40 {
+					clear = false
+				}
+			}
+			if clear {
+				to = hand
+			}
 			speed = 7
 		}
-		o.X += (to.X - o.X) * min(1, dt*speed)
-		o.Y += (to.Y - o.Y) * min(1, dt*speed)
-		if p := e.pointer; p != nil && e.grab == nil && e.cfg.Orb && math.Hypot(p.X-o.X, p.Y-o.Y) < 24 {
-			hover = m.id
+		targets[i] = to
+		k := min(1, dt*speed)
+		q := Point{o.X + (to.X-o.X)*k, o.Y + (to.Y-o.Y)*k}
+		next[i] = q
+		// Fast drags and monitor changes may move a column across the pet.
+		// Reflow together instead of flying through the face or another icon.
+		offscreen := q.X < 20 || q.X > g.W-20 || q.Y < g.Top+20 || q.Y > g.H-20
+		crossing := math.Abs(q.X-e.pos.X) < half+18 || (q.X-e.pos.X)*(to.X-e.pos.X) < 0
+		if offscreen || crossing || math.Hypot(q.X-to.X, q.Y-to.Y) > 96 {
+			snap = true
+		}
+		for _, other := range next[:i] {
+			if math.Hypot(q.X-other.X, q.Y-other.Y) < 38 {
+				snap = true
+			}
+		}
+	}
+	hover := ""
+	nearest := 24.0
+	for i, m := range e.crew.members {
+		o := m.orb
+		o.Point = next[i]
+		if snap {
+			o.Point = targets[i]
+		}
+		if p := e.pointer; p != nil && e.grab == nil && e.cfg.Orb {
+			if d := math.Hypot(p.X-o.X, p.Y-o.Y); d < nearest {
+				hover, nearest = m.id, d
+			}
 		}
 	}
 	if hover != e.hoverID {

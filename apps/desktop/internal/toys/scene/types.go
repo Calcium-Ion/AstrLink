@@ -5,6 +5,7 @@ package scene
 
 import (
 	"encoding/json"
+	"image"
 	"time"
 
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
@@ -176,6 +177,7 @@ type Frame struct {
 // Pose uses the JSON kit's clip, frame and face keys. An empty frame or
 // face keeps the base art. Facing positions decorations, never mirrors art.
 type Pose struct {
+	Pixels            *image.RGBA        `json:"-"` // Immutable frame shared by painting and input.
 	KitID             prefs.PetCharacter // concrete client, never auto
 	Clip, Frame, Face string
 	LegLift           int // -1 neither, 0 near, 1 far
@@ -297,8 +299,8 @@ type MenuItem struct {
 	SeparatorBefore   bool
 }
 
-// HitRects contains only painted input regions. A zero rect takes no input.
-// Body follows the resting foot line, independent of decorative bob and hop.
+// A zero rect takes no input. Body is a stable layout reference at the
+// resting foot line. Only the moving pose's opaque cells receive input.
 type HitRects struct {
 	Body   Rect
 	Bubble Rect // actionable speech only

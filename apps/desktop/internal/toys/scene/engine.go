@@ -65,9 +65,15 @@ type PetEngine struct {
 	savedAt             float64
 	client              prefs.PetCharacter
 	crew                crew
+	sprites             SpriteCache
+	clipName            string
+	clipKit             prefs.PetCharacter
+	clipStart           float64
+	transition          bool
 	sample              *sample
 	today               *Today
 	activityAt, lastEnd time.Time
+	receivedAt          time.Time
 	running             bool
 
 	geometry                                                 Geometry
@@ -109,7 +115,7 @@ func NewEngine(opts ...Option) *PetEngine {
 	e := &PetEngine{
 		cfg:      Prefs{DesktopToysPreferences: prefs.DefaultDesktopToys(), Locale: prefs.LocaleEn},
 		location: time.Local, rand: seededRandom(5),
-		client: prefs.PetDeepseekHarness, crew: crew{entered: -1, countedReplies: make(map[string]int64)},
+		client: prefs.PetDeepseekHarness, crew: crew{entered: -1},
 		geometry: Geometry{W: 1024, H: 768, Top: 24, Floor: 766, DPR: 1, Scale: 1},
 		blinkAt:  2.5, whimAt: 9,
 	}
@@ -148,11 +154,20 @@ func ResetDay(m Memo, day string) Memo {
 	return m
 }
 
+// ActivityStale is the lifetime of the last good snapshot while the gateway
+// is unavailable. Measure elapsed time on the host, including suspension.
+const ActivityStale = time.Minute
+
 func (e *PetEngine) clock(at time.Time) {
 	if at.IsZero() {
 		return
 	}
 	e.wall = at.In(e.location)
+	if !e.receivedAt.IsZero() && e.wall.Sub(e.receivedAt) >= ActivityStale {
+		// Keep the last gateway timestamp so a cached or delayed reading
+		// cannot bring expired work back.
+		e.resetActivity()
+	}
 	day := e.wall.Format(time.DateOnly)
 	if e.memo.Date == "" {
 		e.memo.Date = day
@@ -160,10 +175,24 @@ func (e *PetEngine) clock(at time.Time) {
 	}
 	if e.memo.Date != day {
 		e.memo = ResetDay(e.memo, day)
-		e.today = nil
+		e.today, e.awayToday = nil, nil
 		e.dropDayBubbles()
 		e.dirty = true
 	}
+}
+
+func (e *PetEngine) resetActivity() {
+	if e.crew.waveSession != "" {
+		e.wave = 0
+	}
+	e.crew = crew{entered: -1}
+	e.receivedAt, e.lastEnd = time.Time{}, time.Time{}
+	e.running = false
+	e.hoverID = ""
+	e.sweat = 0
+	e.dropBubbles(func(b bubble) bool {
+		return b.kind == SpeechReply || b.kind == SpeechFailover || b.kind == SpeechBack
+	})
 }
 
 func (e *PetEngine) Apply(in Input) {
@@ -178,7 +207,7 @@ func (e *PetEngine) Apply(in Input) {
 		e.memo = *in.Memo
 		e.memo.Milestones = slices.Clone(in.Memo.Milestones)
 		if prevDate != "" && e.memo.Date != "" && e.memo.Date != prevDate {
-			e.today = nil
+			e.today, e.awayToday = nil, nil
 			e.dropDayBubbles()
 		}
 		if kits[e.memo.Character] != nil {
@@ -198,7 +227,23 @@ func (e *PetEngine) Apply(in Input) {
 	}
 	if in.Prefs != nil {
 		locale := e.cfg.Locale
+		through := e.cfg.Pet.ClickThrough
 		e.cfg = *in.Prefs
+		if through != e.cfg.Pet.ClickThrough {
+			mode := PointerPainted
+			if e.cfg.Pet.ClickThrough {
+				mode = PointerNone
+				if e.grab != nil {
+					e.grab = nil
+					e.settle()
+				}
+				e.press, e.menu, e.pointer = nil, nil, nil
+				e.bubbleHover = false
+				e.hoverID = ""
+				e.turns, e.pokes = nil, nil
+			}
+			e.actions = append(e.actions, Action{Kind: ActionSetPointerMode, PointerMode: mode})
+		}
 		switch e.cfg.Locale {
 		case prefs.LocaleEn, prefs.LocaleJa, prefs.LocaleZhCN:
 		default:
@@ -233,18 +278,20 @@ func (e *PetEngine) Apply(in Input) {
 	if r := in.Reading; r != nil {
 		if r.Sample {
 			if e.sample == nil {
+				e.resetActivity()
 				e.sample = newSample()
 			}
 		} else {
-			e.sample = nil
+			if e.sample != nil {
+				e.resetActivity()
+				e.sample = nil
+			}
 			prepared := r.Prepared
 			if prepared == nil {
 				prepared = PrepareActivity(r.Activity)
 			}
 			if prepared.valid {
-				a := prepared.activity
-				e.activityAt, e.lastEnd, e.running = a.at, a.lastEnd, a.running
-				e.syncCrew(a)
+				e.readActivity(prepared.activity)
 			}
 			e.usage(r.Today)
 		}
@@ -252,12 +299,27 @@ func (e *PetEngine) Apply(in Input) {
 	if in.Idle != nil {
 		e.readIdle(*in.Idle)
 	}
-	if in.Pointer != nil {
+	if in.Pointer != nil && !e.cfg.Pet.ClickThrough {
 		e.point(*in.Pointer, in.At)
 	}
-	if in.Gesture != nil {
+	if in.Gesture != nil && !e.cfg.Pet.ClickThrough {
 		e.gesture(*in.Gesture, in.At)
 	}
+}
+
+func (e *PetEngine) readActivity(a activity) {
+	if e.wall.IsZero() {
+		e.clock(a.at)
+	}
+	// An equal timestamp can include a late completion, but it cannot
+	// extend the lifetime of the feed or revive an expired snapshot.
+	if a.at.After(e.activityAt) {
+		e.receivedAt = e.wall
+	} else if a.at.Before(e.activityAt) || e.receivedAt.IsZero() {
+		return
+	}
+	e.syncCrew(a)
+	e.activityAt, e.lastEnd, e.running = a.at, a.lastEnd, a.running
 }
 
 func (e *PetEngine) Step(dt time.Duration, now time.Time) (Frame, []Action) {
@@ -315,7 +377,10 @@ func (e *PetEngine) tick(dt float64) {
 		if e.whimAt <= 0 {
 			e.whimAt = 8 + e.rand()*8
 			if e.rand() < .5 {
-				e.whimFace, e.whim, e.hop, e.hopBig = "happy", 1.4, 1, false
+				e.whimFace, e.whim = "happy", 1.4
+				if e.cfg.Level != prefs.ToyCalm {
+					e.hop, e.hopBig = 1, false
+				}
 			} else {
 				e.whimFace, e.whim = "sparkle", 1.6
 			}
@@ -335,6 +400,11 @@ func (e *PetEngine) tick(dt float64) {
 	}
 	if e.flying {
 		e.fly(dt)
+	}
+	// Start each action on its first frame, including when switching kits.
+	if clip := e.clip(e.work()); clip != e.clipName || e.client != e.clipKit {
+		e.transition = e.clipName != ""
+		e.clipName, e.clipKit, e.clipStart = clip, e.client, e.t
 	}
 	e.stepOrbs(dt)
 	e.stepParticles(dt)
@@ -374,7 +444,11 @@ func (e *PetEngine) frame() Frame {
 		f.PointerMode = PointerAuto
 	}
 	f.Pose = e.pose()
-	f.HitRects.Body = e.bodyHit()
+	if e.cfg.Pet.ClickThrough {
+		f.PointerMode = PointerNone
+	} else {
+		f.HitRects.Body = e.bodyHit()
+	}
 	f.Orbs = e.orbs()
 	f.Chips = e.chips(f.Pose)
 	f.Effects = e.effects(f.Pose)
@@ -411,7 +485,7 @@ func (e *PetEngine) readIdle(i Idle) {
 	threshold := i.AwayAfter
 	if threshold == 0 {
 		threshold = 10 * time.Minute
-		if !e.activityAt.IsZero() && e.wall.Sub(e.activityAt) < 61*time.Second && (e.running || !e.lastEnd.IsZero() && e.wall.Sub(e.lastEnd) < threshold) {
+		if !e.activityAt.IsZero() && e.wall.Sub(e.activityAt) < ActivityStale && (e.running || !e.lastEnd.IsZero() && e.wall.Sub(e.lastEnd) < threshold) {
 			threshold = 30 * time.Minute
 		}
 	}
@@ -435,11 +509,7 @@ func (e *PetEngine) back() {
 	if e.today != nil && e.awayToday != nil && e.today.Tokens >= e.awayToday.Tokens {
 		b.tokens = e.today.Tokens - e.awayToday.Tokens
 	}
-	for _, m := range e.crew.members {
-		if m.act == "wait" {
-			b.waiting++
-		}
-	}
+	b.waiting = e.crew.waiting
 	e.say(b)
 }
 
@@ -490,28 +560,42 @@ func (e *PetEngine) usage(t *Today) {
 	if e.away() {
 		return
 	}
-	e.hop, e.hopBig = 1, true
+	if e.cfg.Level != prefs.ToyCalm {
+		e.hop, e.hopBig = 1, true
+	}
 	for _, ink := range []string{"blue", "orange", "green", "yellow", "pink", "violet"} {
 		e.puff(EffectConfetti, Point{e.pos.X, e.top() + 10}, 8, ink, "", 300, 260, 1.6, 4, false)
 	}
 	e.say(bubble{kind: SpeechMilestone, life: 5, tokens: tokens})
 }
 
-func (e *PetEngine) reply(m *member) {
-	incCount(&e.memo.Replies)
-	e.dirty = true
+func (e *PetEngine) countReply(at int64) {
+	// A poll just after midnight can contain yesterday's last reply. It
+	// still belongs in a summary of an absence that spans both days.
+	if at == 0 || time.Unix(0, at).In(e.location).Format(time.DateOnly) == e.memo.Date {
+		incCount(&e.memo.Replies)
+		e.dirty = true
+	}
 	if e.away() {
 		incCount(&e.awayReplies)
+	}
+}
+
+func (e *PetEngine) showReply(m *member) {
+	if e.away() || !e.cfg.Pet.Reply {
 		return
 	}
-	if !e.cfg.Pet.Reply {
-		return
+	for _, other := range e.crew.members {
+		if other.orb != nil {
+			other.orb.hold = 0
+		}
 	}
 	if m.orb != nil {
 		m.orb.hold = 2.6
 	}
 	e.wave = min(4, e.motion().wave)
-	e.say(bubble{kind: SpeechReply, client: m.client, life: 5})
+	e.crew.waveSession = m.id
+	e.say(bubble{kind: SpeechReply, client: m.client, session: m.id, life: 5})
 }
 
 func (e *PetEngine) failover(m *member) {

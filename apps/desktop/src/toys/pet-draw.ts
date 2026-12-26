@@ -15,7 +15,7 @@ import {
 } from "../live-crew-poses";
 import { drawGirl, plainLook, type Look, type Pose } from "../live-crew-rig";
 import { HANG, ORB_SCALE, TALL, U, type PetBrain } from "./pet-brain";
-import { badgesOf, gearOf, gearRise } from "./pet-gear";
+import { gearOf, gearRise, wornGear } from "./pet-gear";
 import {
   bobOf,
   build,
@@ -250,6 +250,7 @@ export function faceOf(brain: PetBrain, act: string | undefined): 1 | -1 {
 export interface PaintCache {
   sig: string;
   painted: Painted | null;
+  action?: { kit: Kit; clip: string; start: number; transition: boolean };
 }
 
 /** How far apart the stacked chips over her head sit. */
@@ -272,8 +273,11 @@ export function statusOf(
     act !== "wait" &&
     act !== "think" &&
     act !== "write"
-  )
-    chips.push(lead.count > 1 ? `${lead.tool} ×${lead.count}` : lead.tool);
+  ) {
+    const mcp = /^mcp__(.+?)__(.+)$/.exec(lead.tool);
+    const tool = mcp ? `${mcp[1]} · ${mcp[2]}`.replaceAll("_", " ") : lead.tool;
+    chips.push(lead.count > 1 ? `${tool} ×${lead.count}` : tool);
+  }
   const rate = Math.round(throughput.rate);
   if (cfg.prefs.pet.rate && (rate > 0 || working)) chips.push(`${rate} tok/s`);
   return chips;
@@ -329,14 +333,40 @@ function drawnFigure(
   act: string | undefined,
   swing: number,
   lift: number,
+  cache: PaintCache,
 ): Figure {
   const clip = actOf(brain, act);
+  if (
+    cache.action?.clip !== clip ||
+    cache.action.kit !== kit ||
+    cache.action.start > brain.t
+  ) {
+    cache.action = { kit, clip, start: brain.t, transition: !!cache.action };
+  }
+  const elapsed = brain.t - cache.action.start;
+  const level = cfg.prefs.level;
+  if (
+    cache.action.transition &&
+    brain.floating() &&
+    elapsed < 0.24 &&
+    level !== "calm" &&
+    brain.hop === 0
+  ) {
+    lift += Math.round(2 * Math.sin((Math.PI * elapsed) / 0.24)) * kitPx();
+  }
+  lift = Math.min(
+    lift,
+    Math.max(0, brain.top(brain.feet()) - brain.frames.top - 3),
+  );
   const built = build(kit, {
     clip,
-    face: moodOf(brain),
+    face: clip === "greet" && brain.blink > 0 ? "blink" : moodOf(brain),
     pace: clip === "idle" ? swing : 0,
+    hop: brain.hop,
     t: brain.t,
-    worn: badgesOf(brain.stage()),
+    clipTime:
+      elapsed * (level === "calm" ? 0.65 : level === "lively" ? 1.2 : 1),
+    gear: wornGear(brain.stage()),
   });
   return {
     lift,
@@ -452,17 +482,21 @@ export function paint(
     !brain.sleeping &&
     brain.dizzy <= 0;
   const figure = kit
-    ? drawnFigure(brain, kit, act, swing ? kick : 0, hopLift)
+    ? drawnFigure(brain, kit, act, swing ? kick : 0, hopLift, cache)
     : riggedFigure(brain, pen, act, face, swing ? kick : 0, hopLift);
   const top = brain.top(foot) - figure.lift;
   const half = brain.half();
-  const chipY = top - 16 - gearRise(stage);
+  const chipY = top - 16 - (kit ? 0 : gearRise(stage));
   const chips = statusOf(
     act,
     lead,
     brain.members().some((m) => m.act !== "wait" && m.act !== "leave"),
   );
-  const chipTop = chipY - CHIP_GAP * Math.max(0, chips.length - 1);
+  const stackTop = chipY - CHIP_GAP * Math.max(0, chips.length - 1);
+  // A large pet can fill the entire height of the settings preview.
+  const beside = stackTop < brain.frames.top + 12;
+  const chipTop = beside ? brain.frames.top + 16 : stackTop;
+  const chipX = beside ? (brain.x - half) / 2 : brain.x;
   const orbs = orbViews(brain);
   // Most of the time she changes a few times a second: draw only then.
   // Sparks, hearts, a snore and the like move every frame.
@@ -481,6 +515,8 @@ export function paint(
     face,
     figure.sig,
     chips,
+    chipX,
+    chipTop,
     act === "think" && cfg.prefs.status ? Math.floor(brain.t * 3) % 4 : -1,
     brain.pout > 0,
     orbs.map((v) => [
@@ -505,7 +541,7 @@ export function paint(
     b.g.setTransform(1, 0, 0, 1, 0, 0);
     const tint = tintOf(p, lead?.client ?? brain.client).o;
     chips.forEach((chip, i) =>
-      pen.chip(chip, brain.x - box.x, chipTop + CHIP_GAP * i - box.y, tint),
+      pen.chip(chip, chipX - box.x, chipTop + CHIP_GAP * i - box.y, tint),
     );
     b.g.setTransform(g);
   }

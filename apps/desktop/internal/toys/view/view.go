@@ -24,7 +24,7 @@ func Mount(cx *core.Scope, frame func() scene.Frame, dispatch func(scene.Input))
 	return core.View{TestID: "toy-root", PointerEvents: core.PointerEventsBoxNone,
 		Style: core.Style{FlexGrow: 1, Background: core.Transparent},
 		Children: []core.Node{
-			canvas(cx, v.frame), v.bubble(cx), v.hoverCard(cx), v.body(),
+			canvas(cx, v.frame), v.bubble(cx), v.hoverCard(cx), v.body(cx),
 			core.Show{When: func() bool {
 				f := v.frame()
 				return f.Speech.Visible && f.Speech.Clickable && present(f.HitRects.Bubble)
@@ -50,18 +50,8 @@ func (v *overlayView) dismiss(p core.Point) {
 	}
 }
 
-func (v *overlayView) body() core.View {
-	return core.View{TestID: "toy-hit-body",
-		StyleFunc: func() core.Style {
-			f := v.frame()
-			s := absolute(f.HitRects.Body)
-			if f.Pose.Held {
-				s.Cursor = core.CursorGrabbing
-			} else if f.Pose.GrabEnabled {
-				s.Cursor = core.CursorGrab
-			}
-			return s
-		},
+func (v *overlayView) bodyEvents() core.View {
+	return core.View{
 		OnMouseDown: func(e core.MouseButtonEvent) {
 			if e.Button != core.MouseButtonLeft {
 				return

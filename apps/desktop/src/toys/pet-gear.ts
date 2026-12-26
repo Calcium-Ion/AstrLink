@@ -1,8 +1,6 @@
-// What the big pet wears on her head as today's tokens grow: a star clip, a
-// flower, a bow, then a crown. They are props in the rig's units, worn on
-// her head so they nod and lean with it.
+// Drawn pets carry their own fitted artwork in each kit. These small props
+// are for the separate, lower-resolution crew rig.
 import { CX, prop, type Prop } from "../live-crew-rig";
-import type { Badge } from "./pet-kit";
 
 const INK: Record<string, string> = {
   Y: "#f4c95d",
@@ -34,6 +32,10 @@ export type Gear = (typeof GEAR)[keyof typeof GEAR];
 /** What reaching `stage` puts on her, if anything. */
 export const gearAt = (stage: number): Gear | null =>
   GEAR[stage as keyof typeof GEAR] ?? null;
+
+/** A drawn pet wears the latest unlock, including on the intervening stage. */
+export const wornGear = (stage: number): Gear | null =>
+  gearAt(stage) ?? gearAt(stage - 1);
 
 /** A little pixel picture centred at (x, y), one fine cell (2/3 unit) a pixel. */
 function badge(rows: string[], x: number, y: number): Prop {
@@ -67,26 +69,6 @@ export function gearOf(stage: number): Prop[] {
   return out;
 }
 
-/**
- * The same, on her drawn picture: one grid pixel a pixel, from the top of her
- * head. Both clips go on her left, clear of the daisy in her hair.
- */
-const PINNED = {
-  star: { rows: STAR, ink: INK, x: -8, y: 7 },
-  flower: { rows: FLOWER, ink: INK, x: -15, y: 16 },
-  bow: { rows: BOW, ink: INK, x: 2, y: -1 },
-  crown: { rows: CROWN, ink: INK, x: 2, y: -2 },
-} satisfies Record<Gear, Badge>;
-
-export function badgesOf(stage: number): Badge[] {
-  const out: Badge[] = [];
-  if (stage >= 1) out.push(PINNED.star);
-  if (stage >= 3) out.push(PINNED.flower);
-  if (stage >= 7) out.push(PINNED.crown);
-  else if (stage >= 5) out.push(PINNED.bow);
-  return out;
-}
-
-/** How far the gear reaches above her head, in px at `u` px a unit. */
+/** How far the rig's props reach above her head. */
 export const gearRise = (stage: number) =>
   stage >= 7 ? 10 : stage >= 5 ? 2 : 0;

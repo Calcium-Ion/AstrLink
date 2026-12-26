@@ -386,6 +386,8 @@ export interface DesktopToyPet {
   character: PetCharacter;
   /** Grab lets her be picked up and thrown with the mouse. */
   grab: boolean;
+  /** ClickThrough lets all mouse input reach the underlying window. */
+  click_through: boolean;
   /** Reply shows a bubble when a reply is written. */
   reply: boolean;
   /** Failover shows a bubble when a call switches route. */

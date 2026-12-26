@@ -105,6 +105,14 @@ describe("preferences IPC contract", () => {
     expect(() => withToys({ pet: { ...toys.pet, character: "pi" } })).toThrow(
       "$.values.desktop_toys.pet.character",
     );
+    expect(toys.pet.click_through).toBe(false);
+    expect(
+      withToys({ pet: { ...toys.pet, click_through: true } }).values
+        .desktop_toys.pet.click_through,
+    ).toBe(true);
+    expect(() =>
+      withToys({ pet: { ...toys.pet, click_through: "yes" } }),
+    ).toThrow("$.values.desktop_toys.pet.click_through");
     expect(() => withToys({ pet: { ...toys.pet, grab: "yes" } })).toThrow(
       "$.values.desktop_toys.pet.grab",
     );

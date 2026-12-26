@@ -18,9 +18,6 @@ const (
 	// with a minute to spare.
 	feedWindowMinutes = 7
 	tick              = 33 * time.Millisecond
-	// activityStale is how old an activity reading may be and still say
-	// something about the AI now.
-	activityStale = 60 * time.Second
 	// awaySeconds without input, once the AI is quiet, make you away.
 	awaySeconds = 600.0
 	// awayBusyFactor: while the AI still works you may be watching it, and
@@ -144,7 +141,7 @@ func aiQuietSeconds(activity json.RawMessage, now time.Time) float64 {
 		return math.Inf(1)
 	}
 	read, err := time.Parse(time.RFC3339Nano, reading.Now)
-	if err != nil || now.Sub(read) > activityStale+999*time.Millisecond {
+	if err != nil || now.Sub(read) >= scene.ActivityStale {
 		return math.Inf(1)
 	}
 	var last time.Time

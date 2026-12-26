@@ -19,7 +19,7 @@ func TestDesktopToysKeepOnlyHandFlippedSwitchesAndSaveOnTheirOwn(t *testing.T) {
 	}
 	toys := snapshot.Values.DesktopToys
 	if !reflect.DeepEqual(toys, DefaultDesktopToys()) || !toys.On().Pet || toys.Level != ToyNormal ||
-		!toys.Orb || !toys.Status || !toys.Milestone || !toys.Pet.Grab || !toys.Pet.Reply || !toys.Pet.Failover ||
+		!toys.Orb || !toys.Status || !toys.Milestone || toys.Pet.ClickThrough || !toys.Pet.Grab || !toys.Pet.Reply || !toys.Pet.Failover ||
 		!toys.Pet.Rate || toys.Pet.Size != ToySizeNormal || toys.Pet.Character != PetAuto {
 		t.Fatalf("%+v", toys)
 	}
@@ -66,6 +66,7 @@ func TestDesktopToysKeepOnlyHandFlippedSwitchesAndSaveOnTheirOwn(t *testing.T) {
 	// The toys save alone; a stale general save does not undo them.
 	staleGeneral := store.Values()
 	saved := DefaultDesktopToys()
+	saved.Pet.ClickThrough = true
 	petOff := false
 	saved.Switched.Pet, saved.Level = &petOff, ToyCalm
 	if _, err := store.ReplaceDesktopToys(saved); err != nil {

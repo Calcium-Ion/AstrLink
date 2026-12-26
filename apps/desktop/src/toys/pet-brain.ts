@@ -524,8 +524,7 @@ export class PetBrain {
       return;
     }
     if (!cfg.prefs.pet.reply) return;
-    const o = this.orbs.get(m.id);
-    if (o) o.hold = 2.6;
+    for (const o of this.orbs.values()) o.hold = o.id === m.id ? 2.6 : 0;
     this.wave = Math.min(4, motion().wave);
     this.say({ kind: "reply", client: m.client }, 5);
   }
@@ -560,8 +559,10 @@ export class PetBrain {
     const marks = (this.memo.marks ?? []).filter((m) => m.tokens < tokens);
     this.memo.marks = [...marks, { tokens, at: minuteOf(this.clock()) }];
     if (this.away()) return;
-    this.hop = 1;
-    this.hopBig = true;
+    if (motion().hop) {
+      this.hop = 1;
+      this.hopBig = true;
+    }
     const top = this.top(this.feet());
     for (const ink of [
       "blue",
@@ -845,7 +846,7 @@ export class PetBrain {
     this.whimAt = 8 + this.rand() * 8;
     if (this.rand() < 0.5) {
       this.whim = { face: "happy", t: 1.4 };
-      this.hop = 1;
+      this.hop = motion().hop ? 1 : 0;
       this.hopBig = false;
     } else this.whim = { face: "sparkle", t: 1.6 };
   }
@@ -978,43 +979,51 @@ export class PetBrain {
     if (Math.hypot(this.vx, this.vy) < REST) this.settle();
   }
 
-  /**
-   * An orb's spot beside her head: left and right, stacked upward. Near a
-   * screen edge it goes to her other side, a row lower, so it stays on screen.
-   */
-  slot(i: number, top: number) {
-    let side = i % 2 ? 1 : -1;
-    const row = Math.floor(i / 2);
-    const reach = this.half() + 58 + row * 14;
-    let y = top + 52 - row * 50;
-    const x = this.x + side * reach;
-    if (x < 24 || x > this.W - 24) {
-      side = -side;
-      y += 50;
+  /** Keep both columns together when the pet is near an edge. */
+  slot(i: number, top: number, count: number) {
+    const { half, tall } = this.shape();
+    const gap = clamp((tall - 24) / 2, 40, 48);
+    const span = (Math.ceil(count / 2) - 1) * gap;
+    const y = clamp(
+      top + tall / 2 - span / 2,
+      this.frames.top + 24,
+      this.H - 24 - span,
+    );
+    let left = Math.max(24, this.x - half - 70);
+    let right = Math.min(this.W - 24, this.x + half + 70);
+    if (this.x - left < half + 24) {
+      left = Math.min(right, this.W - 72);
+      right = left + 48;
+    } else if (right - this.x < half + 24) {
+      right = Math.max(left, 72);
+      left = right - 48;
     }
-    return {
-      x: this.x + side * reach,
-      y: Math.max(this.frames.top + 24, y),
-    };
+    return { x: i % 2 ? right : left, y: y + Math.floor(i / 2) * gap };
   }
 
   /** Where an orb she holds up floats: past her waving hand, clear of her hair. */
   hand(top: number) {
     const y = this.nearHand?.y ?? top + 88;
-    return { x: this.x + this.shown * (this.half() + 22), y: y - 8 };
+    const dx = this.shown * (this.half() + 22);
+    const x = this.x + dx;
+    return {
+      x: x < 24 || x > this.W - 24 ? this.x - dx : x,
+      y: clamp(y - 8, this.frames.top + 24, this.H - 24),
+    };
   }
 
   stepOrbs(dt: number) {
     const ms = this.members();
     const top = this.top(this.feet());
+    const slots = ms.map((_, i) => this.slot(i, top, ms.length));
     ms.forEach((m, i) => {
       let o = this.orbs.get(m.id);
-      const at = this.slot(i, top);
+      const at = slots[i];
       if (!o) {
         o = {
           id: m.id,
           x: at.x,
-          y: at.y - 120,
+          y: at.y,
           model: m.model,
           in: 0,
           hold: 0,
@@ -1027,10 +1036,27 @@ export class PetBrain {
       }
       o.in = Math.min(1, o.in + dt * 1.4);
       o.hold = Math.max(0, o.hold - dt);
-      const to = o.hold > 0 ? this.hand(top) : at;
+      const hand = o.hold > 0 ? this.hand(top) : null;
+      const to =
+        hand &&
+        hand.x >= 24 &&
+        hand.x <= this.W - 24 &&
+        slots.every(
+          (s, j) => i === j || Math.hypot(hand.x - s.x, hand.y - s.y) >= 40,
+        )
+          ? hand
+          : at;
       const k = clamp(dt * (o.hold > 0 ? 7 : 5));
-      o.x += (to.x - o.x) * k;
-      o.y += (to.y - o.y) * k;
+      if (
+        (o.x - this.x) * (to.x - this.x) < 0 ||
+        Math.abs(o.x - this.x) < this.half() + 18
+      ) {
+        o.x = to.x;
+        o.y = to.y;
+      } else {
+        o.x += (to.x - o.x) * k;
+        o.y += (to.y - o.y) * k;
+      }
     });
     for (const [id, o] of this.orbs)
       if (!ms.some((m) => m.id === id)) {

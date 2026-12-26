@@ -1,30 +1,30 @@
 package scene
 
 import (
-	"cmp"
 	"slices"
 
+	"github.com/QuantumNous/astrlink/core/contract"
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
 )
 
+// A step is only an animation. It may be merged or dropped without losing
+// the outcome of a request.
 type step struct {
 	act, tool string
 	count     int
 	rate      float64
 	done      bool
-	failed    bool
-	completed bool
-	replyAt   int64
 }
 
 type member struct {
 	step
-	id, client, model, lastKey string
-	clones                     []lane
-	queue                      []step
-	entered, failed            bool
-	shown, age, jump, slip     float64
-	orb                        *orbState
+	id, client, model, lastKey       string
+	clones                           []lane
+	queue                            []step
+	status                           contract.RequestStatus
+	entered, failed, waiting, notify bool
+	shown, age, jump, slip           float64
+	orb                              *orbState
 }
 
 type crew struct {
@@ -32,10 +32,22 @@ type crew struct {
 	rate, entered  float64
 	failovers      map[string]bool
 	countedReplies map[string]int64
+	waiting        int
+	waveSession    string
+	auto           prefs.PetCharacter
 }
 
 func (m *member) enqueue(r conversation) {
 	key := r.act + ":" + r.tool
+	// Don't hold a previous tool, failure or wait on screen over a new
+	// request. Only pace the transitions between working poses and replies.
+	if m.lastKey == "" || r.failed || m.failed || (m.waiting || m.act == "wait") && r.act != "wait" {
+		m.step = step{act: r.act, tool: r.tool, count: 1, rate: r.rate}
+		m.lastKey = key
+		m.queue = nil
+		m.shown, m.age, m.jump = 0, 0, 0
+		return
+	}
 	if key != m.lastKey {
 		m.lastKey = key
 		i := len(m.queue) - 1
@@ -43,7 +55,7 @@ func (m *member) enqueue(r conversation) {
 		if i >= 0 {
 			last = &m.queue[i]
 		}
-		if !r.failed && last.act != "think" && last.act != "wait" && last.act != r.act {
+		if last.act != "think" && last.act != "wait" && last.act != r.act {
 			last.done = true
 		}
 		// An unseen think between two identical actions doesn't break a run.
@@ -58,72 +70,106 @@ func (m *member) enqueue(r conversation) {
 			m.queue = m.queue[:i+1]
 			prev.count++
 			prev.tool = r.tool
-			prev.failed = r.failed
 		} else {
-			m.queue = append(m.queue, step{act: r.act, tool: r.tool, count: 1, failed: r.failed})
+			m.queue = append(m.queue, step{act: r.act, tool: r.tool, count: 1})
 			if len(m.queue) > 2 {
 				m.queue = m.queue[1:]
 			}
 		}
 	}
-	// Keep the completion and failure state with its queued step even if a
-	// subsequent retry clears member-level failure before the queue drains.
-	last := &m.step
-	if n := len(m.queue); n > 0 {
-		last = &m.queue[n-1]
-	}
-	last.failed = r.failed
-	switch r.act {
-	case "wait":
-		if r.failed || r.synthetic {
-			last.completed = false
-			last.replyAt = 0
+	if r.act == "write" {
+		if n := len(m.queue); n > 0 {
+			m.queue[n-1].rate = max(m.queue[n-1].rate, r.rate)
 		} else {
-			last.completed = true
-			last.replyAt = cmp.Or(r.completedAt, r.since)
-		}
-	case "write":
-		if last == &m.step {
-			last.rate = r.rate
-		} else {
-			last.rate = max(last.rate, r.rate)
+			m.rate = r.rate
 		}
 	}
 }
 
-func (e *PetEngine) syncCrew(a activity) {
-	c := &e.crew
-	c.rate = a.rate
-	readings := make(map[string]conversation, len(a.members))
-	for _, r := range a.members {
-		readings[r.id] = r
+const maxOrbs = 6
+
+// Only the animated cast is limited. Retain slots for returning members.
+func (e *PetEngine) cast(readings []conversation) map[string]*member {
+	readings = readings[:min(len(readings), maxOrbs)]
+	visible := make(map[string]*member, maxOrbs)
+	for _, r := range readings {
+		visible[r.id] = nil
 	}
-	kept := c.members[:0]
-	for _, m := range c.members {
-		if _, ok := readings[m.id]; ok {
+	kept := e.crew.members[:0]
+	for _, m := range e.crew.members {
+		if _, ok := visible[m.id]; ok {
+			visible[m.id] = m
 			kept = append(kept, m)
-			continue
-		}
-		delete(c.countedReplies, m.id)
-		if m.orb != nil {
+		} else if m.orb != nil && e.cfg.Orb {
 			e.puff(EffectParticle, m.orb.Point, 10, "muted", "", 60, 30, .5, 2, true)
 		}
 	}
-	c.members = kept
-	for _, r := range a.members {
-		if len(c.members) == 6 {
-			break
+	e.crew.members = kept
+	for _, r := range readings {
+		m := visible[r.id]
+		if m == nil {
+			m = &member{id: r.id}
+			visible[r.id] = m
+			e.crew.members = append(e.crew.members, m)
 		}
-		if !slices.ContainsFunc(c.members, func(m *member) bool { return m.id == r.id }) {
-			c.members = append(c.members, &member{id: r.id, step: step{act: "wait", count: 1}, shown: 1})
-		}
-	}
-	for _, m := range c.members {
-		r := readings[m.id]
-		m.client, m.model, m.failed = r.client, r.model, r.failed
+		m.client, m.model = r.client, r.model
 		m.clones = r.clones[:min(2, len(r.clones))]
 		m.enqueue(r)
+		m.failed, m.status, m.waiting = r.failed, r.status, r.waiting()
+		if !m.waiting {
+			m.notify = false
+			if m.orb != nil {
+				m.orb.hold = 0
+			}
+		}
 	}
+	return visible
+}
+
+// Count from the full snapshot, independent of the six visible orbs and
+// animation queue. Return true only for a new answer still awaiting the user.
+func (e *PetEngine) account(r conversation, next map[string]int64) bool {
+	previous, known := e.crew.countedReplies[r.id]
+	baseline := e.crew.countedReplies == nil
+	if r.status == "" {
+		// The looping demo has no timestamps. A new wait follows a working step.
+		if !r.waiting() {
+			return false
+		}
+		next[r.id] = 0
+		if baseline || known {
+			return false
+		}
+		e.countReply(0)
+		return true
+	}
+	if !known && !e.activityAt.IsZero() {
+		// Do not replay history when a session reappears after leaving the feed.
+		previous = e.activityAt.UnixNano()
+	}
+	// Keep a zero watermark for a known pending request: its completion may
+	// be committed after the poll that acquired the gateway timestamp.
+	latest := previous
+	for _, at := range r.replies {
+		if !baseline && at == r.completedAt && len(r.clones) > 0 {
+			// Release the parent's answer once its last working child finishes.
+			continue
+		}
+		if !baseline && at > previous {
+			e.countReply(at)
+		}
+		latest = max(latest, at)
+	}
+	next[r.id] = latest
+	return !baseline && r.waiting() && r.completedAt > previous
+}
+
+func (e *PetEngine) syncCrew(a activity) {
+	c := &e.crew
+	c.rate, c.waiting = a.rate, 0
+	c.auto = busiestClient(a.members, e.client)
+	visible := e.cast(a.members)
+	next := make(map[string]int64, len(a.members))
 	seen := a.failovers
 	if seen == nil {
 		// Scripted samples have a short history and no prepared index.
@@ -135,31 +181,49 @@ func (e *PetEngine) syncCrew(a activity) {
 		}
 	}
 	for _, r := range a.members {
+		m := visible[r.id]
+		if r.waiting() {
+			c.waiting++
+		} else {
+			if c.waveSession == r.id {
+				c.waveSession, e.wave = "", 0
+			}
+			e.dropBubbles(func(b bubble) bool {
+				return b.kind == SpeechReply && b.session == r.id
+			})
+		}
+		if e.account(r, next) && !e.away() && e.cfg.Pet.Reply {
+			if m == nil {
+				e.showReply(&member{id: r.id, client: r.client})
+			} else {
+				m.age = 0
+				m.notify = true
+			}
+		}
 		for _, key := range r.failovers {
 			if c.failovers == nil || c.failovers[key] {
 				continue
 			}
-			for _, m := range c.members {
-				if m.id == r.id {
-					if m.slip <= 0 {
-						e.failover(m)
-					}
-					m.slip = 1.3
-				}
+			if m == nil {
+				e.failover(&member{client: r.client, model: r.model})
+				continue
 			}
+			if m.slip <= 0 {
+				e.failover(m)
+			}
+			m.slip = 1.3
 		}
 	}
-	c.failovers = seen
+	c.countedReplies, c.failovers = next, seen
 }
 
 func (m *member) waving(window float64) bool {
-	return m.entered && m.act == "wait" && m.step.completed && !m.failed && !m.step.failed && len(m.clones) == 0 && m.age < window
+	return m.entered && m.act == "wait" && m.waiting && m.age < window
 }
 
 func (e *PetEngine) pace(dt float64) {
 	for _, m := range e.crew.members {
-		first := !m.entered
-		if first {
+		if !m.entered {
 			if e.t-e.crew.entered < 1-1e-9 {
 				continue
 			}
@@ -189,20 +253,9 @@ func (e *PetEngine) pace(dt float64) {
 				m.jump = 1
 			}
 		}
-		if e.sample != nil && m.act != "wait" {
-			// The repeating sample has no completion timestamps.
-			delete(e.crew.countedReplies, m.id)
-		}
-		if m.act != "wait" || !m.step.completed || m.failed || m.step.failed || len(m.clones) != 0 {
-			continue
-		}
-		// A completed conversation already present on entry is a baseline.
-		// The wave window affects only how long the label stays visible.
-		if at, ok := e.crew.countedReplies[m.id]; !ok || at != m.replyAt {
-			e.crew.countedReplies[m.id] = m.replyAt
-			if !first {
-				e.reply(m)
-			}
+		if m.notify && m.act == "wait" {
+			m.notify = false
+			e.showReply(m)
 		}
 	}
 }
@@ -219,35 +272,44 @@ func (e *PetEngine) lead() *member {
 	return best
 }
 
+func busiestClient(readings []conversation, current prefs.PetCharacter) prefs.PetCharacter {
+	working := slices.ContainsFunc(readings, func(r conversation) bool { return r.act != "wait" })
+	counts := map[prefs.PetCharacter]int{}
+	var order []prefs.PetCharacter
+	for _, r := range readings {
+		if working && r.act == "wait" {
+			continue
+		}
+		id := prefs.PetCharacter(r.client)
+		if id == "antigravity" {
+			id = prefs.PetGeminiCLI
+		}
+		if kits[id] == nil {
+			continue
+		}
+		if counts[id] == 0 {
+			order = append(order, id)
+		}
+		counts[id]++
+	}
+	next := current
+	for _, id := range order {
+		if counts[id] > counts[next] {
+			next = id
+		}
+	}
+	return next
+}
+
 func (e *PetEngine) chooseClient() {
 	if !e.floating() {
 		return
 	}
 	next := e.cfg.Pet.Character
 	if kits[next] == nil {
-		counts := map[prefs.PetCharacter]int{}
-		var order []prefs.PetCharacter
-		for _, m := range e.crew.members {
-			id := prefs.PetCharacter(m.client)
-			if id == "antigravity" {
-				id = prefs.PetGeminiCLI
-			}
-			if kits[id] == nil {
-				continue
-			}
-			if counts[id] == 0 {
-				order = append(order, id)
-			}
-			counts[id]++
-		}
-		next = e.client
-		for _, id := range order {
-			if counts[id] > counts[next] {
-				next = id
-			}
-		}
+		next = e.crew.auto
 	}
-	if next == e.client {
+	if kits[next] == nil || next == e.client {
 		return
 	}
 	e.puff(EffectBurst, Point{e.pos.X, e.top() + 80}, 30, "", string(next), 200, 120, .8, 4, false)

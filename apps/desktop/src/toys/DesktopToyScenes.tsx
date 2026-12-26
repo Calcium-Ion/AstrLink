@@ -140,6 +140,7 @@ export function PetScene() {
     let turn = 0;
     let girl = Math.max(0, GIRLS.indexOf(brain.client));
     let shown: Bubble | null = null;
+    let through = false;
     let stop = () => {};
     let gone = false;
     void Promise.all([pet.init(svgs), orbs.init(svgs)]).then(() => {
@@ -167,13 +168,18 @@ export function PetScene() {
           shown = null;
           return;
         }
-        if (head !== shown) {
+        if (head !== shown || through !== cfg.prefs.pet.click_through) {
           shown = head;
-          fillBubble(bubble, petWords(head.say));
+          through = cfg.prefs.pet.click_through;
+          const words = petWords(head.say);
+          if (through) words.action = undefined;
+          fillBubble(bubble, words);
         }
-        // Beside her head, so even the large size fits the picture.
-        bubble.style.left = `${brain.x - brain.half() - 4}px`;
-        bubble.style.top = `${drawn.top + (drawn.bottom - drawn.top) * 0.3}px`;
+        // Leave the upper corner for status chips on the largest size.
+        const left = brain.x - brain.half() - 8;
+        bubble.style.left = `${left}px`;
+        bubble.style.maxWidth = `${Math.min(290, left - 8)}px`;
+        bubble.style.top = `${Math.min(H - 8 - bubble.offsetHeight / 2, drawn.bottom - 20)}px`;
       });
     });
     return () => {

@@ -184,7 +184,11 @@ func (v *overlayView) hoverCard(cx *core.Scope) core.Node {
 			StyleFunc: func() core.Style {
 				a, g := card.Get().Anchor, v.frame().Geometry
 				w, h := float64(size.Get().Width), float64(size.Get().Height)
-				position := core.Style{Left: pt(max(8, min(a.X-w/2, g.W-w-8))), Top: pt(max(g.Top+8, a.Y-h)), MaxWidth: pt(min(320, g.W-16))}
+				y := a.Y - h
+				if y < g.Top+8 {
+					y = min(a.Y+52, g.H-h-8)
+				}
+				position := core.Style{Left: pt(max(8, min(a.X-w/2, g.W-w-8))), Top: pt(max(g.Top+8, y)), MaxWidth: pt(min(320, g.W-16))}
 				if w <= 0 {
 					position.Opacity = core.Alpha(0)
 				}

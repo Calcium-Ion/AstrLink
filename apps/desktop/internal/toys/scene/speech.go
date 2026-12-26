@@ -6,6 +6,7 @@ type bubble struct {
 	kind             SpeechKind
 	life             float64
 	client, model    string
+	session          string
 	tokens           int64
 	seconds          float64
 	replies, waiting int
@@ -38,13 +39,17 @@ func (e *PetEngine) dismiss() {
 // dropDayBubbles discards queued or active greetings and milestones from a
 // prior local day so yesterday's usage cannot surface after midnight.
 func (e *PetEngine) dropDayBubbles() {
+	e.dropBubbles(func(b bubble) bool {
+		return b.kind == SpeechGreet || b.kind == SpeechMilestone
+	})
+}
+
+func (e *PetEngine) dropBubbles(drop func(bubble) bool) {
 	if len(e.bubbles) == 0 {
 		return
 	}
-	headChanged := e.bubbles[0].kind == SpeechGreet || e.bubbles[0].kind == SpeechMilestone
-	e.bubbles = slices.DeleteFunc(e.bubbles, func(b bubble) bool {
-		return b.kind == SpeechGreet || b.kind == SpeechMilestone
-	})
+	headChanged := drop(e.bubbles[0])
+	e.bubbles = slices.DeleteFunc(e.bubbles, drop)
 	if len(e.bubbles) == 0 {
 		e.clearSpeech()
 		return
@@ -90,7 +95,12 @@ func (e *PetEngine) quiet(on bool) {
 }
 
 func (e *PetEngine) greet() {
+	if e.clipName == "greet" {
+		// A second explicit greeting can arrive while the first smile is held.
+		e.clipStart = e.t
+	}
 	e.hop, e.bang, e.wave = 0, 0, 2.4
+	e.crew.waveSession = ""
 	e.pokes = nil
 	e.whim, e.whimFace = 2.4, "happy"
 	e.say(bubble{kind: SpeechGreet, life: 9, day: Greeting{Replies: e.memo.Replies, Pats: e.memo.Pats, Today: e.today, Milestones: slices.Clone(e.memo.Milestones), Hour: e.wall.Hour()}})

@@ -8,6 +8,7 @@ import claude from "./pet-art/claude.json";
 import codex from "./pet-art/codex.json";
 import deepseek from "./pet-art/deepseek.json";
 import gemini from "./pet-art/gemini.json";
+import type { Gear } from "./pet-gear";
 import { cfg } from "./toy-config";
 
 export interface Point {
@@ -24,6 +25,8 @@ interface Rect {
 
 /** Rows of palette letters at (x, y): a space keeps what is under it, `.` clears it. */
 export interface Patch {
+  /** Optional action pose below this frame's changed cells. */
+  from?: string;
   x: number;
   y: number;
   rows: string[];
@@ -41,14 +44,14 @@ export interface Kit {
   clips: Record<string, Array<{ frame: string; ms: number }>>;
   /** Whole faces laid over the base's: a blink, a laugh, a pout. */
   faces: Partial<Record<Face, Patch>>;
-  /** Frames with a face of their own, which no face is laid over. */
+  /** Actions with a face of their own. Only unobstructed eyes may blink. */
   ownFace: string[];
   /** The point on her foot line: between her soles. */
   anchor: Point;
   /** The top row of her, curl and all. */
   crown: number;
-  /** The top row of her head under the curl; badges sit from here. */
-  head?: number;
+  /** One fitted headpiece per unlock, in this character's own palette. */
+  gear: Record<Gear, Patch>;
   /** The curl on top of her head, which sways a column either way. */
   curl?: Rect | null;
   /** Her near and far leg, lifted a pixel in turn. */
@@ -121,20 +124,14 @@ export interface KitPose {
   pace: number;
   /** Seconds on her clock. */
   t: number;
-  /** Small pictures worn on her head. */
-  worn?: readonly Badge[];
+  /** Local playback time for the current action, separate from idle motion. */
+  clipTime?: number;
+  /** Remaining fraction of a hop, from takeoff (1) to landing (0). */
+  hop?: number;
+  gear?: Gear | null;
 }
 
-/** A little pixel picture worn on her head, one grid pixel a pixel. */
-export interface Badge {
-  rows: readonly string[];
-  ink: Readonly<Record<string, string>>;
-  /** Its centre, from the top of her head. */
-  x: number;
-  y: number;
-}
-
-/** One frame laid out: palette letters or colors, `.` for clear. */
+/** One frame laid out: palette letters, `.` for clear. */
 export interface Built {
   cells: readonly string[];
   /** Names everything that went into the frame. */
@@ -144,12 +141,28 @@ export interface Built {
 function frameAt(kit: Kit, clip: string, ms: number): string {
   const frames = kit.clips[clip] ?? kit.clips.idle;
   const total = frames.reduce((s, f) => s + f.ms, 0);
-  let left = ms % total;
+  // Hold the resting pose once the short gesture is complete.
+  let left =
+    clip === "greet" || clip === "stretch"
+      ? Math.min(ms, total - 1)
+      : ms % total;
   for (const f of frames) {
     if (left < f.ms) return f.frame;
     left -= f.ms;
   }
   return frames[0].frame;
+}
+
+function poseFrame(kit: Kit, pose: KitPose): string {
+  const { clip, face, hop = 0 } = pose;
+  if (clip === "idle") {
+    if (!pose.pace) return "";
+    if (face === "happy" && hop > 0 && kit.clips.hop?.length)
+      return frameAt(kit, "hop", (1 - hop) * 1000);
+    // Other reactions paint their own ears.
+    if (face && face !== "blink" && face !== "happy") return "";
+  }
+  return frameAt(kit, clip, (pose.clipTime ?? pose.t) * 1000);
 }
 
 function overlay(kit: Kit, grid: string[], p: Patch) {
@@ -192,19 +205,23 @@ const laid = new WeakMap<Kit, Map<string, Built>>();
 /** Lays her picture out for a pose. */
 export function build(kit: Kit, pose: KitPose): Built {
   const ms = pose.t * 1000;
-  const name = frameAt(kit, pose.clip, ms);
-  const face =
-    pose.face && !kit.ownFace.includes(name) ? kit.faces[pose.face] : undefined;
+  const name = poseFrame(kit, pose);
+  const own = kit.ownFace.includes(pose.clip);
+  const blink =
+    pose.face === "blink" &&
+    (["type", "read", "sketch", "think"].includes(pose.clip) ||
+      name === "greet");
+  const face = pose.face && (!own || blink) ? kit.faces[pose.face] : undefined;
   // Her feet take turns: near up, both down, far up, both down.
   const step = pose.pace > 0 ? Math.floor((ms * pose.pace) / 1000) % 4 : 1;
   const leg = step === 0 ? 0 : step === 2 ? 1 : -1;
-  const worn = pose.worn ?? [];
+  const gear = pose.gear;
   // Her curl sways while she floats, a beat behind her.
   const curl =
-    kit.curl && pose.pace > 0
+    kit.curl && pose.pace > 0 && gear !== "bow" && gear !== "crown"
       ? [0, 1, 0, -1][Math.floor(pose.t / 0.45) % 4]
       : 0;
-  const key = [name, face ? pose.face : "", leg, curl, worn.length].join();
+  const key = [name, face ? pose.face : "", leg, curl, gear].join();
   let cache = laid.get(kit);
   if (!cache) laid.set(kit, (cache = new Map()));
   const hit = cache.get(key);
@@ -213,23 +230,14 @@ export function build(kit: Kit, pose: KitPose): Built {
   const grid = kit.base.join("").split("");
   const frame = kit.frames[name];
   // The face goes on first, so a hand at her chin stays in front of it.
-  if (face) overlay(kit, grid, face);
-  if (frame) overlay(kit, grid, frame);
+  if (face && !own) overlay(kit, grid, face);
+  if (frame?.from) overlay(kit, grid, kit.frames[frame.from]);
+  // Glancing moves the irises, which are hidden by a blink or smile.
+  if (frame && (frame.from !== "think" || !face)) overlay(kit, grid, frame);
+  if (face && own) overlay(kit, grid, face);
   if (leg >= 0 && kit.legs[leg]) lift(kit, grid, kit.legs[leg]);
   if (curl && kit.curl) sway(kit, grid, kit.curl, curl);
-  for (const b of worn) {
-    const x0 = Math.round(kit.anchor.x + b.x - b.rows[0].length / 2);
-    const y0 = Math.round((kit.head ?? kit.crown) + b.y - b.rows.length / 2);
-    b.rows.forEach((row, r) => {
-      for (let q = 0; q < row.length; q += 1) {
-        const y = y0 + r;
-        const x = x0 + q;
-        const ink = b.ink[row[q]];
-        if (ink && y >= 0 && y < kit.h && x >= 0 && x < kit.w)
-          grid[y * kit.w + x] = ink;
-      }
-    });
-  }
+  if (gear) overlay(kit, grid, kit.gear[gear]);
   const built: Built = { cells: grid, key };
   if (cache.size > 160) cache.clear();
   cache.set(key, built);
@@ -276,8 +284,7 @@ export function paintKit(
       let x1 = x0 + 1;
       while (x1 < kit.w && cells[y * kit.w + x1] === c) x1 += 1;
       if (c !== ".") {
-        // Worn badges are laid out as colors, her picture as palette letters.
-        const color = c.startsWith("#") ? c : kit.palette[c];
+        const color = kit.palette[c];
         if (color)
           pen.rect(ox + (x0 - anchor.x) * px, sy, (x1 - x0) * px, px, color);
       }

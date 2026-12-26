@@ -129,6 +129,7 @@ function CheckRow({
     key: string;
     label: string;
     checked: boolean;
+    disabled?: boolean;
     onChange: (on: boolean) => void;
   }>;
   label: string;
@@ -147,7 +148,7 @@ function CheckRow({
           <Label className="text-xs" key={item.key}>
             <Checkbox
               checked={item.checked}
-              disabled={disabled}
+              disabled={disabled || item.disabled}
               onCheckedChange={(on) => item.onChange(on === true)}
             />
             {item.label}
@@ -243,7 +244,9 @@ export function DesktopToysSettings({
         >
           <h2 className="text-sm font-semibold">{name}</h2>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            {t("desktopToys.toys.pet.hint")}
+            {value.pet.click_through
+              ? t("desktopToys.toys.pet.throughHint")
+              : t("desktopToys.toys.pet.hint")}
           </p>
         </PanelHeader>
         <SettingSceneBody scene={<PetScene />}>
@@ -268,7 +271,14 @@ export function DesktopToysSettings({
                   key: "grab",
                   label: t("desktopToys.opts.grab"),
                   checked: value.pet.grab,
+                  disabled: value.pet.click_through,
                   onChange: (grab) => setPet({ grab }),
+                },
+                {
+                  key: "click_through",
+                  label: t("desktopToys.opts.clickThrough"),
+                  checked: value.pet.click_through,
+                  onChange: (click_through) => setPet({ click_through }),
                 },
               ]}
               label={t("desktopToys.opts.play")}

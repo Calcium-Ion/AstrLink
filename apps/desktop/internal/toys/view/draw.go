@@ -23,7 +23,7 @@ func boxAt(p scene.Pose, dpr float64) scene.Rect {
 // A single local canvas keeps both layers in one transparent backing store.
 // Its position and the drawing translation use exactly the same snapped origin.
 func canvas(cx *core.Scope, frame func() scene.Frame) core.Node {
-	cache := new(spriteCache)
+
 	ratio := func() float64 { return max(1, float64(cx.Env().PixelRatio())) }
 	return core.View{TestID: "toy-art", PointerEvents: core.PointerEventsNone,
 		StyleFunc: func() core.Style { return absolute(boxAt(frame().Pose, ratio())) },
@@ -35,9 +35,9 @@ func canvas(cx *core.Scope, frame func() scene.Frame) core.Node {
 				pen := pixelPen{d, dpr}
 				box := boxAt(f.Pose, dpr)
 				d.Save().Translate(-float32(box.X), -float32(box.Y))
-				cache.draw(d, f.Pose, dpr)
+				drawSprite(d, f.Pose)
 				for _, c := range f.Chips {
-					drawChip(pen, c, box)
+					drawChip(pen, c, box, f.Geometry.W)
 				}
 				for _, e := range f.Effects {
 					if !e.OrbLayer {
@@ -56,17 +56,13 @@ func canvas(cx *core.Scope, frame func() scene.Frame) core.Node {
 			}}}}
 }
 
-func (c *spriteCache) draw(d *core.Drawing, p scene.Pose, dpr float64) {
-	img := c.get(p)
-	if img == nil || p.CellSize <= 0 {
+func drawSprite(d *core.Drawing, p scene.Pose) {
+	if p.Pixels == nil || p.CellSize <= 0 {
 		return
 	}
-	k := kits()[p.KitID]
-	cell := max(1, math.Floor(p.CellSize*dpr+.49)) / dpr
-	x := float32(snap(p.Anchor.X, dpr) - float64(k.Anchor.X)*cell)
-	y := float32(snap(p.Anchor.Y, dpr) - float64(k.Anchor.Y)*cell)
-	u := float32(cell)
-	d.SetImageSmoothing(false).DrawImageIn(core.ImageSource{Pixels: img, Frozen: true}, x, y, float32(k.W)*u, float32(k.H)*u)
+	r := p.SpriteBounds()
+	x, y, u := float32(r.X), float32(r.Y), float32(p.CellSize)
+	d.SetImageSmoothing(false).DrawImageIn(core.ImageSource{Pixels: p.Pixels, Frozen: true}, x, y, float32(r.W), float32(r.H))
 	// The shy face has its own cheek art. Fade in the residual tint during
 	// the transition back to idle and when picked up.
 	if p.Blush > 0 && p.Face != "shy" {
@@ -190,16 +186,34 @@ func drawThought(d pixelPen, x, y float32, facing, lit int) {
 	d.SetFillColor(line).FillRect(x-float32(facing)*36, y+36, 4, 4)
 }
 
-func drawChip(d pixelPen, c scene.Chip, box scene.Rect) {
+func drawChip(d pixelPen, c scene.Chip, box scene.Rect, width float64) {
 	font := core.Font{Size: 11, Weight: core.FontWeightSemibold}
-	w := min(boxWidth-6, d.align(d.MeasureText(c.Text, font)+14))
-	x := max(float32(box.X)+3, min(float32(box.X+box.W)-3-w, float32(c.Anchor.X)-w/2))
-	x = d.align(x)
+	left, right := max(6, float32(box.X)+3), min(float32(width)-6, float32(box.X+box.W)-3)
+	maxText := min(236, right-left-14)
+	if maxText < 12 {
+		return
+	}
+	text := c.Text
+	if d.MeasureText(text, font) > maxText {
+		runes := []rune(text)
+		lo, hi := 0, len(runes)
+		for lo+1 < hi {
+			mid := (lo + hi) / 2
+			if d.MeasureText(string(runes[:mid])+"…", font) <= maxText {
+				lo = mid
+			} else {
+				hi = mid
+			}
+		}
+		text = string(runes[:lo]) + "…"
+	}
+	w := d.align(d.MeasureText(text, font) + 14)
+	x := d.align(max(left, min(right-w, float32(c.Anchor.X)-w/2)))
 	y := d.align(float32(c.Anchor.Y) - 9)
 	col := tint(c.Client)
 	d.Save().SetFillColor(light.Card).FillRect(x, y, w, 18)
 	d.SetFillColor(col.Faded(.6)).FillRect(x, y-2, w, 2).FillRect(x, y+18, w, 2).FillRect(x-2, y, 2, 18).FillRect(x+w, y, 2, 18)
-	d.SetFillColor(col).SetTextAlign(core.TextAlignCenter).FillText(c.Text, x+w/2, y+13, font).Restore()
+	d.SetFillColor(col).SetTextAlign(core.TextAlignCenter).FillText(text, x+w/2, y+13, font).Restore()
 }
 
 func drawOrb(d pixelPen, o scene.Orb) {

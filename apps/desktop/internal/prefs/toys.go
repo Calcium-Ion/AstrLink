@@ -80,6 +80,8 @@ type DesktopToyPet struct {
 	Character PetCharacter `json:"character"`
 	// Grab lets her be picked up and thrown with the mouse.
 	Grab bool `json:"grab"`
+	// ClickThrough lets all mouse input reach the underlying window.
+	ClickThrough bool `json:"click_through"`
 	// Reply shows a bubble when a reply is written.
 	Reply bool `json:"reply"`
 	// Failover shows a bubble when a call switches route.

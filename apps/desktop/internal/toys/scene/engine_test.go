@@ -40,7 +40,7 @@ func hasEffect(f Frame, kind EffectKind) bool {
 func TestPose(t *testing.T) {
 	e := setup()
 	f := advance(e, 0)
-	if f.Pose.KitID != prefs.PetDeepseekHarness || f.Pose.Anchor != (Point{1080, 610}) || f.Pose.Hand != (Point{1060.5, 503.5}) || f.Pose.Body.H != 141 || f.HitRects.Body.Y != 463 || f.HitRects.Body.H != 151 {
+	if f.Pose.KitID != prefs.PetDeepseekHarness || f.Pose.Anchor != (Point{1080, 610}) || f.Pose.Hand != (Point{1057.5, 532}) || f.Pose.Body.H != 141 || f.HitRects.Body.Y != 463 || f.HitRects.Body.H != 151 {
 		t.Fatal(f)
 	}
 	for _, tc := range []struct{ dpr, cell float64 }{{1, 1}, {1.5, 2 / 1.5}, {2, 1.5}, {3, 4.0 / 3}} {
@@ -157,7 +157,7 @@ func TestKeysCadenceAndMemo(t *testing.T) {
 
 func TestPatPokeAndGreet(t *testing.T) {
 	e := setup()
-	p := Point{e.pos.X, e.top() + 10}
+	p := Point{e.pos.X, e.top() + 30}
 	for _, dx := range []float64{0, 5, -5, 5, -5, 5, -5} {
 		e.Apply(Input{Pointer: &Pointer{Local: Point{p.X + dx, p.Y}}})
 		advance(e, .1)
@@ -494,7 +494,7 @@ func TestMemoSaturatingCountsAndExplicitPrefs(t *testing.T) {
 	e.Apply(Input{Prefs: &cfg})
 	for range 3 {
 		e.selectItem(MenuPat)
-		e.reply(&member{})
+		e.countReply(start.UnixNano())
 	}
 	m := e.Memo()
 	if !m.CharacterTouched || !m.QuietTouched || m.Quiet || m.Pats != MaxMemoCount || m.Replies != MaxMemoCount {

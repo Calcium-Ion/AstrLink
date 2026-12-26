@@ -14,9 +14,11 @@ import (
 type call = contract.RequestActivityCall
 
 type lane struct {
-	id, act, tool      string
-	since, completedAt int64
-	synthetic          bool
+	id, act, tool string
+	since         int64 // milliseconds, for display order
+	completedAt   int64 // nanoseconds, for reply accounting
+	synthetic     bool
+	status        contract.RequestStatus
 }
 type conversation struct {
 	lane
@@ -25,7 +27,14 @@ type conversation struct {
 	failed        bool
 	clones        []lane
 	failovers     []string
+	replies       []int64 // successful main calls in this snapshot
 }
+
+func (r conversation) waiting() bool {
+	return r.act == "wait" && !r.failed && !r.synthetic && len(r.clones) == 0 &&
+		(r.completedAt != 0 || r.status == "") // scripted samples have no timestamps
+}
+
 type activity struct {
 	members     []conversation
 	failovers   map[string]bool
@@ -110,13 +119,14 @@ func outputShare(c *call, now int64) float64 {
 	return float64(c.OutputTokens) * float64(overlap) / float64(end-start)
 }
 
-// A side call may itself be live, but it cannot end a tool wait.
+// Helper calls contribute to throughput but neither start a conversation
+// nor extend or end its tool wait.
 func active(calls []*call, now int64) bool {
 	var latestStart int64
 	hasNext := false
 	for _, c := range slices.Backward(calls) {
 		start := c.StartedAt.UnixMilli()
-		if start > now {
+		if c.Side || start > now {
 			continue
 		}
 		if c.CompletedAt == nil {
@@ -130,28 +140,32 @@ func active(calls []*call, now int64) bool {
 		} else if now-end < 60000 {
 			return true
 		}
-		if !c.Side && !hasNext {
+		if !hasNext {
 			latestStart, hasNext = start, true
 		}
 	}
 	return false
 }
 
-// Prefer the newest running main call for action, and the newest named
-// main call for model. Only fall back to side calls if there are no others.
+// Older records can lack output metadata. Explicit tool and reasoning
+// outputs, helper calls and unsuccessful requests are never answers.
+func answered(c *call) bool {
+	return !c.Side && c.CompletedAt != nil && c.Status == contract.RequestStatusSucceeded &&
+		(c.Output == nil || c.Output.Kind == contract.OutputKindText)
+}
+
+// Prefer the newest running main call for action and the newest named
+// main call for model.
 func ownLane(id string, calls []*call) (lane, string, bool) {
 	l := lane{id: id, act: "wait"}
-	if len(calls) == 0 {
-		l.synthetic = true
-		return l, "", false
-	}
-	l.since = calls[0].StartedAt.UnixMilli()
-	onlySide := !slices.ContainsFunc(calls, func(c *call) bool { return !c.Side })
 	var latest, running *call
 	model := ""
 	for _, c := range calls {
-		if c.Side && !onlySide {
+		if c.Side {
 			continue
+		}
+		if latest == nil {
+			l.since = c.StartedAt.UnixMilli()
 		}
 		latest = c
 		if c.CompletedAt == nil {
@@ -161,12 +175,20 @@ func ownLane(id string, calls []*call) (lane, string, bool) {
 			model = c.Model
 		}
 	}
-	failed := running == nil && latest.Status != "succeeded" && latest.Status != "pending"
-	pending := running != nil || latest.Status == "pending"
-	if !pending && !failed {
-		l.completedAt = latest.CompletedAt.UnixMilli()
+	if latest == nil {
+		l.synthetic = true
+		return l, "", false
 	}
-	output := cmp.Or(running, latest).Output
+	current := cmp.Or(running, latest)
+	l.status = current.Status
+	pending := running != nil || current.Status == contract.RequestStatusPending
+	if !pending && current.Status != contract.RequestStatusSucceeded {
+		return l, model, true
+	}
+	if answered(current) {
+		l.completedAt = current.CompletedAt.UnixNano()
+	}
+	output := current.Output
 	if pending {
 		l.act = "think"
 		if output != nil && output.Kind == "text" {
@@ -185,7 +207,7 @@ func ownLane(id string, calls []*call) (lane, string, bool) {
 			l.act = toolAct(l.tool)
 		}
 	}
-	return l, model, failed
+	return l, model, false
 }
 
 func oldest(a, b lane) int { return cmp.Or(cmp.Compare(a.since, b.since), cmp.Compare(a.id, b.id)) }
@@ -234,7 +256,7 @@ func readActivity(raw json.RawMessage) (activity, bool) {
 		}
 	}
 	a.rate /= 60
-	byStart := func(x, y *call) int { return cmp.Compare(x.StartedAt.UnixMilli(), y.StartedAt.UnixMilli()) }
+	byStart := func(x, y *call) int { return x.StartedAt.Compare(y.StartedAt) }
 	trees := make(map[string][]*call)
 	live := make(map[string][]string)
 	for _, id := range ids {
@@ -250,15 +272,39 @@ func readActivity(raw json.RawMessage) (activity, bool) {
 		calls := trees[root]
 		slices.SortStableFunc(calls, byStart)
 		var m conversation
-		m.lane, m.model, m.failed = ownLane(root, sessions[root])
+		own := sessions[root]
+		m.lane, m.model, m.failed = ownLane(root, own)
+		// Several short turns can finish in one polling interval, even at
+		// the same timestamp. Keep one entry for each completed main call.
+		for _, c := range own {
+			if answered(c) {
+				m.replies = append(m.replies, c.CompletedAt.UnixNano())
+			}
+		}
 		m.since = calls[0].StartedAt.UnixMilli()
 		m.client = cmp.Or(string(calls[len(calls)-1].ClientType), "unknown")
+		var child lane
+		var childModel string
 		for _, id := range group {
 			if id == root {
 				continue
 			}
-			clone, _, _ := ownLane(id, sessions[id])
+			clone, model, _ := ownLane(id, sessions[id])
+			if clone.act == "wait" {
+				continue
+			}
+			if child.id == "" || priority[clone.act] < priority[child.act] {
+				child, childModel = clone, model
+			}
 			m.clones = append(m.clones, clone)
+		}
+		// A completed child remains in the activity history for a minute,
+		// but only working children should hold up a parent's reply.
+		if m.act == "wait" && child.id != "" {
+			m.act, m.tool, m.model = child.act, child.tool, cmp.Or(childModel, m.model)
+			m.failed, m.status = false, child.status
+		} else if m.synthetic {
+			continue
 		}
 		slices.SortFunc(m.clones, oldest)
 		for _, c := range calls {
@@ -274,6 +320,15 @@ func readActivity(raw json.RawMessage) (activity, bool) {
 		m.rate /= 60
 		a.members = append(a.members, m)
 	}
-	slices.SortFunc(a.members, func(x, y conversation) int { return oldest(x.lane, y.lane) })
+	// Rank overflow before posting to the UI. Keep the leading action
+	// visible even if more than six conversations are working at once.
+	slices.SortFunc(a.members, func(x, y conversation) int {
+		if len(a.members) > maxOrbs {
+			if order := cmp.Compare(priority[x.act], priority[y.act]); order != 0 {
+				return order
+			}
+		}
+		return oldest(x.lane, y.lane)
+	})
 	return a, true
 }

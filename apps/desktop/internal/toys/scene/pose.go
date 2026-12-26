@@ -2,9 +2,11 @@ package scene
 
 import (
 	"encoding/json"
+	"image/color"
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
 	petart "github.com/QuantumNous/astrlink/desktop/src/toys/pet-art"
@@ -18,9 +20,14 @@ type kit struct {
 		Frame string
 		MS    int
 	}
-	Curl *Rect
-	Base []string
-	half float64
+	W, H                int
+	Palette             map[string]string
+	Faces, Frames, Gear map[string]patch
+	Legs                []area
+	colors              [256]color.NRGBA
+	Curl                *area
+	Base                []string
+	half                float64
 }
 
 func loadKit(name string) *kit {
@@ -39,7 +46,7 @@ func loadKit(name string) *kit {
 			}
 		}
 	}
-	k.Base = nil
+	k.colors = palette(k.Palette)
 	return &k
 }
 
@@ -54,7 +61,13 @@ func (k *kit) frame(clip string, t float64) string {
 	for _, f := range frames {
 		total += f.MS
 	}
-	ms := int(t*1000) % total
+	ms := int(t * 1000)
+	// A reply can stay on screen after the gesture has settled.
+	if clip == "greet" || clip == "stretch" {
+		ms = min(ms, total-1)
+	} else {
+		ms %= total
+	}
 	for _, f := range frames {
 		if ms < f.MS {
 			return f.Frame
@@ -62,6 +75,19 @@ func (k *kit) frame(clip string, t float64) string {
 		ms -= f.MS
 	}
 	return ""
+}
+
+// A small hop stays on the idle pose. Its optional artwork follows the
+// same 1-to-0 clock as the lift, even when the motion level changes.
+func (k *kit) idleFrame(t float64, face string, hop float64) string {
+	if face == "happy" && hop > 0 && len(k.Clips["hop"]) > 0 {
+		return k.frame("hop", 1-hop)
+	}
+	// Other reactions paint their own ears.
+	if face != "" && face != "blink" && face != "happy" {
+		return ""
+	}
+	return k.frame("idle", t)
 }
 
 func (e *PetEngine) cell() float64 {
@@ -145,14 +171,34 @@ func (e *PetEngine) mood(hover bool) string {
 	return ""
 }
 
+// Only expose the eyelids on unobstructed faces. Keep the magnifier,
+// sleeping eyes and held expression intact.
+func canBlink(clip, frame string) bool {
+	// The raised greeting poses already have a closed-eye smile.
+	return clip == "type" || clip == "read" || clip == "sketch" || clip == "think" || frame == "greet"
+}
+
 func (e *PetEngine) pose() Pose {
 	k := kits[e.client]
 	act := e.work()
 	p := Pose{KitID: e.client, Clip: e.clip(act), LegLift: -1, Facing: -1, GearStage: e.stage(), CellSize: e.cell(), Blush: e.blush,
-		Hovered: e.pointer != nil && e.hit(*e.pointer), GrabEnabled: e.cfg.Pet.Grab, Held: e.grab != nil, Flying: e.flying, Sleeping: e.sleeping}
-	p.Frame = k.frame(p.Clip, e.t)
-	if !slices.Contains(k.OwnFace, p.Frame) {
-		p.Face = e.mood(p.Hovered)
+		GrabEnabled: e.cfg.Pet.Grab && !e.cfg.Pet.ClickThrough, Held: e.grab != nil, Flying: e.flying, Sleeping: e.sleeping}
+	elapsed := max(0, e.t-e.clipStart)
+	swing := e.motion().swing
+	tempo := 1.0
+	if swing == 0 {
+		tempo = .65
+	} else if swing > 1 {
+		tempo = 1.2
+	}
+	if p.Clip != "idle" {
+		p.Frame = k.frame(p.Clip, elapsed*tempo)
+	}
+	own := slices.Contains(k.OwnFace, p.Clip)
+	if !own {
+		p.Face = e.mood(false)
+	} else if e.blink > 0 && canBlink(p.Clip, p.Frame) {
+		p.Face = "blink"
 	}
 	if e.wave > 0 {
 		if k.Hand.X >= k.Anchor.X {
@@ -167,8 +213,11 @@ func (e *PetEngine) pose() Pose {
 			p.Facing = 1
 		}
 	}
-	swing := e.motion().swing
+	if act == "think" && e.pos.X-p.CellSize*k.half < 50 {
+		p.Facing = 1
+	}
 	if p.Clip == "idle" && swing > 0 && e.dizzy == 0 {
+		p.Frame = k.idleFrame(elapsed*tempo, p.Face, e.hop)
 		p.LegLift = [4]int{0, -1, 1, -1}[int(e.t*swing)%4]
 		if k.Curl != nil {
 			p.CurlSway = [4]int{0, 1, 0, -1}[int(e.t/.45)%4]
@@ -177,6 +226,9 @@ func (e *PetEngine) pose() Pose {
 	lift := 0.0
 	if e.floating() {
 		lift = [4]float64{0, 1, 2, 1}[int(e.t/.6)%4] * p.CellSize
+		if e.transition && elapsed < .24 && swing > 0 && e.hop == 0 {
+			lift += round(2*math.Sin(math.Pi*elapsed/.24)) * p.CellSize
+		}
 	}
 	if e.hop > 0 {
 		height := 6.0
@@ -186,21 +238,25 @@ func (e *PetEngine) pose() Pose {
 		lift += math.Sin(e.hop*math.Pi) * height * max(1, swing)
 	}
 	dpr := e.geometry.DPR
+	lift = min(lift, max(0, e.top()-e.geometry.Top-3))
 	p.Anchor = Point{round(e.pos.X*dpr) / dpr, round((round(e.pos.Y)-lift)*dpr) / dpr}
 	p.Hand = Point{p.Anchor.X + (k.Hand.X-k.Anchor.X)*p.CellSize, p.Anchor.Y + (k.Hand.Y-k.Anchor.Y)*p.CellSize}
 	half, tall := e.shape()
 	p.Body = Rect{p.Anchor.X - half, p.Anchor.Y - tall, 2 * half, tall}
+	p.Pixels = e.sprites.Get(p)
+	if e.pointer != nil && p.Contains(*e.pointer) {
+		p.Hovered = true
+		if p.Face == "" && !own {
+			p.Face = e.mood(true)
+			p.Pixels = e.sprites.Get(p)
+		}
+	}
 	return p
 }
 
 func chipY(p Pose) float64 {
-	rise := 0.0
-	if p.GearStage >= 7 {
-		rise = 10
-	} else if p.GearStage >= 5 {
-		rise = 2
-	}
-	return p.Body.Y - 16 - rise
+	// All headpieces fit within the silhouette's original top row.
+	return p.Body.Y - 16
 }
 
 func (e *PetEngine) chips(p Pose) []Chip {
@@ -212,6 +268,11 @@ func (e *PetEngine) chips(p Pose) []Chip {
 	var chips []Chip
 	if e.cfg.Status && lead != nil && lead.tool != "" && act != "" && act != "wait" && act != "think" && act != "write" {
 		text := lead.tool
+		if name, ok := strings.CutPrefix(text, "mcp__"); ok {
+			if server, action, found := strings.Cut(name, "__"); found && action != "" {
+				text = strings.ReplaceAll(server+" · "+action, "_", " ")
+			}
+		}
 		if lead.count > 1 {
 			text += " ×" + strconv.Itoa(lead.count)
 		}
