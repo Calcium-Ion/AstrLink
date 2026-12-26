@@ -133,6 +133,97 @@ func TestServicePerformanceUsesEligibleWeightedSamples(t *testing.T) {
 	}
 }
 
+func TestGeminiCacheMissesInHistoricalUsage(t *testing.T) {
+	store := openTestStore(t, filepath.Join(t.TempDir(), "gemini-cache.db"))
+	defer store.Close()
+	ctx := t.Context()
+	from := time.Date(2026, 9, 26, 0, 0, 0, 0, time.UTC)
+	service, token := contract.ServiceID("service_one"), contract.AccessTokenID("token_one")
+	session := contract.SessionID("session_cache")
+	const gemini, chat = contract.ProtocolGoogleGenerateContent, contract.ProtocolOpenAIChat
+	// All calls use the same model alias. Only the upstream protocol tells
+	// us whether an omitted count in an old record means zero.
+	for _, call := range []struct {
+		id              contract.RequestID
+		input, upstream contract.ProtocolID
+		tokens          int
+		read            *int
+	}{
+		{"request_hit", gemini, gemini, 100, ptrInt(80)},
+		{"request_miss", gemini, gemini, 200, nil},
+		{"request_to_gemini", chat, gemini, 100, nil},
+		{"request_from_gemini", gemini, chat, 500, nil},
+	} {
+		record := contract.RequestRecord{
+			ID: call.id, SessionID: &session, StartedAt: from, Status: contract.RequestStatusSucceeded,
+			ServiceID: &service, LocalAccessTokenID: &token, InputProtocol: call.input, RequestedModel: ptrString("alias"),
+			Usage: &contract.Usage{InputTokens: call.tokens, OutputTokens: 1, TotalTokens: call.tokens + 1, CacheReadTokens: call.read},
+		}
+		if call.input != call.upstream {
+			record.Plan = &contract.ExecutionPlan{
+				Type: contract.PlanTypeRelayKit, ServiceID: service, InputProtocol: call.input, UpstreamProtocol: call.upstream,
+				ConversionQuality: contract.ConversionQualityGood,
+				ConversionPath:    []contract.ConversionEdge{{From: call.input, To: call.upstream, Quality: contract.ConversionQualityGood}},
+			}
+		}
+		if err := store.InsertRequestRecord(ctx, record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	to := from.AddDate(0, 0, 1)
+	summary, err := store.GetUsageSummary(ctx, storage.UsageSummaryOptions{From: from, To: to, TimeZone: "UTC", Bucket: "day"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	model, err := store.GetModelStats(ctx, storage.ModelStatsOptions{Model: "alias", From: from, To: to, TimeZone: "UTC", Bucket: "day"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, totals := range []storage.UsageTotals{summary.Totals, model.Totals} {
+		if totals.InputTokens != 900 || totals.CacheSampleInputTokens != 400 || totals.CacheSampleReadTokens != 80 {
+			t.Errorf("cache totals = %+v", totals)
+		}
+	}
+	tokens, err := store.ListAccessTokenUsage(ctx, from)
+	if err != nil || len(tokens) != 1 {
+		t.Fatalf("tokens=%+v err=%v", tokens, err)
+	}
+	for _, stats := range []*storage.ServicePerformance{summary.ByService[0].Performance, &model.Performance, &tokens[0].TotalPerformance} {
+		if stats == nil || stats.CacheSamples != 3 || stats.CacheHitRate == nil || *stats.CacheHitRate != 0.2 {
+			t.Errorf("performance = %+v, want 3 samples with 80/400 cached", stats)
+		}
+	}
+	detail, err := store.GetRequestSession(ctx, string(session))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.Usage == nil || detail.Usage.CacheHitRatio == nil || *detail.Usage.CacheHitRatio != 0.2 {
+		t.Errorf("session usage = %+v, want 80/400 cached", detail.Usage)
+	}
+	for _, turn := range detail.Turns {
+		if turn.ID == "request_from_gemini" {
+			if turn.Usage.CacheReadTokens != nil {
+				t.Error("chat upstream without cache reporting should remain unknown")
+			}
+		} else if turn.Usage.CacheReadTokens == nil {
+			t.Errorf("%s missing Gemini cache count", turn.ID)
+		}
+	}
+	var pluginInput int64
+	if err := store.ScanPluginActivity(ctx, from, func(activity storage.PluginActivity) error {
+		if activity.Usage != nil {
+			input, _ := cacheSample(*activity.Usage)
+			pluginInput += input
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if pluginInput != 400 {
+		t.Errorf("plugin cache sample input = %d, want 400", pluginInput)
+	}
+}
+
 func TestUsageSummaryByModelPerformanceAndTimingMetrics(t *testing.T) {
 	store := openTestStore(t, filepath.Join(t.TempDir(), "model-performance.db"))
 	defer store.Close()

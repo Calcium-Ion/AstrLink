@@ -74,7 +74,8 @@ func getUsageSummary(ctx context.Context, reader historyReader, options storage.
 		routeColumns = gatewayRewriteColumns("request_records")
 	}
 	rows, err := reader.QueryContext(ctx, `SELECT started_at, status, http_status,
-    service_id, `+servedModelExpr+`, local_access_token_id, usage_json, streaming, first_token_ms, latency_ms, client_type, plugin_records_json,
+    service_id, `+servedModelExpr+`, local_access_token_id, `+requestUsageColumn("request_records")+`,
+    streaming, first_token_ms, latency_ms, client_type, plugin_records_json,
     `+builtinResultRecord("request_records")+`, `+routeColumns+`
 FROM request_records
 WHERE parent_request_id IS NULL AND started_at >= ? AND started_at < ?

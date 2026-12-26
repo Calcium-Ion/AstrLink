@@ -587,7 +587,7 @@ func (scanner *usageScanner) parseGemini(document map[string]json.RawMessage) {
 		PromptTokenCount        *int            `json:"promptTokenCount"`
 		CandidatesTokenCount    *int            `json:"candidatesTokenCount"`
 		TotalTokenCount         *int            `json:"totalTokenCount"`
-		CachedContentTokenCount *int            `json:"cachedContentTokenCount"`
+		CachedContentTokenCount int             `json:"cachedContentTokenCount"`
 		ThoughtsTokenCount      int             `json:"thoughtsTokenCount"`
 		PromptTokensDetails     json.RawMessage `json:"promptTokensDetails"`
 		CandidatesTokensDetails json.RawMessage `json:"candidatesTokensDetails"`
@@ -598,11 +598,13 @@ func (scanner *usageScanner) parseGemini(document map[string]json.RawMessage) {
 	if payload.PromptTokenCount == nil || payload.CandidatesTokenCount == nil || payload.TotalTokenCount == nil {
 		return
 	}
+	// Gemini's ProtoJSON can omit a zero cachedContentTokenCount. Keep the
+	// zero explicit so the prompt still counts toward the cache hit rate.
 	scanner.usage = normalizeOpenAIStyleUsage(
 		*payload.PromptTokenCount,
 		*payload.CandidatesTokenCount+payload.ThoughtsTokenCount,
 		*payload.TotalTokenCount,
-		payload.CachedContentTokenCount,
+		&payload.CachedContentTokenCount,
 	)
 	scanner.usage.InputAudioTokens = geminiAudioTokens(payload.PromptTokensDetails, *payload.PromptTokenCount)
 	scanner.usage.OutputAudioTokens = geminiAudioTokens(payload.CandidatesTokensDetails, *payload.CandidatesTokenCount)

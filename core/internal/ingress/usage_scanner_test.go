@@ -196,9 +196,27 @@ func TestUsageScannerProtocols(t *testing.T) {
 			streaming: true,
 			chunks: []string{
 				"data: {\"usageMetadata\":{\"promptTokenCount\":1,\"candidatesTokenCount\":1,\"totalTokenCount\":2}}\n",
-				"data: {\"usageMetadata\":{\"promptTokenCount\":9,\"candidatesTokenCount\":7,\"totalTokenCount\":16}}\n",
+				"data: {\"candidates\":[{\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":9,\"candidatesTokenCount\":7,\"totalTokenCount\":16}}\n",
 			},
-			want: &contract.Usage{InputTokens: 9, OutputTokens: 7, TotalTokens: 16},
+			want: &contract.Usage{InputTokens: 9, OutputTokens: 7, TotalTokens: 16, CacheReadTokens: intPtr(0)},
+		},
+		{
+			name:     "gemini omitted cache count is a miss",
+			protocol: contract.ProtocolGoogleGenerateContent,
+			chunks:   []string{`{"usageMetadata":{"promptTokenCount":30,"candidatesTokenCount":4,"totalTokenCount":34}}`},
+			want:     &contract.Usage{InputTokens: 30, OutputTokens: 4, TotalTokens: 34, CacheReadTokens: intPtr(0)},
+		},
+		{
+			name:     "gemini explicit zero cache count",
+			protocol: contract.ProtocolGoogleGenerateContent,
+			chunks:   []string{`{"usageMetadata":{"promptTokenCount":30,"candidatesTokenCount":4,"totalTokenCount":34,"cachedContentTokenCount":0}}`},
+			want:     &contract.Usage{InputTokens: 30, OutputTokens: 4, TotalTokens: 34, CacheReadTokens: intPtr(0)},
+		},
+		{
+			name:     "gemini partial usage is not a cache sample",
+			protocol: contract.ProtocolGoogleGenerateContent,
+			chunks:   []string{`{"usageMetadata":{"promptTokenCount":30}}`},
+			want:     nil,
 		},
 		{
 			name:     "gemini cachedContentTokenCount",

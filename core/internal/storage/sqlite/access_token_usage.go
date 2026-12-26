@@ -57,7 +57,7 @@ func (store *Store) ListAccessTokenUsage(ctx context.Context, todayFrom time.Tim
 	rows, err := store.db.QueryContext(ctx, `
 SELECT local_access_token_id, started_at >= ?,
        json_extract(usage_json, '$.total_tokens'), json_type(usage_json, '$.total_tokens'),
-       usage_json, input_protocol, streaming, first_token_ms, latency_ms
+       `+requestUsageColumn("request_records")+`, input_protocol, streaming, first_token_ms, latency_ms
 FROM request_records
 WHERE parent_request_id IS NULL AND status = 'succeeded' AND local_access_token_id IS NOT NULL
   AND (http_status IS NULL OR http_status < 400)

@@ -775,7 +775,7 @@ SELECT COALESCE(root.session_id, root.id), call.started_at, call.completed_at,
        call.status, call.latency_ms, json_extract(call.error_json, '$.code'),
        root.id, root.turn_index, call.id, call.input_protocol, call.streaming, call.first_token_ms,
        json_extract(call.usage_json, '$.output_tokens'), json_extract(call.usage_json, '$.billing_incomplete'),
-       json_extract(call.usage_json, '$.input_tokens'), json_extract(call.usage_json, '$.cache_read_tokens'),
+       json_extract(call.usage_json, '$.input_tokens'), json_extract(` + requestUsageColumn("call") + `, '$.cache_read_tokens'),
        json_extract(call.usage_json, '$.cache_write_tokens'), json_extract(call.usage_json, '$.cache_write_1h_tokens'),
        root.requested_model,
        CASE WHEN call.id = root.id

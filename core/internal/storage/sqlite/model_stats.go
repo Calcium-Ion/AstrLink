@@ -36,7 +36,7 @@ func getModelStats(ctx context.Context, reader historyReader, options storage.Mo
 		return result, err
 	}
 	rows, err := reader.QueryContext(ctx, `SELECT started_at, status, http_status,
-    service_id, `+servedModelExpr+`, usage_json, streaming, first_token_ms, latency_ms, client_type,
+    service_id, `+servedModelExpr+`, `+requestUsageColumn("request_records")+`, streaming, first_token_ms, latency_ms, client_type,
     `+builtinResultRecord("request_records")+`
 FROM request_records
 WHERE parent_request_id IS NULL AND started_at >= ? AND started_at < ?

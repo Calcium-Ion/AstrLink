@@ -249,7 +249,7 @@ func (store *Store) CountPluginSessions(ctx context.Context, plugin string) (int
 }
 
 func (store *Store) ScanPluginActivity(ctx context.Context, since time.Time, visit func(storage.PluginActivity) error) error {
-	rows, err := store.db.QueryContext(ctx, `SELECT started_at, COALESCE(session_id, ''), usage_json, metadata_json, plugin_records_json
+	rows, err := store.db.QueryContext(ctx, `SELECT started_at, COALESCE(session_id, ''), `+requestUsageColumn("request_records")+`, metadata_json, plugin_records_json
 FROM request_records WHERE parent_request_id IS NULL AND started_at >= ? ORDER BY started_at, id`, since.UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		return fmt.Errorf("read plugin activity: %w", err)

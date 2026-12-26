@@ -21,10 +21,20 @@ const requestACPCallColumn = `CASE WHEN acp_call_id IS NOT NULL THEN
     (SELECT id FROM acp_relay_calls WHERE id = request_records.acp_call_id)
     END AS acp_call_id`
 
-const requestRecordSelectColumns = `
+// Older records omitted cache_read_tokens on Gemini cache misses. Restore
+// the ProtoJSON default on read, using the upstream protocol after conversion.
+// Skip the plan lookup when the record already has a cache count.
+func requestUsageColumn(table string) string {
+	return fmt.Sprintf(`CASE WHEN instr(%[1]s.usage_json, '"cache_read_tokens"') = 0
+    AND COALESCE(json_extract(NULLIF(%[1]s.plan_json, ''), '$.upstream_protocol'), %[1]s.input_protocol) = '%[2]s'
+    THEN json_insert(%[1]s.usage_json, '$.cache_read_tokens', 0)
+    ELSE %[1]s.usage_json END`, table, contract.ProtocolGoogleGenerateContent)
+}
+
+var requestRecordSelectColumns = `
     id, parent_request_id, attempt_index, started_at, completed_at, status, input_protocol,
     requested_model, reasoning_effort, streaming, route_id, service_id, local_access_token_id, plan_json,
-    http_status, latency_ms, usage_json, error_json, audit_json, privacy_restore_json,
+    http_status, latency_ms, ` + requestUsageColumn("request_records") + `, error_json, audit_json, privacy_restore_json,
     session_id, previous_response_id, output_response_id, input_preview, events_json, created_at,
     turn_index, session_link_json, turn_user_messages, turn_user_fingerprint, recovery_json,
     (SELECT COUNT(*) FROM request_records children
