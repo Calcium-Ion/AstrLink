@@ -2,6 +2,7 @@ package acprelay
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -69,18 +71,75 @@ switch (process.env.CLIENT) {
   }
  }
 }
-for await(const line of createInterface({input:process.stdin})){
+const rl=createInterface({input:process.stdin})
+console.log(JSON.stringify("ready"))
+for await(const line of rl){
  const result=await Promise.all([send(process.env.ASTRLINK_ACP_GATEWAY),send(process.env.OTHER)])
  console.log(JSON.stringify(result))
 }
 hooks.dispose?.()
 `
 
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// Preserve only essential OS runtime variables (especially Windows SystemRoot,
+// ComSpec, PATH and TEMP) while keeping user config directories isolated and
+// excluding proxy, Node preload, and AstrLink environment overrides.
+func nodeRuntimeEnv(base []string) []string {
+	present := make(map[string]bool, len(base))
+	for _, entry := range base {
+		if k, _, ok := strings.Cut(entry, "="); ok {
+			present[strings.ToUpper(k)] = true
+		}
+	}
+	allowed := map[string]bool{
+		"SYSTEMROOT": true,
+		"WINDIR":     true,
+		"COMSPEC":    true,
+		"PATH":       true,
+		"TEMP":       true,
+		"TMP":        true,
+	}
+	out := slices.Clone(base)
+	for _, entry := range os.Environ() {
+		k, _, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		upper := strings.ToUpper(k)
+		if allowed[upper] && !present[upper] {
+			out = append(out, entry)
+			present[upper] = true
+		}
+	}
+	return out
+}
+
 func TestACPClientPluginTurns(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("Node is required to execute client hooks")
 	}
+	// Probe Node once before any per-subtest timeout starts. On Windows CI this
+	// also absorbs first-run binary/AV cold start before subtest v1 runs.
+	probeCmd := exec.CommandContext(t.Context(), node, "-e", `if(!require('node:module').registerHooks)process.exit(1)`)
+	probeCmd.Env = nodeRuntimeEnv(nil)
+	hasRegisterHooks := probeCmd.Run() == nil
 	echo := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Header.Get("X-Existing") != "keep" {
 			t.Error("lost original header")
@@ -93,10 +152,8 @@ func TestACPClientPluginTurns(t *testing.T) {
 	defer other.Close()
 	for _, kind := range []string{"v1", "v2", "deepseek_harness", "gemini"} {
 		t.Run(kind, func(t *testing.T) {
-			if kind == "gemini" {
-				if err := exec.CommandContext(t.Context(), node, "-e", `if(!require('node:module').registerHooks)process.exit(1)`).Run(); err != nil {
-					t.Skip("Node lacks module.registerHooks")
-				}
+			if kind == "gemini" && !hasRegisterHooks {
+				t.Skip("Node lacks module.registerHooks")
 			}
 			files := map[string]string{
 				"package.json":          `{"name":"@google/gemini-cli","type":"module"}`,
@@ -127,8 +184,9 @@ func TestACPClientPluginTurns(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
 			script := filepath.Join(fixture.Dir, "bundle", "gemini.js")
+			var stderr lockedBuffer
 			cmd := exec.CommandContext(ctx, node, append([]string{script}, args...)...)
-			cmd.Dir, cmd.Env, cmd.Stderr = fixture.Dir, fixture.Env, os.Stderr
+			cmd.Dir, cmd.Env, cmd.Stderr = fixture.Dir, nodeRuntimeEnv(fixture.Env), &stderr
 			tag, hook := configureClient(cmd, client, srv.URL, nil)
 			if tag != nil || hook == nil || hook.single {
 				t.Fatal("no turn hook")
@@ -172,6 +230,10 @@ func TestACPClientPluginTurns(t *testing.T) {
 				}
 			}()
 			reader := bufio.NewReader(out)
+			var ready string
+			if err := readJSON(reader, &ready, frameLimit); err != nil || ready != "ready" {
+				t.Fatalf("plugin did not become ready: ready=%q err=%v ctxErr=%v stderr=%q", ready, err, ctx.Err(), strings.TrimSpace(stderr.String()))
+			}
 			check := func(want callTag) {
 				t.Helper()
 				if _, err := fmt.Fprintln(in, "same prompt"); err != nil {
@@ -179,7 +241,7 @@ func TestACPClientPluginTurns(t *testing.T) {
 				}
 				var got []callTag
 				if err := readJSON(reader, &got, frameLimit); err != nil {
-					t.Fatal(err)
+					t.Fatalf("read turn result: %v (ctxErr=%v stderr=%q)", err, ctx.Err(), strings.TrimSpace(stderr.String()))
 				}
 				if len(got) != 2 || got[0] != want || got[1] != (callTag{}) {
 					t.Fatal("wrong turn or destination")
