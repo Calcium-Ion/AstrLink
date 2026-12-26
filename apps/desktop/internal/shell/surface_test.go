@@ -12,6 +12,7 @@ import (
 
 	"github.com/QuantumNous/astrlink/desktop/internal/bridge"
 	"github.com/QuantumNous/astrlink/desktop/internal/buildinfo"
+	"github.com/QuantumNous/astrlink/desktop/internal/nativeui"
 )
 
 const readyMessage = `{"v":1,"kind":"ready","document":"one"}`
@@ -823,4 +824,44 @@ func TestWebViewFailureDoesNotQuitForSecondaryOrRecoverableErrors(t *testing.T) 
 	if s.fatalInit || !s.page.ready || m.Quits != 0 || len(m.Notifications) != 0 || a.ctx.Err() != nil {
 		t.Fatal("recoverable development navigation or secondary view shut down the app")
 	}
+}
+
+func TestWebViewBackgroundTracksAppearanceAndPreservesTransparentPanels(t *testing.T) {
+	m, _, _ := testAppOn(t, core.OSWindows)
+	_, page := testWindow(t, m, "main")
+	panel := worker(m, func() *Surface {
+		return NewWindow("overlay-web", WindowOptions{
+			Panel: true, Transparent: true, NoActivate: true, Width: 300, Height: 200,
+		})
+	})
+	if panel == nil {
+		t.Fatal("missing transparent panel")
+	}
+	panelSurface := m.Surface("index:1")
+
+	check := func(want core.Color) {
+		t.Helper()
+		got := page.FindMounted("id:desktop-page").Style.Background
+		if got != want {
+			t.Fatalf("opaque desktop-page background = %#08x, want %#08x", uint32(got), uint32(want))
+		}
+		if transparentBg := panelSurface.FindMounted("id:desktop-page").Style.Background; transparentBg != 0 {
+			t.Fatalf("transparent panel background = %#08x, want 0", uint32(transparentBg))
+		}
+	}
+
+	check(nativeui.Theme(false).Background)
+
+	worker(m, func() bool { SetAppearance("dark"); return true })
+	m.Settle()
+	check(nativeui.Theme(true).Background)
+
+	worker(m, func() bool { SetAppearance("light"); return true })
+	m.Settle()
+	check(nativeui.Theme(false).Background)
+
+	worker(m, func() bool { SetAppearance("system"); return true })
+	m.SetEnvironment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop, Dark: true})
+	m.Settle()
+	check(nativeui.Theme(true).Background)
 }

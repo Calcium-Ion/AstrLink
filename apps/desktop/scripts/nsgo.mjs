@@ -178,6 +178,7 @@ export function testDesktop(
         "TestWebFocusRespectsNoActivate",
         "TestWebWithoutRuntimeReportsPermanentFailure",
         "TestWindowCloseDoesNotCommitToDestruction",
+        "TestPrimaryFinishQuitDestroysWindowOnClose",
       );
     }
     runNSGoTests(execute, source, modules, tests);

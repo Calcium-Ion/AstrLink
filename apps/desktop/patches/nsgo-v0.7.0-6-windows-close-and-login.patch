@@ -259,10 +259,10 @@ index 5bcd144..13061ff 100644
  		w.visible, w.focused = true, false
  		if !w.parentVisible() {
 diff --git a/internal/platform/windows/nativewindow_native_test.go b/internal/platform/windows/nativewindow_native_test.go
-index 1e6cdfb..c410d52 100644
+index 1e6cdfb8..81078aff 100644
 --- a/internal/platform/windows/nativewindow_native_test.go
 +++ b/internal/platform/windows/nativewindow_native_test.go
-@@ -81,3 +81,12 @@ func TestNativeWindowHandleOfPlatformMain(t *testing.T) {
+@@ -81,3 +81,71 @@ func TestNativeWindowHandleOfPlatformMain(t *testing.T) {
  		checkNativeHWND(t, own, "the main window")
  	})
  }
@@ -275,8 +275,67 @@ index 1e6cdfb..c410d52 100644
 +		t.Fatal("close request destroyed or hid a secondary window before WM_CLOSE")
 +	}
 +}
++
++func TestPrimaryFinishQuitDestroysWindowOnClose(t *testing.T) {
++	origWindows := windows
++	origDestroy := destroyWindowFn
++	origPostQuit := postQuitMessageFn
++	origUIADisconnect := uiaDisconnectHwndFn
++	origMainGfx := mainGfx
++	origGen := gfxGeneration
++	defer func() {
++		windows = origWindows
++		destroyWindowFn = origDestroy
++		postQuitMessageFn = origPostQuit
++		uiaDisconnectHwndFn = origUIADisconnect
++		mainGfx = origMainGfx
++		gfxGeneration = origGen
++	}()
++
++	windows = map[uintptr]*window{}
++	mainGfx = nil
++
++	var destroyed []uintptr
++	var postQuitCalls int
++	destroyWindowFn = func(hwnd uintptr) {
++		destroyed = append(destroyed, hwnd)
++		if w := windows[hwnd]; w != nil {
++			w.onDestroy(hwnd)
++		}
++	}
++	postQuitMessageFn = func(uintptr) { postQuitCalls++ }
++	uiaDisconnectHwndFn = func(uintptr) {}
++
++	const primaryHWND, secondaryHWND uintptr = 100, 200
++	primary := &window{hwnd: primaryHWND, primary: true, closed: make(chan struct{})}
++	secondary := &window{hwnd: secondaryHWND, hostWindow: primary, kind: driver.SurfaceWindow, closed: make(chan struct{})}
++	windows[primaryHWND] = primary
++	windows[secondaryHWND] = secondary
++
++	// A queued WM_CLOSE on a secondary window already marked destroying must
++	// never invoke DestroyWindow ahead of an explicit WindowDestroy command.
++	secondary.destroying = true
++	wndProc(secondaryHWND, wmClose, 0, 0)
++	if len(destroyed) != 0 || postQuitCalls != 0 || secondary.destroyed {
++		t.Fatalf("queued secondary WM_CLOSE destroyed window: destroyed=%v quits=%d", destroyed, postQuitCalls)
++	}
++	secondary.destroying = false
++
++	// finishQuit marks the primary window destroying and posts WM_CLOSE;
++	// wndProc must destroy the primary window, cascade secondary teardown and
++	// post WM_QUIT so the process exits cleanly (including during updates).
++	primary.destroying = true
++	wndProc(primaryHWND, wmClose, 0, 0)
++	if len(destroyed) != 2 || destroyed[0] != primaryHWND || destroyed[1] != secondaryHWND {
++		t.Fatalf("finishQuit WM_CLOSE destroy order = %v, want [%d %d]", destroyed, primaryHWND, secondaryHWND)
++	}
++	if !primary.destroyed || !secondary.destroyed || primary.hwnd != 0 || secondary.hwnd != 0 || postQuitCalls != 1 {
++		t.Fatalf("primary=(destroyed=%v hwnd=%d) secondary=(destroyed=%v hwnd=%d) postQuit=%d",
++			primary.destroyed, primary.hwnd, secondary.destroyed, secondary.hwnd, postQuitCalls)
++	}
++}
 diff --git a/internal/platform/windows/windows.go b/internal/platform/windows/windows.go
-index 076b9ee..ce26148 100644
+index 076b9eef..ad150833 100644
 --- a/internal/platform/windows/windows.go
 +++ b/internal/platform/windows/windows.go
 @@ -825,7 +825,7 @@ func startRun(app engine.App, opts Options) (w *window, end func()) {
@@ -288,11 +347,17 @@ index 076b9ee..ce26148 100644
  		if err != nil {
  			end()
  			engine.FailLaunch(err)
-@@ -3201,14 +3201,16 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
+@@ -3201,14 +3201,22 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
  	if !w.embedded {
  		switch message {
  		case wmClose:
 -			if !w.destroying {
++			// finishQuit marks the primary window destroying and posts WM_CLOSE
++			// so teardown runs after the current batch finishes.
++			if w.primary && w.destroying && !w.destroyed {
++				destroyWindowFn(hwnd)
++				return 0
++			}
 +			// Never let DefWindowProc destroy a window on a queued close.
 +			// Accepted requests return as an explicit WindowDestroy.
 +			if !w.destroying && !w.destroyed && w.engine != nil {

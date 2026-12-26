@@ -56,7 +56,7 @@ function Move-WithRetry($a, $b) {
     try {
       # Never nest an old directory inside a replacement we couldn't move back.
       if (Test-Path -LiteralPath $b) { throw "Destination already exists: $b" }
-      Move-Item -LiteralPath $a -Destination $b
+      Move-Item -LiteralPath $a -Destination $b -Force
       return
     }
     catch { if ($n -ge 60) { throw }; Start-Sleep -Milliseconds 250 }
@@ -99,4 +99,7 @@ try {
 }
 Set-Location -LiteralPath $p.Target
 [Environment]::CurrentDirectory = $p.Target
-Remove-Item -LiteralPath $work -Recurse -Force`
+for ($n=0; $n -lt 8; $n++) {
+  try { Remove-Item -LiteralPath $work -Recurse -Force; break }
+  catch { Start-Sleep -Milliseconds 250 }
+}`

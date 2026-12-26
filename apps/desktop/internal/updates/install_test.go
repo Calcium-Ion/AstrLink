@@ -3,6 +3,7 @@ package updates
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -104,7 +105,7 @@ func windowsUpdateScript(t *testing.T) string {
 func TestWindowsRollbackRetriesEveryEntryBeforeRelaunch(t *testing.T) {
 	script := windowsUpdateScript(t)
 	retry, forward, ok := strings.Cut(script, "function Move-Entry")
-	if !ok || !strings.Contains(retry, "function Move-WithRetry") || !strings.Contains(retry, "Move-Item -LiteralPath $a -Destination $b") ||
+	if !ok || !strings.Contains(retry, "function Move-WithRetry") || !strings.Contains(retry, "Move-Item -LiteralPath $a -Destination $b -Force") ||
 		!strings.Contains(retry, "if ($n -ge 60) { throw }; Start-Sleep -Milliseconds 250") || !strings.Contains(forward, "Move-WithRetry $a $b") {
 		t.Fatal("missing bounded retry for file moves")
 	}
@@ -171,11 +172,11 @@ func TestWindowsRollbackFaultInjection(t *testing.T) {
 function Wait-Process { }
 function Start-Sleep { }
 function Start-Process { Set-Content -LiteralPath .\started -Value yes }
-function Move-Item($LiteralPath, $Destination) {
+function Move-Item($LiteralPath, $Destination, [switch]$Force) {
   if ($p.Locked -and $LiteralPath -eq (Join-Path $p.Target 'bin') -and $Destination -eq (Join-Path $p.Dir 'bin')) {
     throw 'replacement bin locked'
   }
-  Microsoft.PowerShell.Management\Move-Item -LiteralPath $LiteralPath -Destination $Destination
+  Microsoft.PowerShell.Management\Move-Item -LiteralPath $LiteralPath -Destination $Destination -Force:$Force
 }
 `
 			cmd := exec.CommandContext(t.Context(), shell, "-NoProfile", "-NonInteractive", "-Command", harness+windowsUpdateScript(t))
@@ -206,6 +207,82 @@ function Move-Item($LiteralPath, $Destination) {
 			}
 		})
 	}
+	t.Run("success", func(t *testing.T) {
+		parent := t.TempDir()
+		target := filepath.Join(parent, "AstrLink")
+		work := filepath.Join(parent, ".astrlink-update-test")
+		dir := filepath.Join(work, "payload")
+		for root, version := range map[string]string{target: "old", dir: "new"} {
+			for _, sub := range []string{"bin", "licenses"} {
+				if err := os.MkdirAll(filepath.Join(root, sub), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, file := range []string{"AstrLink.exe", "THIRD_PARTY_NOTICES.txt", "bin/worker", "licenses/LICENSE"} {
+				mode := os.FileMode(0o600)
+				if file == "licenses/LICENSE" {
+					mode = 0o444
+				}
+				if err := os.WriteFile(filepath.Join(root, file), []byte(version), mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if err := os.WriteFile(filepath.Join(target, "user-file.txt"), []byte("keep"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := updatearchive.WriteFileList(target, []string{"AstrLink.exe", "THIRD_PARTY_NOTICES.txt", "bin", "licenses"}); err != nil {
+			t.Fatal(err)
+		}
+		plan, err := planFiles(dir, target, "AstrLink.exe")
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(struct {
+			filePlan
+			Parent      int
+			Target, Dir string
+			Args        []string
+		}{plan, os.Getpid(), target, dir, nil})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(work, "plan.json"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		marker := filepath.Join(parent, "launched.txt")
+		harness := fmt.Sprintf(`
+function Wait-Process { }
+function Start-Sleep { }
+function Start-Process($FilePath, $WorkingDirectory, $ArgumentList) {
+  Set-Content -LiteralPath '%s' -Value ($FilePath + '|' + $WorkingDirectory) -Encoding UTF8
+}
+`, strings.ReplaceAll(marker, "'", "''"))
+		cmd := exec.CommandContext(t.Context(), shell, "-NoProfile", "-NonInteractive", "-Command", harness+windowsUpdateScript(t))
+		cmd.Dir = work
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("success update failed: %v\n%s", err, out)
+		}
+		for file, want := range map[string]string{
+			"AstrLink.exe":            "new",
+			"THIRD_PARTY_NOTICES.txt": "new",
+			"bin/worker":              "new",
+			"licenses/LICENSE":        "new",
+			"user-file.txt":           "keep",
+		} {
+			got, err := os.ReadFile(filepath.Join(target, file))
+			if err != nil || string(got) != want {
+				t.Fatalf("%s = %q, %v, want %q", file, got, err, want)
+			}
+		}
+		launched, err := os.ReadFile(marker)
+		if err != nil || !strings.Contains(string(launched), filepath.Join(target, "AstrLink.exe")+"|"+target) {
+			t.Fatalf("Start-Process marker = %q, %v", launched, err)
+		}
+		if _, err := os.Stat(work); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("update work directory was not cleaned up: %v", err)
+		}
+	})
 }
 
 func TestMacOSReplaceBundleReusesDockTileAndOmitsEmptyArgs(t *testing.T) {
