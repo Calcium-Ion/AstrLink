@@ -35,18 +35,20 @@ func init() {
 	}
 }
 
-func installPlatform(work, dir, target, _ string) (bool, error) {
+func preparePlatform(work, dir, target, _ string) (commitUpdate, error) {
 	plan, err := planFiles(dir, target, "astrlink")
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	if err = swapFiles(work, dir, target, plan, os.Rename); err != nil {
-		return false, err
-	}
-	if err = refreshDesktopEntry(target); err != nil {
-		log.Printf("desktop registration: %v", err)
-	}
-	return false, nil
+	return func() (bool, error) {
+		if err := swapFiles(work, dir, target, plan, os.Rename); err != nil {
+			return false, err
+		}
+		if err := refreshDesktopEntry(target); err != nil {
+			log.Printf("desktop registration: %v", err)
+		}
+		return false, nil
+	}, nil
 }
 
 // Refresh only a registration that points to this portable install.

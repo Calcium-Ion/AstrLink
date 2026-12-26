@@ -49,10 +49,54 @@ if (-not $install.WaitForExit(120000)) {
   throw "Silent installer timed out"
 }
 if ($install.ExitCode -notin @(0,3010)) { throw "Silent installer failed: $($install.ExitCode)" }
-$marker = Join-Path $installDir "user-file.txt"
+$marker = Join-Path $installDir "licenses\user-file.txt"
 Set-Content -LiteralPath $marker -Value "preserve"
-$upgrade = Start-Process -FilePath $installer.FullName -ArgumentList @("/S","/UPDATE") -PassThru
-if (-not $upgrade.WaitForExit(120000) -or $upgrade.ExitCode -notin @(0,3010)) { throw "Silent upgrade failed" }
+
+function Invoke-SilentUpgrade {
+  $upgrade = Start-Process -FilePath $installer.FullName -ArgumentList @("/S", "/UPDATE") -PassThru
+  if (-not $upgrade.WaitForExit(120000)) {
+    $upgrade.Kill()
+    throw "Silent upgrade timed out"
+  }
+  return $upgrade.ExitCode
+}
+
+function Get-InstallSnapshot {
+  Get-ChildItem -LiteralPath $installDir -File -Force -Recurse | ForEach-Object {
+    Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256
+  }
+}
+
+# Simulate a distinct previous release in this disposable install. A same-build
+# reinstall alone would hide an early version write or a partial overwrite.
+$appKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\com.astrlink.desktop"
+$registration = Get-ItemProperty -LiteralPath $appKey
+if ($registration.InstallLocation -ne $installDir -or -not $registration.DisplayVersion) { throw "Invalid test install registration" }
+$packageFiles = @(Get-InstallSnapshot)
+$previousVersion = "0.0.0-lock-test"
+Set-ItemProperty -LiteralPath $appKey -Name DisplayVersion -Value $previousVersion
+foreach ($name in @("AstrLink.exe", "bin\astrlink-core.exe", "bin\DirectML.dll")) {
+  [IO.File]::AppendAllText((Join-Path $installDir $name), $previousVersion)
+}
+$previousFiles = @(Get-InstallSnapshot)
+$lock = [IO.File]::Open((Join-Path $installDir "bin\DirectML.dll"), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+try {
+  $lockedExit = Invoke-SilentUpgrade
+  if ($lockedExit -ne 1603) { throw "Expected locked upgrade to fail with 1603, got $lockedExit" }
+} finally {
+  $lock.Dispose()
+}
+if ((Get-ItemPropertyValue -LiteralPath $appKey -Name DisplayVersion) -ne $previousVersion -or
+    (Compare-Object $previousFiles @(Get-InstallSnapshot) -Property Path,Hash)) {
+  throw "Locked upgrade changed the installed version or files"
+}
+
+$upgradeExit = Invoke-SilentUpgrade
+if ($upgradeExit -notin @(0,3010)) { throw "Silent upgrade failed: $upgradeExit" }
+if ((Get-ItemPropertyValue -LiteralPath $appKey -Name DisplayVersion) -ne $registration.DisplayVersion -or
+    (Compare-Object $packageFiles @(Get-InstallSnapshot) -Property Path,Hash)) {
+  throw "Unlocked upgrade did not restore the packaged version and files"
+}
 if (-not (Test-Path $marker) -or -not (Test-Path "$installDir/.mygo-files")) { throw "Upgrade lost portable data or ownership" }
 $repository = (Resolve-Path (Join-Path $PSScriptRoot "../../..")).Path
 foreach ($name in @("LICENSE", "LICENSING.md", "LICENSES/AGPL-3.0.txt")) {
@@ -103,11 +147,20 @@ try {
   $ready = $false
   for ($attempt = 0; $attempt -lt 30; $attempt++) {
     Start-Sleep -Seconds 1
+    if ($desktop.HasExited) { throw "AstrLink.exe exited during startup" }
+    # The desktop spawns Core to serve inference. A different listener may
+    # answer /v1/models while this instance has fallen back to a random port.
+    $listener = Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort 18317 -State Listen -ErrorAction SilentlyContinue
+    if (-not $listener) { continue }
+    $owner = Get-CimInstance Win32_Process -Filter "ProcessId = $($listener.OwningProcess)"
+    if ($owner.ParentProcessId -ne $desktop.Id -or $owner.ExecutablePath -ne $files["astrlink-core.exe"]) {
+      throw "Port 18317 is not owned by the launched desktop's Core process"
+    }
     try {
       $response = Invoke-WebRequest -Uri "http://127.0.0.1:18317/v1/models" -NoProxy -SkipHttpErrorCheck -TimeoutSec 2
-      if ($response.StatusCode -in @(200, 401, 403)) { $ready = $true; break }
-    } catch { }
-    if ($desktop.HasExited) { throw "AstrLink.exe exited during startup" }
+    } catch { continue }
+    if ($desktop.HasExited) { throw "AstrLink.exe exited before readiness" }
+    if ($response.StatusCode -in @(200, 401, 403)) { $ready = $true; break }
   }
   if (-not $ready) { throw "desktop did not expose /v1/models" }
 } finally {
@@ -117,5 +170,10 @@ $protocol = (Get-Item "HKCU:\Software\Classes\astrlink\shell\open\command").GetV
 if ($protocol -ne ('"{0}\AstrLink.exe" "%1"' -f $installDir)) { throw "Unexpected URL scheme handler" }
 $uninstall = Start-Process -FilePath "$installDir\Uninstall.exe" -ArgumentList "/S _?=$installDir" -PassThru
 if (-not $uninstall.WaitForExit(120000) -or $uninstall.ExitCode -ne 0) { throw "Uninstall failed" }
-if ((Test-Path "$installDir\AstrLink.exe") -or -not (Test-Path $marker)) { throw "Unsafe uninstall" }
+if ((Test-Path -LiteralPath $appKey) -or -not (Test-Path -LiteralPath $marker)) { throw "Unsafe uninstall" }
+# _?= runs Uninstall.exe in place, so Windows can keep that image mapped.
+foreach ($file in $packageFiles) {
+  if ($file.Path -in @($marker, "$installDir\Uninstall.exe")) { continue }
+  if (Test-Path -LiteralPath $file.Path) { throw "Uninstall left an owned file: $($file.Path)" }
+}
 Write-Host "Windows install, upgrade and uninstall verification passed"

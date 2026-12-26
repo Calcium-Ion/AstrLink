@@ -32,22 +32,40 @@ export async function stageWebView2(
 // Generate explicit deletion commands. Removing the entire installation
 // directory could erase user files in a custom or portable location.
 export function payloadScript(dir, entries) {
-  const remove = [];
+  const checks = [];
+  const files = [];
+  const directories = [];
   const visit = (name) => {
     if (/["$\r\n]/.test(name)) throw new Error("Unsafe installer path");
     const source = path.join(dir, name);
-    const folder = statSync(source).isDirectory();
-    if (folder)
+    const target = '"$INSTDIR\\' + name.replaceAll("/", "\\") + '"';
+    // Check each parent before inspecting children, including nested notices.
+    checks.push(`Push ${target}`, "Call ${UN}AstrLinkCheckNotReparse");
+    if (statSync(source).isDirectory()) {
       for (const child of readdirSync(source)) visit(path.join(name, child));
-    remove.push(
-      (folder ? "RMDir" : "Delete") +
-        ' "$INSTDIR\\' +
-        name.replaceAll("/", "\\") +
-        '"',
-    );
+      directories.push(`RMDir ${target}`);
+    } else {
+      files.push(target);
+    }
   };
   entries.forEach(visit);
-  return ["!macro AstrLinkRemoveFiles", ...remove, "!macroend", ""].join("\n");
+  // Keep Delete failures visible to the caller. Nonempty directories may
+  // contain user files and are cleaned up separately, on a best-effort basis.
+  return [
+    "!macro AstrLinkCheckPayloadPaths UN",
+    ...checks,
+    "!macroend",
+    "!macro AstrLinkRemoveFiles",
+    ...files.map((file) => `Delete ${file}`),
+    ...files.map(
+      (file) => `\${IfThen} \${FileExists} ${file} \${|} SetErrors \${|}`,
+    ),
+    "!macroend",
+    "!macro AstrLinkRemoveEmptyDirs",
+    ...directories,
+    "!macroend",
+    "",
+  ].join("\n");
 }
 
 export async function packageWindows({ root, dir, profile }) {

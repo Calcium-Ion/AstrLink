@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"runtime"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -14,6 +15,8 @@ const (
 	sessionLock      = 0x7
 	wmPowerBroadcast = 0x0218
 	powerSuspend     = 0x4
+	wmUser           = 0x0400
+	wmStopObserver   = wmUser + 1
 )
 
 func lockReason(msg, param uintptr) string {
@@ -26,6 +29,26 @@ func lockReason(msg, param uintptr) string {
 	return ""
 }
 
+// Target the window so a nested message loop dispatches the request too.
+// A full queue can reject PostMessageW. Retry until it accepts the message
+// or the pump has already exited.
+func postObserverStop(hwnd uintptr, post func(...uintptr) (uintptr, uintptr, error), exited <-chan struct{}) {
+	for attempt := 0; ; attempt++ {
+		ok, _, err := post(hwnd, wmStopObserver, 0, 0)
+		if ok != 0 {
+			return
+		}
+		if attempt == 0 {
+			log.Printf("astrlink: post session observer stop: %v; retrying", err)
+		}
+		select {
+		case <-exited:
+			return
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
 // A hidden top-level window receives power broadcasts. A message-only HWND
 // would miss them. Its private message pump and cleanup share one OS thread.
 func watchSession(ctx context.Context, lock func(string)) {
@@ -35,8 +58,8 @@ func watchSession(ctx context.Context, lock func(string)) {
 	wts := windows.NewLazySystemDLL("wtsapi32.dll")
 	create := user.NewProc("CreateWindowExW")
 	destroy := user.NewProc("DestroyWindow")
-	post := user.NewProc("PostThreadMessageW")
-	thread := windows.GetCurrentThreadId()
+	post := user.NewProc("PostMessageW")
+	quit := user.NewProc("PostQuitMessage")
 	get := user.NewProc("GetMessageW")
 	dispatch := user.NewProc("DispatchMessageW")
 	def := user.NewProc("DefWindowProcW")
@@ -53,6 +76,10 @@ func watchSession(ctx context.Context, lock func(string)) {
 		smallIcon                          uintptr
 	}
 	class := windowClass{instance: module, name: name, proc: windows.NewCallback(func(hwnd, msg, w, l uintptr) uintptr {
+		if msg == wmStopObserver {
+			quit.Call(0)
+			return 0
+		}
 		if reason := lockReason(msg, w); reason != "" {
 			lock(reason)
 			return 1
@@ -77,9 +104,18 @@ func watchSession(ctx context.Context, lock func(string)) {
 	} else {
 		log.Printf("astrlink: observe session lock: %v", err)
 	}
-	const wmQuit = 0x0012
-	stop := context.AfterFunc(ctx, func() { post.Call(uintptr(thread), wmQuit, 0, 0) })
-	defer stop()
+	exited := make(chan struct{})
+	posted := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(posted)
+		postObserverStop(hwnd, post.Call, exited)
+	})
+	defer func() {
+		close(exited)
+		if !stop() {
+			<-posted // never retry against a destroyed or reused HWND
+		}
+	}()
 	var msg struct {
 		hwnd      uintptr
 		id        uint32

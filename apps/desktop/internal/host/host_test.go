@@ -10,6 +10,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	ns "github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -77,6 +79,33 @@ func newHostFixture(t *testing.T, configDirectory string) *hostFixture {
 	})
 	f.host = h
 	return f
+}
+
+func TestShutdownGuardsCoreBeforeWaitingForStuckPoller(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := New()
+		h.core = core.New(core.Config{})
+		// Keep a failed guard assertion from ever reaching a real launch.
+		release, _, err := h.core.BeginUpdate()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		h.stop = func() {
+			if err := h.core.Start(); err == nil || !strings.Contains(err.Error(), "shutting down") {
+				t.Errorf("Core unguarded during poll cancellation: %v", err)
+			}
+		}
+		before, _ := h.core.View()
+		start := time.Now()
+		h.Shutdown() // h.stopped is deliberately never closed
+		if elapsed := time.Since(start); elapsed != observerStopTimeout {
+			t.Fatalf("waited %s for observers", elapsed)
+		}
+		if after, _ := h.core.View(); after.Generation == before.Generation {
+			t.Fatal("observer timeout skipped Core stop")
+		}
+	})
 }
 
 func TestUpdatePreferencesMovesTheLoginItemFirstAndAppliesTheRest(t *testing.T) {

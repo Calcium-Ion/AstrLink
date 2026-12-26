@@ -12,6 +12,7 @@ func TestRelaunchArgs(t *testing.T) {
 		"--nsgo-launched-at-login", "--profile", "my profile", "-nsgo-launched-at-login",
 		"--autostart", "--mygo-opened-at-login", "-psn_0_1234", "astrlink://open?token=old",
 		"astrlink-isolated://settings", "ASTRLINK://open", "", "--autostart-delay=2",
+		"astrlink:open", "ASTRLINK-ISOLATED:settings",
 		"--arg=astrlink://example", "https://example.com", "astrlink-other://open", "file name",
 	}
 	original := slices.Clone(args)

@@ -21,7 +21,7 @@ func relaunchArgs(args []string) []string {
 		if strings.HasPrefix(arg, "-psn_") {
 			continue
 		}
-		if scheme, _, ok := strings.Cut(arg, "://"); ok && (strings.EqualFold(scheme, "astrlink") || strings.EqualFold(scheme, "astrlink-isolated")) {
+		if scheme, _, ok := strings.Cut(arg, ":"); ok && (strings.EqualFold(scheme, "astrlink") || strings.EqualFold(scheme, "astrlink-isolated")) {
 			continue
 		}
 		clean = append(clean, arg)

@@ -28,31 +28,41 @@ func CleanLegacyLeftovers() {
 }
 
 func cleanLegacyLeftoversIn(dir string) {
+	// The swap suffix alone is never evidence of ownership in a portable install.
+	list := filepath.Join(dir, updatearchive.FileList)
+	if info, err := os.Lstat(list); err != nil || !info.Mode().IsRegular() {
+		return
+	}
+	data, err := os.ReadFile(list)
+	if err != nil {
+		return
+	}
+	owned := updatearchive.ParseFileList(data)
+	if len(owned) == 0 {
+		return
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
 	}
 	for _, entry := range entries {
-		if isLegacyUpdateLeftover(entry.Name()) {
+		if isLegacyUpdateLeftover(runtime.GOOS, entry.Name(), owned) {
 			_ = os.RemoveAll(filepath.Join(dir, entry.Name()))
 		}
 	}
 }
 
-func isLegacyUpdateLeftover(name string) bool {
+func isLegacyUpdateLeftover(goos, name string, owned []string) bool {
 	if !strings.HasPrefix(name, ".") {
 		return false
 	}
 	idx := strings.LastIndex(name, ".old-")
-	if idx <= 1 {
+	if idx <= 1 || !containsEntry(goos, owned, name[1:idx]) || containsEntry(goos, owned, name) {
 		return false
 	}
-	pid := name[idx+len(".old-"):]
-	if pid == "" {
-		return false
-	}
-	_, err := strconv.Atoi(pid)
-	return err == nil && pid[0] >= '0' && pid[0] <= '9'
+	suffix := name[idx+len(".old-"):]
+	pid, err := strconv.Atoi(suffix)
+	return err == nil && pid > 0 && strconv.Itoa(pid) == suffix
 }
 
 // NSGo's init may already have consumed --nsgo-launched-at-login. On Linux
@@ -110,6 +120,30 @@ type filePlan struct {
 	Old, New []string
 }
 
+func sameEntryName(goos, a, b string) bool {
+	return a == b || goos == "windows" && strings.EqualFold(a, b)
+}
+
+func containsEntry(goos string, entries []string, name string) bool {
+	return slices.ContainsFunc(entries, func(entry string) bool { return sameEntryName(goos, entry, name) })
+}
+
+func (plan *filePlan) addEntry(goos, target, name string) error {
+	if strings.ContainsAny(name, "\r\n") || len(updatearchive.ParseFileList([]byte(name))) != 1 {
+		return fmt.Errorf("invalid update entry %q", name)
+	}
+	if containsEntry(goos, plan.New, name) {
+		return fmt.Errorf("duplicate update entry %q", name)
+	}
+	if !containsEntry(goos, plan.Old, name) {
+		if _, err := os.Lstat(filepath.Join(target, name)); !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("refusing to overwrite unowned %s", name)
+		}
+	}
+	plan.New = append(plan.New, name)
+	return nil
+}
+
 func planFiles(dir, target, exe string) (filePlan, error) {
 	var plan filePlan
 	info, err := os.Lstat(filepath.Join(dir, exe))
@@ -132,15 +166,9 @@ func planFiles(dir, target, exe string) (filePlan, error) {
 		if name == updatearchive.FileList {
 			continue
 		}
-		if strings.ContainsAny(name, "\r\n") || len(updatearchive.ParseFileList([]byte(name))) != 1 {
-			return plan, fmt.Errorf("invalid update entry %q", name)
+		if err := plan.addEntry(runtime.GOOS, target, name); err != nil {
+			return plan, err
 		}
-		if !slices.Contains(plan.Old, name) {
-			if _, err := os.Lstat(filepath.Join(target, name)); !errors.Is(err, os.ErrNotExist) {
-				return plan, fmt.Errorf("refusing to overwrite unowned %s", name)
-			}
-		}
-		plan.New = append(plan.New, name)
 	}
 	if err := updatearchive.WriteFileList(dir, plan.New); err != nil {
 		return plan, err
@@ -181,6 +209,11 @@ func swapFiles(work, dir, target string, plan filePlan, rename func(string, stri
 		}
 	}
 	for _, name := range plan.New {
+		// A portable user file may have appeared since preflight, while
+		// Core was shutting down. Rename would silently replace it on Linux.
+		if _, statErr := os.Lstat(filepath.Join(target, name)); !errors.Is(statErr, os.ErrNotExist) {
+			return fmt.Errorf("refusing to overwrite unowned %s", name)
+		}
 		if err = move(dir, target, name); err != nil {
 			return err
 		}

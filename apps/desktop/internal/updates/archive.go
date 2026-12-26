@@ -97,11 +97,18 @@ type ArchiveUpdater struct {
 
 var _ Updater = ArchiveUpdater{}
 
+// A commitUpdate applies a validated, staged update after Core stops.
+// A detached helper takes ownership of the staging directory on success.
+type commitUpdate func() (detached bool, err error)
+
 type archiveInstaller struct {
 	current, target string
 	offer           manifest
 	key             ed25519.PublicKey
 	open            Opener
+	plan            func(work, dir, target, version string) (commitUpdate, error)
+	work            string
+	commit          commitUpdate
 	detached        bool
 }
 
@@ -159,7 +166,7 @@ func (u ArchiveUpdater) Check(ctx context.Context, body []byte, open Opener) (In
 	if err != nil {
 		return nil, err
 	}
-	return &archiveInstaller{current: current, target: u.AppPath, offer: m, key: key, open: open}, nil
+	return &archiveInstaller{current: current, target: u.AppPath, offer: m, key: key, open: open, plan: preparePlatform}, nil
 }
 
 func (i *archiveInstaller) download(ctx context.Context, f packageFile, work string, progress func(int64, int64)) (*os.File, error) {
@@ -229,7 +236,14 @@ func (i *archiveInstaller) unpack(ctx context.Context, work, dir string, progres
 	return updatearchive.ExtractArchive(file, dir)
 }
 
-func (i *archiveInstaller) Install(ctx context.Context, progress func(int64, int64)) error {
+func (i *archiveInstaller) Prepare(ctx context.Context) error {
+	return i.prepare(ctx, nil)
+}
+
+func (i *archiveInstaller) prepare(ctx context.Context, progress func(int64, int64)) (err error) {
+	if err := ctx.Err(); err != nil || i.work != "" {
+		return err
+	}
 	if i.target == "" {
 		exe, err := os.Executable()
 		if err != nil {
@@ -239,21 +253,22 @@ func (i *archiveInstaller) Install(ctx context.Context, progress func(int64, int
 		if err != nil {
 			return err
 		}
-		i.target = filepath.Dir(exe)
+		target := filepath.Dir(exe)
 		if runtime.GOOS == "darwin" {
-			i.target = filepath.Dir(filepath.Dir(i.target))
-			if !strings.HasSuffix(i.target, ".app") {
+			target = filepath.Dir(filepath.Dir(target))
+			if !strings.HasSuffix(target, ".app") {
 				return errors.New("expected installed app bundle")
 			}
 		}
+		i.target = target
 	}
 	work, err := os.MkdirTemp(filepath.Dir(i.target), ".astrlink-update-")
 	if err != nil {
 		return err
 	}
 	defer func() {
-		if !i.detached && !hasBackup(work) {
-			os.RemoveAll(work)
+		if err != nil {
+			_ = os.RemoveAll(work)
 		}
 	}()
 	dir := filepath.Join(work, "payload")
@@ -269,6 +284,35 @@ func (i *archiveInstaller) Install(ctx context.Context, progress func(int64, int
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	i.detached, err = installPlatform(work, dir, i.target, i.offer.Version)
+	commit, err := i.plan(work, dir, i.target, i.offer.Version)
+	if err != nil {
+		return err
+	}
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	i.work, i.commit = work, commit
+	return nil
+}
+
+func (i *archiveInstaller) Discard() {
+	if i.work != "" {
+		_ = os.RemoveAll(i.work)
+		i.work, i.commit = "", nil
+	}
+}
+
+func (i *archiveInstaller) Install(ctx context.Context, progress func(int64, int64)) error {
+	defer i.Discard()
+	// Standalone callers can still install directly and receive progress.
+	if err := i.prepare(ctx, progress); err != nil {
+		return err
+	}
+	var err error
+	i.detached, err = i.commit()
+	if i.detached || hasBackup(i.work) {
+		// The detached helper or manual rollback now owns these files.
+		i.work, i.commit = "", nil
+	}
 	return err
 }

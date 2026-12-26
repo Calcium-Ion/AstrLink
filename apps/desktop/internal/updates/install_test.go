@@ -21,28 +21,77 @@ func TestCleanLegacyLeftoversRemovesOnlyMyGoSwapEntries(t *testing.T) {
 	for _, file := range []string{
 		".AstrLink.exe.old-4212",
 		".astrlink.old-99",
+		".plugin.old-123",
 		"AstrLink.exe",
-		".mygo-files",
+		".bin.old-12",
 		".AstrLink.exe.old-backup",
+		".AstrLink.exe.old-+123",
+		".notes.old-42",
 		"notes.old-12",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, file), []byte("x"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
+	if err := updatearchive.WriteFileList(dir, []string{"AstrLink.exe", "astrlink", "bin", "plugin", ".bin.old-12"}); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(filepath.Join(dir, ".bin.old-777", "nested"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	cleanLegacyLeftoversIn(dir)
-	for _, removed := range []string{".AstrLink.exe.old-4212", ".astrlink.old-99", ".bin.old-777"} {
+	for _, removed := range []string{".AstrLink.exe.old-4212", ".astrlink.old-99", ".bin.old-777", ".plugin.old-123"} {
 		if _, err := os.Stat(filepath.Join(dir, removed)); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s was not removed (err=%v)", removed, err)
 		}
 	}
-	for _, kept := range []string{"AstrLink.exe", ".mygo-files", ".AstrLink.exe.old-backup", "notes.old-12"} {
+	for _, kept := range []string{"AstrLink.exe", ".mygo-files", ".bin.old-12", ".AstrLink.exe.old-backup", ".AstrLink.exe.old-+123", ".notes.old-42", "notes.old-12"} {
 		if _, err := os.Stat(filepath.Join(dir, kept)); err != nil {
 			t.Errorf("%s should have been kept: %v", kept, err)
 		}
+	}
+}
+
+func TestCleanLegacyLeftoversRequiresExplicitOwnership(t *testing.T) {
+	for _, mode := range []string{"missing", "empty", "unlisted"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			var owned []string
+			if mode == "unlisted" {
+				owned = []string{"plugin"}
+			}
+			if mode != "missing" {
+				if err := updatearchive.WriteFileList(dir, owned); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var files []string
+			for _, base := range []string{"lib", "share", "notes", "bin", "AstrLink.exe", "astrlink"} {
+				path := filepath.Join(dir, "."+base+".old-2026", "user.txt")
+				if err := os.Mkdir(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte("personal"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				files = append(files, path)
+			}
+			cleanLegacyLeftoversIn(dir)
+			for _, path := range files {
+				if data, err := os.ReadFile(path); err != nil || string(data) != "personal" {
+					t.Errorf("%s changed: %q, %v", path, data, err)
+				}
+			}
+		})
+	}
+}
+
+func TestLegacyLeftoverWindowsCaseAliases(t *testing.T) {
+	const name = ".Bin.old-2026"
+	if !isLegacyUpdateLeftover("windows", name, []string{"bin"}) ||
+		isLegacyUpdateLeftover("windows", name, []string{"bin", ".BIN.old-2026"}) ||
+		isLegacyUpdateLeftover("linux", name, []string{"bin"}) {
+		t.Fatal("legacy cleanup did not respect platform name matching")
 	}
 }
 
@@ -111,32 +160,54 @@ func TestWindowsRollbackRetriesEveryEntryBeforeRelaunch(t *testing.T) {
 		t.Fatal("install_windows.go must use CREATE_NO_WINDOW and never DETACHED_PROCESS")
 	}
 	script := windowsUpdateScript(t)
-	readyTmpIdx := strings.Index(script, "[IO.File]::WriteAllText($readyTmp, \"$PID\")")
-	readyMoveIdx := strings.Index(script, "[IO.File]::Move($readyTmp, (Join-Path $work 'helper-ready'))")
-	waitIdx := strings.Index(script, "Wait-Process -Id $p.Parent")
-	if readyTmpIdx < 0 || readyMoveIdx <= readyTmpIdx || waitIdx <= readyMoveIdx {
-		t.Fatal("replaceWindows must atomically publish helper-ready before Wait-Process")
+	setup, forward, ok := strings.Cut(script, "[IO.File]::Move($readyTmp, (Join-Path $work 'helper-ready'))")
+	if !ok || strings.Contains(script, "Wait-Process") || strings.Contains(script, "Start-Process") || strings.Contains(setup, "catch [System.ArgumentException]") {
+		t.Fatal("expected atomic readiness, bounded parent wait and literal process launch")
 	}
-	retry, forward, ok := strings.Cut(script, "function Move-Entry")
+	_, parent, found := strings.Cut(setup, "[Diagnostics.Process]::GetProcessById([int]$p.Parent)")
+	_, ready, pinned := strings.Cut(parent, "$null = $parentProc.Handle")
+	if !found || !pinned || !strings.Contains(ready, "[IO.File]::WriteAllText($readyTmp, \"$PID\")") {
+		t.Fatal("must acquire the parent handle before creating or publishing helper-ready")
+	}
+	for _, step := range []string{
+		"Test-Path -LiteralPath $p.Target -PathType Container",
+		"Test-Path -LiteralPath $p.Dir -PathType Container",
+		"$backup = New-Item -ItemType Directory -Path .\\backup", "$journal = [Collections.Stack]::new()",
+		"function Start-AstrLink", "$psi.UseShellExecute = $false", "[void][Diagnostics.Process]::Start($psi)",
+	} {
+		if !strings.Contains(setup, step) {
+			t.Fatalf("missing pre-ready step %q", step)
+		}
+	}
+	retry, move, ok := strings.Cut(setup, "function Move-Entry")
 	if !ok || !strings.Contains(retry, "function Move-WithRetry") || !strings.Contains(retry, "Move-Item -LiteralPath $a -Destination $b -Force") ||
-		!strings.Contains(retry, "if ($n -ge 60) { throw }; Start-Sleep -Milliseconds 250") || !strings.Contains(forward, "Move-WithRetry $a $b") {
+		!strings.Contains(retry, "if ($n -ge 60) { throw }; Start-Sleep -Milliseconds 250") || !strings.Contains(move, "Move-WithRetry $a $b") ||
+		!strings.Contains(move, "Add-Content -LiteralPath .\\rollback.jsonl") {
 		t.Fatal("missing bounded retry for file moves")
 	}
-	_, rollback, ok := strings.Cut(forward, "} catch {\n  $updateError = $_ | Out-String\n  try { $updateError | Set-Content -LiteralPath .\\update-error.txt -Encoding UTF8 } catch { }\n  $rollbackFailed = $false\n  while ($journal.Count) {")
-	if !ok || strings.Contains(rollback, "Move-Item") || strings.Contains(rollback, "$journal.Push") || strings.Contains(rollback, "$rollbackFailed = $false") {
+	const launch = "Start-AstrLink $exe $p.Target $p.Args"
+	beforeMoves, install, ok := strings.Cut(forward, "foreach ($name in $p.Old)")
+	if !ok || !strings.Contains(beforeMoves, "if (-not $parentProc.WaitForExit(30000)) { throw") ||
+		!strings.Contains(beforeMoves, "finally {\n    $parentProc.Dispose()") ||
+		strings.Contains(beforeMoves, "Move-Entry") || !strings.Contains(beforeMoves, "$parentExited = $true") {
+		t.Fatal("must wait for parent exit before replacing any files")
+	}
+	success, rollback, ok := strings.Cut(install, "\n} catch {\n")
+	if !ok || strings.Contains(rollback, "Move-Item") || strings.Contains(rollback, "$journal.Push") {
 		t.Fatal("rollback must retry moves without journaling them again")
 	}
-	rollback, success, ok := strings.Cut(rollback, "\n  throw\n}\nSet-Location")
-	if !ok || strings.Contains(rollback, "Remove-Item") || strings.Count(rollback, "Start-Process") != 1 ||
-		!strings.Contains(success, "Remove-Item -LiteralPath $work") || !strings.Contains(forward, "Add-Content -LiteralPath .\\rollback.jsonl") {
+	if strings.Contains(rollback, "Remove-Item") || strings.Count(rollback, launch) != 1 ||
+		!strings.Contains(success, "Remove-Item -LiteralPath $work") || !strings.Contains(success, launch) {
 		t.Fatal("failed rollback must retain the work directory, journal and backups")
 	}
 	for _, step := range []string{
+		"try { $_ | Out-String | Set-Content -LiteralPath .\\update-error.txt -Encoding UTF8 } catch { }",
+		"if (-not $parentExited) { throw }", "$rollbackFailed = $false", "while ($journal.Count) {",
 		"$move = $journal.Pop()",
 		"try { Move-WithRetry $move[0] $move[1] }",
 		"catch {\n      $rollbackFailed = $true", "Write-Warning", "\n  }",
 		"if ((-not $rollbackFailed) -and (Test-Path -LiteralPath $exe -PathType Leaf)) {",
-		"Start-Process -FilePath $exe -WorkingDirectory $p.Target",
+		launch,
 		"} elseif ($rollbackFailed) {", "Rollback incomplete", "$work\\backup", "$work\\rollback.jsonl",
 		"Set-Content -LiteralPath .\\rollback-error.txt", "throw $message",
 	} {
@@ -154,14 +225,56 @@ func TestWindowsRollbackFaultInjection(t *testing.T) {
 	} else if _, err := exec.LookPath(shell); err != nil {
 		t.Skip("PowerShell unavailable")
 	}
+	const (
+		exitedPID = 2147483647
+		start     = "[void][Diagnostics.Process]::Start($psi)"
+	)
+	for _, invalid := range []string{"installed", "payload", "backup", "parent"} {
+		t.Run("invalid_"+invalid, func(t *testing.T) {
+			work := t.TempDir()
+			for _, name := range []string{"installed", "payload"} {
+				if name == invalid {
+					continue
+				}
+				if err := os.Mkdir(filepath.Join(work, name), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			parent := os.Getpid()
+			if invalid == "parent" {
+				parent = exitedPID
+			} else if err := os.WriteFile(filepath.Join(work, invalid), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			plan, err := json.Marshal(map[string]any{
+				"Target": filepath.Join(work, "installed"), "Dir": filepath.Join(work, "payload"), "Parent": parent,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(work, "plan.json"), plan, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.CommandContext(t.Context(), shell, "-NoProfile", "-NonInteractive", "-Command", windowsUpdateScript(t))
+			cmd.Dir = work
+			if out, err := cmd.CombinedOutput(); err == nil {
+				t.Fatalf("invalid %s accepted: %s", invalid, out)
+			}
+			if _, err := os.Stat(filepath.Join(work, "helper-ready")); !os.IsNotExist(err) {
+				t.Fatalf("published readiness despite invalid %s: %v", invalid, err)
+			}
+		})
+	}
 	for _, tc := range []struct {
 		name     string
 		locked   bool
 		logFails bool
+		timeout  bool
 	}{
 		{name: "locked", locked: true},
 		{name: "restored"},
 		{name: "log_write_fails", logFails: true},
+		{name: "parent_timeout", timeout: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			work := t.TempDir()
@@ -180,6 +293,7 @@ func TestWindowsRollbackFaultInjection(t *testing.T) {
 			plan, err := json.Marshal(map[string]any{
 				"Target": target, "Dir": dir, "Parent": os.Getpid(), "Locked": tc.locked, "LogFails": tc.logFails,
 				"Old": []string{"AstrLink.exe", "bin"}, "New": []string{"AstrLink.exe", "bin", "missing"},
+				"Args": []string{"--profile", `"O'Brien [1]"`},
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -191,9 +305,7 @@ func TestWindowsRollbackFaultInjection(t *testing.T) {
 			// and filesystem. Inject a sharing violation on inverse move or a
 			// disk-full error while recording update-error.txt.
 			const harness = `
-function Wait-Process { }
 function Start-Sleep { }
-function Start-Process { Microsoft.PowerShell.Management\Set-Content -LiteralPath .\started -Value yes }
 function Set-Content($LiteralPath, $Encoding, [Parameter(ValueFromPipeline=$true)]$Value) {
   process {
     if ($p.LogFails -and $LiteralPath -eq '.\update-error.txt') {
@@ -209,7 +321,14 @@ function Move-Item($LiteralPath, $Destination, [switch]$Force) {
   Microsoft.PowerShell.Management\Move-Item -LiteralPath $LiteralPath -Destination $Destination -Force:$Force
 }
 `
-			cmd := exec.CommandContext(t.Context(), shell, "-NoProfile", "-NonInteractive", "-Command", harness+windowsUpdateScript(t))
+			script := strings.Replace(windowsUpdateScript(t), start, `Microsoft.PowerShell.Management\Set-Content -LiteralPath .\started -Value $psi.Arguments -Encoding UTF8`, 1)
+			if tc.timeout {
+				script = strings.Replace(script, "WaitForExit(30000)", "WaitForExit(0)", 1)
+			} else {
+				// Pin the live test process, then simulate its exit after readiness.
+				script = strings.Replace(script, "$parentProc.WaitForExit(30000)", "$true", 1)
+			}
+			cmd := exec.CommandContext(t.Context(), shell, "-NoProfile", "-NonInteractive", "-Command", harness+script)
 			cmd.Dir = work
 			out, err := cmd.CombinedOutput()
 			if err == nil {
@@ -223,7 +342,16 @@ function Move-Item($LiteralPath, $Destination, [switch]$Force) {
 				}
 			}
 			check("installed/AstrLink.exe", "old")
-			if tc.locked {
+			if tc.timeout {
+				check("update-error.txt", "Parent process did not exit within 30s")
+				check("installed/bin/worker", "old")
+				check("payload/AstrLink.exe", "new")
+				for _, file := range []string{"started", "rollback.jsonl"} {
+					if _, err := os.Stat(filepath.Join(work, file)); !os.IsNotExist(err) {
+						t.Fatalf("parent timeout created %s: %v", file, err)
+					}
+				}
+			} else if tc.locked {
 				if _, err := os.Stat(filepath.Join(work, "started")); !os.IsNotExist(err) {
 					t.Fatal("started a partially restored installation")
 				}
@@ -233,7 +361,7 @@ function Move-Item($LiteralPath, $Destination, [switch]$Force) {
 				check("rollback-error.txt", "Rollback incomplete")
 			} else {
 				check("installed/bin/worker", "old")
-				check("started", "yes")
+				check("started", `--profile "O'Brien [1]"`)
 				if !tc.logFails {
 					check("update-error.txt", "missing")
 				}
@@ -242,7 +370,7 @@ function Move-Item($LiteralPath, $Destination, [switch]$Force) {
 	}
 	t.Run("success", func(t *testing.T) {
 		parent := t.TempDir()
-		target := filepath.Join(parent, "AstrLink")
+		target := filepath.Join(parent, "O'Brien [1] AstrLink [v1")
 		work := filepath.Join(parent, ".astrlink-update-test")
 		dir := filepath.Join(work, "payload")
 		for root, version := range map[string]string{target: "old", dir: "new"} {
@@ -284,14 +412,10 @@ function Move-Item($LiteralPath, $Destination, [switch]$Force) {
 			t.Fatal(err)
 		}
 		marker := filepath.Join(parent, "launched.txt")
-		harness := fmt.Sprintf(`
-function Wait-Process { }
-function Start-Sleep { }
-function Start-Process($FilePath, $WorkingDirectory, $ArgumentList) {
-  Set-Content -LiteralPath '%s' -Value ($FilePath + '|' + $WorkingDirectory) -Encoding UTF8
-}
-`, strings.ReplaceAll(marker, "'", "''"))
-		cmd := exec.CommandContext(t.Context(), shell, "-NoProfile", "-NonInteractive", "-Command", harness+windowsUpdateScript(t))
+		record := fmt.Sprintf(`Set-Content -LiteralPath '%s' -Value ($psi.FileName + '|' + $psi.WorkingDirectory) -Encoding UTF8`, strings.ReplaceAll(marker, "'", "''"))
+		script := strings.Replace(windowsUpdateScript(t), start, record, 1)
+		script = strings.Replace(script, "$parentProc.WaitForExit(30000)", "$true", 1)
+		cmd := exec.CommandContext(t.Context(), shell, "-NoProfile", "-NonInteractive", "-Command", script)
 		cmd.Dir = work
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("success update failed: %v\n%s", err, out)
@@ -310,7 +434,7 @@ function Start-Process($FilePath, $WorkingDirectory, $ArgumentList) {
 		}
 		launched, err := os.ReadFile(marker)
 		if err != nil || !strings.Contains(string(launched), filepath.Join(target, "AstrLink.exe")+"|"+target) {
-			t.Fatalf("Start-Process marker = %q, %v", launched, err)
+			t.Fatalf("Start-AstrLink marker = %q, %v", launched, err)
 		}
 		if _, err := os.Stat(work); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("update work directory was not cleaned up: %v", err)
@@ -460,6 +584,26 @@ func TestBundleSignatures(t *testing.T) {
 				t.Fatalf("unexpected nested check: %q", calls)
 			}
 		})
+	}
+}
+
+func TestFilePlanWindowsCaseAliases(t *testing.T) {
+	target := t.TempDir()
+	if err := os.Mkdir(filepath.Join(target, "Bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Feed names individually so the duplicate is tested even when the
+	// host filesystem cannot store both spellings in one directory.
+	plan := filePlan{Old: []string{"bin"}}
+	if err := plan.addEntry("windows", target, "Bin"); err != nil {
+		t.Fatalf("owned entry rejected: %v", err)
+	}
+	if err := plan.addEntry("windows", target, "BIN"); err == nil || !strings.Contains(err.Error(), "duplicate") {
+		t.Fatalf("case alias accepted: %v", err)
+	}
+	plan.New = nil
+	if err := plan.addEntry("linux", target, "Bin"); err == nil {
+		t.Fatal("unowned case variant accepted on Linux")
 	}
 }
 

@@ -52,9 +52,13 @@ func openVerifiedProcessHandle(pid int, wantExe string) windows.Handle {
 		return 0
 	}
 	gotExe := windows.UTF16ToString(buf[:n])
-	resolvedGot, _ := realpath.Resolve(gotExe)
-	resolvedWant, _ := realpath.Resolve(wantExe)
-	if !strings.EqualFold(resolvedGot, resolvedWant) {
+	resolvedGot, err := realpath.Resolve(gotExe)
+	if err != nil || resolvedGot == "" {
+		_ = windows.CloseHandle(h)
+		return 0
+	}
+	resolvedWant, err := realpath.Resolve(wantExe)
+	if err != nil || resolvedWant == "" || !strings.EqualFold(resolvedGot, resolvedWant) {
 		_ = windows.CloseHandle(h)
 		return 0
 	}
@@ -89,6 +93,32 @@ func TestStartWindowsHelperRejectsEarlyExitWithoutReadyMarker(t *testing.T) {
 	}
 	if cmd.ProcessState == nil {
 		t.Fatal("expected cmd.Wait() to reap the early-exiting helper")
+	}
+}
+
+func TestWindowsReadyWriteFailureLeavesNoEmptyBackup(t *testing.T) {
+	work, target := t.TempDir(), t.TempDir()
+	dir := filepath.Join(work, "payload")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "AstrLink.exe"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := updatearchive.WriteFileList(target, []string{"AstrLink.exe"}); err != nil {
+		t.Fatal(err)
+	}
+	// Fail after the helper has created backup but before it can signal readiness.
+	if err := os.Mkdir(filepath.Join(work, windowsHelperReadyFile+".tmp"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	commit, err := preparePlatform(work, dir, target, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	detached, err := commit()
+	if detached || err == nil || !strings.Contains(err.Error(), "exited before starting") || hasBackup(work) {
+		t.Fatalf("failed readiness: detached=%v err=%v backup=%v", detached, err, hasBackup(work))
 	}
 }
 
@@ -193,7 +223,7 @@ func buildWindowsGUITestBinary(t *testing.T, name, source string) string {
 
 func TestWindowsGUISubsystemUpdateReplacesAndRelaunches(t *testing.T) {
 	// Build a genuine GUI-subsystem PE executable (no console attached, matching
-	// AstrLink.exe) used as the replacement target so Start-Process executes a
+	// AstrLink.exe) used as the replacement target so Start-AstrLink executes a
 	// real Windows binary and proves relaunch arguments, working directory and
 	// clean exit.
 	newExe := buildWindowsGUITestBinary(t, "AstrLink.exe", `package main
@@ -244,7 +274,7 @@ func main() {
 `)
 
 	parent := t.TempDir()
-	target := filepath.Join(parent, "AstrLink")
+	target := filepath.Join(parent, "O'Brien [1] AstrLink [v1")
 	work := filepath.Join(parent, ".astrlink-update-gui")
 	dir := filepath.Join(work, "payload")
 	for _, sub := range []string{"bin", "licenses"} {
@@ -280,7 +310,7 @@ func main() {
 	}
 
 	// Start a dummy parent process that stays alive until we stop it after the
-	// helper signals helper-ready, proving both the handshake and Wait-Process.
+	// helper signals helper-ready, proving both the handshake and parent wait.
 	system, err := windows.GetSystemDirectory()
 	if err != nil {
 		t.Fatal(err)
@@ -305,7 +335,12 @@ func main() {
 	})
 
 	// First, exercise the production installPlatformWithParent handshake directly.
-	detached, err := installPlatformWithParent(work, dir, target, waiter.Process.Pid, []string{"--profile", "canary"})
+	args := []string{"--profile", "O'Brien [canary]", `a "quoted" value`, `C:\path with spaces\`, ""}
+	plan, err := planFiles(dir, target, "AstrLink.exe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	detached, err := installPlatformWithParent(work, dir, target, plan, waiter.Process.Pid, args)
 	if err != nil || !detached {
 		t.Fatalf("installPlatformWithParent = (%v, %v), want (true, nil)", detached, err)
 	}
@@ -324,7 +359,13 @@ func main() {
 		t.Fatalf("helper PID %d is not a live powershell.exe process", helperPID)
 	}
 
-	// End the simulated parent process so Wait-Process unblocks and replacement runs.
+	if info, err := os.Stat(filepath.Join(work, "backup")); err != nil || !info.IsDir() {
+		t.Fatalf("missing backup directory at readiness: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(target, "AstrLink.exe")); err != nil || string(got) != "old-exe" {
+		t.Fatalf("installation changed before parent exit: %v", err)
+	}
+	// End the simulated parent process so WaitForExit unblocks and replacement runs.
 	_ = waiter.Process.Kill()
 	_ = waiter.Wait()
 	waiterDone = true
@@ -363,10 +404,16 @@ func main() {
 		_ = windows.CloseHandle(relaunchedHandle)
 		relaunchedHandle = 0
 	}
-	resolvedGot, _ := realpath.Resolve(parts[1])
-	resolvedTarget, _ := realpath.Resolve(target)
-	if !strings.EqualFold(resolvedGot, resolvedTarget) || parts[2] != "--profile,canary" {
-		t.Fatalf("relaunch marker = %q (resolved %q vs %q), want target + --profile,canary", relaunched, resolvedGot, resolvedTarget)
+	resolvedGot, err := realpath.Resolve(parts[1])
+	if err != nil || resolvedGot == "" {
+		t.Fatalf("resolve relaunch directory %q: %v", parts[1], err)
+	}
+	resolvedTarget, err := realpath.Resolve(target)
+	if err != nil || resolvedTarget == "" {
+		t.Fatalf("resolve target %q: %v", target, err)
+	}
+	if !strings.EqualFold(resolvedGot, resolvedTarget) || !slices.Equal(strings.Split(parts[2], ","), args) {
+		t.Fatalf("relaunch marker = %q (resolved %q vs %q), want target + %q", relaunched, resolvedGot, resolvedTarget, args)
 	}
 	for file, want := range map[string]string{
 		"THIRD_PARTY_NOTICES.txt": "new",

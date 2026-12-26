@@ -113,6 +113,7 @@ type Config struct {
 // state is everything the manager lock guards.
 type state struct {
 	updateInProgress bool
+	shuttingDown     bool
 	lifecycle
 	child                       child
 	ready                       *Ready
@@ -168,9 +169,8 @@ type sessionStore interface {
 	clear()
 }
 
-// Manager supervises one Core process at a time. Every mutation goes
-// through lock and unlock, which publishes a changed View, so no mutation
-// site needs its own hook.
+// Manager supervises one Core process at a time. Mutations affecting the
+// lifecycle or View finish with publishAndUnlock.
 type Manager struct {
 	config Config
 
@@ -178,7 +178,9 @@ type Manager struct {
 	s           state
 	view        View
 	viewChanged chan struct{}
-	// stateChanged is closed on every unlock, for stop waits.
+	// Stop waits track phase, generation and child ownership independently
+	// of unrelated View updates (e.g. observer activity).
+	hadChild     bool
 	stateChanged chan struct{}
 
 	client     *control.Client
@@ -219,25 +221,33 @@ func New(config Config) *Manager {
 	return m
 }
 
-func (m *Manager) lock() { m.mu.Lock() }
+func (m *Manager) lock()   { m.mu.Lock() }
+func (m *Manager) unlock() { m.mu.Unlock() }
 
-// unlock publishes the View if it changed and wakes stop waits.
-func (m *Manager) unlock() {
+func (m *Manager) signalStateChanged() {
+	close(m.stateChanged)
+	m.stateChanged = make(chan struct{})
+}
+
+func (m *Manager) publishAndUnlock() {
+	hasChild := m.s.child != nil
+	if m.s.phase != m.view.Phase || m.s.generation != m.view.Generation || hasChild != m.hadChild {
+		m.hadChild = hasChild
+		m.signalStateChanged()
+	}
 	next := m.s.view(m.now())
 	if !reflect.DeepEqual(next, m.view) {
 		m.view = next
 		close(m.viewChanged)
 		m.viewChanged = make(chan struct{})
 	}
-	close(m.stateChanged)
-	m.stateChanged = make(chan struct{})
-	m.mu.Unlock()
+	m.unlock()
 }
 
 // View returns the current View and a channel closed at its next change.
 func (m *Manager) View() (View, <-chan struct{}) {
 	m.lock()
-	defer m.unlock()
+	defer m.publishAndUnlock()
 	return m.view, m.viewChanged
 }
 
@@ -319,6 +329,9 @@ func (s *state) inferencePortFallback() *InferencePortFallback {
 
 // startRefusal says why a start cannot proceed now, if it cannot.
 func (s *state) startRefusal() error {
+	if s.shuttingDown {
+		return errors.New("Application is shutting down")
+	}
 	if s.updateInProgress {
 		return errors.New("Application update in progress")
 	}
@@ -362,7 +375,9 @@ func (s *state) clearProcessGuard() {
 		}
 		s.job = nil
 	}
-	s.retiredTrees, _ = pruneRetired(s.retiredTrees)
+	if _, err := s.pruneRetiredTrees(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+	}
 }
 
 // Snapshot returns Core's full state.
@@ -400,7 +415,7 @@ func (m *Manager) Snapshot() Snapshot {
 // next start; the rest at once.
 func (m *Manager) Configure(p prefs.Preferences) {
 	m.lock()
-	defer m.unlock()
+	defer m.publishAndUnlock()
 	m.s.inferencePort = p.InferencePort
 	m.s.inferenceListen = p.InferenceListen
 	m.s.maxConcurrentInspections = p.MaxConcurrentInspections
@@ -413,6 +428,15 @@ func (m *Manager) Configure(p prefs.Preferences) {
 		m.s.recoveryScheduledAt = time.Time{}
 		m.s.recoveryAttempt = 0
 	}
+}
+
+// BeginShutdown permanently disables starts, including any already waiting
+// on a keychain prompt. Releasing an update guard cannot undo shutdown.
+func (m *Manager) BeginShutdown() {
+	m.lock()
+	defer m.publishAndUnlock()
+	m.s.shuttingDown = true
+	m.s.recoveryScheduledAt = time.Time{}
 }
 
 // BeginUpdate keeps Core from starting while the app replaces itself. It
@@ -452,7 +476,7 @@ func (m *Manager) DataDirectory() string {
 // the tray and reports whether it differs from the previous one.
 func (m *Manager) NoteRawKeyReplaced(replaced bool) bool {
 	m.lock()
-	defer m.unlock()
+	defer m.publishAndUnlock()
 	changed := m.s.rawKeyReplaced != replaced
 	m.s.rawKeyReplaced = replaced
 	return changed
@@ -482,7 +506,7 @@ func (m *Manager) Start() error {
 	// platform process guard are recorded, so a concurrent stop cannot see
 	// "no child" and return before this start completes.
 	m.lock()
-	defer m.unlock()
+	defer m.publishAndUnlock()
 	s := &m.s
 	if err := s.startRefusal(); err != nil {
 		return err
@@ -523,7 +547,6 @@ func (m *Manager) Start() error {
 	spec := spawnSpec{
 		binary: binary,
 		args:   append(sidecarArgs(runtime.GOOS, os.Getpid(), dataDirectory, launch), localKeyArgs(localKey)...),
-		stdin:  sidecarStdin(controlToken, localKey.StdinHex, observerToken),
 	}
 	if runtime.GOOS == "linux" {
 		onnx := linuxONNXRuntimePath(resources)
@@ -533,26 +556,29 @@ func (m *Manager) Start() error {
 		spec.env = append(spec.env, linuxONNXRuntimePathEnv+"="+onnx)
 	}
 	process, events, err := m.spawn(spec)
-	clear(spec.stdin)
-	var stdinErr errStdin
-	switch {
-	case errors.As(err, &stdinErr):
-		return m.killFailedStartLocked(generation, process,
-			fmt.Sprintf("unable to deliver local control token to astrlink-core: %v", stdinErr.err))
-	case err != nil:
+	if err != nil {
 		return fail(fmt.Sprintf("unable to spawn astrlink-core: %v", err))
 	}
-	job, err := m.attachJob(process.Pid())
-	if err != nil {
-		return m.killFailedStartLocked(generation, process,
-			fmt.Sprintf("unable to assign astrlink-core PID %d to the desktop Job Object: %v", process.Pid(), err))
-	}
+	// Core blocks on stdin before initializing any workers. Assign the job
+	// first so even helpers started immediately inherit containment.
 	s.pid = process.Pid()
 	s.child = process
+	job, err := m.attachJob(s.pid)
+	if err != nil {
+		return m.killFailedStartLocked(generation, events,
+			fmt.Sprintf("unable to assign astrlink-core PID %d to the desktop Job Object: %v", s.pid, err))
+	}
+	s.job = job
+	payload := sidecarStdin(controlToken, localKey.StdinHex, observerToken)
+	err = process.writeStartup(payload)
+	clear(payload)
+	if err != nil {
+		return m.killFailedStartLocked(generation, events,
+			fmt.Sprintf("unable to deliver local control token to astrlink-core: %v", err))
+	}
 	s.controlToken = controlToken
 	s.observerToken = observerToken
 	s.phase = PhaseWaitingForReady
-	s.job = job
 
 	go m.monitor(generation, events)
 	time.AfterFunc(readyTimeout, func() {
@@ -568,13 +594,13 @@ func (m *Manager) Start() error {
 
 // killFailedStartLocked ends a process this start could not finish setting
 // up and records why.
-func (m *Manager) killFailedStartLocked(generation uint64, process child, message string) error {
-	m.s.pid = process.Pid()
-	event := lifecycleEvent{kind: eventFailureStopRequested, message: message}
-	if err := process.Kill(); err != nil {
-		event = lifecycleEvent{kind: eventFailureStopRequestFailed, message: message, killError: err.Error()}
+func (m *Manager) killFailedStartLocked(generation uint64, events <-chan processEvent, message string) error {
+	m.failGenerationAndStopLocked(generation, message)
+	if m.s.child != nil {
+		// A failed kill leaves the handle available for another stop. That
+		// stop must also be able to observe termination.
+		go m.monitor(generation, events)
 	}
-	m.s.lifecycle = transitionLifecycle(m.s.lifecycle, generation, event)
 	return errors.New(m.s.lastError)
 }
 
@@ -615,11 +641,11 @@ func (m *Manager) requestGracefulStop(ctx context.Context) (uint64, bool) {
 	baseURL, token, generation := s.ready.ControlURL, s.controlToken, s.generation
 	s.phase = PhaseStopping
 	s.lastError = ""
-	m.unlock()
+	m.publishAndUnlock()
 
 	err := m.client.Shutdown(ctx, baseURL, token)
 	m.lock()
-	defer m.unlock()
+	defer m.publishAndUnlock()
 	if err == nil {
 		if m.s.generation == generation && m.s.phase == PhaseStopping {
 			m.s.clearHandshake()
@@ -636,7 +662,7 @@ func (m *Manager) requestGracefulStop(ctx context.Context) (uint64, bool) {
 // requestStop kills Core. ok reports a stop to wait for.
 func (m *Manager) requestStop() (generation uint64, ok bool, err error) {
 	m.lock()
-	defer m.unlock()
+	defer m.publishAndUnlock()
 	s := &m.s
 	generation = s.generation
 	if s.phase == PhaseStopping {
@@ -660,13 +686,13 @@ func (m *Manager) requestStop() (generation uint64, ok bool, err error) {
 	}
 	// Keep the lock until the kill result is recorded so no reader sees an
 	// unconfirmed Stopping state.
-	process := s.child
-	s.child = nil
 	s.clearHandshake()
-	if err := process.Kill(); err != nil {
+	if err := s.child.Kill(); err != nil {
 		s.lifecycle = transitionLifecycle(s.lifecycle, generation, lifecycleEvent{kind: eventStopRequestFailed, message: err.Error()})
 		return 0, false, errors.New(s.lastError)
 	}
+	// Kill only requests termination. Keep the handle until the monitor
+	// confirms exit, even if the original process wait fails.
 	s.lifecycle = transitionLifecycle(s.lifecycle, generation, lifecycleEvent{kind: eventStopRequested})
 	return generation, true, nil
 }
@@ -702,7 +728,7 @@ func (m *Manager) waitUntilStopped(ctx context.Context, generation uint64, timeo
 				m.s.lifecycle = transitionLifecycle(m.s.lifecycle, generation, lifecycleEvent{kind: eventStopWaitTimedOut})
 			}
 			message := m.s.lastError
-			m.unlock()
+			m.publishAndUnlock()
 			if message == "" {
 				message = "timed out waiting for astrlink-core to terminate"
 			}
@@ -721,11 +747,78 @@ func (m *Manager) monitor(generation uint64, events <-chan processEvent) {
 		case processError:
 			log.Printf("astrlink: lost astrlink-core: %s", event.text)
 			m.handleProcessError(generation, event.text)
-			return
 		case processTerminated:
 			log.Printf("astrlink: astrlink-core exited: %s", event.text)
 			m.handleTerminated(generation, event.text)
 			return
+		}
+	}
+	m.waitForRetainedChild(generation)
+}
+
+// spawnProcess closes events after cmd.Wait returns. If that wait failed
+// without a ProcessState, the original process handle can still be waited
+// on directly. Never run a second wait concurrently with cmd.Wait.
+func (c *execChild) waitForExit() (string, error) {
+	state, err := c.cmd.Process.Wait()
+	if err != nil {
+		return "", err
+	}
+	return describeExit(state), nil
+}
+
+const (
+	retainedWaitInitialBackoff = 10 * time.Millisecond
+	retainedWaitMaxBackoff     = 250 * time.Millisecond
+)
+
+func (m *Manager) waitForRetainedChild(generation uint64) {
+	backoff := retainedWaitInitialBackoff
+	for {
+		m.lock()
+		current := m.s.child
+		process, ok := current.(interface{ waitForExit() (string, error) })
+		if m.s.generation != generation || !ok {
+			m.unlock()
+			return
+		}
+		changed := m.stateChanged
+		m.unlock()
+
+		termination, err := process.waitForExit()
+		if err == nil {
+			m.handleTerminated(generation, termination)
+			return
+		}
+		log.Printf("astrlink: unable to wait for astrlink-core: %v", err)
+		m.lock()
+		if m.s.generation != generation || m.s.child != current {
+			m.unlock()
+			return
+		}
+		stopping := m.s.phase == PhaseStopping
+		changedNow := m.stateChanged
+		m.unlock()
+		if changedNow != changed {
+			// A stop or phase change happened during waitForExit; retry immediately.
+			backoff = retainedWaitInitialBackoff
+			continue
+		}
+		if !stopping {
+			backoff = retainedWaitInitialBackoff
+			<-changed
+			continue
+		}
+		// Retry transient wait errors with bounded backoff while stopping so a
+		// stop request that entered PhaseStopping before the failure does not
+		// stall until its deadline.
+		timer := time.NewTimer(backoff)
+		select {
+		case <-changed:
+			timer.Stop()
+			backoff = retainedWaitInitialBackoff
+		case <-timer.C:
+			backoff = min(backoff*2, retainedWaitMaxBackoff)
 		}
 	}
 }
@@ -752,7 +845,7 @@ func (m *Manager) handleStdout(generation uint64, line string) {
 		m.config.Log(fmt.Sprintf("inference port %d is occupied; using 127.0.0.1:%d for this run", fallback.RequestedPort, fallback.ActivePort))
 	}
 	m.s.phase = PhaseHandshaking
-	m.unlock()
+	m.publishAndUnlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), handshakeTimeout)
 	defer cancel()
@@ -765,7 +858,7 @@ func (m *Manager) handleStdout(generation uint64, line string) {
 		return
 	}
 	m.lock()
-	defer m.unlock()
+	defer m.publishAndUnlock()
 	s := &m.s
 	if s.generation != generation || s.phase != PhaseHandshaking {
 		return
@@ -782,7 +875,7 @@ func (m *Manager) handleStdout(generation uint64, line string) {
 	})
 	time.AfterFunc(recoveryStabilityThreshold, func() {
 		m.lock()
-		defer m.unlock()
+		defer m.publishAndUnlock()
 		if m.s.generation == generation && m.s.phase == PhaseReady {
 			m.s.recoveryAttempt = 0
 		}
@@ -839,8 +932,8 @@ func (m *Manager) handleTerminated(generation uint64, termination string) {
 	s.clearHandshake()
 	s.clearProcessGuard()
 	m.sessions.clear()
-	shouldRecover := s.phase != PhaseStopped && s.autoRecover
-	m.unlock()
+	shouldRecover := s.phase != PhaseStopped && s.autoRecover && !s.shuttingDown
+	m.publishAndUnlock()
 	if shouldRecover {
 		m.scheduleRecovery()
 	}
@@ -849,7 +942,7 @@ func (m *Manager) handleTerminated(generation uint64, termination string) {
 func (m *Manager) scheduleRecovery() {
 	m.lock()
 	s := &m.s
-	if !s.autoRecover || s.child != nil || s.pid != 0 {
+	if s.shuttingDown || !s.autoRecover || s.child != nil || s.pid != 0 {
 		m.unlock()
 		return
 	}
@@ -861,7 +954,7 @@ func (m *Manager) scheduleRecovery() {
 		}
 		s.lastError = prefs.T(s.locale, "host.sidecar.recoveryStopped",
 			"message", message, "attempts", strconv.Itoa(int(maxRecoveryAttempts)))
-		m.unlock()
+		m.publishAndUnlock()
 		return
 	}
 	if !s.started {
@@ -872,7 +965,7 @@ func (m *Manager) scheduleRecovery() {
 	delay := recoveryDelay(s.recoveryAttempt)
 	s.recoveryScheduledAt = m.now().Add(delay)
 	generation := s.generation
-	m.unlock()
+	m.publishAndUnlock()
 
 	time.AfterFunc(delay, func() {
 		m.lock()
@@ -883,8 +976,12 @@ func (m *Manager) scheduleRecovery() {
 		}
 		if err := m.Start(); err != nil {
 			m.lock()
+			if m.s.shuttingDown {
+				m.unlock()
+				return
+			}
 			m.s.lastError = prefs.T(m.s.locale, "host.sidecar.recoveryFailed", "error", err.Error())
-			m.unlock()
+			m.publishAndUnlock()
 			m.scheduleRecovery()
 		}
 	})
@@ -892,14 +989,18 @@ func (m *Manager) scheduleRecovery() {
 
 func (m *Manager) handleProcessError(generation uint64, message string) {
 	m.lock()
-	defer m.unlock()
+	defer m.publishAndUnlock()
 	s := &m.s
 	if s.generation != generation {
 		return
 	}
+	// A failed wait neither confirms an in-flight stop nor calls for
+	// another kill after a failed one. The monitor still owns the wait.
+	if s.child != nil && (s.phase == PhaseStopping || s.phase == PhaseError) {
+		return
+	}
 	if s.phase == PhaseStopping {
 		s.lifecycle = transitionLifecycle(s.lifecycle, generation, lifecycleEvent{kind: eventProcessErrorWhileStopping})
-		s.child = nil
 		s.clearHandshake()
 		s.clearProcessGuard()
 		m.sessions.clear()
@@ -924,7 +1025,7 @@ func (m *Manager) failGenerationLocked(generation uint64, message string) {
 
 func (m *Manager) failGenerationAndStop(generation uint64, message string) {
 	m.lock()
-	defer m.unlock()
+	defer m.publishAndUnlock()
 	if m.s.generation != generation {
 		return
 	}
@@ -941,10 +1042,10 @@ func (m *Manager) failGenerationAndStopLocked(generation uint64, message string)
 	m.sessions.clear()
 	event := lifecycleEvent{kind: eventFailureWithoutChild, message: message}
 	if process := s.child; process != nil {
-		s.child = nil
 		if err := process.Kill(); err != nil {
 			event = lifecycleEvent{kind: eventFailureStopRequestFailed, message: message, killError: err.Error()}
 		} else {
+			s.child = nil
 			s.clearProcessGuard()
 			event = lifecycleEvent{kind: eventFailureStopRequested, message: message}
 		}
@@ -987,7 +1088,7 @@ func (m *Manager) PollObservers(ctx context.Context) error {
 		return err
 	}
 	m.lock()
-	defer m.unlock()
+	defer m.publishAndUnlock()
 	s := &m.s
 	s.observerSeenAt = time.Time{}
 	if observed.age != nil {

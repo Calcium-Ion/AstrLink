@@ -20,6 +20,7 @@ import (
 	"github.com/QuantumNous/astrlink/desktop/internal/control"
 	"github.com/QuantumNous/astrlink/desktop/internal/host"
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
+	"github.com/QuantumNous/astrlink/desktop/internal/shell"
 )
 
 type pluginTestRouter struct {
@@ -188,12 +189,19 @@ func TestPluginApprovalNativeWindow(t *testing.T) {
 		t.Fatal("old id remained live")
 	}
 	w.Key("Escape")
-	m.WaitUntil(time.Second, func() bool {
+	m.WaitUntil(time.Second, func() bool { return len(m.Surfaces()) == 0 })
+	// OnClosed runs on the ordered callback worker. Check its result there
+	// without ever blocking the graph on the presentation mutex.
+	cleared := make(chan bool, 1)
+	shell.Enqueue(func() {
 		f.a.pluginPresentation.Lock()
-		cleared := f.a.pluginPresentation.session == nil
+		cleared <- f.a.pluginPresentation.session == nil
 		f.a.pluginPresentation.Unlock()
-		return len(m.Surfaces()) == 0 && cleared
 	})
+	m.WaitUntil(time.Second, func() bool { return len(cleared) != 0 })
+	if !<-cleared {
+		t.Fatal("closed plugin session was retained")
+	}
 	if f.a.PluginReviewLive(old, second) || len(f.a.approvalSubscribers()) != 0 || f.p.Approvals.Current() == nil || m.Badge != 1 || m.Quits != 0 || len(f.router.finished) != 0 {
 		t.Fatal("Escape decided or leaked review")
 	}
@@ -206,6 +214,41 @@ func TestPluginApprovalNativeWindow(t *testing.T) {
 	m.WaitUntil(time.Second, func() bool { return len(m.Surfaces()) == 0 && m.Badge == 0 })
 	if len(f.caller.apply) != 0 || f.router.attached.Load() != 0 {
 		t.Fatal("deny applied or attached")
+	}
+}
+
+func TestPluginApprovalCloseReleasesStateBeforeGraphCleanup(t *testing.T) {
+	for _, action := range []string{"escape", "decided"} {
+		t.Run(action, func(t *testing.T) {
+			m, a, run := windowModel(t, core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop})
+			state := &a.pluginPresentation
+			s := &pluginSession{displayedID: "pending"}
+			cleaned := false
+			run(func() {
+				s.window = shell.NewNativeWindow(control.PluginApprovalLabel,
+					shell.NativeWindowOptions{Width: 460, Height: 600},
+					func(cx *core.Scope, _ func(func())) core.Node {
+						cx.Cleanup(func() {
+							cleaned = true
+							// Fail immediately instead of deadlocking the graph.
+							if !state.TryLock() {
+								t.Error("presentation lock held during graph cleanup")
+								return
+							}
+							state.Unlock()
+						})
+						return core.View{}
+					})
+			})
+			state.session, state.presentedID = s, s.displayedID
+			p := pluginApproval{a}
+			if action == "escape" {
+				p.queueClose(s, run)
+			} else {
+				run(func() { p.Decided(control.PluginApprovalFinished{ID: s.displayedID}) })
+			}
+			m.WaitUntil(time.Second, func() bool { return cleaned })
+		})
 	}
 }
 

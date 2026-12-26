@@ -32,15 +32,17 @@ func windowsUpdateSysProcAttr() *syscall.SysProcAttr {
 	}
 }
 
-func installPlatform(work, dir, target, _ string) (bool, error) {
-	return installPlatformWithParent(work, dir, target, os.Getpid(), relaunchArgs(os.Args[1:]))
-}
-
-func installPlatformWithParent(work, dir, target string, parentPID int, launchArgs []string) (bool, error) {
+func preparePlatform(work, dir, target, _ string) (commitUpdate, error) {
 	plan, err := planFiles(dir, target, "AstrLink.exe")
 	if err != nil {
-		return false, err
+		return nil, err
 	}
+	return func() (bool, error) {
+		return installPlatformWithParent(work, dir, target, plan, os.Getpid(), relaunchArgs(os.Args[1:]))
+	}, nil
+}
+
+func installPlatformWithParent(work, dir, target string, plan filePlan, parentPID int, launchArgs []string) (bool, error) {
 	var args []string
 	for _, arg := range launchArgs {
 		args = append(args, syscall.EscapeArg(arg))
@@ -65,6 +67,9 @@ func installPlatformWithParent(work, dir, target string, parentPID int, launchAr
 	cmd.Dir = work
 	cmd.SysProcAttr = windowsUpdateSysProcAttr()
 	if err = startWindowsHelper(cmd, filepath.Join(work, windowsHelperReadyFile), windowsHelperStartTimeout); err != nil {
+		// A failed ready-file write can leave the preflight directory behind.
+		// Only remove it if empty so a real rollback backup is preserved.
+		_ = os.Remove(filepath.Join(work, "backup"))
 		return false, err
 	}
 	return true, nil
@@ -82,69 +87,88 @@ func startWindowsHelper(cmd *exec.Cmd, readyPath string, timeout time.Duration) 
 }
 
 func waitWindowsHelperReady(cmd *exec.Cmd, readyPath string, timeout time.Duration) error {
+	abort := func() {
+		_ = cmd.Process.Kill()
+		reapWithTimeout(cmd, 2*time.Second)
+	}
 	handle, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(cmd.Process.Pid))
 	if err != nil {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+		abort()
 		return fmt.Errorf("inspect update helper: %w", err)
 	}
 	defer windows.CloseHandle(handle)
 
-	wantPID := strconv.Itoa(cmd.Process.Pid)
-	deadline := time.Now().Add(timeout)
-	ticker := time.NewTicker(windowsHelperPollInterval)
-	defer ticker.Stop()
-	for {
+	checkRunning := func() error {
 		wait, waitErr := windows.WaitForSingleObject(handle, 0)
 		if waitErr != nil {
-			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
+			abort()
 			return fmt.Errorf("wait update helper: %w", waitErr)
 		}
 		if wait == windows.WAIT_OBJECT_0 {
 			var code uint32
 			_ = windows.GetExitCodeProcess(handle, &code)
-			_ = cmd.Wait()
+			reapWithTimeout(cmd, 2*time.Second)
 			return fmt.Errorf("update helper exited before starting (exit code %d)", code)
+		}
+		return nil
+	}
+	wantPID := strconv.Itoa(cmd.Process.Pid)
+	deadline := time.Now().Add(timeout)
+	ticker := time.NewTicker(windowsHelperPollInterval)
+	defer ticker.Stop()
+	for {
+		if err := checkRunning(); err != nil {
+			return err
 		}
 		if data, readErr := os.ReadFile(readyPath); readErr == nil && strings.TrimSpace(string(data)) == wantPID {
 			// Re-verify the helper is still alive before releasing it.
-			wait, waitErr = windows.WaitForSingleObject(handle, 0)
-			if waitErr != nil {
-				_ = cmd.Process.Kill()
-				_ = cmd.Wait()
-				return fmt.Errorf("wait update helper: %w", waitErr)
-			}
-			if wait == windows.WAIT_OBJECT_0 {
-				var code uint32
-				_ = windows.GetExitCodeProcess(handle, &code)
-				_ = cmd.Wait()
-				return fmt.Errorf("update helper exited before starting (exit code %d)", code)
+			if err := checkRunning(); err != nil {
+				return err
 			}
 			_ = cmd.Process.Release()
 			return nil
 		}
 		if time.Now().After(deadline) {
-			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
+			abort()
 			return errors.New("update helper timed out before starting")
 		}
 		<-ticker.C
 	}
 }
 
+// A failed Kill must not keep the updater waiting for a hung helper.
+func reapWithTimeout(cmd *exec.Cmd, timeout time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+	}
+}
+
 // Use literal paths, retry locked workers, and keep the plan, journal and
 // remaining backups on failure. Never remove a directory from the install.
+// PowerShell 5.1 Start-Process treats brackets in paths as wildcards.
 const replaceWindows = `
 $ErrorActionPreference = 'Stop'
 $work = $PWD.Path
 $p = Get-Content -LiteralPath .\plan.json -Raw -Encoding UTF8 | ConvertFrom-Json
-$readyTmp = Join-Path $work 'helper-ready.tmp'
-[IO.File]::WriteAllText($readyTmp, "$PID")
-[IO.File]::Move($readyTmp, (Join-Path $work 'helper-ready'))
-Wait-Process -Id $p.Parent -ErrorAction SilentlyContinue
+if (-not (Test-Path -LiteralPath $p.Target -PathType Container)) { throw 'Invalid update target' }
+if (-not (Test-Path -LiteralPath $p.Dir -PathType Container)) { throw 'Invalid update payload' }
+$parentExited = $false
 $backup = New-Item -ItemType Directory -Path .\backup
 $journal = [Collections.Stack]::new()
+function Start-AstrLink($exePath, $workDir, $argList) {
+  $psi = [Diagnostics.ProcessStartInfo]::new()
+  $psi.FileName = $exePath
+  $psi.WorkingDirectory = $workDir
+  $psi.UseShellExecute = $false
+  if ($argList) { $psi.Arguments = ($argList -join ' ') }
+  [void][Diagnostics.Process]::Start($psi)
+}
 function Move-WithRetry($a, $b) {
   for ($n=0; ; $n++) {
     try {
@@ -164,17 +188,37 @@ function Move-Entry($from, $to, $name) {
   @($b,$a) | ConvertTo-Json -Compress | Add-Content -LiteralPath .\rollback.jsonl -Encoding UTF8
 }
 $exe = Join-Path $p.Target 'AstrLink.exe'
+$parentProc = [Diagnostics.Process]::GetProcessById([int]$p.Parent)
 try {
+  try {
+    # Pin the parent before signaling readiness. PowerShell can return null for a failed property getter.
+    $null = $parentProc.Handle
+    if ($null -eq $parentProc.Handle) { throw 'Cannot open parent process' }
+    $readyTmp = Join-Path $work 'helper-ready.tmp'
+    [IO.File]::WriteAllText($readyTmp, "$PID")
+    [IO.File]::Move($readyTmp, (Join-Path $work 'helper-ready'))
+    if (-not $parentProc.WaitForExit(30000)) { throw 'Parent process did not exit within 30s' }
+  } finally {
+    $parentProc.Dispose()
+  }
+  $parentExited = $true
   foreach ($name in $p.Old) {
     if (Test-Path -LiteralPath (Join-Path $p.Target $name)) { Move-Entry $p.Target $backup.FullName $name }
   }
   foreach ($name in $p.New) { Move-Entry $p.Dir $p.Target $name }
-  $launch = @{ FilePath=$exe; WorkingDirectory=$p.Target }
-  if ($p.Args) { $launch.ArgumentList=$p.Args }
-  Start-Process @launch
+  Start-AstrLink $exe $p.Target $p.Args
+  # Cleanup failure must never roll back a running update.
+  try {
+    Set-Location -LiteralPath $p.Target
+    [Environment]::CurrentDirectory = $p.Target
+    for ($n=0; $n -lt 8; $n++) {
+      try { Remove-Item -LiteralPath $work -Recurse -Force; break }
+      catch { Start-Sleep -Milliseconds 250 }
+    }
+  } catch { }
 } catch {
-  $updateError = $_ | Out-String
-  try { $updateError | Set-Content -LiteralPath .\update-error.txt -Encoding UTF8 } catch { }
+  try { $_ | Out-String | Set-Content -LiteralPath .\update-error.txt -Encoding UTF8 } catch { }
+  if (-not $parentExited) { throw }
   $rollbackFailed = $false
   while ($journal.Count) {
     $move = $journal.Pop()
@@ -185,17 +229,11 @@ try {
     }
   }
   if ((-not $rollbackFailed) -and (Test-Path -LiteralPath $exe -PathType Leaf)) {
-    Start-Process -FilePath $exe -WorkingDirectory $p.Target
+    Start-AstrLink $exe $p.Target $p.Args
   } elseif ($rollbackFailed) {
     $message = "Rollback incomplete. AstrLink was not restarted. Recover manually using $work\backup and $work\rollback.jsonl."
     $message | Set-Content -LiteralPath .\rollback-error.txt -Encoding UTF8
     throw $message
   }
   throw
-}
-Set-Location -LiteralPath $p.Target
-[Environment]::CurrentDirectory = $p.Target
-for ($n=0; $n -lt 8; $n++) {
-  try { Remove-Item -LiteralPath $work -Recurse -Force; break }
-  catch { Start-Sleep -Milliseconds 250 }
 }`

@@ -4,6 +4,6 @@ package updates
 
 import "errors"
 
-func installPlatform(_, _, _, _ string) (bool, error) {
-	return false, errors.New("unsupported update platform")
+func preparePlatform(_, _, _, _ string) (commitUpdate, error) {
+	return nil, errors.New("unsupported update platform")
 }
