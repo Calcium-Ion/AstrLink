@@ -285,7 +285,12 @@ func (r *Relay) connect(socket net.Conn) {
 		_ = out.Encode(reply{Error: "working directory must be an existing absolute directory"})
 		return
 	}
-	if h.Role != nil {
+	if h.Role != nil && h.Mode == "stdio" {
+		if err := r.bindStdioRole(&h); err != nil {
+			_ = out.Encode(reply{Error: err.Error()})
+			return
+		}
+	} else if h.Role != nil {
 		if !async {
 			_ = out.Encode(reply{Error: "roles require a relay task"})
 			return
@@ -526,6 +531,10 @@ func (r *Relay) addTurn(c *connection, prompt, session, directory, task string, 
 			t.ID = c.tag.ID
 		}
 		t.log.taskAttachments = attachments
+		if c.roles != nil {
+			role := c.roles.ready[session].run
+			t.Role = &role
+		}
 		if c.remote != nil {
 			t.Worker = c.remote.grant.Worker
 			t.Device = c.remote.grant.Name

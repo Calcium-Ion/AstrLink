@@ -7,7 +7,7 @@ import {
   editorNames,
   editorSnippet,
   launcherArgs,
-  shellQuote,
+  launcherSuffix,
   type RelayEditorChange,
   type RelayEditorID,
   type RelayEditorLine,
@@ -27,10 +27,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { ClientMark } from "@/components/ClientMark";
-import { CopyableValue } from "@/components/CopyableValue";
 import { FileDiff, type FileDiffLine } from "@/components/FileDiff";
 import { FormMessage } from "@/components/FormMessage";
-import { HelpDisclosure } from "@/components/HelpDisclosure";
 import { LoadingState } from "@/components/LoadingState";
 import { StatusBadge } from "@/components/StatusBadge";
 import { Copy } from "@/components/icons";
@@ -41,16 +39,12 @@ function tilde(path: string, launcher: string) {
   return home && path.startsWith(home) ? `~${path.slice(home.length)}` : path;
 }
 
-function suffixOf(instance: string) {
-  return instance === "default" ? " · AstrLink" : " · AstrLink Dev";
-}
-
 function entryLines(
   editor: RelayEditorID,
   launcher: RelayLauncher,
   line: RelayEditorLine,
 ): FileDiffLine[] {
-  const args = launcherArgs(launcher, line.route ?? "")
+  const args = launcherArgs(launcher, { id: line.route ?? "" })
     .map((arg) => JSON.stringify(arg))
     .join(", ");
   return [
@@ -158,7 +152,12 @@ export function ACPEditorDialog({
       const picked = listed.filter((route) => chosen.includes(route.id));
       feedback.copy(
         "json",
-        editorSnippet(editor, launcher, picked, suffixOf(launcher.instance)),
+        editorSnippet(
+          editor,
+          launcher,
+          picked,
+          launcherSuffix(launcher.instance),
+        ),
       );
     } catch (cause) {
       setError(String(cause));
@@ -311,84 +310,6 @@ export function ACPEditorDialog({
             </Button>
           </div>
         </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-export function ACPStdioDialog({
-  routes,
-  onClose,
-}: {
-  routes: RelayRoute[];
-  onClose: () => void;
-}) {
-  const t = useT();
-  const [launcher, setLauncher] = useState<RelayLauncher | null>(null);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    let active = true;
-    getRelayLauncher()
-      .then((next) => active && setLauncher(next))
-      .catch((cause) => active && setError(String(cause)));
-    return () => {
-      active = false;
-    };
-  }, []);
-  return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open) onClose();
-      }}
-    >
-      <DialogContent className="sm:max-w-xl">
-        <DialogHeader>
-          <DialogTitle>{t("acpRelay.other.title")}</DialogTitle>
-          <DialogDescription>
-            {t("acpRelay.other.description")}
-          </DialogDescription>
-        </DialogHeader>
-        {error && <FormMessage tone="error">{error}</FormMessage>}
-        {!launcher ? (
-          !error && (
-            <LoadingState
-              className="w-full py-6"
-              label={t("common.checking")}
-            />
-          )
-        ) : !routes.length ? (
-          <FormMessage>{t("acpRelay.other.noRoutes")}</FormMessage>
-        ) : (
-          <div className="grid min-w-0 gap-4">
-            {routes.map((route) => (
-              <CopyableValue
-                key={route.id}
-                variant="block"
-                label={route.name}
-                value={[launcher.path, ...launcherArgs(launcher, route.id)]
-                  .map(shellQuote)
-                  .join(" ")}
-                placeholder=""
-                copyLabel={t("acpRelay.other.copyCommand")}
-              />
-            ))}
-            <HelpDisclosure title={t("acpRelay.other.json")}>
-              <CopyableValue
-                variant="block"
-                label="agent_servers"
-                value={editorSnippet(
-                  null,
-                  launcher,
-                  routes,
-                  suffixOf(launcher.instance),
-                )}
-                placeholder=""
-                copyLabel={t("acpRelay.other.copyJSON")}
-              />
-            </HelpDisclosure>
-          </div>
-        )}
       </DialogContent>
     </Dialog>
   );

@@ -14,6 +14,7 @@ import {
   candidateStatus,
   editorNames,
   sharedRoutes,
+  stdioClients,
   usersOf,
   type AgentRow,
   type RelayAction,
@@ -22,6 +23,7 @@ import {
   type RelayEditorStatus,
   type RelayRoute,
   type RelayStatus,
+  type StdioPreset,
 } from "./acp-relay-model";
 import {
   defaultDelegateApproval,
@@ -44,12 +46,14 @@ import {
 } from "./ACPRelayStatus";
 import { ACPRouteDialog } from "./ACPRouteDialog";
 import { ACPAgentDialog } from "./ACPAgentDialog";
-import { ACPEditorDialog, ACPStdioDialog } from "./ACPEditorDialog";
+import { ACPEditorDialog } from "./ACPEditorDialog";
+import { ACPStdioDialog } from "./ACPStdioDialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { AgentToolIcon } from "@/components/AgentToolIcon";
+import { ClientHostMark, clientHostName } from "@/components/ClientTypeIcon";
 import { ClientMark } from "@/components/ClientMark";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { CopyableValue } from "@/components/CopyableValue";
@@ -612,8 +616,9 @@ function FirstUse({
     >
       <section className="grid gap-2 rounded-md border p-4">
         <h3 className="flex items-center gap-2 text-sm font-semibold">
-          <ClientMark client="zed" size={16} />
-          <ClientMark client="jetbrains" size={16} />
+          {stdioClients.map((host) => (
+            <ClientHostMark key={host} clientHost={host} size={16} />
+          ))}
           {t("acpRelay.firstUse.editorTitle")}
         </h3>
         <p className="text-xs text-text-secondary">
@@ -669,21 +674,75 @@ function FirstUse({
   );
 }
 
+function EditorSettings({
+  editors,
+  shared,
+  onEditor,
+}: {
+  editors: RelayEditorStatus[] | null;
+  shared: RelayRoute[];
+  onEditor: (editor: RelayEditorID) => void;
+}) {
+  const t = useT();
+  return (
+    <HelpDisclosure title={t("acpRelay.editors.settings")}>
+      <ul className="rounded-md border text-foreground">
+        {(["zed", "jetbrains"] as const).map((editor) => {
+          const editorStatus = editors?.find((item) => item.editor === editor);
+          const { line, missing, stale } = editorLine(
+            editor,
+            editorStatus,
+            shared,
+            t,
+          );
+          const connected = Boolean(editorStatus?.entries.length);
+          const needs = connected && (missing.length > 0 || stale);
+          return (
+            <CallerRow
+              key={editor}
+              icon={<ClientMark client={editor} size={20} />}
+              title={editorNames[editor]}
+              line={<StatusLine line={line} />}
+              action={
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={needs ? "default" : connected ? "ghost" : "outline"}
+                  disabled={!editors}
+                  onClick={() => onEditor(editor)}
+                >
+                  {needs
+                    ? missing.length
+                      ? t("acpRelay.editors.sync", {
+                          count: missing.length,
+                        })
+                      : t("acpRelay.editors.repair")
+                    : t(
+                        connected
+                          ? "acpRelay.editors.manage"
+                          : "acpRelay.editors.connect",
+                      )}
+                </Button>
+              }
+            />
+          );
+        })}
+      </ul>
+    </HelpDisclosure>
+  );
+}
+
 function CallersPanel({
   status,
-  editors,
   tools,
   busy,
-  onEditor,
   onStdio,
   onInstall,
 }: {
   status: RelayStatus;
-  editors: RelayEditorStatus[] | null;
   tools: AgentInstallStatus | null;
   busy: boolean;
-  onEditor: (editor: RelayEditorID) => void;
-  onStdio: () => void;
+  onStdio: (preset: StdioPreset) => void;
   onInstall: (tool: AgentToolStatus) => void;
 }) {
   const t = useT();
@@ -720,45 +779,27 @@ function CallersPanel({
               hint={t("acpRelay.editors.hint")}
             />
             <ul>
-              {(["zed", "jetbrains"] as const).map((editor) => {
-                const editorStatus = editors?.find(
-                  (item) => item.editor === editor,
-                );
-                const { line, missing, stale } = editorLine(
-                  editor,
-                  editorStatus,
-                  shared,
-                  t,
-                );
-                const connected = Boolean(editorStatus?.entries.length);
-                const needs = connected && (missing.length > 0 || stale);
+              {stdioClients.map((host) => {
+                const name = clientHostName(host);
                 return (
                   <CallerRow
-                    key={editor}
-                    icon={<ClientMark client={editor} size={20} />}
-                    title={editorNames[editor]}
-                    line={<StatusLine line={line} />}
+                    key={host}
+                    icon={<ClientHostMark clientHost={host} size={20} />}
+                    title={name}
+                    line={
+                      <p className="truncate text-xs text-text-secondary">
+                        {t(`acpRelay.other.hints.${host}`)}
+                      </p>
+                    }
                     action={
                       <Button
                         type="button"
                         size="sm"
-                        variant={
-                          needs ? "default" : connected ? "ghost" : "outline"
-                        }
-                        disabled={!editors}
-                        onClick={() => onEditor(editor)}
+                        variant="outline"
+                        aria-label={t("acpRelay.other.openPreset", { name })}
+                        onClick={() => onStdio(host)}
                       >
-                        {needs
-                          ? missing.length
-                            ? t("acpRelay.editors.sync", {
-                                count: missing.length,
-                              })
-                            : t("acpRelay.editors.repair")
-                          : t(
-                              connected
-                                ? "acpRelay.editors.manage"
-                                : "acpRelay.editors.connect",
-                            )}
+                        {t("acpRelay.other.showPreset")}
                       </Button>
                     }
                   />
@@ -777,7 +818,7 @@ function CallersPanel({
                     type="button"
                     size="sm"
                     variant="ghost"
-                    onClick={onStdio}
+                    onClick={() => onStdio("generic")}
                   >
                     {t("acpRelay.other.action")}
                   </Button>
@@ -855,7 +896,7 @@ export function ACPRelaySetup({
   const [detail, setDetail] = useState("");
   const [edit, setEdit] = useState<RelayRoute | "new" | null>(null);
   const [editor, setEditor] = useState<RelayEditorID | null>(null);
-  const [stdio, setStdio] = useState(false);
+  const [stdio, setStdio] = useState<StdioPreset | null>(null);
   const [install, setInstall] = useState<AgentToolStatus | null>(null);
   const [installing, setInstalling] = useState(false);
   const [policy, setPolicy] = useState<ApprovalPolicy>(defaultDelegateApproval);
@@ -934,11 +975,9 @@ export function ACPRelaySetup({
         />
         <CallersPanel
           status={status}
-          editors={editors}
           tools={tools}
           busy={busy || installing}
-          onEditor={setEditor}
-          onStdio={() => setStdio(true)}
+          onStdio={setStdio}
           onInstall={(tool) => {
             const skill = tool.skills.find((s) => s.id === "acp-delegate");
             setPolicy(skill?.approval ?? defaultDelegateApproval);
@@ -984,8 +1023,22 @@ export function ACPRelaySetup({
       )}
       {stdio && (
         <ACPStdioDialog
-          routes={sharedRoutes(status)}
-          onClose={() => setStdio(false)}
+          initialPreset={stdio}
+          editorSettings={
+            <EditorSettings
+              editors={editors}
+              shared={sharedRoutes(status)}
+              onEditor={(id) => {
+                setStdio(null);
+                setEditor(id);
+              }}
+            />
+          }
+          roles={status.roles}
+          routes={sharedRoutes(status).filter(
+            (route) => routeReady(route) && !route.projects?.length,
+          )}
+          onClose={() => setStdio(null)}
         />
       )}
       <ConfirmDialog

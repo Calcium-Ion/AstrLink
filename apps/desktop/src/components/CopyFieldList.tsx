@@ -20,6 +20,8 @@ export interface CopyField {
   copyFailed?: string;
   /** A choice made from a list, shown as text with nothing to copy. */
   plain?: boolean;
+  /** Show every character of long launch commands or paths. */
+  wrap?: boolean;
 }
 
 /**
@@ -85,7 +87,12 @@ export function CopyFieldList({
                 <span className="block truncate">{field.value}</span>
               ) : (
                 <code
-                  className="block truncate font-mono select-text"
+                  className={cn(
+                    "block font-mono select-text",
+                    field.wrap
+                      ? "whitespace-pre-wrap [overflow-wrap:anywhere]"
+                      : "truncate",
+                  )}
                   title={field.value}
                 >
                   {field.value}

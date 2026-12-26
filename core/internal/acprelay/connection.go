@@ -28,6 +28,7 @@ type connection struct {
 	permissions map[string]*pendingPermission
 	directories map[string]string
 	setups      map[string]sessionSetup
+	roles       *stdioRoles
 }
 
 type sessionSetup struct {
@@ -132,6 +133,9 @@ func (c *connection) stream(ctx context.Context, input *bufio.Reader, socket net
 		return
 	}
 	_ = socket.SetDeadline(time.Time{})
+	if c.hello.Mode == "stdio" && c.hello.bound != nil {
+		c.roles = newStdioRoles()
+	}
 	client, agent := frames(ctx, input), frames(ctx, bufio.NewReader(stdout))
 	deliver := c.hook.bindDim(ctx, stdin, agent, func(f frame) error {
 		return c.deliver(ctx, socket, stdin, f)
@@ -194,6 +198,15 @@ func (c *connection) stream(ctx context.Context, input *bufio.Reader, socket net
 				}
 				f.raw = append(f.raw, '\n')
 			}
+			if c.roles != nil {
+				if err := c.roles.beforeClient(c, &f); err != nil {
+					_ = socket.SetWriteDeadline(time.Now().Add(30 * time.Second))
+					if len(f.m.ID) > 0 && json.NewEncoder(socket).Encode(roleFailure(f.m.ID, err)) != nil {
+						return
+					}
+					continue
+				}
+			}
 			c.fromClient(f.m)
 			if c.hook.beforeSend(f.m) != nil {
 				return
@@ -242,6 +255,11 @@ func (c *connection) deliver(ctx context.Context, socket net.Conn, stdin io.Writ
 		return nil
 	}
 	_ = socket.SetWriteDeadline(time.Now().Add(30 * time.Second))
+	if c.roles != nil {
+		if consumed, err := c.roles.receive(c, stdin, &f); consumed || err != nil {
+			return err
+		}
+	}
 	if replacement := c.fromAgent(f.m); replacement != nil {
 		if replacement.Method == "" {
 			// Respond here: this loop also consumes the desktop action queue.
@@ -271,9 +289,12 @@ func (c *connection) fromClient(m message) {
 				c.hello.Client = short(p.ClientInfo.Name, 64)
 			}
 		}
-	case "session/new", "session/load", "session/resume":
+	case "session/new", "session/load", "session/resume", "session/fork":
 		var p struct{ Cwd, SessionID string }
 		if json.Unmarshal(m.Params, &p) == nil {
+			if m.Method == "session/fork" || m.Method == "session/new" {
+				p.SessionID = ""
+			}
 			if len(c.setups) < 512 {
 				c.setups[id] = sessionSetup{p.Cwd, p.SessionID}
 			}

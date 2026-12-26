@@ -247,19 +247,65 @@ export interface RelayEditorChange {
   backup?: string;
 }
 
-/** Another ACP client starts `<path> --instance <instance> stdio <route>`. */
+/** Another ACP client starts a local route or single role over stdio. */
 export interface RelayLauncher {
   path: string;
   instance: string;
 }
+
+export const stdioClients = ["lody", "t3_code", "paseo"] as const;
+export type StdioPreset = (typeof stdioClients)[number] | "generic";
 
 export const editorNames: Record<RelayEditorID, string> = {
   zed: catalogClientName("zed"),
   jetbrains: catalogClientName("jetbrains"),
 };
 
-export function launcherArgs(launcher: RelayLauncher, route: string) {
-  return ["--instance", launcher.instance, "stdio", route];
+export function launcherSuffix(instance: string) {
+  return instance === "default" ? " · AstrLink" : " · AstrLink Dev";
+}
+
+export interface LauncherTarget {
+  id: string;
+  name: string;
+  role?: boolean;
+}
+
+export function launcherArgs(
+  launcher: RelayLauncher,
+  target: Pick<LauncherTarget, "id" | "role">,
+) {
+  return [
+    "--instance",
+    launcher.instance,
+    "stdio",
+    ...(target.role ? ["--role"] : []),
+    target.id,
+  ];
+}
+
+/** Lody parses a quoted command line directly into argv. */
+export function launcherCommand(
+  launcher: RelayLauncher,
+  target: LauncherTarget,
+) {
+  return [launcher.path, ...launcherArgs(launcher, target)]
+    .map(shellQuote)
+    .join(" ");
+}
+
+/** Paseo allows lowercase letters, digits and hyphens. Escape both separators
+ * so team_code and team-code can coexist. Keep the route argument literal. */
+export function paseoSnippet(launcher: RelayLauncher, target: LauncherTarget) {
+  const prefix = launcher.instance === "default" ? "astrlink" : "dev-astrlink";
+  const key = target.id.replaceAll("-", "--").replaceAll("_", "-u-");
+  const id = target.role ? `${prefix}-role-${key}` : `${prefix}-${key}`;
+  const provider = {
+    extends: "acp",
+    label: (target.name || target.id) + launcherSuffix(launcher.instance),
+    command: [launcher.path, ...launcherArgs(launcher, target)],
+  };
+  return JSON.stringify({ agents: { providers: { [id]: provider } } }, null, 2);
 }
 
 /** The agent_servers JSON a user pastes into an editor by hand. */
@@ -274,7 +320,7 @@ export function editorSnippet(
     servers[`${route.name || route.id}${suffix}`] = {
       ...(editor === "zed" ? { type: "custom" } : {}),
       command: launcher.path,
-      args: launcherArgs(launcher, route.id),
+      args: launcherArgs(launcher, route),
     };
   }
   return JSON.stringify({ agent_servers: servers }, null, 2);

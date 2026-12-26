@@ -383,6 +383,8 @@ func (r *Relay) bindRole(h *hello) error {
 	h.instructions = v.Instructions
 	rr := RoleRun{ID: v.ID, Executor: v.Executor, Name: v.Name, Revision: currentRev, Selection: q.Selection, Reason: q.Reason, Configured: v.SessionSettings, Requested: v.SessionSettings, State: "starting"}
 	switch {
+	case h.Mode == "stdio":
+		// The native client always owns permission requests.
 	case h.Approval == "manual":
 		h.Approval, rr.Approval = "", "manual"
 	case v.Approval == "auto":

@@ -21,7 +21,7 @@ const (
 	t3UserRequestClose      = "</user_request>"
 )
 
-// detectClientHost identifies the host orchestrator (T3 Code or Paseo) from
+// detectClientHost identifies the host orchestrator from
 // inbound HTTP headers, injected orchestration instructions, MCP tool catalogs,
 // and protocol envelopes. It reads local request metadata only and never alters
 // outbound requests.
@@ -37,6 +37,9 @@ func detectClientHost(header http.Header, protocol contract.ProtocolID, fields m
 	}
 	if host := detectClientHostFromTools(fields["tools"]); host != "" {
 		return host
+	}
+	if hasLodyEnvelope(protocol, fields) {
+		return contract.ClientHostLody
 	}
 	if hasPaseoEnvelope(protocol, fields) {
 		return contract.ClientHostPaseo
@@ -81,15 +84,20 @@ func toolMCPServerAndName(namespace, name string) (server, leaf string, ok bool)
 		return server, leaf, server != ""
 	}
 	if rest, matched := strings.CutPrefix(name, "mcp_"); matched && rest != "" {
-		if candidate, tool, has := strings.Cut(rest, "_"); has && isT3MCPServer(candidate) {
+		if candidate, tool, has := strings.Cut(rest, "_"); has && (isT3MCPServer(candidate) || candidate == "lody") {
 			return candidate, tool, true
 		}
 	}
 	if candidate, tool, has := strings.Cut(name, "."); has && candidate != "" && tool != "" {
 		return candidate, tool, true
 	}
-	if candidate, tool, has := strings.Cut(name, "_"); has && isT3OpenCodeServer(candidate) && tool != "" {
-		return candidate, tool, true
+	if candidate, tool, has := strings.Cut(name, "_"); has && tool != "" {
+		if isT3OpenCodeServer(candidate) || candidate == "lody" && strings.HasPrefix(tool, "lody_") {
+			return candidate, tool, true
+		}
+	}
+	if isBareLodyTool(name) {
+		return "lody", name, true
 	}
 	return "", "", false
 }
@@ -98,23 +106,26 @@ func detectClientHostFromTools(raw json.RawMessage) contract.ClientHost {
 	if len(raw) == 0 {
 		return ""
 	}
-	if !bytes.Contains(raw, []byte("t3-code")) && !bytes.Contains(raw, []byte("t3_code")) && !bytes.Contains(raw, []byte("paseo")) {
+	if !bytes.Contains(raw, []byte("t3-code")) && !bytes.Contains(raw, []byte("t3_code")) &&
+		!bytes.Contains(raw, []byte("paseo")) && !bytes.Contains(raw, []byte("lody")) {
 		return ""
 	}
-	hasPaseo := false
-	foundT3 := false
+	var host contract.ClientHost
 	checkName := func(name string) {
-		if foundT3 || name == "" {
+		if name == "" {
 			return
 		}
 		server, _, ok := toolMCPServerAndName("", name)
 		if !ok {
 			return
 		}
-		if isT3MCPServer(server) {
-			foundT3 = true
-		} else if isPaseoMCPServer(server) {
-			hasPaseo = true
+		switch {
+		case isT3MCPServer(server):
+			host = contract.ClientHostT3Code
+		case isPaseoMCPServer(server):
+			host = contract.ClientHostPaseo
+		case server == "lody" && host == "":
+			host = contract.ClientHostLody
 		}
 	}
 	ojson.ParseBytes(raw).ForEach(func(_, tool ojson.Result) bool {
@@ -129,18 +140,12 @@ func detectClientHostFromTools(raw json.RawMessage) contract.ClientHost {
 			}
 			decls.ForEach(func(_, decl ojson.Result) bool {
 				checkName(decl.Get("name").Str)
-				return !foundT3
+				return host != contract.ClientHostT3Code
 			})
 		}
-		return !foundT3
+		return host != contract.ClientHostT3Code
 	})
-	if foundT3 {
-		return contract.ClientHostT3Code
-	}
-	if hasPaseo {
-		return contract.ClientHostPaseo
-	}
-	return ""
+	return host
 }
 
 func hasT3Instructions(protocol contract.ProtocolID, fields map[string]json.RawMessage) bool {

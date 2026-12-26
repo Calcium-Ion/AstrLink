@@ -91,9 +91,7 @@ func (scanner *usageScanner) reset(protocol contract.ProtocolID, streaming bool)
 }
 
 // watchSpawns makes the scanner collect the subagent tool calls the response
-// makes, for subagents that carry no thread ids: Paseo create_agent calls,
-// T3 Code delegate_task calls, and, when deepSeek is set, DeepSeek Harness
-// subagent calls.
+// makes for Lody, Paseo, T3 Code and optionally DeepSeek Harness.
 func (scanner *usageScanner) watchSpawns(deepSeek bool) {
 	if scanner == nil {
 		return

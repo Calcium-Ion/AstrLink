@@ -1120,8 +1120,7 @@ func (handler *Handler) startRecordSession(request *http.Request, classified Req
 		session.fingerprinter, session.linkFingerprinter = fingerprinter, linkFingerprinter
 		session.observeContext(classified.context, contextFingerprinter)
 		if session.linkFingerprinter != nil {
-			// Paseo, T3 Code, and DeepSeek Harness subagents carry no thread
-			// ids; the prompts this conversation gives them are how they find it.
+			// For agents without parent thread IDs, match the delegated prompts.
 			session.scanner.watchSpawns(session.clientType == contract.ClientDeepSeekHarness)
 		}
 	}

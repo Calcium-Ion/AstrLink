@@ -40,7 +40,7 @@ export const CLIENT_TYPES = [
 
 export type ClientType = (typeof CLIENT_TYPES)[number];
 
-export const CLIENT_HOSTS = ["paseo", "t3_code"] as const;
+export const CLIENT_HOSTS = ["lody", "paseo", "t3_code"] as const;
 
 export type ClientHost = (typeof CLIENT_HOSTS)[number];
 

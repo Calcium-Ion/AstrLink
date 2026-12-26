@@ -29,6 +29,7 @@ export { JetBrainsColor } from "./JetBrainsColor";
 export { default as KiloCodeMono } from "@lobehub/icons/es/KiloCode/components/Mono";
 export { default as KimiMono } from "@lobehub/icons/es/Kimi/components/Mono";
 export { default as LobeHubColor } from "@lobehub/icons/es/LobeHub/components/Color";
+export { LodyMono } from "./LodyMono";
 export { default as MetaColor } from "@lobehub/icons/es/Meta/components/Color";
 export { default as MinimaxColor } from "@lobehub/icons/es/Minimax/components/Color";
 export { default as MistralColor } from "@lobehub/icons/es/Mistral/components/Color";

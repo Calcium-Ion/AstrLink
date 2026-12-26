@@ -1693,6 +1693,13 @@ describe("project memory", () => {
     expect(
       parseRequestRecord({
         ...baseRecord,
+        client_type: "codex",
+        client_host: "lody",
+      }).client_host,
+    ).toBe("lody");
+    expect(
+      parseRequestRecord({
+        ...baseRecord,
         client_type: "claude_code",
         client_host: "future_host",
       }).client_host,

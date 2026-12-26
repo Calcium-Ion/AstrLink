@@ -51,11 +51,18 @@ func DetectRequest(headers http.Header) contract.ClientType {
 // launched the inbound client from request headers alone, when those headers
 // carry an explicit launcher identity.
 func DetectRequestHost(headers http.Header) contract.ClientHost {
-	if normalizedClientHeader(headers.Get("Originator")) == "t3 code" {
+	switch normalizedClientHeader(headers.Get("Originator")) {
+	case "lody", "lody:session":
+		return contract.ClientHostLody
+	case "t3 code":
 		return contract.ClientHostT3Code
 	}
 	ua := normalizedClientHeader(headers.Get("User-Agent"))
-	if strings.HasPrefix(ua, "t3 code/") || claudeCLIEntrypoint(ua) == "t3-code" {
+	entrypoint := claudeCLIEntrypoint(ua)
+	if strings.HasPrefix(ua, "lody/") || strings.HasPrefix(ua, "lody:session/") || entrypoint == "lody" {
+		return contract.ClientHostLody
+	}
+	if strings.HasPrefix(ua, "t3 code/") || entrypoint == "t3-code" {
 		return contract.ClientHostT3Code
 	}
 	return ""

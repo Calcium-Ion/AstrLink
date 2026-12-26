@@ -190,39 +190,90 @@ func (c sessionConfig) capabilities() Capabilities {
 	return result
 }
 
+// A model change can replace the other choices. Advance one confirmed
+// setting at a time, so a native connection can continue to service unrelated
+// ACP requests while a set_config_option or set_mode call is in flight.
+type sessionConfiguration struct {
+	session        string
+	want           SessionSettings
+	cfg            sessionConfig
+	step           int
+	legacy         bool
+	reportedMode   string
+	optionsUpdated bool
+}
+
+func newConfiguration(session string, initial json.RawMessage, want SessionSettings) (*sessionConfiguration, error) {
+	c := &sessionConfiguration{session: session, want: want}
+	if json.Unmarshal(initial, &c.cfg) != nil {
+		return nil, errors.New("invalid session configuration")
+	}
+	c.cfg.replaceOptions(c.cfg.ConfigOptions)
+	return c, nil
+}
+
+func (c *sessionConfiguration) next() (string, map[string]string, error) {
+	requirements := [...]struct{ k, v string }{{"model", c.want.Model}, {"mode", c.want.Mode}, {"thought_level", c.want.Effort}}
+	if c.step > 0 {
+		q := requirements[c.step-1]
+		if _, actual, _ := c.cfg.get(q.k); actual != q.v {
+			return "", nil, fmt.Errorf("%s requested %q, reported %q; task not sent", q.k, q.v, actual)
+		}
+	}
+	for c.step < len(requirements) {
+		q := requirements[c.step]
+		c.step++
+		if q.v == "" {
+			continue
+		}
+		id, current, values := c.cfg.get(q.k)
+		c.legacy = q.k == "mode" && id == "" && !c.cfg.modernMode && c.cfg.Modes != nil
+		if id == "" && !c.legacy {
+			return "", nil, fmt.Errorf("executor did not report %s; task not sent", q.k)
+		}
+		if current == q.v {
+			continue
+		}
+		if !slices.Contains(values, q.v) {
+			return "", nil, fmt.Errorf("unsupported %s %q; task not sent", q.k, q.v)
+		}
+		c.reportedMode, c.optionsUpdated = "", false
+		if c.legacy {
+			return "session/set_mode", map[string]string{"sessionId": c.session, "modeId": q.v}, nil
+		}
+		return "session/set_config_option", map[string]string{"sessionId": c.session, "configId": id, "value": q.v}, nil
+	}
+	for _, q := range requirements {
+		if _, actual, _ := c.cfg.get(q.k); q.v != "" && q.v != actual {
+			return "", nil, fmt.Errorf("%s changed during configuration; task not sent", q.k)
+		}
+	}
+	return "", nil, nil
+}
+
 // Legacy adapters may confirm set_mode via a current_mode_update before
 // returning an empty result. Never infer the reported mode from the request.
-func (d *delegate) setOption(session, id, value string, cfg *sessionConfig) error {
-	method := "session/set_config_option"
-	params := map[string]string{"sessionId": session, "configId": id, "value": value}
-	if id == "" {
-		method = "session/set_mode"
-		params = map[string]string{"sessionId": session, "modeId": value}
+func (c *sessionConfiguration) observe(raw json.RawMessage) {
+	var p struct {
+		SessionID string
+		Update    struct {
+			SessionUpdate, CurrentModeID string
+			ConfigOptions                []sessionOption
+		}
 	}
-	var reported string
-	optionsUpdated := false
-	data, err := d.callWithUpdates(method, params, func(raw json.RawMessage) {
-		var p struct {
-			SessionID string
-			Update    struct {
-				SessionUpdate, CurrentModeID string
-				ConfigOptions                []sessionOption
-			}
-		}
-		if json.Unmarshal(raw, &p) != nil || p.SessionID != session {
-			return
-		}
-		switch p.Update.SessionUpdate {
-		case "current_mode_update":
-			reported = p.Update.CurrentModeID
-		case "config_option_update":
-			cfg.replaceOptions(p.Update.ConfigOptions)
-			optionsUpdated = true
-		}
-	})
-	if err != nil {
-		return err
+	if json.Unmarshal(raw, &p) != nil || p.SessionID != c.session {
+		return
 	}
+	switch p.Update.SessionUpdate {
+	case "current_mode_update":
+		c.reportedMode = p.Update.CurrentModeID
+	case "config_option_update":
+		c.cfg.replaceOptions(p.Update.ConfigOptions)
+		c.optionsUpdated = true
+	}
+}
+
+func (c *sessionConfiguration) apply(data json.RawMessage) error {
 	var result struct {
 		sessionConfig
 		CurrentModeID string
@@ -232,7 +283,8 @@ func (d *delegate) setOption(session, id, value string, cfg *sessionConfig) erro
 	}
 	// A config change replaces the entire select list. Legacy modes are
 	// independent and can also change via notifications during that call.
-	if result.ConfigOptions != nil || id != "" && !optionsUpdated {
+	cfg := &c.cfg
+	if result.ConfigOptions != nil || !c.legacy && !c.optionsUpdated {
 		cfg.replaceOptions(result.ConfigOptions)
 	}
 	if result.Modes != nil {
@@ -242,52 +294,33 @@ func (d *delegate) setOption(session, id, value string, cfg *sessionConfig) erro
 		cfg.Modes = result.Modes
 	} else if cfg.Modes != nil {
 		if result.CurrentModeID != "" {
-			reported = result.CurrentModeID
+			c.reportedMode = result.CurrentModeID
 		}
-		if id == "" || reported != "" {
-			cfg.Modes.CurrentModeID = reported
+		if c.legacy || c.reportedMode != "" {
+			cfg.Modes.CurrentModeID = c.reportedMode
 		}
 	}
 	return nil
 }
 
 func (d *delegate) configure(session string, initial json.RawMessage, want SessionSettings) (Capabilities, error) {
-	var cfg sessionConfig
-	if json.Unmarshal(initial, &cfg) != nil {
-		return Capabilities{}, errors.New("invalid session configuration")
+	c, err := newConfiguration(session, initial, want)
+	if err != nil {
+		return Capabilities{}, err
 	}
-	cfg.replaceOptions(cfg.ConfigOptions)
-	// Changing model can replace the mode and thinking level choices. Each
-	// set returns the full new list. Check all requirements again at the end.
-	requirements := []struct{ k, v string }{{"model", want.Model}, {"mode", want.Mode}, {"thought_level", want.Effort}}
-	for _, q := range requirements {
-		if q.v == "" {
-			continue
+	for {
+		method, params, err := c.next()
+		if err != nil || method == "" {
+			return c.cfg.capabilities(), err
 		}
-		id, current, values := cfg.get(q.k)
-		legacyMode := q.k == "mode" && id == "" && !cfg.modernMode && cfg.Modes != nil
-		if id == "" && !legacyMode {
-			return cfg.capabilities(), fmt.Errorf("executor did not report %s; task not sent", q.k)
+		data, err := d.callWithUpdates(method, params, c.observe)
+		if err == nil {
+			err = c.apply(data)
 		}
-		if current == q.v {
-			continue
-		}
-		if !slices.Contains(values, q.v) {
-			return cfg.capabilities(), fmt.Errorf("unsupported %s %q; task not sent", q.k, q.v)
-		}
-		if err := d.setOption(session, id, q.v, &cfg); err != nil {
-			return cfg.capabilities(), err
-		}
-		if _, actual, _ := cfg.get(q.k); actual != q.v {
-			return cfg.capabilities(), fmt.Errorf("%s requested %q, reported %q; task not sent", q.k, q.v, actual)
+		if err != nil {
+			return c.cfg.capabilities(), err
 		}
 	}
-	for _, q := range requirements {
-		if _, actual, _ := cfg.get(q.k); q.v != "" && q.v != actual {
-			return cfg.capabilities(), fmt.Errorf("%s changed during configuration; task not sent", q.k)
-		}
-	}
-	return cfg.capabilities(), nil
 }
 
 // Session probes use a temporary workspace and never send a prompt.

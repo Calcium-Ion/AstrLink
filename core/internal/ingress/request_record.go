@@ -2059,7 +2059,7 @@ func (session *recordSession) resolveSession(ctx context.Context, store RequestR
 		if threadCursor := spawnThreadCursor(session.linkFingerprinter, thread.spawnOpener); threadCursor != "" {
 			summary.SessionCursor = threadCursor
 		}
-		spawn = spawnFingerprint(session.linkFingerprinter, spawnPrompt(thread.spawnOpener))
+		spawn = spawnFingerprint(session.linkFingerprinter, session.clientHost, spawnPrompt(thread.spawnOpener))
 	}
 
 	lookupCtx, cancel := context.WithTimeout(ctx, sessionLookupTimeout)
@@ -2104,16 +2104,11 @@ func (session *recordSession) resolveSession(ctx context.Context, store RequestR
 	if session.sessionID == "" {
 		session.sessionID = newSessionID(thread.openingKey)
 		session.noteOpener()
-		// A Paseo or T3 Code delegated agent opens with the task its creator
+		// A host-delegated agent opens with the task its creator
 		// gave it, which a response of the creator's conversation recorded. A
 		// later message never moves an existing conversation under a parent.
-		if spawn == "" && thread.parent == "" {
-			switch {
-			case thread.paseoTask != "":
-				spawn = spawnFingerprint(session.linkFingerprinter, thread.paseoTask)
-			case thread.t3Task != "":
-				spawn = spawnFingerprint(session.linkFingerprinter, thread.t3Task)
-			}
+		if spawn == "" && thread.parent == "" && thread.delegatedTask != "" {
+			spawn = spawnFingerprint(session.linkFingerprinter, session.clientHost, thread.delegatedTask)
 		}
 	}
 	if session.parentSessionID == nil {
@@ -2190,8 +2185,7 @@ func (session *recordSession) noteOpener() {
 }
 
 // findParent links a subagent's conversation to the one that started it: by
-// the parent thread the client named, or, for a DeepSeek Harness or Paseo
-// subagent, by
+// the parent thread the client named, or, for a delegated subagent, by
 // the call of the same access token that gave it its prompt shortly before.
 func (session *recordSession) findParent(ctx context.Context, store RequestRecordStore, logf func(string, ...any), parent, spawn string) {
 	if store == nil {
@@ -2376,8 +2370,18 @@ func (session *recordSession) captureOutputCursors() {
 	session.outputCursors = contractCursors(conversationPolicy.OutputCursors(summary, session.fingerprinter))
 	// A subagent tool call's prompt lets the subagent's conversation find
 	// this one; the record keeps only its keyed fingerprint.
-	for _, prompt := range session.scanner.spawnPrompts() {
-		if value := spawnFingerprint(session.linkFingerprinter, prompt); value != "" {
+	prompts := session.scanner.spawnPrompts()
+	// Deferred tool catalogs may reveal the host only in the response.
+	if session.clientHost == "" && len(prompts) > 0 {
+		for _, call := range session.scanner.spawns.calls {
+			if isLodyCreateTool(call.namespace, call.name) {
+				session.clientHost = contract.ClientHostLody
+				break
+			}
+		}
+	}
+	for _, prompt := range prompts {
+		if value := spawnFingerprint(session.linkFingerprinter, session.clientHost, prompt); value != "" {
 			session.outputCursors = append(session.outputCursors, contract.SessionCursor{
 				Kind: contract.SessionCursorFingerprint, Direction: contract.SessionCursorOut, Value: value,
 			})

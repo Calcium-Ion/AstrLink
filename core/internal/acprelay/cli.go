@@ -24,7 +24,9 @@ const usage = `usage: astrlink-acp [--instance default|dev] role list | show ID 
        astrlink-acp role create ID --name NAME --members ROLE,ROLE --when TEXT [--instructions TEXT] --plan
        astrlink-acp role update ID [--members ROLE,ROLE] [--name NAME] [--executor ROUTE] [--when TEXT] [--instructions TEXT] [--model ID] [--effort ID] [--mode ID] [--approval manual|caller|auto] [--if-revision REV] --plan
        astrlink-acp [--instance default|dev | --remote profile] list
-       astrlink-acp [--instance default|dev] stdio <route-id> | run <route-id> [--cwd directory] [--session id] [--caller tool] [--approval desktop|caller] [--async] -- <task>
+       astrlink-acp [--instance default|dev] stdio <route-id> [--cwd directory]
+       astrlink-acp [--instance default|dev] stdio --role ID [--cwd directory]
+       astrlink-acp [--instance default|dev] run <route-id> [--cwd directory] [--session id] [--caller tool] [--approval desktop|caller] [--async] -- <task>
        astrlink-acp [--instance default|dev | --remote profile] permit allow|deny|ask <ticket>
        astrlink-acp login <https://server> [--name profile] [--token-file file]
        astrlink-acp --remote profile run <worker/agent> --project alias [--approval web|caller] [--async] -- <task>
@@ -36,6 +38,7 @@ const usage = `usage: astrlink-acp [--instance default|dev] role list | show ID 
        astrlink-acp [--instance default|dev | --remote profile] wait <task-id> [--timeout seconds] [--after cursor]
        astrlink-acp [--instance default|dev | --remote profile] watch <task-id> [--once] [--after cursor]
        astrlink-acp [--instance default|dev | --remote profile] approve|deny|ask <task-id> <request-id>
+stdio --role uses a local single role. The ACP client handles tool approvals.
 Group roles require --async and run 2 to 8 single roles in parallel.
 With --async the relay keeps the task alive. Use wait for approvals and completion, and result for the final output.
 Use watch for a stream of notification lines. Use watch --once for one event without periodic progress replies.
@@ -152,7 +155,7 @@ func runWithPaths(ctx context.Context, args []string, input io.Reader, output, l
 			return errors.New(usage)
 		}
 		h.Agent = args[1]
-		if h.Mode == "run" && h.Agent == "--role" {
+		if h.Agent == "--role" {
 			if *remote != "" || len(args) < 3 || !routeID.MatchString(args[2]) {
 				return errors.New("expected a local role ID after --role")
 			}

@@ -71,7 +71,7 @@ type Request struct {
 	// thread is the agent thread the client says sent the request; it
 	// links a subagent's conversation to the one that started it.
 	thread agentThread
-	// clientHost names the orchestrator (T3 Code or Paseo) that launched the
+	// clientHost names the orchestrator that launched the
 	// inbound client, when headers, instructions, or MCP tools reveal it.
 	clientHost contract.ClientHost
 	// sentBodyHeaders are the Content-Encoding and Content-Length the client

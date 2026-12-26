@@ -1,6 +1,6 @@
-import type { ComponentProps } from "react";
+import type { ComponentProps, ComponentType } from "react";
 
-import { PaseoMono, T3CodeMono } from "@/components/brand-icons";
+import { LodyMono, PaseoMono, T3CodeMono } from "@/components/brand-icons";
 import { requestClient } from "../client-catalog";
 import { clientBrandMark, clientIconSize } from "../client-setup-clients";
 import { Bot } from "@/components/icons";
@@ -8,17 +8,21 @@ import { cn } from "@/lib/utils";
 import { i18n, useT } from "../i18n";
 import type { ClientHost, ClientType } from "../request-record-model";
 
-const CLIENT_HOST_LABELS: Record<ClientHost, string> = {
-  paseo: "Paseo",
-  t3_code: "T3 Code",
-};
+const hosts = {
+  lody: { name: "Lody", Mark: LodyMono },
+  paseo: { name: "Paseo", Mark: PaseoMono },
+  t3_code: { name: "T3 Code", Mark: T3CodeMono },
+} satisfies Record<
+  ClientHost,
+  { name: string; Mark: ComponentType<{ size: number; className: string }> }
+>;
 
 /** Product name of a detected host orchestrator, or empty when none. */
 export function clientHostName(clientHost?: ClientHost | null): string {
-  return clientHost ? CLIENT_HOST_LABELS[clientHost] : "";
+  return clientHost ? hosts[clientHost].name : "";
 }
 
-/** Monochrome brand mark of a host orchestrator (Paseo or T3 Code). */
+/** Monochrome brand mark of a host orchestrator. */
 export function ClientHostMark({
   clientHost,
   className,
@@ -28,7 +32,7 @@ export function ClientHostMark({
   className?: string;
   size?: number;
 }) {
-  const Mark = clientHost === "t3_code" ? T3CodeMono : PaseoMono;
+  const { Mark } = hosts[clientHost];
   return (
     <span
       aria-hidden="true"

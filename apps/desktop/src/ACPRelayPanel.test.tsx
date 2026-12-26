@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ACPRelayPanel, type ACPRelayView } from "./ACPRelayPanel";
+import { paseoSnippet } from "./acp-relay-model";
 import type {
   ConfigChange,
   RelayCandidate,
@@ -164,8 +165,8 @@ const button = (text: string) => buttonIn(document, text);
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
 const detail = () =>
   container.querySelector<HTMLElement>('[data-slot="acp-turn-detail"]')!;
-async function openTab(label: string) {
-  const tab = [...container.querySelectorAll('[role="tab"]')].find((el) =>
+async function openTab(label: string, scope: ParentNode = container) {
+  const tab = [...scope.querySelectorAll('[role="tab"]')].find((el) =>
     el.textContent?.startsWith(label),
   )!;
   await act(async () => {
@@ -215,6 +216,8 @@ it("waits for Core, then shares a detected agent with its switch", async () => {
   await render(true);
   expect(container.textContent).toContain("downloads its connector");
   expect(container.textContent).toContain("Share an agent");
+  expect(container.textContent).toContain("Lody, T3 Code or Paseo");
+  expect(container.textContent).not.toMatch(/Zed|JetBrains/);
   expect(container.textContent).toContain("acpl ask Claude Code");
   await act(async () =>
     container
@@ -229,6 +232,17 @@ it("waits for Core, then shares a detected agent with its switch", async () => {
   expect(container.textContent).toContain("Claude Code is getting ready");
 });
 
+async function openEditorSettings() {
+  await act(async () => button("Show commands").click());
+  const summary = [...dialog()!.querySelectorAll("summary")].find(
+    (item) => item.textContent === "Manage editor settings",
+  );
+  await act(async () => summary!.click());
+  expect(dialog()!.textContent).toContain("Not connected");
+  await act(async () => buttonIn(dialog()!, "Connect").click());
+  await settleClosedLayer();
+}
+
 it("previews the Zed settings change and writes it on request", async () => {
   bridge.applyRelayEditor.mockResolvedValue({
     path: zedPath,
@@ -240,8 +254,7 @@ it("previews the Zed settings change and writes it on request", async () => {
     changed: true,
   });
   await render(true);
-  expect(container.textContent).toContain("Not connected");
-  await act(async () => button("Connect").click());
+  await openEditorSettings();
   expect(bridge.applyRelayEditor).toHaveBeenCalledExactlyOnceWith(
     "zed",
     ["team-review"],
@@ -277,7 +290,7 @@ it("leaves an unchecked agent out of the editor preview", async () => {
     changed: false,
   });
   await render(true);
-  await act(async () => button("Connect").click());
+  await openEditorSettings();
   await act(async () =>
     dialog()!.querySelector<HTMLButtonElement>('[role="checkbox"]')!.click(),
   );
@@ -545,13 +558,216 @@ it("keeps Codex examples on manual approval when configured and explains how Cod
   expect(confirm.querySelector('[role="checkbox"]')).toBeNull();
 });
 
+async function openClientPreset(name: string) {
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>(`[aria-label="View ${name} preset"]`)!
+      .click(),
+  );
+}
+
+it.each([
+  ["Lody", "Launch command"],
+  ["T3 Code", "Argument 4"],
+  ["Paseo", "~/.paseo/config.json"],
+])("opens the %s preset directly from tool access", async (name, field) => {
+  await render(true);
+  const callers = container.querySelector('[data-slot="acp-callers"]')!;
+  expect(callers.textContent).not.toMatch(/Zed|JetBrains|IntelliJ/);
+  const rows = [...callers.querySelectorAll("section:first-child li")];
+  expect(rows.map((row) => row.querySelector("p")?.textContent)).toEqual([
+    "Lody",
+    "T3 Code",
+    "Paseo",
+    "Other ACP clients",
+  ]);
+  await openClientPreset(name);
+  expect(
+    dialog()!.querySelector('[role="tab"][aria-selected="true"]')?.textContent,
+  ).toContain(name);
+  expect(dialog()!.textContent).toContain(field);
+  expect(bridge.applyRelayEditor).not.toHaveBeenCalled();
+});
+
 it("lists stdio commands for other ACP clients", async () => {
   await render(true);
   await act(async () => button("Show commands").click());
   expect(bridge.getRelayLauncher).toHaveBeenCalledOnce();
+  expect(
+    dialog()!.querySelector('[role="tab"][aria-selected="true"]')?.textContent,
+  ).toBe("Generic");
   expect(dialog()!.textContent).toContain(
     "/Users/me/.astrlink/acp/astrlink-acp --instance default stdio team-review",
   );
+  expect(dialog()!.textContent).toContain("agent_servers");
+});
+
+it("copies the selected agent in each client's format without changing client files", async () => {
+  const path = "/Users/Dev User's Mac/.astrlink/bin/astrlink-acp";
+  bridge.getRelayLauncher.mockResolvedValue({ path, instance: "dev" });
+  bridge.getRelayStatus.mockResolvedValue(
+    relay({
+      agents: [
+        reviewer,
+        { ...reviewer, id: "team_code", name: 'Code "review"' },
+        { ...reviewer, id: "restricted", projects: ["/work"] },
+        { ...reviewer, id: "not-ready", available: false },
+        { ...reviewer, id: "disabled", enabled: false },
+      ],
+    }),
+  );
+  const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  try {
+    await render(true);
+    await openClientPreset("Lody");
+    const scope = dialog()!;
+    const options = await chooseOption(
+      scope.querySelector<HTMLButtonElement>('[role="combobox"]')!,
+      "Code",
+    );
+    expect(options).toHaveLength(2);
+    const clickCopy = async (selector: string) => {
+      await act(async () =>
+        scope.querySelector<HTMLButtonElement>(selector)!.click(),
+      );
+      return copy.mock.calls.at(-1)![0];
+    };
+    expect(await clickCopy('[data-field="launch"] button')).toBe(
+      "'/Users/Dev User'\\''s Mac/.astrlink/bin/astrlink-acp' --instance dev stdio team_code",
+    );
+    await openTab("T3 Code", scope);
+    expect(await clickCopy('[data-field="command"] button')).toBe(path);
+    const args = ["--instance", "dev", "stdio", "team_code"];
+    for (const [index, arg] of args.entries()) {
+      expect(await clickCopy(`[data-field="arg-${index}"] button`)).toBe(arg);
+    }
+    await openTab("Paseo", scope);
+    expect(
+      JSON.parse(await clickCopy('[data-slot="code-block-copy-button"]')),
+    ).toEqual({
+      agents: {
+        providers: {
+          "dev-astrlink-team-u-code": {
+            extends: "acp",
+            label: 'Code "review" · AstrLink Dev',
+            command: [path, ...args],
+          },
+        },
+      },
+    });
+    expect(scope.textContent).toContain("paseo reload");
+    await openTab("Generic", scope);
+    expect(scope.textContent).toContain("team-review");
+    expect(scope.textContent).toContain("team_code");
+    expect(scope.textContent).not.toMatch(
+      /restricted|not-ready|disabled|PRIVATE_KEY|\/bin\/team/,
+    );
+    expect(bridge.applyRelayEditor).not.toHaveBeenCalled();
+    expect(bridge.changeRelay).not.toHaveBeenCalled();
+  } finally {
+    copy.mockRestore();
+  }
+});
+
+it("copies a single role without confusing a same-ID agent or exposing instructions", async () => {
+  const selected = {
+    ...reviewRole,
+    id: reviewer.id,
+    approval: "auto" as const,
+  };
+  bridge.getRelayStatus.mockResolvedValue(
+    relay({
+      agents: [reviewer, { ...reviewer, id: "scoped", projects: ["/work"] }],
+      roles: [
+        selected,
+        { ...reviewRole, id: "off", enabled: false },
+        { ...reviewRole, id: "offline", available: false },
+        { ...reviewRole, id: "project", executor: "scoped" },
+        { ...reviewRole, id: "team", members: ["a", "b"] },
+      ],
+    }),
+  );
+  const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  try {
+    await render(true, "setup");
+    await openClientPreset("Lody");
+    const scope = dialog()!;
+    const targets = await chooseOption(
+      scope.querySelector<HTMLButtonElement>('[role="combobox"]')!,
+      "Role · Regression review",
+    );
+    expect(targets).toEqual([
+      "Team reviewer · team-review",
+      "Role · Regression review · team-review · Team reviewer",
+    ]);
+    expect(scope.textContent).toContain("client handles tool approvals");
+    const args = ["--instance", "default", "stdio", "--role", selected.id];
+    const copied = async (selector: string) => {
+      await act(async () =>
+        scope.querySelector<HTMLButtonElement>(selector)!.click(),
+      );
+      return copy.mock.calls.at(-1)![0];
+    };
+    expect(await copied('[data-field="launch"] button')).toBe(
+      [launcher.path, ...args].join(" "),
+    );
+    await openTab("T3 Code", scope);
+    for (const [index, arg] of args.entries()) {
+      expect(await copied(`[data-field="arg-${index}"] button`)).toBe(arg);
+    }
+    await openTab("Paseo", scope);
+    const json = await copied('[data-slot="code-block-copy-button"]');
+    expect(JSON.parse(json).agents.providers).toEqual({
+      "astrlink-role-team--review": {
+        extends: "acp",
+        label: "Role · Regression review · AstrLink",
+        command: [launcher.path, ...args],
+      },
+    });
+    expect(copy.mock.calls.flat().join(" ")).not.toContain(
+      selected.instructions,
+    );
+    await openTab("Generic", scope);
+    expect(scope.textContent).not.toContain("--role");
+    await openTab("Lody", scope);
+    expect(scope.textContent).toContain("stdio --role team-review");
+    await chooseOption(
+      scope.querySelector<HTMLButtonElement>('[role="combobox"]')!,
+      "Team reviewer",
+    );
+    expect(scope.textContent).toContain("stdio team-review");
+    expect(scope.textContent).not.toContain("--role");
+    expect(bridge.applyRelayEditor).not.toHaveBeenCalled();
+    expect(bridge.changeRelay).not.toHaveBeenCalled();
+  } finally {
+    copy.mockRestore();
+  }
+});
+
+it("keeps distinct Paseo provider IDs across separators and instances", () => {
+  const ids = new Set<string>();
+  for (const instance of ["dev", "default"]) {
+    for (const id of ["team_code", "team-code", "team-u-code", "team__code"]) {
+      const { agents } = JSON.parse(
+        paseoSnippet({ ...launcher, instance }, { ...reviewer, id }),
+      );
+      const [name] = Object.keys(agents.providers);
+      expect(name).toMatch(/^[a-z][a-z0-9-]*$/);
+      expect(agents.providers[name].command.at(-1)).toBe(id);
+      ids.add(name);
+    }
+  }
+  expect(ids.size).toBe(8);
+});
+
+it("explains why project-scoped agents cannot be shared over stdio", async () => {
+  bridge.getRelayStatus.mockResolvedValue(
+    relay({ agents: [{ ...reviewer, projects: ["/work"] }] }),
+  );
+  await render(true);
+  await act(async () => button("Show commands").click());
+  expect(dialog()!.textContent).toContain("Project-restricted agents");
+  expect(dialog()!.textContent).not.toContain(launcher.path);
 });
 
 it("starts in setup before the first call and links the empty activity view back to setup", async () => {
@@ -1759,8 +1975,12 @@ function roleSelect(label: string) {
 }
 
 async function selectRoleOption(label: string, name: string) {
+  return chooseOption(roleSelect(label)!, name);
+}
+
+async function chooseOption(trigger: HTMLButtonElement, name: string) {
   await act(async () => {
-    roleSelect(label)!.dispatchEvent(
+    trigger.dispatchEvent(
       new PointerEvent("pointerdown", {
         bubbles: true,
         button: 0,

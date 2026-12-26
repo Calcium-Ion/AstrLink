@@ -570,8 +570,14 @@ describe("RequestRecords subagents", () => {
       client_type: "claude_code",
       client_host: "paseo",
     });
+    const lodySession = session({
+      id: "session_lody",
+      title: "Check a new workspace",
+      client_type: "codex",
+      client_host: "lody",
+    });
     bridgeMocks.listRequestSessions.mockResolvedValue({
-      items: [t3Parent, paseoSession],
+      items: [t3Parent, paseoSession, lodySession],
       next_cursor: null,
     });
     bridgeMocks.getRequestSession.mockResolvedValue({
@@ -610,6 +616,12 @@ describe("RequestRecords subagents", () => {
     );
     expect(paseoMark?.getAttribute("aria-label")).toContain("Claude Code");
     expect(paseoMark?.getAttribute("aria-label")).toContain("Paseo");
+    const lodyMark = container.querySelector(
+      '[data-session-id="session_lody"] [data-client-host="lody"]',
+    );
+    expect(lodyMark?.getAttribute("aria-label")).toContain("Lody");
+    expect(lodyMark?.getAttribute("aria-label")).toContain("Codex");
+    expect(lodyMark?.querySelector("svg title")?.textContent).toBe("Lody");
 
     await act(async () => t3Row!.click());
     for (let index = 0; index < 4; index += 1) {

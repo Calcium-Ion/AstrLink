@@ -75,13 +75,9 @@ type agentThread struct {
 	// the parent note, which names its subagent thread when the request
 	// carries no thread id. Raw client text: never persist or log it.
 	spawnOpener string
-	// paseoTask is the create_agent task a request's newest message carries,
-	// which names its parent only when the request opens a new conversation. Raw client text: never persist or log it.
-	paseoTask string
-	// t3Task is the T3 Code delegate_task prompt a request's newest message
-	// carries when launched by T3 Code, which names its parent only when the
-	// request opens a new conversation. Raw client text: never persist or log it.
-	t3Task string
+	// delegatedTask is the host's opening prompt for a new child conversation.
+	// Raw client text: never persist or log it.
+	delegatedTask string
 }
 
 // readAgentThread reads the thread identity of a request whose body fields
@@ -118,21 +114,22 @@ func readAgentThread(
 		readDeepSeekHarnessThread(&thread, protocol, fields, summary)
 	}
 	if thread.parent == "" && thread.spawnOpener == "" && !thread.helper {
-		history := requestHistoryField(protocol, fields)
-		// Most requests carry no envelope; skip reading their history unless
-		// Paseo or T3 Code signals are present.
 		switch protocol {
 		case contract.ProtocolOpenAIChat, contract.ProtocolOpenAIResponses, contract.ProtocolAnthropicMessages, contract.ProtocolGoogleGenerateContent:
+			history := requestHistoryField(protocol, fields)
 			var parts [][]string
-			if bytes.Contains(history, []byte("paseo-system")) {
+			switch {
+			case clientHost == contract.ClientHostLody && bytes.Contains(history, []byte(lodySender)):
+				thread.delegatedTask = lodyCreateTask(userRawParts(protocol, fields))
+			case bytes.Contains(history, []byte("paseo-system")):
 				parts = userRawParts(protocol, fields)
-				thread.paseoTask = paseoCreateTask(protocol, parts)
+				thread.delegatedTask = paseoCreateTask(protocol, parts)
 			}
-			if thread.paseoTask == "" && clientHost == contract.ClientHostT3Code {
+			if thread.delegatedTask == "" && clientHost == contract.ClientHostT3Code {
 				if parts == nil {
 					parts = userRawParts(protocol, fields)
 				}
-				thread.t3Task = t3DelegateTask(parts)
+				thread.delegatedTask = t3DelegateTask(parts)
 			}
 		}
 	}
@@ -345,13 +342,19 @@ const (
 	titleLinkWindow = 6 * time.Hour
 )
 
-// spawnFingerprint names the prompt a parent gave a subagent.
-func spawnFingerprint(fp *convo.Fingerprinter, prompt string) string {
+// Keep Lody creates separate from identical prompts delegated by other
+// hosts, without changing the keys already stored for those hosts.
+func spawnFingerprint(fp *convo.Fingerprinter, host contract.ClientHost, prompt string) string {
 	prompt = strings.TrimSpace(prompt)
 	if fp == nil || prompt == "" {
 		return ""
 	}
-	return fp.Fingerprint(convo.DigestText("subagent prompt\n"+prompt, false))
+	prefix := "subagent prompt\n"
+	if host == contract.ClientHostLody {
+		prefix = "lody session create\n"
+		prompt = strings.ReplaceAll(prompt, "\r\n", "\n")
+	}
+	return fp.Fingerprint(convo.DigestText(prefix+prompt, false))
 }
 
 // spawnThreadCursor names a DeepSeek Harness subagent thread by its opening
@@ -754,6 +757,8 @@ func (spawns *spawnCalls) prompts() []string {
 			if prompt := ojson.Get(args, "initialPrompt"); prompt.Type == ojson.String && strings.TrimSpace(prompt.Str) != "" {
 				prompts = append(prompts, prompt.Str)
 			}
+		case isLodyCreateTool(call.namespace, call.name):
+			prompts = append(prompts, lodyCreatePrompts(args)...)
 		case isT3DelegateTaskTool(call.namespace, call.name):
 			if prompt := t3DelegateTaskPrompt(args); prompt != "" {
 				prompts = append(prompts, prompt)
