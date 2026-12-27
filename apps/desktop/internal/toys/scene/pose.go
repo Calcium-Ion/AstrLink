@@ -131,6 +131,8 @@ func (e *PetEngine) clip(act string) string {
 	switch {
 	case !e.floating():
 		return "held"
+	case e.drink != "":
+		return "coffee"
 	case e.stretch > 0:
 		return "stretch"
 	case e.hop > 0 && e.hopBig:
@@ -168,6 +170,9 @@ func (e *PetEngine) mood(hover bool) string {
 	case e.sleeping:
 		return "blink"
 	case e.pat > 0:
+		if e.client == prefs.PetClaudeCode {
+			return "happy"
+		}
 		return "shy"
 	case e.wave > 0:
 		return "happy"
@@ -191,7 +196,7 @@ func canBlink(clip, frame string) bool {
 func (e *PetEngine) pose() Pose {
 	k := kits[e.client]
 	act := e.work()
-	p := Pose{KitID: e.client, Clip: e.clip(act), LegLift: -1, Facing: -1, GearStage: e.stage(), CellSize: e.cell(), Blush: e.blush,
+	p := Pose{KitID: e.client, Clip: e.clip(act), LegLift: -1, Facing: -1, GearStage: e.memo.Companionship.worn(e.client, e.trial).Stage, CellSize: e.cell(), Blush: e.blush,
 		GrabEnabled: e.cfg.Pet.Grab && !e.cfg.Pet.ClickThrough, Held: e.grab != nil, Flying: e.flying, Sleeping: e.sleeping}
 	elapsed := max(0, e.t-e.clipStart)
 	swing := e.motion().swing
@@ -201,7 +206,13 @@ func (e *PetEngine) pose() Pose {
 	} else if swing > 1 {
 		tempo = 1.2
 	}
-	if p.Clip != "idle" {
+	if p.Clip == "coffee" {
+		p.Mug = e.memo.Companionship.bond(e.client).TeaStamps >= StampsPerMug
+	}
+	if p.Clip == "coffee" && e.drink != "" {
+		p.Drink = e.drink
+		p.Frame = k.frame("coffee", e.sipTime)
+	} else if p.Clip != "idle" {
 		p.Frame = k.frame(p.Clip, elapsed*tempo)
 	}
 	own := slices.Contains(k.OwnFace, p.Clip)
@@ -230,6 +241,10 @@ func (e *PetEngine) pose() Pose {
 		// Keep the same phase across task changes, even when a tool is brief.
 		if p.Clip == "idle" {
 			p.Frame = k.idleFrame(e.t*tempo, p.Face, e.hop)
+			if e.pat > 0 && e.memo.Companionship.bond(e.client).level() >= 3 {
+				// Move only the hair, fins or ears, leaving the pat expression intact.
+				p.Frame = patDetail(e.client, e.pat)
+			}
 			p.LegLift = [4]int{0, -1, 1, -1}[int(e.t*swing)%4]
 			if k.Curl != nil {
 				p.CurlSway = [4]int{0, 1, 0, -1}[int(e.t/.45)%4]

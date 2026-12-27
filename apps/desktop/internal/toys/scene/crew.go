@@ -140,7 +140,7 @@ func (e *PetEngine) account(r conversation, next map[string]int64) bool {
 		if baseline || known {
 			return false
 		}
-		e.countReply(0)
+		e.countReply(0, r.client)
 		return true
 	}
 	if !known && !e.activityAt.IsZero() {
@@ -150,13 +150,17 @@ func (e *PetEngine) account(r conversation, next map[string]int64) bool {
 	// Keep a zero watermark for a known pending request: its completion may
 	// be committed after the poll that acquired the gateway timestamp.
 	latest := previous
-	for _, at := range r.replies {
+	for _, answer := range r.replies {
+		at := answer.at
 		if !baseline && at == r.completedAt && len(r.clones) > 0 {
 			// Release the parent's answer once its last working child finishes.
 			continue
 		}
 		if !baseline && at > previous {
-			e.countReply(at)
+			// A reply can arrive just before midnight and be polled just
+			// after it. The cupboard is independent of the daily counters.
+			e.advanceTea(1, answer.tokens)
+			e.countReply(at, r.client)
 		}
 		latest = max(latest, at)
 	}
@@ -272,6 +276,13 @@ func (e *PetEngine) lead() *member {
 	return best
 }
 
+func petForClient(client string) prefs.PetCharacter {
+	if client == "antigravity" {
+		return prefs.PetGeminiCLI
+	}
+	return prefs.PetCharacter(client)
+}
+
 func busiestClient(readings []conversation, current prefs.PetCharacter) prefs.PetCharacter {
 	working := slices.ContainsFunc(readings, func(r conversation) bool { return r.act != "wait" })
 	counts := map[prefs.PetCharacter]int{}
@@ -280,10 +291,7 @@ func busiestClient(readings []conversation, current prefs.PetCharacter) prefs.Pe
 		if working && r.act == "wait" {
 			continue
 		}
-		id := prefs.PetCharacter(r.client)
-		if id == "antigravity" {
-			id = prefs.PetGeminiCLI
-		}
+		id := petForClient(r.client)
 		if kits[id] == nil {
 			continue
 		}
@@ -302,7 +310,7 @@ func busiestClient(readings []conversation, current prefs.PetCharacter) prefs.Pe
 }
 
 func (e *PetEngine) chooseClient() {
-	if !e.floating() {
+	if !e.floating() || e.menu != nil || e.drink != "" {
 		return
 	}
 	next := e.cfg.Pet.Character
@@ -314,6 +322,7 @@ func (e *PetEngine) chooseClient() {
 	}
 	e.puff(EffectBurst, Point{e.pos.X, e.top() + 80}, 30, "", string(next), 200, 120, .8, 4, false)
 	e.client = next
+	e.dropBubbles(func(b bubble) bool { return b.kind == SpeechCompanion })
 	e.memo.Character = next
 	e.memo.CharacterTouched = true
 	e.dirty = true

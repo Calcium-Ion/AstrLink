@@ -138,12 +138,18 @@ func drawEffect(d pixelPen, e scene.Effect, facing int) {
 	d.Save().SetAlpha(float32(e.Alpha))
 	switch e.Kind {
 	case scene.EffectHeart:
-		pixels(d, []string{".XX.XX.", "XXXXXXX", "XXXXXXX", ".XXXXX.", "..XXX..", "...X..."}, x, y, u, map[byte]core.Color{'X': effectInk(e, core.RGB(0xff6f91))})
+		pixels(d, []string{".XX.XX.", "XWLXLLX", "XLLLLLX", ".XLLLX.", "..XLX..", "...X..."}, x, y, u, map[byte]core.Color{
+			'X': effectInk(e, core.RGB(0xdf5078)), 'L': core.RGB(0xff90af), 'W': core.RGB(0xffdfed),
+		})
 	case scene.EffectSweat:
 		pixels(d, []string{"..B..", ".BBB.", "BBWBB", "BBBBB", ".BBB."}, x, y, u, map[byte]core.Color{'B': core.RGB(0x5aa9ff), 'W': core.RGB(0xe8f4ff)})
 	case scene.EffectAnger:
 		pixels(d, []string{".R.R.", "RR.RR", ".....", "RR.RR", ".R.R."}, x, y, u, map[byte]core.Color{'R': core.RGB(0xe5484d)})
-	case scene.EffectSpark, scene.EffectDizzyStar:
+	case scene.EffectSpark:
+		pixels(d, []string{"...X...", "...L...", "..LWL..", "XLWWWLX", "..LWL..", "...L...", "...X..."}, x, y, u, map[byte]core.Color{
+			'X': effectInk(e, inks["yellow"]), 'L': core.RGB(0xffc65a), 'W': core.RGB(0xfffee3),
+		})
+	case scene.EffectDizzyStar:
 		d.SetFillColor(effectInk(e, inks["yellow"]))
 		d.rect(x-u/2, y-u*1.5, u, u*3)
 		d.rect(x-u*1.5, y-u/2, u*3, u)

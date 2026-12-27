@@ -248,11 +248,11 @@ func TestListRequestActivityReadsFinalOutputTokens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := make(map[contract.SessionID]int, len(calls))
+	got := make(map[contract.SessionID][2]int, len(calls))
 	for _, item := range calls {
-		got[item.SessionID] = item.OutputTokens
+		got[item.SessionID] = [2]int{item.OutputTokens, item.TotalTokens}
 	}
-	want := map[contract.SessionID]int{"session_final": 120, "session_cut": 0, "session_unreported": 0}
+	want := map[contract.SessionID][2]int{"session_final": {120, 1020}, "session_cut": {}, "session_unreported": {}}
 	if len(got) != len(want) {
 		t.Fatalf("output tokens = %v, want %v", got, want)
 	}

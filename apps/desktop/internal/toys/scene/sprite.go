@@ -76,6 +76,8 @@ func sway(img *image.NRGBA, r area, dx int) {
 
 type spriteKey struct {
 	kit                             prefs.PetCharacter
+	drink                           MenuID
+	mug                             bool
 	clip, frame, detail, face, gear string
 	leg, curl                       int
 }
@@ -104,6 +106,9 @@ func (k *kit) compose(key spriteKey) *image.NRGBA {
 	if own && blink {
 		k.overlay(img, k.Faces["blink"])
 	}
+	if key.drink != "" || key.mug {
+		drawCup(img, key)
+	}
 	if key.leg >= 0 && key.leg < len(k.Legs) {
 		lift(img, k.Legs[key.leg])
 	}
@@ -131,13 +136,12 @@ func (c *SpriteCache) Get(p Pose) *image.RGBA {
 	if k == nil {
 		return nil
 	}
-	key := spriteKey{kit: p.KitID, clip: p.Clip, frame: p.Frame, detail: p.Detail, face: p.Face, leg: p.LegLift, curl: p.CurlSway}
-	// Wear the latest unlock through milestones that award no new piece.
-	for i := min(p.GearStage, len(gear)-1); i > 0; i-- {
-		if gear[i] != "" {
-			key.gear = gear[i]
+	key := spriteKey{kit: p.KitID, clip: p.Clip, frame: p.Frame, detail: p.Detail, face: p.Face, leg: p.LegLift, curl: p.CurlSway, drink: p.Drink, mug: p.Mug}
+	for _, piece := range Headpieces() {
+		if piece.Stage > p.GearStage {
 			break
 		}
+		key.gear = string(piece.ID)
 	}
 	if key.gear == "bow" || key.gear == "crown" {
 		key.curl = 0

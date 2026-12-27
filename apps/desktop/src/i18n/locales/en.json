@@ -6877,7 +6877,7 @@
     "toys": {
       "pet": {
         "name": "Big pet",
-        "hint": "Floats wherever you drop her, full screen too. Pat her, poke her or pick her up and throw her",
+        "hint": "Pat her, poke her or toss her. Right-click for drinks and outfits. A reply, a pat or a drink counts as one day together, once per day.",
         "throughHint": "Clicks on the pet and her bubbles go to the window underneath. Turn off Click through to interact again."
       }
     },
@@ -6908,6 +6908,94 @@
       "look": "Open ›",
       "failover": "{{name}} switched routes",
       "failoverModel": "Now on {{model}}",
+      "care": {
+        "play": "Play",
+        "tea": "Tea break",
+        "wardrobe": "Wardrobe",
+        "close": "Close",
+        "days_one": "{{count}} day",
+        "days_other": "{{count}} days",
+        "bond": "{{level}} · Bond {{count}}",
+        "bond1": "Just met",
+        "bond2": "Familiar",
+        "bond3": "Friends",
+        "bond4": "In sync",
+        "bond5": "Best friends",
+        "shelf": "Shared stock · {{count}}",
+        "earnedToday": "Earned {{count}} / {{goal}} today",
+        "dailyLimit": "{{count}} / {{goal}} · Back tomorrow",
+        "sipping": "Sipping {{drink}}",
+        "clue": {
+          "claude_code": "Something peachy?",
+          "codex": "Warm and chocolatey…",
+          "deepseek_harness": "Sweet, salty and foamy!",
+          "gemini_cli": "Tart and fizzy, please!"
+        },
+        "empty": "Earn drinks by chatting with AI",
+        "progress": {
+          "turns": "{{count}} / {{goal}} turns",
+          "tokens": "{{count}} / {{goal}} tokens",
+          "compactTokens": "{{count}} / {{goal}}M tokens"
+        },
+        "collect": "{{count}} favorites unlock the {{mug}}",
+        "remaining": "{{drink}} × {{count}} to go for the {{mug}}",
+        "earned": "She uses her {{mug}} while waiting",
+        "stamps": "Favorite stamps {{count}} / {{goal}}",
+        "mugReady": "A mug of my own!",
+        "mug": {
+          "claude_code": "Blossom mug",
+          "codex": "Star mug",
+          "deepseek_harness": "Wave mug",
+          "gemini_cli": "Paw mug"
+        },
+        "favorite": "Favorite",
+        "peach": "Peach tea",
+        "cocoa": "Hot cocoa",
+        "seaSalt": "Sea salt foam",
+        "soda": "Lemon soda",
+        "collection": "Headwear · {{count}} / 4",
+        "star": "Star clip",
+        "flower": "Flower",
+        "bow": "Bow",
+        "crown": "Crown",
+        "plain": "Remove",
+        "auto": "Auto",
+        "next": "{{item}} unlocks in {{count}} more days",
+        "nextOne": "{{item}} unlocks in one more day",
+        "try": "Trying on {{item}} · Day {{count}}",
+        "all": "All headwear collected",
+        "again": "{{drink}} again! You remembered!",
+        "wear": {
+          "star": "My star clip sparkles!",
+          "flower": "A flower in my hair!",
+          "bow": "How does my new bow look?",
+          "crown": "My turn to wear the crown!"
+        },
+        "best": {
+          "claude_code": "I knew you’d drop by for a pat.",
+          "codex": "Stay with me a little longer?",
+          "deepseek_harness": "Hear that? Our little wave is back.",
+          "gemini_cli": "My tail gives me away every time!"
+        },
+        "love": {
+          "claude_code": "Peach tea! The first sip is the sweetest.",
+          "codex": "Hot cocoa is my favorite. So warm!",
+          "deepseek_harness": "A little wave in my sea salt foam!",
+          "gemini_cli": "Lemon soda is my favorite!"
+        },
+        "thanks": {
+          "claude_code": "Thanks! Shall we share?",
+          "codex": "Thanks. Just a little sip.",
+          "deepseek_harness": "This one smells good.",
+          "gemini_cli": "For me? Let me try!"
+        },
+        "pat": {
+          "claude_code": "One more pat?",
+          "codex": "Shh. Three seconds off.",
+          "deepseek_harness": "That curl is sticking up again.",
+          "gemini_cli": "My ears tickle!"
+        }
+      },
       "gear": {
         "star": "Got a star hair clip",
         "flower": "Put on a flower hair clip",

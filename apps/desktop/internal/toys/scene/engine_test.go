@@ -66,6 +66,8 @@ func TestPose(t *testing.T) {
 			t.Fatal("sip")
 		}
 	}
+	// Map iteration above can end on Claude, whose pat expression is happy.
+	e.client = prefs.PetDeepseekHarness
 	e.t = 10
 	if e.clip("wait") != "coffee" {
 		t.Fatal("coffee")
@@ -262,7 +264,7 @@ func TestMilestones(t *testing.T) {
 		e := setup()
 		e.usage(&Today{Tokens: tokens})
 		f := advance(e, 0)
-		if f.Pose.GearStage != i || f.Speech.Visible {
+		if e.stage() != i || f.Pose.GearStage != 0 || f.Speech.Visible {
 			t.Fatal(i, f)
 		}
 		if i == 0 {
@@ -274,7 +276,7 @@ func TestMilestones(t *testing.T) {
 		if f.Pose.Clip != "glad" || !hasEffect(f, EffectConfetti) || f.Speech.Kind != SpeechMilestone || len(e.memo.Milestones) != 1 || e.memo.LastMilestone != tokens || e.memo.LastMilestoneAt != 872 {
 			t.Fatal(i, f)
 		}
-		if want := map[int]string{1: "star", 3: "flower", 5: "bow", 7: "crown"}[i]; gear[i] != want || (want != "") != (f.Speech.Text != "") {
+		if f.Pose.GearStage != 0 || f.Speech.Text != "" {
 			t.Fatal(i, f.Speech)
 		}
 	}
@@ -282,7 +284,7 @@ func TestMilestones(t *testing.T) {
 	e.cfg.Milestone = false
 	e.usage(&Today{})
 	e.usage(&Today{Tokens: 1e9})
-	if f := advance(e, 0); f.Pose.GearStage != 7 || f.Speech.Visible {
+	if f := advance(e, 0); e.stage() != 7 || f.Pose.GearStage != 0 || f.Speech.Visible {
 		t.Fatal(f)
 	}
 }
@@ -494,7 +496,7 @@ func TestMemoSaturatingCountsAndExplicitPrefs(t *testing.T) {
 	e.Apply(Input{Prefs: &cfg})
 	for range 3 {
 		e.selectItem(MenuPat)
-		e.countReply(start.UnixNano())
+		e.countReply(start.UnixNano(), "codex")
 	}
 	m := e.Memo()
 	if !m.CharacterTouched || !m.QuietTouched || m.Quiet || m.Pats != MaxMemoCount || m.Replies != MaxMemoCount {
@@ -528,7 +530,7 @@ func TestRepeatedContextMenuMeasurement(t *testing.T) {
 			}
 		}
 		p := open(dy)
-		want := Rect{X: e.geometry.W - 208 - 4, Y: p.Y - 160 - 2, W: 208, H: 160}
+		want := Rect{X: e.geometry.W - 308 - 208, Y: round(e.pos.Y - (f.Pose.Body.H+160)/2), W: 208, H: 160}
 		if e.menuBounds != want {
 			t.Fatalf("before frame: %v want %v", e.menuBounds, want)
 		}
@@ -596,6 +598,7 @@ func TestMidnightDropsQueuedGreeting(t *testing.T) {
 	g := Geometry{W: 1200, H: 800, Floor: 798, DPR: 2}
 	e.Apply(Input{At: before, Geometry: &g, Reading: &Reading{Today: &Today{Tokens: 500_000, Hours: make([]int64, 24)}}})
 	e.Step(0, before)
+	e.countPat()
 	// Queue a greeting behind a priority bubble just before midnight.
 	e.say(bubble{kind: SpeechPoked, life: 5})
 	e.greet()
@@ -605,8 +608,8 @@ func TestMidnightDropsQueuedGreeting(t *testing.T) {
 	after := time.Date(2026, 11, 9, 0, 0, 1, 0, time.UTC)
 	e.Apply(Input{At: after})
 	f, _ := e.Step(0, after)
-	if f.Pose.GearStage != 0 {
-		t.Fatalf("expected gear reset after midnight, got %d", f.Pose.GearStage)
+	if f.Pose.GearStage != 1 || e.Memo().Pats != 0 {
+		t.Fatalf("midnight must reset pats but retain the star, got %d", f.Pose.GearStage)
 	}
 	// Dismiss the remaining non-day bubble; yesterday's greeting must not surface.
 	e.dismiss()

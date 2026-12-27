@@ -7,6 +7,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo/core"
 
+	"github.com/QuantumNous/astrlink/desktop/internal/nativeui"
 	"github.com/QuantumNous/astrlink/desktop/internal/toys/scene"
 )
 
@@ -48,6 +49,12 @@ func bubbleRect(f scene.Frame, size core.Size) scene.Rect {
 	return scene.Rect{X: max(8, min(x-w/2, f.Geometry.W-w-8)), Y: y, W: w, H: h}
 }
 
+func careIcon(cx *core.Scope, kind scene.EffectKind) core.Node {
+	return core.Canvas{Style: core.Style{Width: core.Pt(16), Height: core.Pt(16)}, Draw: func(d *core.Drawing, _ core.Size) {
+		drawEffect(pixelPen{d, float64(cx.Env().PixelRatio())}, scene.Effect{Kind: kind, Position: scene.Point{X: 8, Y: 8}, Size: 2, Alpha: 1}, 1)
+	}}
+}
+
 func (v *overlayView) bubble(cx *core.Scope) core.Node {
 	// Movement and bobbing change only the card's position. Retain the
 	// measured contents, including the chart, across those frames.
@@ -74,7 +81,19 @@ func (v *overlayView) bubble(cx *core.Scope) core.Node {
 			gap = 3
 			style.Padding = core.Edges{Left: 16, Right: 16, Top: 10, Bottom: 11}
 		}
-		body := []core.Node{label(s.Title, 12.5, core.FontWeightSemibold, light.Foreground)}
+		var title core.Node = label(s.Title, 12.5, core.FontWeightSemibold, light.Foreground)
+		if s.Kind == scene.SpeechCompanion {
+			p := nativeui.Theme(cx.Env().Dark())
+			style.Background = p.Popover
+			style.Padding = core.Symmetric(10, 14)
+			caption := label(s.Title, p.Font.SM, core.FontWeightMedium, p.Foreground)
+			caption.Style.FlexShrink = core.Shrink(1)
+			title = caption
+			if s.Icon != "" {
+				title = core.View{Style: core.Style{Direction: core.Row, Gap: 7, AlignItems: core.AlignCenter}, Children: []core.Node{careIcon(cx, s.Icon), caption}}
+			}
+		}
+		body := []core.Node{title}
 		if s.Text != "" {
 			body = append(body, label(s.Text, 12.5, core.FontWeightNormal, light.Secondary))
 		}
@@ -103,7 +122,7 @@ func (v *overlayView) bubble(cx *core.Scope) core.Node {
 				f := v.frame()
 				r := bubbleRect(f, size.Get())
 				x := max(16, min(f.Pose.Anchor.X-r.X, r.W-16))
-				tail := core.Style{Position: core.Absolute, Left: pt(x - 6), Width: core.Pt(12), Height: core.Pt(12), Background: light.Card, Transform: core.Transform{Rotate: 45}}
+				tail := core.Style{Position: core.Absolute, Left: pt(x - 6), Width: core.Pt(12), Height: core.Pt(12), Background: style.Background, Transform: core.Transform{Rotate: 45}}
 				if f.Speech.FlipBelow {
 					tail.Top = core.Pt(-6)
 				} else {

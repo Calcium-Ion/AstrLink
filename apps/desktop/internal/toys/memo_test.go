@@ -13,6 +13,83 @@ import (
 	"github.com/QuantumNous/astrlink/desktop/internal/toys/scene"
 )
 
+func TestPetProgressSurvivesMidnightAndImport(t *testing.T) {
+	dir := t.TempDir()
+	day := "2026-11-08"
+	c := scene.Companionship{Days: 7, LastDay: day, Codex: scene.Bond{Affinity: 12, Outfit: "flower", LastDrink: scene.Cocoa, FavoriteFound: true, TeaStamps: 2, Today: 6}}
+	m := scene.Memo{Date: day, Character: prefs.PetCodex, Companionship: c, Pats: 4}
+	if err := SaveMemo(dir, m); err != nil {
+		t.Fatal(err)
+	}
+	next, err := LoadMemo(dir, "2026-11-17")
+	if err != nil || next.Companionship != c || next.Pats != 0 {
+		t.Fatal(next, err)
+	}
+	raw := []byte(`{"day":"2026-11-17","client":"gemini_cli","pats":1,"replies":2,"quiet":false}`)
+	if merged, ok := MergeLegacyMemo(next, raw, next.Date); !ok || merged.Companionship != c {
+		t.Fatal("lost progress on migration", merged)
+	}
+	next.Companionship.Gemini = scene.Bond{Affinity: -3, Outfit: "crown", LastDrink: "invalid"}
+	clean, ok := normalizeMemo(next)
+	if !ok || clean.Companionship != c {
+		t.Fatal("invalid selection damaged other pets", clean)
+	}
+}
+
+func TestTeaShelfMigrationAndEmptyStock(t *testing.T) {
+	dir := t.TempDir()
+	const day = "2026-11-08"
+	previous := `{"date":"2026-11-08","character":"codex","companionship":{"shelf":{"stocked":true,"cups":[2,3,0,1],"replies":3,"cursor":2}}}`
+	if err := os.WriteFile(filepath.Join(dir, memoFile), []byte(previous), 0600); err != nil {
+		t.Fatal(err)
+	}
+	old, err := LoadMemo(dir, day)
+	if err != nil || old.Companionship.Shelf != (scene.TeaShelf{Cups: [4]int{2, 3, 0, 1}, Progress: [4]scene.TeaProgress{{Turns: 3}, {}, {Turns: 3}, {}}}) {
+		t.Fatal("lost existing cupboard on upgrade", old, err)
+	}
+	legacy := scene.Memo{Date: day, Character: prefs.PetCodex, Companionship: scene.Companionship{Days: 1, LastDay: day, Codex: scene.Bond{FavoriteFound: true, LastDrink: scene.Cocoa}}}
+	m, ok := normalizeMemo(legacy)
+	if !ok || m.Companionship.Codex.TeaStamps != 1 {
+		t.Fatal("did not credit existing favorite", m)
+	}
+	m.Companionship.Shelf = scene.TeaShelf{Progress: [4]scene.TeaProgress{{Turns: 4}, {Tokens: 99800}, {Turns: 9}, {Tokens: 12568}}}
+	if err := SaveMemo(dir, m); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadMemo(dir, "2026-11-10")
+	if err != nil || got.Companionship != m.Companionship {
+		t.Fatal("empty shelf or progress lost", got, err)
+	}
+	got.Companionship.Shelf = scene.TeaShelf{Cups: [4]int{-2, 2, 1, 0}, Progress: [4]scene.TeaProgress{{Turns: -1}, {Tokens: scene.MaxMemoCount}}, LegacyReplies: 999}
+	got.Companionship.Gemini.TeaStamps = -1
+	got.Companionship.Normalize()
+	if got.Companionship.Shelf != (scene.TeaShelf{Cups: [4]int{0, 2, 1, 0}}) || got.Companionship.Gemini.TeaStamps != 0 {
+		t.Fatal("invalid stock", got)
+	}
+}
+
+func TestTeaDailyEarningsSurviveReloadButResetAtMidnight(t *testing.T) {
+	dir := t.TempDir()
+	m := scene.Memo{Date: "2026-11-08", Character: prefs.PetCodex}
+	m.Companionship.Shelf = scene.TeaShelf{
+		EarnedToday: 2,
+		Cups:        [4]int{3, 1, 0, 1},
+		Progress:    [4]scene.TeaProgress{{Turns: 17}, {Tokens: 8_700_000}, {Turns: 54}, {Tokens: 22_000_000}},
+	}
+	if err := SaveMemo(dir, m); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadMemo(dir, m.Date)
+	if err != nil || got.Companionship.Shelf != m.Companionship.Shelf {
+		t.Fatal("same-day reload lost the shared limit", got, err)
+	}
+	m.Companionship.Shelf.EarnedToday = 0
+	got, err = LoadMemo(dir, "2026-11-09")
+	if err != nil || got.Companionship.Shelf != m.Companionship.Shelf {
+		t.Fatal("daily reset changed inventory or progress", got, err)
+	}
+}
+
 func TestPetMemoStore(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "config")
 	const day = "2026-11-08"

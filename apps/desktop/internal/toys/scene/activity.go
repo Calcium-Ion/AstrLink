@@ -13,6 +13,11 @@ import (
 
 type call = contract.RequestActivityCall
 
+type reply struct {
+	at     int64
+	tokens int64
+}
+
 type lane struct {
 	id, act, tool string
 	since         int64 // milliseconds, for display order
@@ -27,7 +32,7 @@ type conversation struct {
 	failed        bool
 	clones        []lane
 	failovers     []string
-	replies       []int64 // successful main calls in this snapshot
+	replies       []reply // successful main calls in this snapshot
 }
 
 func (r conversation) waiting() bool {
@@ -232,7 +237,7 @@ func readActivity(raw json.RawMessage) (activity, bool) {
 	for i := range data.Calls {
 		c := &data.Calls[i]
 		id := string(c.SessionID)
-		if id == "" || c.StartedAt.IsZero() || !c.Status.Valid() || c.OutputTokens < 0 {
+		if id == "" || c.StartedAt.IsZero() || !c.Status.Valid() || c.OutputTokens < 0 || c.TotalTokens < 0 {
 			return activity{}, false
 		}
 		if c.Output != nil {
@@ -278,7 +283,7 @@ func readActivity(raw json.RawMessage) (activity, bool) {
 		// the same timestamp. Keep one entry for each completed main call.
 		for _, c := range own {
 			if answered(c) {
-				m.replies = append(m.replies, c.CompletedAt.UnixNano())
+				m.replies = append(m.replies, reply{at: c.CompletedAt.UnixNano(), tokens: int64(c.TotalTokens)})
 			}
 		}
 		m.since = calls[0].StartedAt.UnixMilli()

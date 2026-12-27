@@ -159,7 +159,7 @@ func (e *PetEngine) point(p Pointer, at time.Time) {
 		return
 	}
 	if (p.Edge == EdgeDown || p.Down) && (p.Outside || !inside(e.menuBounds, &p.Local)) {
-		e.menu = nil
+		e.closeMenu()
 	}
 	if p.Outside {
 		e.pointer = nil
@@ -226,6 +226,16 @@ func (e *PetEngine) move(p Point) {
 
 func (e *PetEngine) countPat() {
 	incCount(&e.memo.Pats)
+	c := &e.memo.Companionship
+	c.earn(e.memo.Date, e.client, sharedPat)
+	level := c.bond(e.client).level()
+	if level >= 2 && !e.patCounted {
+		line := "care.pat."
+		if level == 5 {
+			line = "care.best."
+		}
+		e.react(line+string(e.client), "")
+	}
 	e.patCounted = true
 	e.dirty = true
 }
@@ -234,7 +244,7 @@ func (e *PetEngine) down(p Point, at time.Time) {
 	if e.menu != nil && inside(e.menuBounds, &p) {
 		return
 	}
-	e.menu = nil
+	e.closeMenu()
 	if e.press != nil || !e.hit(p) {
 		return
 	}
@@ -262,6 +272,7 @@ func (e *PetEngine) drag(p Point, at time.Time) {
 		e.pos.Y = round(e.pos.Y)
 		e.grab = &grab{offset: Point{e.pos.X - p.X, e.pos.Y - p.Y}}
 		e.flying, e.sleeping = false, false
+		e.drink = ""
 		e.back()
 	}
 	g := e.grab
@@ -342,14 +353,18 @@ func (e *PetEngine) gesture(g Gesture, at time.Time) {
 		}
 	case GestureContextMenu:
 		if e.hit(p) {
+			e.back()
+			e.sleeping = false
+			e.menuPage = MenuPlay
+			e.trial = ""
 			e.menu = &p
 			e.menuBounds = e.menuRect()
 		}
 	case GestureMenuDismiss:
-		e.menu = nil
+		e.closeMenu()
 	case GestureMenuSelect:
-		if e.menu != nil {
-			e.menu = nil
+		if e.menu != nil && !e.chooseCompanion(g.Item) {
+			e.closeMenu()
 			e.selectItem(g.Item)
 		}
 	case GestureHover:

@@ -16,8 +16,8 @@ import (
 const maxActivityCallSpan = time.Hour
 
 // ListRequestActivity reads the spans of root model calls running at or after
-// since, newest first, with the model each ran with and the output tokens of
-// those that ended. A call that ended before since on the tool calls it asked
+// since, newest first, with the model each ran with and the final output and
+// total token counts. A call that ended before since on the tool calls it asked
 // for is read too while its conversation has made no later call of its own
 // before since: the client may still be running those tools, and helper calls
 // or compaction summaries it sends meanwhile do not bring their results. A
@@ -39,7 +39,8 @@ SELECT COALESCE(root.session_id, root.id), root.client_type, root.client_host, C
          root.requested_model),
        root.started_at, root.completed_at,
        root.status, root.http_status, root.output_json, root.parent_session_id,
-       json_extract(root.usage_json, '$.output_tokens'), json_extract(root.usage_json, '$.billing_incomplete'),
+       json_extract(root.usage_json, '$.output_tokens'), json_extract(root.usage_json, '$.total_tokens'),
+       json_extract(root.usage_json, '$.billing_incomplete'),
        root.service_id, `+sideCallColumn("root")+`, `+gatewayRewriteColumns("root")+`
 FROM request_records AS root INDEXED BY request_records_root_started_idx
 WHERE root.parent_request_id IS NULL
@@ -75,13 +76,13 @@ ORDER BY root.started_at DESC, root.id DESC`,
 	for rows.Next() {
 		var sessionID, startedAt, status string
 		var clientType, clientHost, model, completedAt, output, parent sql.NullString
-		var httpStatus, outputTokens sql.NullInt64
+		var httpStatus, outputTokens, totalTokens sql.NullInt64
 		var incomplete sql.NullBool
 		var service sql.NullString
 		var side bool
 		var rewritten gatewayRewriteRow
 		if err := rows.Scan(append([]any{&sessionID, &clientType, &clientHost, &model, &startedAt, &completedAt, &status, &httpStatus, &output, &parent,
-			&outputTokens, &incomplete, &service, &side}, rewritten.targets()...)...); err != nil {
+			&outputTokens, &totalTokens, &incomplete, &service, &side}, rewritten.targets()...)...); err != nil {
 			return nil, fmt.Errorf("scan request activity: %w", err)
 		}
 		call := contract.RequestActivityCall{
@@ -107,6 +108,9 @@ ORDER BY root.started_at DESC, root.id DESC`,
 			// A stream cut short keeps the usage it saw so far, which undercounts.
 			if outputTokens.Valid && outputTokens.Int64 > 0 && !incomplete.Bool {
 				call.OutputTokens = int(outputTokens.Int64)
+			}
+			if totalTokens.Valid && totalTokens.Int64 > 0 && !incomplete.Bool {
+				call.TotalTokens = int(totalTokens.Int64)
 			}
 			if service.Valid && service.String != "" {
 				id := contract.ServiceID(service.String)

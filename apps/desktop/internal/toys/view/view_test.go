@@ -61,7 +61,7 @@ type fixture struct {
 }
 
 func example() scene.Frame {
-	f := scene.Frame{RenderKey: 1, Geometry: scene.Geometry{W: 960, H: 720, DPR: 1},
+	f := scene.Frame{RenderKey: 1, Locale: prefs.LocaleEn, Geometry: scene.Geometry{W: 960, H: 720, DPR: 1},
 		Pose:     scene.Pose{KitID: prefs.PetClaudeCode, Anchor: scene.Point{X: 480, Y: 520}, CellSize: 1.5, LegLift: -1, Facing: 1, GrabEnabled: true},
 		HitRects: scene.HitRects{Body: scene.Rect{X: 430, Y: 360, W: 100, H: 164}}}
 	f.Pose.Pixels = new(scene.SpriteCache).Get(f.Pose)
@@ -251,6 +251,53 @@ func TestSpeechAndMenu(t *testing.T) {
 	m.MouseUp("id:toy-hit-body", core.MouseButtonLeft)
 	if len(m.gestures) != 3 || m.gestures[0].Kind != scene.GestureMenuDismiss || m.gestures[1].Kind != scene.GestureDown {
 		t.Fatalf("outside dismissal swallowed down: %+v", m.gestures)
+	}
+}
+
+func TestCompanionMenuFits(t *testing.T) {
+	for _, size := range []scene.Geometry{{W: 1280, H: 720, DPR: 2}, {W: 1024, H: 600, DPR: 1}, {W: 320, H: 600, DPR: 2}} {
+		for _, locale := range []prefs.Locale{prefs.LocaleZhCN, prefs.LocaleEn, prefs.LocaleJa} {
+			t.Run(fmt.Sprintf("%gx%g/%s", size.W, size.H, locale), func(t *testing.T) {
+				f := example()
+				f.Geometry, f.Locale = size, locale
+				f.Menu = scene.Menu{Open: true, Anchor: scene.Point{X: 6, Y: 36}, Companion: scene.CompanionMenu{
+					Page: scene.MenuTea, Character: prefs.PetGeminiCLI, Days: 7, Level: 4, Affinity: 19, Favorite: scene.Soda, LastDrink: scene.SeaSalt, Wearing: "bow",
+					Tea: scene.TeaMenu{Cups: [4]int{1, 12, 0, 2}, EarnedToday: 2, Progress: [4]int64{24, 11_999_999, 59, 29_999_999}, Stamps: 2},
+				}}
+				m := start(t, f)
+				for _, page := range []scene.MenuID{scene.MenuTea, scene.MenuWardrobe} {
+					if f.Menu.Companion.Page != page {
+						f.Menu.Companion.Page = page
+						f.RenderKey++
+						m.publish(f)
+					}
+					r := m.layouts[len(m.layouts)-1].Menu
+					if r.X+r.W > size.W || r.Y+r.H > size.H || !present(r) {
+						t.Fatal("clipped", page, r)
+					}
+					f.HitRects.Menu = r
+					f.RenderKey++
+					m.publish(f)
+					m.checkHit(t, "menu", r)
+					ids := []string{"play", "tea", "wardrobe", "close"}
+					if page == scene.MenuTea {
+						ids = append(ids, "peach", "cocoa", "seaSalt", "soda")
+						if !m.Find("id:toy-menu-seaSalt").Props.Disabled || m.Find("id:toy-menu-soda").Props.Disabled {
+							t.Fatal("empty and available servings have the wrong states")
+						}
+					} else {
+						ids = append(ids, "star", "flower", "bow", "crown", "plain", "auto")
+					}
+					for _, id := range ids {
+						btn := m.Find("id:toy-menu-" + id).Bounds()
+						if float64(btn.Origin.X) < r.X || float64(btn.Origin.Y) < r.Y || float64(btn.Origin.X+btn.Size.Width) > r.X+r.W || float64(btn.Origin.Y+btn.Size.Height) > r.Y+r.H {
+							t.Fatalf("%s outside %v: %v", id, r, btn)
+						}
+					}
+					t.Log(page, r)
+				}
+			})
+		}
 	}
 }
 

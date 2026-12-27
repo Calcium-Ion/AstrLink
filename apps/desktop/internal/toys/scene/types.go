@@ -183,7 +183,9 @@ type Pose struct {
 	Detail            string // Ears, hair or tail moving independently during work.
 	LegLift           int    // -1 neither, 0 near, 1 far
 	CurlSway          int    // -1, 0, +1 columns
-	GearStage         int    // 0..7
+	GearStage         int    // 0..7, fitted layer selected in the wardrobe
+	Drink             MenuID // only while serving a chosen drink
+	Mug               bool   // earned by this pet, also used during work breaks
 	Facing            int    // -1 left, +1 right
 
 	CellSize float64 // points per kit pixel, snapped to the DPR
@@ -255,11 +257,13 @@ const (
 	SpeechBack      SpeechKind = "back"
 	SpeechGreet     SpeechKind = "greet"
 	SpeechPoked     SpeechKind = "poked"
+	SpeechCompanion SpeechKind = "companion"
 )
 
 type Speech struct {
 	Visible             bool
 	Kind                SpeechKind
+	Icon                EffectKind
 	Title, Text, Action string // localized, Action labels the records link
 	Clickable           bool
 	Greeting            *Greeting
@@ -288,9 +292,10 @@ const (
 )
 
 type Menu struct {
-	Open   bool
-	Anchor Point
-	Items  []MenuItem
+	Open      bool
+	Anchor    Point
+	Items     []MenuItem
+	Companion CompanionMenu
 }
 
 type MenuItem struct {
@@ -317,6 +322,7 @@ type Milestone struct {
 // across local-day resets. Milestones are oldest first.
 // LastMilestone and LastMilestoneAt mirror the last entry, or zero if empty.
 type Memo struct {
+	Companionship    Companionship      `json:"companionship,omitzero"`
 	HasSpot          bool               `json:"hasSpot"`
 	SpotX            float64            `json:"spotX"`
 	SpotY            float64            `json:"spotY"`

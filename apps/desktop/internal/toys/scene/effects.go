@@ -23,9 +23,22 @@ func (e *PetEngine) stepHearts(dt float64) {
 		e.blush = target
 	}
 	e.heartAt -= dt
-	if e.pat > 0 && e.heartAt <= 0 {
+	enjoying := e.drink == favorite(e.client) && e.sipTime >= 2.26 && e.sipTime < 3.5 && e.motion().fx > 0
+	if (e.pat > 0 || enjoying) && e.heartAt <= 0 {
 		e.heartAt = .32
-		e.hearts = append(e.hearts, heart{Point: Point{e.pos.X + (e.rand()-.5)*80, e.top() + 10}})
+		x, y := e.pos.X, e.top()+10
+		if enjoying {
+			half, tall := e.shape()
+			side := 1.0
+			if len(e.hearts) > 0 && e.hearts[len(e.hearts)-1].X > x {
+				side = -1
+			}
+			x += side * half * (.9 + e.rand()*.2)
+			y = e.top() + tall*(.15+e.rand()*.18)
+		} else {
+			x += (e.rand() - .5) * 80
+		}
+		e.hearts = append(e.hearts, heart{Point: Point{x, y}})
 	}
 	kept := e.hearts[:0]
 	for _, h := range e.hearts {

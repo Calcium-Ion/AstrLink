@@ -1054,11 +1054,19 @@ describe("request activity", () => {
     };
     const activity = parseRequestActivity({
       now: "2026-10-24T10:01:00Z",
-      calls: [{ ...ended, output_tokens: 420 }, ended],
+      calls: [{ ...ended, output_tokens: 420, total_tokens: 1234 }, ended],
     });
     expect(activity.calls[0].output_tokens).toBe(420);
+    expect(activity.calls[0].total_tokens).toBe(1234);
+    expect(activity.calls[1]).not.toHaveProperty("total_tokens");
     expect(activity.calls[1]).not.toHaveProperty("output_tokens");
     for (const output_tokens of [-1, 1.5, "420"]) {
+      expect(() =>
+        parseRequestActivity({
+          now: "2026-10-24T10:01:00Z",
+          calls: [{ ...ended, total_tokens: output_tokens }],
+        }),
+      ).toThrow();
       expect(() =>
         parseRequestActivity({
           now: "2026-10-24T10:01:00Z",

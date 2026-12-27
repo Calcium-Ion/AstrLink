@@ -11,6 +11,8 @@ type bubble struct {
 	seconds          float64
 	replies, waiting int
 	day              Greeting
+	line             string
+	drink            MenuID
 }
 
 func (b bubble) clickable() bool {
@@ -66,6 +68,14 @@ func (e *PetEngine) say(b bubble) {
 	if e.memo.Quiet || e.away() {
 		return
 	}
+	// Personal lines never displace an alert or linger behind one.
+	if b.kind == SpeechCompanion {
+		if len(e.bubbles) > 0 {
+			return
+		}
+	} else {
+		e.dropBubbles(func(other bubble) bool { return other.kind == SpeechCompanion })
+	}
 	priority := b.kind == SpeechPoked
 	same := func(other bubble) bool { return other.kind == b.kind && other.client == b.client }
 	if priority || len(e.bubbles) > 0 && same(e.bubbles[0]) {
@@ -109,9 +119,11 @@ func (e *PetEngine) greet() {
 func (e *PetEngine) selectItem(item MenuID) {
 	switch item {
 	case MenuPat:
+		e.drink = ""
 		e.pat = 1.8
 		e.countPat()
 	case MenuGreet:
+		e.drink = ""
 		e.greet()
 	case MenuQuiet:
 		e.quiet(!e.memo.Quiet)
@@ -128,12 +140,24 @@ func (e *PetEngine) menuRect() Rect {
 	if e.menu == nil || r.W <= 0 || r.H <= 0 {
 		return Rect{}
 	}
-	r.X = clamp(e.menu.X, 4, g.W-r.W-4)
-	r.Y = e.menu.Y + 2
-	if r.Y+r.H > g.H-4 {
-		r.Y = e.menu.Y - r.H - 2
+	// Leave space for a reply on the pet's side even at the screen edge.
+	// Reserve it before a bubble arrives so the menu doesn't move mid-click.
+	const gap = 154 // half a 290 pt reply plus room for its shadow
+	half, tall := e.shape()
+	x := max(e.pos.X, gap) + gap
+	if e.pos.X > g.W/2 {
+		x = min(e.pos.X, g.W-gap) - gap - r.W
 	}
-	r.Y = clamp(r.Y, g.Top+4, g.H-r.H-4)
+	r.X = clamp(round(x), 4, g.W-r.W-4)
+	y := e.pos.Y - (tall+r.H)/2
+	if r.X < e.pos.X+half+8 && r.X+r.W > e.pos.X-half-8 {
+		// A narrow screen may only have room above or below the pet.
+		y = e.pos.Y + 12 + 62 + 8
+		if e.top()-g.Top > g.H-e.pos.Y {
+			y = e.top() - 34 - 62 - 8 - r.H
+		}
+	}
+	r.Y = clamp(round(y), g.Top+4, max(g.Top+4, g.H-r.H-4))
 	return r
 }
 
@@ -143,7 +167,7 @@ func (e *PetEngine) overlays(f *Frame) {
 	g := f.Geometry
 	e.menuBounds, e.bubbleBounds = Rect{}, Rect{}
 	if e.menu != nil {
-		f.Menu = Menu{Open: true, Anchor: *e.menu}
+		f.Menu = Menu{Open: true, Anchor: *e.menu, Companion: e.companionMenu()}
 		for _, id := range []MenuID{MenuPat, MenuGreet, MenuQuiet, MenuOpen, MenuSettings} {
 			f.Menu.Items = append(f.Menu.Items, MenuItem{ID: id, Label: e.tr("pet.menu." + string(id)), Checked: id == MenuQuiet && e.memo.Quiet, SeparatorBefore: id == MenuOpen || id == MenuQuiet})
 		}

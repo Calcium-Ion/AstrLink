@@ -163,6 +163,7 @@ func normalizeMemo(m scene.Memo) (scene.Memo, bool) {
 		m.SpotX, m.SpotY = 0, 0
 	}
 	setMarks(&m, m.Milestones)
+	m.Companionship.Normalize()
 	return m, true
 }
 

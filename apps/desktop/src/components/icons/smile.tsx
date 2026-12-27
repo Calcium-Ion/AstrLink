@@ -4,69 +4,31 @@ import type { Variants } from "motion/react";
 import { motion } from "motion/react";
 import { createAnimatedIcon } from "./create-animated-icon";
 
-const FACE_VARIANTS: Variants = {
-  normal: {
-    scale: 1,
-    rotate: 0,
-    strokeWidth: 2,
-    transition: { duration: 0.3, ease: "easeOut" },
-  },
-  animate: {
-    scale: [1, 1.15, 1.05, 1.1],
-    rotate: [0, -3, 3, 0],
-    strokeWidth: [2, 2.5, 2.5, 2.5],
-    transition: {
-      duration: 0.8,
-      times: [0, 0.3, 0.6, 1],
-      ease: "easeInOut",
-    },
-  },
-};
-
 const MOUTH_VARIANTS: Variants = {
   normal: {
     d: "M8 14s1.5 2 4 2 4-2 4-2",
-    pathLength: 1,
-    pathOffset: 0,
-    strokeWidth: 2,
-    transition: { duration: 0.3, ease: "easeOut" },
+    transition: { duration: 0.2, ease: "easeOut" },
   },
   animate: {
-    d: "M7 13.5s2.5 3.5 5 3.5 5-3.5 5-3.5",
-    pathLength: [0.3, 1, 1],
-    pathOffset: [0, 0, 0],
-    strokeWidth: 2.5,
-    transition: {
-      d: { duration: 0.4, ease: "easeOut" },
-      pathLength: {
-        duration: 0.5,
-        times: [0, 0.5, 1],
-        ease: "easeInOut",
-      },
-      delay: 0.1,
-    },
+    d: "M7.5 13.5s1.8 3.5 4.5 3.5 4.5-3.5 4.5-3.5",
+    transition: { duration: 0.28, ease: "easeOut" },
   },
 };
 
 const EYE_VARIANTS: Variants = {
   normal: {
-    scale: 1,
-    opacity: 1,
-    transition: { duration: 0.3, ease: "easeOut" },
+    d: "M14.9 9Q15 9 15.1 9",
+    transition: { duration: 0.16, ease: "easeOut" },
   },
   animate: {
-    scale: [1, 1.5, 0.8, 1.2],
-    opacity: [1, 1, 1, 1],
-    transition: {
-      duration: 0.5,
-      times: [0, 0.3, 0.6, 1],
-      ease: "easeInOut",
-    },
+    d: "M13.5 9.5Q15 7.5 16.5 9.5",
+    transition: { duration: 0.2, ease: "easeOut" },
   },
 };
 
 export const Smile = createAnimatedIcon("smile", (controls) => (
-  <motion.g animate={controls} initial="normal" variants={FACE_VARIANTS}>
+  <>
+    {/* Keep the entire outline inside the viewBox, including on focus. */}
     <circle cx="12" cy="12" r="10" />
     <motion.path
       animate={controls}
@@ -74,23 +36,12 @@ export const Smile = createAnimatedIcon("smile", (controls) => (
       initial="normal"
       variants={MOUTH_VARIANTS}
     />
-    <motion.line
+    <path d="M8.9 9h.2" />
+    <motion.path
       animate={controls}
+      d="M14.9 9Q15 9 15.1 9"
       initial="normal"
       variants={EYE_VARIANTS}
-      x1="9"
-      x2="9.01"
-      y1="9"
-      y2="9"
     />
-    <motion.line
-      animate={controls}
-      initial="normal"
-      variants={EYE_VARIANTS}
-      x1="15"
-      x2="15.01"
-      y1="9"
-      y2="9"
-    />
-  </motion.g>
+  </>
 ));

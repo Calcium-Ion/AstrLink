@@ -106,6 +106,8 @@ type PetEngine struct {
 	bubbleAge                float64
 	bubbleHover              bool
 	menu                     *Point
+	menuPage, trial, drink   MenuID
+	sipTime                  float64
 	layout                   Layout
 	bubbleBounds, menuBounds Rect
 }
@@ -143,11 +145,12 @@ func incCount(n *int) {
 	}
 }
 
-// ResetDay preserves only settings and placement across a local midnight.
+// ResetDay clears daily usage without losing companionship or placement.
 func ResetDay(m Memo, day string) Memo {
 	if m.Date != day {
 		m.Date = day
 		m.Replies, m.Pats = 0, 0
+		m.Companionship.Shelf.EarnedToday = 0
 		m.Milestones = nil
 		m.LastMilestone, m.LastMilestoneAt = 0, 0
 	}
@@ -228,6 +231,10 @@ func (e *PetEngine) Apply(in Input) {
 	if in.Prefs != nil {
 		locale := e.cfg.Locale
 		through := e.cfg.Pet.ClickThrough
+		if in.Prefs.Pet.Character != e.cfg.Pet.Character {
+			e.closeMenu()
+			e.drink = ""
+		}
 		e.cfg = *in.Prefs
 		if through != e.cfg.Pet.ClickThrough {
 			mode := PointerPainted
@@ -237,7 +244,8 @@ func (e *PetEngine) Apply(in Input) {
 					e.grab = nil
 					e.settle()
 				}
-				e.press, e.menu, e.pointer = nil, nil, nil
+				e.closeMenu()
+				e.press, e.pointer = nil, nil
 				e.bubbleHover = false
 				e.hoverID = ""
 				e.turns, e.pokes = nil, nil
@@ -350,6 +358,7 @@ func (e *PetEngine) tick(dt float64) {
 		e.playSample(dt)
 	}
 	e.pace(dt)
+	e.stepDrink(dt)
 	e.chooseClient()
 	for _, v := range []*float64{&e.pat, &e.bang, &e.pout, &e.dizzy, &e.wave, &e.stretch, &e.sweat} {
 		*v = max(0, *v-dt)
@@ -391,7 +400,7 @@ func (e *PetEngine) tick(dt float64) {
 	if e.idle.Available {
 		still = min(still, e.idle.IdleDuration.Seconds()+e.t-e.idleAt)
 	}
-	if idle && e.floating() && !e.busyFace() && still > 30 {
+	if idle && e.floating() && !e.busyFace() && still > 30 && e.menu == nil {
 		e.sleeping = true
 	}
 	if e.sleeping && !idle && !e.away() {
@@ -419,7 +428,7 @@ func (e *PetEngine) tick(dt float64) {
 func (e *PetEngine) floating() bool { return e.grab == nil && !e.flying }
 
 func (e *PetEngine) busyFace() bool {
-	return e.sleeping || e.dizzy > 0 || e.pout > 0 || e.pat > 0 || e.wave > 0 || e.stretch > 0
+	return e.drink != "" || e.sleeping || e.dizzy > 0 || e.pout > 0 || e.pat > 0 || e.wave > 0 || e.stretch > 0
 }
 
 func (e *PetEngine) delay() time.Duration {
@@ -490,6 +499,8 @@ func (e *PetEngine) readIdle(i Idle) {
 		}
 	}
 	if i.IdleDuration >= max(threshold, 5*time.Second) && e.floating() {
+		e.closeMenu()
+		e.drink = ""
 		e.awaySince = e.wall.Add(-i.IdleDuration)
 		e.awayReplies, e.awayToday = 0, e.today
 		e.sleeping = true
@@ -514,7 +525,6 @@ func (e *PetEngine) back() {
 }
 
 var stages = [...]int64{0, 100000, 500000, 2000000, 10000000, 50000000, 200000000, 1000000000}
-var gear = [...]string{"", "star", "", "flower", "", "bow", "", "crown"}
 
 // Stage returns the number of milestones earned by a token total.
 func Stage(tokens int64) int {
@@ -569,11 +579,21 @@ func (e *PetEngine) usage(t *Today) {
 	e.say(bubble{kind: SpeechMilestone, life: 5, tokens: tokens})
 }
 
-func (e *PetEngine) countReply(at int64) {
+func (e *PetEngine) countReply(at int64, client string) {
 	// A poll just after midnight can contain yesterday's last reply. It
 	// still belongs in a summary of an absence that spans both days.
 	if at == 0 || time.Unix(0, at).In(e.location).Format(time.DateOnly) == e.memo.Date {
 		incCount(&e.memo.Replies)
+		if at != 0 {
+			id := e.cfg.Pet.Character
+			if kits[id] == nil {
+				id = petForClient(client)
+				if kits[id] == nil {
+					id = e.client
+				}
+			}
+			e.memo.Companionship.earn(e.memo.Date, id, sharedWork)
+		}
 		e.dirty = true
 	}
 	if e.away() {

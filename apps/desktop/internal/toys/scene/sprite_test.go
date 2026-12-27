@@ -193,11 +193,9 @@ func TestHeadpiecesFitTheHair(t *testing.T) {
 		var cache SpriteCache
 		p := Pose{KitID: id, Clip: "idle", LegLift: -1}
 		base := cache.Get(p)
-		for stage, name := range gear {
-			if name == "" {
-				continue
-			}
-			p.GearStage = stage
+		for _, item := range Headpieces() {
+			name := string(item.ID)
+			p.GearStage = item.Stage
 			p.CurlSway = 0
 			worn := cache.Get(p)
 			piece := k.Gear[name]

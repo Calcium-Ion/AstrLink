@@ -6877,7 +6877,7 @@
     "toys": {
       "pet": {
         "name": "大きなペット",
-        "hint": "置いた場所に浮かび、フルスクリーンでも表示されます。なでる、つつく、持ち上げて投げることができます",
+        "hint": "なでたり、つついたり、持ち上げて投げたりできます。右クリックでお茶と着せ替えを楽しめます。返信、なでなで、差し入れのいずれかで、一緒に過ごした日が1日増えます。",
         "throughHint": "ペットや吹き出しをクリックすると、下のウィンドウに操作が届きます。「マウス操作を透過」をオフにすると、また遊べます。"
       }
     },
@@ -6908,6 +6908,94 @@
       "look": "見る ›",
       "failover": "{{name}} が経路を切り替えました",
       "failoverModel": "いまは {{model}}",
+      "care": {
+        "play": "ふれあい",
+        "tea": "お茶",
+        "wardrobe": "着せ替え",
+        "close": "閉じる",
+        "days_one": "一緒に{{count}}日",
+        "days_other": "一緒に{{count}}日",
+        "bond": "{{level}} · 親密度 {{count}}",
+        "bond1": "出会い",
+        "bond2": "顔なじみ",
+        "bond3": "仲良し",
+        "bond4": "息ぴったり",
+        "bond5": "親友",
+        "shelf": "共有ストック · {{count}}杯",
+        "earnedToday": "本日 {{count}} / {{goal}} 杯",
+        "dailyLimit": "本日 {{count}} / {{goal}} · また明日",
+        "sipping": "{{drink}}を飲んでるよ",
+        "clue": {
+          "claude_code": "桃の香りがいいな",
+          "codex": "温かいチョコがいいな",
+          "deepseek_harness": "甘じょっぱい泡が好き",
+          "gemini_cli": "酸っぱくてシュワシュワ！"
+        },
+        "empty": "AIとの会話で飲み物を獲得",
+        "progress": {
+          "turns": "会話 {{count}} / {{goal}} 回",
+          "tokens": "{{count}} / {{goal}} トークン",
+          "compactTokens": "{{count}} / {{goal}} 万トークン"
+        },
+        "collect": "好物を{{count}}杯で{{mug}}を獲得",
+        "remaining": "{{drink}}あと{{count}}杯で{{mug}}",
+        "earned": "待っている間も{{mug}}を使うよ",
+        "stamps": "好物スタンプ {{count}} / {{goal}}",
+        "mugReady": "私だけのマグだ！",
+        "mug": {
+          "claude_code": "桃の花マグ",
+          "codex": "星のマグ",
+          "deepseek_harness": "波のマグ",
+          "gemini_cli": "肉球マグ"
+        },
+        "favorite": "お気に入り",
+        "peach": "ピーチティー",
+        "cocoa": "ホットココア",
+        "seaSalt": "塩ミルクティー",
+        "soda": "レモンソーダ",
+        "collection": "髪飾り · {{count}} / 4",
+        "star": "星ピン",
+        "flower": "花ピン",
+        "bow": "リボン",
+        "crown": "王冠",
+        "plain": "外す",
+        "auto": "自動",
+        "next": "あと{{count}}日で{{item}}を獲得",
+        "nextOne": "あと1日で{{item}}を獲得",
+        "try": "{{item}}を試着中 · {{count}}日で獲得",
+        "all": "髪飾りをコンプリート",
+        "again": "また{{drink}}だ！覚えてくれたのね。",
+        "wear": {
+          "star": "星ピン、きらきら！",
+          "flower": "髪にお花が咲いたよ。",
+          "bow": "新しいリボン、似合う？",
+          "crown": "今日は私が王冠をかぶる番！"
+        },
+        "best": {
+          "claude_code": "なでに来てくれると思った。",
+          "codex": "もう少し一緒にいてね。",
+          "deepseek_harness": "聞こえた？二人の小さな波の音。",
+          "gemini_cli": "君が来るとしっぽが動いちゃう！"
+        },
+        "love": {
+          "claude_code": "ピーチティー！ひと口目が一番甘いね。",
+          "codex": "大好きなココアだ。手までぽかぽか。",
+          "deepseek_harness": "塩ミルクの泡が小さな波みたい。",
+          "gemini_cli": "レモンソーダがいちばん好き！"
+        },
+        "thanks": {
+          "claude_code": "ありがとう。一緒に飲もう。",
+          "codex": "ありがとう。ちょっとずつ飲むね。",
+          "deepseek_harness": "いい香りがする。",
+          "gemini_cli": "わあ、私に？ 飲んでみるね！"
+        },
+        "pat": {
+          "claude_code": "もう一回なでてくれる？",
+          "codex": "しーっ。3秒だけ休憩。",
+          "deepseek_harness": "また髪が跳ねちゃった。",
+          "gemini_cli": "耳がくすぐったいよ！"
+        }
+      },
       "gear": {
         "star": "星のヘアピンを付けました",
         "flower": "花のヘアピンを付けました",

@@ -255,6 +255,82 @@ func TestNativePlayAndPersistence(t *testing.T) {
 	}
 }
 
+func TestNativeTeaAndWardrobe(t *testing.T) {
+	f := testPet(t)
+	f.prefs.Pet.Reply = false
+	f.prefs.Locale = prefs.LocaleZhCN
+	f.prefs.Pet.Character = prefs.PetGeminiCLI
+	f.apply()
+	s := f.Surface("id:toy-root")
+	s.RightClick(body)
+	press := func(id string) {
+		t.Helper()
+		s.Press("id:toy-menu-" + id)
+	}
+	press("tea")
+	if s.Exists("id:toy-menu-teaRules") {
+		t.Fatal("tea rewards must not be editable")
+	}
+	if stock := f.p.frame.Menu.Companion.Tea; stock.Cups != [4]int{} || !s.Find("id:toy-menu-soda").Props.Disabled || s.Exists("id:toy-menu-pat") {
+		t.Fatal("new cupboard must be empty", stock)
+	}
+	for _, source := range []string{"今日入库 0 / 2", "对话 0 / 25 轮", "0 / 1200 万 Token", "对话 0 / 60 轮", "0 / 3000 万 Token"} {
+		if !slices.Contains(s.Texts(), source) {
+			t.Fatalf("missing source %q in %v", source, s.Texts())
+		}
+	}
+	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.Local).Format(time.RFC3339)
+	for _, status := range []string{`"status":"pending"`, `"status":"succeeded","total_tokens":30550000,"completed_at":"` + now + `"`} {
+		data := json.RawMessage(`{"now":"` + now + `","calls":[{"session_id":"tea","started_at":"` + now + `","output":{"kind":"text"},` + status + `}]}`)
+		f.p.cx.Post(func() { f.p.input(scene.Input{Reading: &scene.Reading{Activity: data}}) })
+		f.Settle()
+	}
+	if tea := f.p.frame.Menu.Companion.Tea; tea.Cups != [4]int{0, 1, 0, 1} || tea.Progress != [4]int64{1, 6_550_000, 1, 550_000} || tea.EarnedToday != 2 {
+		t.Fatal(tea)
+	}
+	if !slices.Contains(s.Texts(), "55 / 3000 万 Token") || !slices.Contains(s.Texts(), "今日 2 / 2 · 明天继续") {
+		t.Fatal("tea menu did not refresh the remainder", s.Texts())
+	}
+	press("soda")
+	frame := f.p.frame
+	if frame.Pose.Drink != scene.Soda || frame.Speech.Title != "我最喜欢柠檬苏打啦！" || !slices.Contains(s.Texts(), "最喜欢") {
+		t.Fatal("missing favorite reaction", frame.Speech, s.Texts())
+	}
+	if !s.Find("id:toy-menu-cocoa").Props.Disabled || !s.Find("id:toy-menu-soda").Props.Disabled || frame.Menu.Companion.Tea.Cups[3] != 0 {
+		t.Fatal("more than one drink can be served at once", frame.Menu.Companion.Tea)
+	}
+	f.Advance(2600 * time.Millisecond)
+	if f.p.frame.Pose.Frame != "coffee-sip" {
+		t.Fatal("no sip", f.p.frame.Pose)
+	}
+	f.Advance(1600 * time.Millisecond)
+	if s.Find("id:toy-menu-cocoa").Props.Disabled || !s.Find("id:toy-menu-soda").Props.Disabled {
+		t.Fatal("only the empty drink should remain disabled")
+	}
+	press("cocoa")
+	if tea := f.p.frame.Menu.Companion.Tea; tea.Stamps != 1 || tea.Cups != [4]int{} || tea.EarnedToday != 2 || !tea.Sipping {
+		t.Fatal("unable to spend a second drink the same day", tea)
+	}
+	press("wardrobe")
+	press("crown")
+	if m := f.p.frame.Menu.Companion; m.Trial != "crown" || m.Wearing != "star" {
+		t.Fatal("preview persisted", m)
+	}
+	press("plain")
+	press("close")
+	if f.p.frame.Menu.Open || f.p.frame.Pose.GearStage != 0 {
+		t.Fatal("menu stayed open or gear stuck")
+	}
+	f.prefs.Switched.Pet = new(false)
+	f.apply()
+	f.prefs.Switched.Pet = nil
+	f.apply()
+	got := f.p.latest.Load().Companionship
+	if got.Days != 1 || got.Gemini.Outfit != scene.MenuPlain || !got.Gemini.FavoriteFound || got.Gemini.LastDrink != scene.Cocoa || got.Gemini.Affinity != 3 || got.Gemini.TeaStamps != 1 || got.Shelf.Cups != [4]int{} || got.Shelf.EarnedToday != 2 {
+		t.Fatal("progress lost", got)
+	}
+}
+
 func TestFeedInvalidatesYesterdayOnSummaryFailure(t *testing.T) {
 	now := time.Date(2026, 11, 11, 23, 59, 59, 0, time.Local)
 	requests := 0
@@ -278,8 +354,8 @@ func TestFeedInvalidatesYesterdayOnSummaryFailure(t *testing.T) {
 		engine.Apply(scene.Input{At: now, Reading: reading})
 		frame, _ := engine.Step(0, now)
 		if i == 0 {
-			if frame.Pose.GearStage != scene.Stage(500_000) || frame.Pose.GearStage == 0 {
-				t.Fatal("missing initial gear", frame.Pose)
+			if reading.Today == nil || reading.Today.Tokens != 500_000 || frame.Pose.GearStage != 0 {
+				t.Fatal("usage must not equip a headpiece", reading.Today, frame.Pose)
 			}
 		} else if requests != 2 || reading.Today != nil || frame.Pose.GearStage != 0 {
 			t.Fatalf("after midnight requests=%d today=%+v gear=%d", requests, reading.Today, frame.Pose.GearStage)

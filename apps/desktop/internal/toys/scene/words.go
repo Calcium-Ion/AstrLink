@@ -122,8 +122,16 @@ func (e *PetEngine) words(b bubble) Speech {
 		s.Text = e.tr("pet.failoverModel", "model", b.model)
 	case SpeechMilestone:
 		s.Title = e.tr("milestone", "amount", e.compact(b.tokens))
-		if item := gear[Stage(b.tokens)]; item != "" {
-			s.Text = e.tr("pet.gear." + item)
+	case SpeechCompanion:
+		if b.line == "care.again" {
+			s.Title = e.tr("pet."+b.line, "drink", e.tr("pet.care."+string(b.drink)))
+		} else {
+			s.Title = e.tr("pet." + b.line)
+		}
+		if strings.HasPrefix(b.line, "care.wear.") || b.line == "care.mugReady" {
+			s.Icon = EffectSpark
+		} else if b.drink == "" || b.drink == favorite(e.client) {
+			s.Icon = EffectHeart
 		}
 	case SpeechPoked:
 		s.Title = e.tr("pet.poked")

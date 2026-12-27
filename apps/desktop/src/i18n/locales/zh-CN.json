@@ -6877,7 +6877,7 @@
     "toys": {
       "pet": {
         "name": "大桌宠",
-        "hint": "浮在你拖到的地方，全屏时也在。可以摸头、戳她，或者拎起来扔",
+        "hint": "浮在你放下的位置。可以摸头、戳她或拎起来扔。右键打开茶歇和衣橱，每天收到回复、摸头或投喂就能累计 1 天陪伴。",
         "throughHint": "点击桌宠或气泡时，鼠标会操作下方窗口。取消勾选「鼠标穿透」即可恢复互动。"
       }
     },
@@ -6908,6 +6908,94 @@
       "look": "看看 ›",
       "failover": "{{name}} 切换了线路",
       "failoverModel": "现在用 {{model}}",
+      "care": {
+        "play": "互动",
+        "tea": "茶歇",
+        "wardrobe": "衣橱",
+        "close": "关闭",
+        "days_one": "陪伴 {{count}} 天",
+        "days_other": "陪伴 {{count}} 天",
+        "bond": "{{level}} · 亲密度 {{count}}",
+        "bond1": "初遇",
+        "bond2": "熟悉",
+        "bond3": "亲近",
+        "bond4": "默契",
+        "bond5": "挚友",
+        "shelf": "共享茶柜 · {{count}} 杯",
+        "earnedToday": "今日入库 {{count}} / {{goal}}",
+        "dailyLimit": "今日 {{count}} / {{goal}} · 明天继续",
+        "sipping": "正在喝{{drink}}",
+        "clue": {
+          "claude_code": "想喝带点桃香的",
+          "codex": "想来点热乎乎的巧克力",
+          "deepseek_harness": "想喝咸甜的，上面有奶泡",
+          "gemini_cli": "想喝酸酸的，会冒泡的！"
+        },
+        "empty": "使用 AI 对话积攒饮品",
+        "progress": {
+          "turns": "对话 {{count}} / {{goal}} 轮",
+          "tokens": "{{count}} / {{goal}} Token",
+          "compactTokens": "{{count}} / {{goal}} 万 Token"
+        },
+        "collect": "请她喝 {{count}} 杯最爱，解锁{{mug}}",
+        "remaining": "再喝 {{count}} 杯{{drink}}，解锁{{mug}}",
+        "earned": "{{mug}}已解锁，等你时也会用",
+        "stamps": "最爱集章 {{count}} / {{goal}}",
+        "mugReady": "有自己的杯子啦！",
+        "mug": {
+          "claude_code": "桃花杯",
+          "codex": "星光杯",
+          "deepseek_harness": "海浪杯",
+          "gemini_cli": "猫爪杯"
+        },
+        "favorite": "最喜欢",
+        "peach": "蜜桃茶",
+        "cocoa": "热可可",
+        "seaSalt": "海盐奶盖",
+        "soda": "柠檬苏打",
+        "collection": "我的头饰 · 已收集 {{count}} / 4",
+        "star": "星星发卡",
+        "flower": "小花发卡",
+        "bow": "蝴蝶结",
+        "crown": "皇冠",
+        "plain": "摘下",
+        "auto": "自动",
+        "next": "再陪伴 {{count}} 天，解锁{{item}}",
+        "nextOne": "再陪伴 1 天，解锁{{item}}",
+        "try": "试戴{{item}} · 陪伴 {{count}} 天解锁",
+        "all": "已集齐全部头饰",
+        "again": "又是{{drink}}，你还记得呀！",
+        "wear": {
+          "star": "星星发卡，亮晶晶！",
+          "flower": "头发上开花啦。",
+          "bow": "新蝴蝶结，好看吗？",
+          "crown": "今天轮到我戴皇冠啦！"
+        },
+        "best": {
+          "claude_code": "就知道你会来摸摸我。",
+          "codex": "再陪我待一小会儿吧。",
+          "deepseek_harness": "听到了吗？是我们的小浪花。",
+          "gemini_cli": "一看到你，尾巴就藏不住啦！"
+        },
+        "love": {
+          "claude_code": "蜜桃茶！第一口最甜。",
+          "codex": "最喜欢热可可了，捧着好暖和。",
+          "deepseek_harness": "海盐奶盖上有一朵小浪花。",
+          "gemini_cli": "我最喜欢柠檬苏打啦！"
+        },
+        "thanks": {
+          "claude_code": "谢谢你，一起喝吧。",
+          "codex": "收到。让我小口尝尝。",
+          "deepseek_harness": "这杯闻起来不错。",
+          "gemini_cli": "哇，给我的？我尝尝！"
+        },
+        "pat": {
+          "claude_code": "再摸一下，好吗？",
+          "codex": "嘘，让我偷懒三秒。",
+          "deepseek_harness": "这缕头发又翘起来了。",
+          "gemini_cli": "耳朵会痒啦！"
+        }
+      },
       "gear": {
         "star": "戴上了星星发卡",
         "flower": "戴上了小花发卡",

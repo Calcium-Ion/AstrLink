@@ -31,6 +31,8 @@ type RequestActivityCall struct {
 	// reasoning included. Absent while the call runs, when no usage came back,
 	// and when the stream stopped before its usage was final.
 	OutputTokens int `json:"output_tokens,omitempty"`
+	// TotalTokens is the final input and output total for this call, when reported.
+	TotalTokens int `json:"total_tokens,omitempty"`
 	// ServiceID is the provider of the call's last attempt, FailedServiceID
 	// the one that failed before it took the call over, and Rewrites what the
 	// gateway changed, in the order it applies them. All three are set once

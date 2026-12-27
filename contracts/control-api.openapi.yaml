@@ -8616,6 +8616,12 @@ components:
             Tokens the upstream reported the call generated, reasoning
             included. Absent while the call runs, when no usage came back, and
             when the stream stopped before its usage was final.
+        total_tokens:
+          type: integer
+          minimum: 1
+          description: >
+            Final input and output token total for this call.
+            Omitted when the total is unavailable or incomplete.
         service_id:
           allOf:
             - $ref: ./protocol-capabilities.schema.json#/$defs/ResourceId
