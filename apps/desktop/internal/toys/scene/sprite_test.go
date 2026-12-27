@@ -18,7 +18,7 @@ func TestKitsMatchPreview(t *testing.T) {
 		prefs.PetClaudeCode:      "7a6f8dd7a298669f1455457b728ea6de44d42533bcb4da824f4d8b28bde9e59d",
 		prefs.PetCodex:           "a825d7da3875c41bf6dc6619bac72e6940a34efc5513f5a1068e1f1fa74943f1",
 		prefs.PetDeepseekHarness: "f160f185b123c893c07bbecd397826182b019a9d1970c9a2390a21b6294236b8",
-		prefs.PetGeminiCLI:       "e739bfa5956872a4cc0c1dc69a14aa34be20e41bc3098e9ae560646badfc1dec",
+		prefs.PetGeminiCLI:       "de35b91d786c08f18742158bec1f422361d230893ffa784ecae54cb2ba536a95",
 	} {
 		t.Run(string(id), func(t *testing.T) {
 			var cache SpriteCache
@@ -158,6 +158,62 @@ func TestCodexHornsStayFixed(t *testing.T) {
 					}
 				}
 			}
+		}
+	}
+}
+
+func TestGeminiThreeTails(t *testing.T) {
+	var cache SpriteCache
+	// One plume on the left, two on the right with daylight between their tips.
+	probe := func(p Pose) [3]int {
+		p.KitID = prefs.PetGeminiCLI
+		p.LegLift = -1
+		img := cache.Get(p)
+		var tips [3]int
+		for i, column := range [][3]int{{9, 50, 104}, {78, 50, 90}, {78, 90, 112}} {
+			x, from, to := column[0], column[1], column[2]
+			for y := from; y < to; y++ {
+				if img.RGBAAt(x, y).A != 0 {
+					tips[i] = y
+					break
+				}
+			}
+			if tips[i] == 0 || img.RGBAAt(x, from).A != 0 {
+				t.Fatalf("tail %d missing or merged in %q", i, p.Frame)
+			}
+		}
+		return tips
+	}
+	rest := probe(Pose{Clip: "idle"})
+	var moved [3]bool
+	var total, active int
+	for _, part := range kits[prefs.PetGeminiCLI].Clips["idle"] {
+		tips := probe(Pose{Clip: "idle", Frame: part.Frame})
+		total += part.MS
+		moving := 0
+		for i, y := range tips {
+			if y == rest[i] {
+				continue
+			}
+			moving++
+			if moving > 1 || y < rest[i]-1 || y > rest[i]+1 {
+				t.Fatalf("%q should move only one tip by one pixel: %v -> %v", part.Frame, rest, tips)
+			}
+			moved[i] = true
+			active += part.MS
+		}
+		for _, clip := range []string{"read", "type", "sketch", "coffee"} {
+			if got := probe(Pose{Clip: clip, Frame: clip, Detail: part.Frame}); got != tips {
+				t.Fatal(clip, part.Frame, got, tips)
+			}
+		}
+	}
+	if moved != [3]bool{true, true, true} || active*4 > total {
+		t.Fatalf("expected occasional independent tail flicks: %v, %d/%d ms", moved, active, total)
+	}
+	for _, clip := range []string{"hop", "held", "doze"} {
+		for _, part := range kits[prefs.PetGeminiCLI].Clips[clip] {
+			probe(Pose{Clip: clip, Frame: part.Frame})
 		}
 	}
 }

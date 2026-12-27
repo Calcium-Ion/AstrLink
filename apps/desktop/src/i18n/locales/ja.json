@@ -6941,6 +6941,7 @@
         "remaining": "{{drink}}あと{{count}}杯で{{mug}}",
         "earned": "待っている間も{{mug}}を使うよ",
         "stamps": "好物スタンプ {{count}} / {{goal}}",
+        "moreFeatures": "新機能を開発中です",
         "mugReady": "私だけのマグだ！",
         "mug": {
           "claude_code": "桃の花マグ",

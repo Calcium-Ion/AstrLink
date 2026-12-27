@@ -6941,6 +6941,7 @@
         "remaining": "{{drink}} × {{count}} to go for the {{mug}}",
         "earned": "She uses her {{mug}} while waiting",
         "stamps": "Favorite stamps {{count}} / {{goal}}",
+        "moreFeatures": "More features are in development",
         "mugReady": "A mug of my own!",
         "mug": {
           "claude_code": "Blossom mug",

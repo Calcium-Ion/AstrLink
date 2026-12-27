@@ -162,7 +162,8 @@ func (u companionPanel) tea() core.Node {
 		}
 		body.Children = append(body.Children, row)
 	}
-	body.Children = append(body.Children, nativeui.Divider(p), u.stamps())
+	body.Children = append(body.Children, nativeui.Divider(p), u.stamps(),
+		label(u.tr("moreFeatures"), p.Font.Micro, core.FontWeightNormal, p.MutedForeground))
 	return body
 }
 

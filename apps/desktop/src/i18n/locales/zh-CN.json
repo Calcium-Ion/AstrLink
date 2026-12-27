@@ -6922,8 +6922,8 @@
         "bond4": "默契",
         "bond5": "挚友",
         "shelf": "共享茶柜 · {{count}} 杯",
-        "earnedToday": "今日入库 {{count}} / {{goal}}",
-        "dailyLimit": "今日 {{count}} / {{goal}} · 明天继续",
+        "earnedToday": "今日获得 {{count}} / {{goal}}",
+        "dailyLimit": "今日获得 {{count}} / {{goal}} · 明天继续",
         "sipping": "正在喝{{drink}}",
         "clue": {
           "claude_code": "想喝带点桃香的",
@@ -6941,6 +6941,7 @@
         "remaining": "再喝 {{count}} 杯{{drink}}，解锁{{mug}}",
         "earned": "{{mug}}已解锁，等你时也会用",
         "stamps": "最爱集章 {{count}} / {{goal}}",
+        "moreFeatures": "更多功能还在开发中",
         "mugReady": "有自己的杯子啦！",
         "mug": {
           "claude_code": "桃花杯",

@@ -1033,12 +1033,26 @@ describe("her own poses", () => {
     const pose = { clip: "idle", face: "happy", pace: 1, t: 0 } as const;
     const still = build(kit, pose);
     const peak = build(kit, { ...pose, hop: 0.5 });
-    const rows = (b: typeof still, start: number, end: number) =>
-      b.cells.slice(kit.w * start, kit.w * end).join("");
-    expect(rows(peak, 30, 41)).not.toBe(rows(still, 30, 41));
-    expect(rows(peak, 55, 70)).toBe(rows(still, 55, 70));
-    expect(rows(peak, 80, 96)).not.toBe(rows(still, 80, 96));
-    expect(rows(peak, 100, 108)).not.toBe(rows(still, 100, 108));
+    // The tails now reach face height. Check the expression, hair and shoe
+    // separately so motion at the sides cannot mask a missing gesture.
+    const changed = (x: number, y: number, width: number, height: number) => {
+      for (let row = y; row < y + height; row++) {
+        const start = row * kit.w + x;
+        if (
+          peak.cells.slice(start, start + width).join("") !==
+          still.cells.slice(start, start + width).join("")
+        )
+          return true;
+      }
+      return false;
+    };
+    expect(changed(22, 30, 40, 11)).toBe(true);
+    expect(changed(20, 55, 43, 15)).toBe(false);
+    expect(changed(18, 80, 11, 16)).toBe(true);
+    expect(changed(45, 100, 9, 10)).toBe(true);
+    expect(changed(2, 56, 14, 35)).toBe(true);
+    expect(changed(70, 54, 13, 31)).toBe(true);
+    expect(changed(70, 90, 13, 17)).toBe(true);
 
     const twitch = { ...pose, clipTime: 2.18 };
     expect(build(kit, twitch)).not.toBe(still);
