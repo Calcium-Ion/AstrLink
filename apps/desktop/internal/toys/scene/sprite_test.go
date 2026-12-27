@@ -15,10 +15,10 @@ import (
 // 2.5 and 3.5 seconds. Coffee at 3 seconds is the sip frame.
 func TestKitsMatchPreview(t *testing.T) {
 	for id, want := range map[prefs.PetCharacter]string{
-		prefs.PetClaudeCode:      "015d6b0ce8e5795079dca70121bab132c11faf9b5d6f8914fd1bbcc7c2c4b0fb",
-		prefs.PetCodex:           "c1cf25b04ed4c5b1d7a2e6faee7c658e94108ac7a16267a9313f91151461cfa5",
-		prefs.PetDeepseekHarness: "e22963d5f57b4bfa0867506a5b7147e634952e058b22b2dee95a44721e2e143b",
-		prefs.PetGeminiCLI:       "29a64f2a88626bf9362a1266675b12a370466f455b15e37ba56abc62472e750a",
+		prefs.PetClaudeCode:      "7a6f8dd7a298669f1455457b728ea6de44d42533bcb4da824f4d8b28bde9e59d",
+		prefs.PetCodex:           "a825d7da3875c41bf6dc6619bac72e6940a34efc5513f5a1068e1f1fa74943f1",
+		prefs.PetDeepseekHarness: "f160f185b123c893c07bbecd397826182b019a9d1970c9a2390a21b6294236b8",
+		prefs.PetGeminiCLI:       "e739bfa5956872a4cc0c1dc69a14aa34be20e41bc3098e9ae560646badfc1dec",
 	} {
 		t.Run(string(id), func(t *testing.T) {
 			var cache SpriteCache
@@ -58,6 +58,13 @@ func TestKitsMatchPreview(t *testing.T) {
 					add(Pose{Clip: clip, Frame: frame, LegLift: -1})
 					ms += part.MS
 				}
+			}
+			// Run the idle clock through a full cycle with the typing hands held still.
+			ms := 0
+			for _, part := range kits[id].Clips["idle"] {
+				detail := kits[id].workDetail("type", (float64(ms)+.5)/1000)
+				add(Pose{Clip: "type", Frame: "type", Detail: detail, GearStage: 1, LegLift: -1})
+				ms += part.MS
 			}
 			if len(kits[id].Clips["hop"]) > 0 {
 				for _, hop := range []float64{.95, .75, .5, .25, .05} {
@@ -116,6 +123,68 @@ func TestGeminiIdleReactions(t *testing.T) {
 	e.cfg.Level = prefs.ToyCalm
 	if p := e.pose(); p.Frame != "" {
 		t.Fatalf("unexpected idle movement in calm mode: %q", p.Frame)
+	}
+}
+
+func TestWorkKeepsIdleMotionAcrossTasks(t *testing.T) {
+	e := setup()
+	e.client = prefs.PetGeminiCLI
+	e.t, e.clipStart = 2.18, 2.18
+	for _, act := range []string{"write", "read", "edit", "search", "think"} {
+		e.crew.members = []*member{{step: step{act: act}}}
+		p := e.pose()
+		if p.Detail != "ear-twitch" || p.Frame != p.Clip || p.LegLift != -1 {
+			t.Fatalf("%s reset the ears or moved the feet: %q %q %d", act, p.Detail, p.Frame, p.LegLift)
+		}
+	}
+	e.cfg.Level = prefs.ToyCalm
+	if e.pose().Detail != "" {
+		t.Fatal("calm mode should skip secondary motion")
+	}
+}
+
+func TestCodexHornsStayFixed(t *testing.T) {
+	var cache SpriteCache
+	p := Pose{KitID: prefs.PetCodex, Clip: "idle", LegLift: -1}
+	still := cache.Get(p)
+	for name := range kits[p.KitID].Frames {
+		p.Frame = name
+		img := cache.Get(p)
+		for _, horn := range []image.Rectangle{image.Rect(20, 36, 30, 47), image.Rect(55, 36, 65, 47)} {
+			for y := horn.Min.Y; y < horn.Max.Y; y++ {
+				for x := horn.Min.X; x < horn.Max.X; x++ {
+					if img.RGBAAt(x, y) != still.RGBAAt(x, y) {
+						t.Fatalf("%s moved a horn at %d,%d", name, x, y)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestGeminiTailStaysClearOfFeet(t *testing.T) {
+	var cache SpriteCache
+	p := Pose{KitID: prefs.PetGeminiCLI, Clip: "idle"}
+	for _, clip := range []string{"idle", "hop"} {
+		for _, part := range kits[p.KitID].Clips[clip] {
+			p.Frame, p.LegLift = part.Frame, -1
+			still := cache.Get(p)
+			for _, leg := range []int{0, 1} {
+				p.LegLift = leg
+				img := cache.Get(p)
+				// Below the hem, column 54 separates the raised shoe from the tail.
+				for y := 98; y < img.Rect.Max.Y; y++ {
+					if img.RGBAAt(54, y).A != 0 {
+						t.Fatalf("%q shoe touches tail at row %d", p.Frame, y)
+					}
+					for x := 55; x < img.Rect.Max.X; x++ {
+						if img.RGBAAt(x, y) != still.RGBAAt(x, y) {
+							t.Fatalf("%q lifting leg %d moved the tail at %d,%d", p.Frame, leg, x, y)
+						}
+					}
+				}
+			}
+		}
 	}
 }
 

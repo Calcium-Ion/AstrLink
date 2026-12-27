@@ -1171,13 +1171,160 @@
         " MM CDDDIDDC MM",
         "     IIIIII"
       ]
+    },
+    "fin-lift": {
+      "x": 14,
+      "y": 56,
+      "rows": [
+        "      H R",
+        "   HRM  D",
+        "  HDMMNNN",
+        "FFFMMNN N",
+        "FMMnnnf",
+        "Dnnnn",
+        ".FD",
+        "...DDDDDN",
+        "  .... NN"
+      ]
+    },
+    "fin-open": {
+      "x": 14,
+      "y": 56,
+      "rows": [
+        "  HH    R                                         H H",
+        "FFMMMD                                            DMRH",
+        "FMNnnnNNN                                         NMMDH",
+        "Dnnnnnnff                                         NNMMFFF",
+        " Dnnnnnnn                                        ffnnnMMF",
+        " .DDD                                               nnnnD",
+        ".....DDDN                                            nD",
+        "......DNN                                       NDDDDD..",
+        "  .... NN                                       NN ...."
+      ]
+    },
+    "fin-high": {
+      "x": 14,
+      "y": 56,
+      "rows": [
+        "  HH    R                                           HHH",
+        "FFMMMD                                          N DDMMMFF",
+        "FMNnnnNNN                                         NnnnNMF",
+        "Dnnnnnnff                                       ffnnnnnnD",
+        " Dnnnnnnn                                       nnnnnnnD",
+        " .DDD                                               DDD.",
+        ".....DDDN                                       NDDD....",
+        "......DNN                                       NND.....",
+        "  .... NN                                       NN ...."
+      ]
+    },
+    "fin-fall": {
+      "x": 14,
+      "y": 56,
+      "rows": [
+        "      H R                                           HHH",
+        "   HRM  D                                       N DDMMMFF",
+        "  HDMMNNN                                         NnnnNMF",
+        "FFFMMNN N                                       ffnnnnnnD",
+        "FMMnnnf                                         nnnnnnnD",
+        "Dnnnn                                               DDD.",
+        ".FD                                             NDDD....",
+        "...DDDDDN                                       NND.....",
+        "  .... NN                                       NN ...."
+      ]
+    },
+    "fin-rest": {
+      "x": 62,
+      "y": 56,
+      "rows": [
+        "  H H",
+        "  DMRH",
+        "  NMMDH",
+        "  NNMMFFF",
+        " ffnnnMMF",
+        "    nnnnD",
+        "     nD",
+        "NDDDDD..",
+        "NN ...."
+      ]
+    },
+    "fin-dip": {
+      "x": 14,
+      "y": 56,
+      "rows": [
+        "    . H R                                         H",
+        "    .HRRD                                        RRH.",
+        "   .HRD N                                        MDR",
+        "      N N                                         N FH",
+        "   M  f                                          ff MMF",
+        " .F n                                               nM .",
+        ".FM                                                  nM",
+        ".F     DD                                       DD",
+        " F   D NN                                       NN  nn F",
+        "  DDD                                               DDD"
+      ]
     }
   },
   "clips": {
     "idle": [
       {
         "frame": "",
-        "ms": 1000
+        "ms": 810
+      },
+      {
+        "frame": "fin-lift",
+        "ms": 155
+      },
+      {
+        "frame": "fin-open",
+        "ms": 165
+      },
+      {
+        "frame": "fin-high",
+        "ms": 270
+      },
+      {
+        "frame": "fin-fall",
+        "ms": 175
+      },
+      {
+        "frame": "fin-rest",
+        "ms": 165
+      },
+      {
+        "frame": "",
+        "ms": 390
+      },
+      {
+        "frame": "fin-dip",
+        "ms": 230
+      },
+      {
+        "frame": "",
+        "ms": 1820
+      },
+      {
+        "frame": "fin-rest",
+        "ms": 180
+      },
+      {
+        "frame": "fin-fall",
+        "ms": 155
+      },
+      {
+        "frame": "fin-high",
+        "ms": 200
+      },
+      {
+        "frame": "fin-open",
+        "ms": 170
+      },
+      {
+        "frame": "fin-lift",
+        "ms": 160
+      },
+      {
+        "frame": "",
+        "ms": 1430
       }
     ],
     "type": [

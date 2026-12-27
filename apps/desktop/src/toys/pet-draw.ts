@@ -358,14 +358,16 @@ function drawnFigure(
     lift,
     Math.max(0, brain.top(brain.feet()) - brain.frames.top - 3),
   );
+  const tempo = level === "calm" ? 0.65 : level === "lively" ? 1.2 : 1;
   const built = build(kit, {
     clip,
     face: clip === "greet" && brain.blink > 0 ? "blink" : moodOf(brain),
     pace: clip === "idle" ? swing : 0,
     hop: brain.hop,
     t: brain.t,
-    clipTime:
-      elapsed * (level === "calm" ? 0.65 : level === "lively" ? 1.2 : 1),
+    clipTime: elapsed * tempo,
+    idleTime:
+      level !== "calm" && brain.dizzy <= 0 ? brain.t * tempo : undefined,
     gear: wornGear(brain.stage()),
   });
   return {

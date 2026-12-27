@@ -75,26 +75,31 @@ func sway(img *image.NRGBA, r area, dx int) {
 }
 
 type spriteKey struct {
-	kit                     prefs.PetCharacter
-	clip, frame, face, gear string
-	leg, curl               int
+	kit                             prefs.PetCharacter
+	clip, frame, detail, face, gear string
+	leg, curl                       int
 }
 
 func (k *kit) compose(key spriteKey) *image.NRGBA {
 	img := image.NewNRGBA(image.Rect(0, 0, k.W, k.H))
 	k.overlay(img, patch{Rows: k.Base})
-	frame := k.Frames[key.frame]
 	own := slices.Contains(k.OwnFace, key.clip)
 	blink := key.face == "blink" && canBlink(key.clip, key.frame)
 	if !own {
 		k.overlay(img, k.Faces[key.face])
 	}
-	if frame.From != "" {
-		k.overlay(img, k.Frames[frame.From])
-	}
-	// A glance only moves the irises. Don't draw it across a blink or smile.
-	if frame.From != "think" || key.face == "" || (own && !blink) {
-		k.overlay(img, frame)
+	for _, name := range [...]string{key.detail, key.frame} {
+		if name == "" {
+			continue
+		}
+		frame := k.Frames[name]
+		if frame.From != "" {
+			k.overlay(img, k.Frames[frame.From])
+		}
+		// A glance only moves the irises. Don't draw it across a blink or smile.
+		if frame.From != "think" || key.face == "" || (own && !blink) {
+			k.overlay(img, frame)
+		}
 	}
 	if own && blink {
 		k.overlay(img, k.Faces["blink"])
@@ -126,7 +131,7 @@ func (c *SpriteCache) Get(p Pose) *image.RGBA {
 	if k == nil {
 		return nil
 	}
-	key := spriteKey{kit: p.KitID, clip: p.Clip, frame: p.Frame, face: p.Face, leg: p.LegLift, curl: p.CurlSway}
+	key := spriteKey{kit: p.KitID, clip: p.Clip, frame: p.Frame, detail: p.Detail, face: p.Face, leg: p.LegLift, curl: p.CurlSway}
 	// Wear the latest unlock through milestones that award no new piece.
 	for i := min(p.GearStage, len(gear)-1); i > 0; i-- {
 		if gear[i] != "" {

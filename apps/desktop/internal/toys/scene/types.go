@@ -180,10 +180,11 @@ type Pose struct {
 	Pixels            *image.RGBA        `json:"-"` // Immutable frame shared by painting and input.
 	KitID             prefs.PetCharacter // concrete client, never auto
 	Clip, Frame, Face string
-	LegLift           int // -1 neither, 0 near, 1 far
-	CurlSway          int // -1, 0, +1 columns
-	GearStage         int // 0..7
-	Facing            int // -1 left, +1 right
+	Detail            string // Ears, hair or tail moving independently during work.
+	LegLift           int    // -1 neither, 0 near, 1 far
+	CurlSway          int    // -1, 0, +1 columns
+	GearStage         int    // 0..7
+	Facing            int    // -1 left, +1 right
 
 	CellSize float64 // points per kit pixel, snapped to the DPR
 	Anchor   Point   // drawn foot line after bob and hop

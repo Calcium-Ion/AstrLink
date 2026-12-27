@@ -1268,13 +1268,176 @@
         " qp oooooooo pq",
         "     oooooo"
       ]
+    },
+    "curl-left": {
+      "x": 7,
+      "y": 77,
+      "rows": [
+        "  G cJ c  g",
+        "   HGH c   g",
+        "    H  c    g",
+        "     H c",
+        "   H  cLc",
+        " H Zc   Lc",
+        " Gc     UN Lc",
+        "Hc     VUNUVL",
+        "Hc   HU  NY U",
+        "Gc  H U Nc Y",
+        "Hc H  UNc  Y",
+        "Gc H  c    Y",
+        " GcH  c   Y L",
+        " H   Zc",
+        "   H Zc",
+        "    HVc",
+        "    HY c"
+      ]
+    },
+    "curl-open": {
+      "x": 6,
+      "y": 77,
+      "rows": [
+        "   G cJ c  g                                                g   cHJc H",
+        "    HGH c   g                                               g   c   H",
+        "     H  c    g                                             g    cHGH",
+        "     HHcc                                                      c  H",
+        "   HH cL c                                                     cLc  H",
+        " HHZcc  L c                                                  c L    cH",
+        " Gcc    UNNLcc                                             cL NV    cZH",
+        "Hcc    VUN VLL                                             NVN  U    c H",
+        "Hcc  HUU NYYUUL                                            V YN UV    cH",
+        "Gcc HHUUNccYY V                                             Y cN U H  cH",
+        "HccHH UNcc YY                                               Y  c N  H cG",
+        "GccHH cc   YY L                                             Y   cN  HcHG",
+        " GcHH cc  YYLL                                             L Y   c  HcH",
+        " HH  Zcc                                                          c  H",
+        "    H Zc                                                         cZ H",
+        "     HVc                                                      L  cYH",
+        "     HY c                                                     Lc Y H"
+      ]
+    },
+    "curl-right": {
+      "x": 7,
+      "y": 77,
+      "rows": [
+        "  G cJ c  g                                                g   cHJc H",
+        "   HGH c   g                                               g   c   H",
+        "    H  c    g                                             g    cHGH",
+        "     H c                                                      cc HH",
+        "   H  cLc                                                     c Lc HH",
+        " H Zc   Lc                                                  ccLL   ccH",
+        " Gc     UN Lc                                             ccLNNV   ccZH",
+        "Hc     VUNUVL                                            LN VN UU   ccHH",
+        "Hc   HU  NY U                                            LVVYYNUUV   ccH",
+        "Gc  H U Nc Y                                             V YYccNUUHH ccH",
+        "Hc H  UNc  Y                                               YY ccNN HHccG",
+        "Gc H  c    Y                                             L YY  ccN H cHG",
+        " GcH  c   Y L                                             LLYY  cc H cH",
+        " H   Zc                                                     L    cc HH",
+        "   H Zc                                                         cZ H",
+        "    HVc                                                      L  cYH",
+        "    HY c                                                     Lc Y H"
+      ]
+    },
+    "curl-fall": {
+      "x": 65,
+      "y": 77,
+      "rows": [
+        " g   cHJc H",
+        " g   c   H",
+        "g    cHGH",
+        "    c  H",
+        "    cLc  H",
+        "  c L    cH",
+        "cL NV    cZH",
+        "NVN  U    c H",
+        "V YN UV    cH",
+        " Y cN U H  cH",
+        " Y  c N  H cG",
+        " Y   cN  HcHG",
+        "L Y   c  HcH",
+        "       c  H",
+        "      cZ H",
+        "   L  cYH",
+        "   Lc Y H"
+      ]
+    },
+    "curl-in": {
+      "x": 8,
+      "y": 77,
+      "rows": [
+        "  . Gc J  c                                              c   HJcH .",
+        "   .HG H   c                                             c   H   .",
+        "    .  H                                                     HGH.",
+        "     . H                                                    H  .",
+        "   .  HcL                                                   LcH  .",
+        " . HZ   cL                                                L c    H.",
+        " .G     cU N                                             N Vc    ZH.",
+        ".H     cVUNU                                             NU  c    H .",
+        ".H   cH  UN                                               NU Vc    H.",
+        ".G  c H UN c                                             c NU H c  H.",
+        ".H c  HUN  c                                             c  N H  c G.",
+        ".G c  H    c                                             c   NH  cHG.",
+        " .Gc  H   c                                               c   H  cH.",
+        " .   HZ                                                        H  .",
+        "   . HZ                                                       ZH .",
+        "    .HV                                                       YH.",
+        "    .H Y                                                    Y H ."
+      ]
     }
   },
   "clips": {
     "idle": [
       {
         "frame": "",
-        "ms": 1000
+        "ms": 640
+      },
+      {
+        "frame": "curl-left",
+        "ms": 210
+      },
+      {
+        "frame": "curl-open",
+        "ms": 275
+      },
+      {
+        "frame": "curl-right",
+        "ms": 250
+      },
+      {
+        "frame": "curl-fall",
+        "ms": 255
+      },
+      {
+        "frame": "",
+        "ms": 600
+      },
+      {
+        "frame": "curl-in",
+        "ms": 310
+      },
+      {
+        "frame": "",
+        "ms": 1170
+      },
+      {
+        "frame": "curl-fall",
+        "ms": 260
+      },
+      {
+        "frame": "curl-right",
+        "ms": 300
+      },
+      {
+        "frame": "curl-open",
+        "ms": 250
+      },
+      {
+        "frame": "curl-left",
+        "ms": 265
+      },
+      {
+        "frame": "",
+        "ms": 1340
       }
     ],
     "type": [

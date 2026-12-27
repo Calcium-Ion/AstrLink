@@ -1000,6 +1000,34 @@ describe("her own poses", () => {
     }
   });
 
+  it("animates each pet through a fixed keystroke without shifting the hands or eyes", () => {
+    for (const client of [
+      "claude_code",
+      "codex",
+      "deepseek_harness",
+      "gemini_cli",
+    ] as const) {
+      const kit = kitOf(client)!;
+      const pose = { clip: "type", face: null, clipTime: 0.35, pace: 0, t: 0 };
+      const rest = build(kit, pose);
+      let ms = 0;
+      let moved = false;
+      for (const step of kit.clips.idle) {
+        const frame = build(kit, { ...pose, idleTime: (ms + 1) / 1000 });
+        moved ||= frame.cells.some((cell, i) => cell !== rest.cells[i]);
+        for (let y = 55; y < 86; y++) {
+          const start = y * kit.w + 27;
+          expect(frame.cells.slice(start, start + 31).join("")).toBe(
+            rest.cells.slice(start, start + 31).join(""),
+          );
+        }
+        ms += step.ms;
+      }
+      expect(moved).toBe(true);
+      expect(build(kit, { ...pose, idleTime: (ms + 1) / 1000 })).toBe(rest);
+    }
+  });
+
   it("moves Gemini's ears, hair and foot with the hop while keeping her smile", () => {
     const kit = kitOf("gemini_cli")!;
     const pose = { clip: "idle", face: "happy", pace: 1, t: 0 } as const;

@@ -1235,13 +1235,68 @@
         " pg  iGWqqW  gp",
         "     i WqqW"
       ]
+    },
+    "hair-left": {
+      "x": 16,
+      "y": 75,
+      "rows": [" Gc", "Ic", "Ic Ic", "IcI f", "IbI.", "IbI.", " I ."]
+    },
+    "hair-breeze": {
+      "x": 16,
+      "y": 75,
+      "rows": [
+        " Gc                                               fI",
+        "Ic                                                cI",
+        "Ic Ic                                           cIcbI",
+        "IcI f                                           c IcI",
+        "IbI.                                             .IcI",
+        "IbI.                                             . I",
+        " I .                                             ."
+      ]
+    },
+    "hair-right": {
+      "x": 64,
+      "y": 75,
+      "rows": ["  fI", "  cI", "cIcbI", "c IcI", " .IcI", " . I", " ."]
     }
   },
   "clips": {
     "idle": [
       {
         "frame": "",
-        "ms": 1000
+        "ms": 1070
+      },
+      {
+        "frame": "hair-left",
+        "ms": 295
+      },
+      {
+        "frame": "hair-breeze",
+        "ms": 400
+      },
+      {
+        "frame": "hair-right",
+        "ms": 295
+      },
+      {
+        "frame": "",
+        "ms": 2220
+      },
+      {
+        "frame": "hair-right",
+        "ms": 280
+      },
+      {
+        "frame": "hair-breeze",
+        "ms": 350
+      },
+      {
+        "frame": "hair-left",
+        "ms": 275
+      },
+      {
+        "frame": "",
+        "ms": 820
       }
     ],
     "type": [

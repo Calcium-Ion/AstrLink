@@ -126,6 +126,8 @@ export interface KitPose {
   t: number;
   /** Local playback time for the current action, separate from idle motion. */
   clipTime?: number;
+  /** Continuous ear, hair and tail motion across changes of task. */
+  idleTime?: number;
   /** Remaining fraction of a hop, from takeoff (1) to landing (0). */
   hop?: number;
   gear?: Gear | null;
@@ -161,6 +163,11 @@ function poseFrame(kit: Kit, pose: KitPose): string {
       return frameAt(kit, "hop", (1 - hop) * 1000);
     // Other reactions paint their own ears.
     if (face && face !== "blink" && face !== "happy") return "";
+    return frameAt(
+      kit,
+      clip,
+      (pose.idleTime ?? pose.clipTime ?? pose.t) * 1000,
+    );
   }
   return frameAt(kit, clip, (pose.clipTime ?? pose.t) * 1000);
 }
@@ -206,6 +213,11 @@ const laid = new WeakMap<Kit, Map<string, Built>>();
 export function build(kit: Kit, pose: KitPose): Built {
   const ms = pose.t * 1000;
   const name = poseFrame(kit, pose);
+  const detail =
+    pose.idleTime !== undefined &&
+    ["type", "read", "sketch", "think", "lens", "coffee"].includes(pose.clip)
+      ? frameAt(kit, "idle", pose.idleTime * 1000)
+      : "";
   const own = kit.ownFace.includes(pose.clip);
   const blink =
     pose.face === "blink" &&
@@ -221,19 +233,22 @@ export function build(kit: Kit, pose: KitPose): Built {
     kit.curl && pose.pace > 0 && gear !== "bow" && gear !== "crown"
       ? [0, 1, 0, -1][Math.floor(pose.t / 0.45) % 4]
       : 0;
-  const key = [name, face ? pose.face : "", leg, curl, gear].join();
+  const key = [name, detail, face ? pose.face : "", leg, curl, gear].join();
   let cache = laid.get(kit);
   if (!cache) laid.set(kit, (cache = new Map()));
   const hit = cache.get(key);
   if (hit) return hit;
 
   const grid = kit.base.join("").split("");
-  const frame = kit.frames[name];
   // The face goes on first, so a hand at her chin stays in front of it.
   if (face && !own) overlay(kit, grid, face);
-  if (frame?.from) overlay(kit, grid, kit.frames[frame.from]);
-  // Glancing moves the irises, which are hidden by a blink or smile.
-  if (frame && (frame.from !== "think" || !face)) overlay(kit, grid, frame);
+  for (const layer of [detail, name]) {
+    const frame = kit.frames[layer];
+    if (!frame) continue;
+    if (frame.from) overlay(kit, grid, kit.frames[frame.from]);
+    // Glancing moves the irises, which are hidden by a blink or smile.
+    if (frame.from !== "think" || !face) overlay(kit, grid, frame);
+  }
   if (face && own) overlay(kit, grid, face);
   if (leg >= 0 && kit.legs[leg]) lift(kit, grid, kit.legs[leg]);
   if (curl && kit.curl) sway(kit, grid, kit.curl, curl);

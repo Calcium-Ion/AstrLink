@@ -90,6 +90,16 @@ func (k *kit) idleFrame(t float64, face string, hop float64) string {
 	return k.frame("idle", t)
 }
 
+// Work poses leave the idle details free. Reactions and gestures have
+// their own silhouettes, including folded ears and a tucked tail.
+func (k *kit) workDetail(clip string, t float64) string {
+	switch clip {
+	case "type", "read", "sketch", "think", "lens", "coffee":
+		return k.frame("idle", t)
+	}
+	return ""
+}
+
 func (e *PetEngine) cell() float64 {
 	size := 1.5
 	switch e.cfg.Pet.Size {
@@ -216,11 +226,16 @@ func (e *PetEngine) pose() Pose {
 	if act == "think" && e.pos.X-p.CellSize*k.half < 50 {
 		p.Facing = 1
 	}
-	if p.Clip == "idle" && swing > 0 && e.dizzy == 0 {
-		p.Frame = k.idleFrame(elapsed*tempo, p.Face, e.hop)
-		p.LegLift = [4]int{0, -1, 1, -1}[int(e.t*swing)%4]
-		if k.Curl != nil {
-			p.CurlSway = [4]int{0, 1, 0, -1}[int(e.t/.45)%4]
+	if swing > 0 && e.dizzy == 0 {
+		// Keep the same phase across task changes, even when a tool is brief.
+		if p.Clip == "idle" {
+			p.Frame = k.idleFrame(e.t*tempo, p.Face, e.hop)
+			p.LegLift = [4]int{0, -1, 1, -1}[int(e.t*swing)%4]
+			if k.Curl != nil {
+				p.CurlSway = [4]int{0, 1, 0, -1}[int(e.t/.45)%4]
+			}
+		} else {
+			p.Detail = k.workDetail(p.Clip, e.t*tempo)
 		}
 	}
 	lift := 0.0
