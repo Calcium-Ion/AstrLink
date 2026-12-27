@@ -3,37 +3,42 @@
 import { motion, type Variants } from "motion/react";
 import { createAnimatedIcon } from "./create-animated-icon";
 
-const CIRCLE_VARIANTS: Variants = {
+// Pulse inside the endpoints so their joins with the route stay fixed.
+const DOT_VARIANTS: Variants = {
   normal: {
-    r: 3,
-    transition: { duration: 0.15 },
+    opacity: 0,
+    transition: { duration: 0.12 },
   },
   animate: (delay: number) => ({
-    r: [3, 4, 3],
+    opacity: [0, 1, 1, 0],
     transition: { duration: 0.4, delay, ease: "easeInOut" },
   }),
 };
 
 export const Route = createAnimatedIcon("route", (controls) => (
   <>
-    <motion.circle
-      animate={controls}
-      cx="6"
-      cy="19"
-      r="3"
-      custom={0}
-      initial="normal"
-      variants={CIRCLE_VARIANTS}
+    <path
+      strokeLinecap="butt"
+      d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"
     />
-    <path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15" />
-    <motion.circle
-      animate={controls}
-      cx="18"
-      cy="5"
-      r="3"
-      custom={0.16}
-      initial="normal"
-      variants={CIRCLE_VARIANTS}
-    />
+    {[
+      [6, 19],
+      [18, 5],
+    ].map(([cx, cy], index) => (
+      <g key={cx}>
+        <circle cx={cx} cy={cy} r="3" />
+        <motion.circle
+          cx={cx}
+          cy={cy}
+          r="1.1"
+          fill="currentColor"
+          stroke="none"
+          animate={controls}
+          custom={index * 0.22}
+          initial="normal"
+          variants={DOT_VARIANTS}
+        />
+      </g>
+    ))}
   </>
 ));

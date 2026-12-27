@@ -7,22 +7,22 @@ export const Key = createAnimatedIcon("key", (controls) => (
   <motion.g
     animate={controls}
     initial="normal"
-    style={{ originX: 0.3, originY: 0.7 }}
+    style={{ transformOrigin: "12px 12px" }}
     variants={{
       normal: {
         rotate: 0,
-        transition: {
-          type: "spring",
-          stiffness: 120,
-          damping: 14,
-          duration: 0.8,
-        },
+        scale: 1,
+        y: 0,
+        transition: { duration: 0.2, ease: "easeOut" },
       },
       animate: {
-        rotate: [-3, -33, -25, -28],
+        // Keep the tip and ring inside the 24-unit canvas as the key turns.
+        rotate: [0, -12, -5, -8],
+        scale: [1, 0.9, 0.96, 0.93],
+        y: [0, 1, 0.45, 0.7],
         transition: {
-          duration: 0.6,
-          times: [0, 0.6, 0.8, 1],
+          duration: 0.5,
+          times: [0, 0.45, 0.75, 1],
           ease: "easeInOut",
         },
       },
