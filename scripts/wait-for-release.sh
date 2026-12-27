@@ -2,7 +2,8 @@
 # Waits until the Release workflow run for tag $TAG at commit $SHA in $REPO
 # has published the GitHub release, and exits 1 if that run ends without
 # publishing it. A release written ahead of CI is public before Release runs,
-# so it counts once it lists latest.json, which Release uploads last.
+# so it counts once latest.json has finished uploading. A failed upload
+# can leave a "starter" asset with that name.
 set -euo pipefail
 
 : "${REPO:?set REPO to owner/name}"
@@ -17,7 +18,7 @@ while true; do
     -f event=push -f branch="$TAG" -f head_sha="$SHA" -f per_page=1 \
     --jq '.workflow_runs[0] | if . == null then "" else "\(.status) \(.conclusion // "none") \(.html_url)" end')
   published=$(gh release view "$TAG" --repo "$REPO" --json isDraft,assets \
-    --jq '(.isDraft | not) and any(.assets[]; .name == "latest.json")' 2>/dev/null || true)
+    --jq '(.isDraft | not) and any(.assets[]; .name == "latest.json" and .state == "uploaded")' 2>/dev/null || true)
   if [ "$published" = "true" ]; then
     echo "Release $TAG is published."
     exit 0

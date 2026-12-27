@@ -92,6 +92,17 @@ Section "Uninstall"
   ${EndIf}
   !insertmacro customUnInstall
   ExecWait '"$INSTDIR\AstrLink.exe" --nsgo-unregister-toast'
+  ; The toast helper just ran the image we checked in customUnInstall.
+  ; Check its delete access again before removing any of the payload.
+  Call un.AstrLinkCheckManagedDirs
+  Push "$INSTDIR\AstrLink.exe"
+  Call un.AstrLinkWaitForFile
+  Pop $0
+  ${If} $0 != 1
+    MessageBox MB_OK|MB_ICONSTOP "AstrLink.exe is still in use. Close any programs using it and retry uninstalling." /SD IDOK
+    SetErrorLevel 1603
+    Abort
+  ${EndIf}
   ClearErrors
   Call un.AstrLinkCheckManagedDirs
   !insertmacro AstrLinkRemoveFiles

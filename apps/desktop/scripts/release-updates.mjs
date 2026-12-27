@@ -23,7 +23,7 @@ import {
   sign,
   verify,
 } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import {
   cpSync,
   existsSync,
@@ -32,11 +32,13 @@ import {
   readFileSync,
   readdirSync,
   renameSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 const desktop = fileURLToPath(new URL("..", import.meta.url));
 const repository = "Calcium-Ion/AstrLink";
@@ -752,37 +754,143 @@ export function extendRelease(input, published, output, tag, target, keys) {
   return manifest;
 }
 
-function runGh(args) {
-  return execFileSync("gh", args, {
+const exec = promisify(execFile);
+
+async function runGh(args, timeout = 60_000) {
+  const { stdout } = await exec("gh", args, {
     encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
+    timeout,
+    killSignal: "SIGKILL",
     // Every release with its notes, from `releases --paginate`, outgrew
     // the default 1 MiB.
     maxBuffer: 256 << 20,
   });
+  return stdout;
 }
-function uploadAssets(tag, assets, gh) {
-  gh(["release", "upload", tag, "--repo", repository, "--clobber", ...assets]);
-  const remote = JSON.parse(
-    gh(["release", "view", tag, "--repo", repository, "--json", "assets"]),
+
+const uploadTimeoutMs = 90_000;
+const uploadConcurrency = 4;
+const retryDelaysMs = [2_000, 4_000];
+
+function retryable(error) {
+  if (error.code === "ENOENT" || error.code === "EACCES") return false;
+  const status = Number(
+    /\bHTTP (\d{3})\b/.exec(error.stderr || error.message)?.[1],
   );
-  for (const asset of assets)
-    requireValue(
-      remote.assets.some(
-        (a) =>
-          a.name === path.basename(asset) &&
-          a.size === readFileSync(asset).length,
-      ),
-      `Release upload incomplete: ${path.basename(asset)}`,
-    );
+  return !status || status === 408 || status === 429 || status >= 500;
+}
+
+async function readRelease(tag, gh) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const raw = await gh([
+        "release",
+        "view",
+        tag,
+        "--repo",
+        repository,
+        "--json",
+        "isDraft,assets",
+      ]);
+      return JSON.parse(raw);
+    } catch (error) {
+      const delay = retryDelaysMs[attempt];
+      if (!retryable(error) || delay === undefined) throw error;
+      console.warn(`Unable to verify ${tag} assets, retrying in ${delay} ms`);
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+}
+
+// Bound each file separately. One stalled transfer cannot use up the
+// time budget for files still in the queue.
+async function uploadBatch(tag, pending, existing, attempt, gh) {
+  const errors = new Map();
+  let stopped = false;
+  async function worker() {
+    while (pending.length && !stopped) {
+      const { name, file, size } = pending.shift();
+      const start = Date.now();
+      console.log(`Uploading ${name} (${size} bytes), attempt ${attempt}`);
+      const args = ["release", "upload", tag, "--repo", repository];
+      if (existing.has(name)) args.push("--clobber");
+      try {
+        await gh([...args, file], uploadTimeoutMs);
+        console.log(`Uploaded ${name} in ${Date.now() - start} ms`);
+      } catch (error) {
+        const reason =
+          error.killed || error.code === "ETIMEDOUT"
+            ? new Error(`timed out after ${uploadTimeoutMs} ms`)
+            : error;
+        errors.set(name, reason);
+        if (!retryable(reason)) stopped = true;
+        console.warn(
+          `Upload of ${name} failed after ${Date.now() - start} ms: ${reason.message}`,
+        );
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: uploadConcurrency }, worker));
+  return errors;
+}
+
+// A lost response can mean the upload succeeded. Reconcile with GitHub
+// before trying again: gh --clobber deletes the existing asset first.
+async function uploadAssets(tag, files, gh, remote) {
+  const assets = files.map((file) => {
+    const bytes = readFileSync(file);
+    return {
+      file,
+      name: path.basename(file),
+      size: bytes.length,
+      digest: `sha256:${sha256(bytes)}`,
+    };
+  });
+  let errors = new Map();
+  for (let attempt = 0; ; attempt++) {
+    if (attempt) remote = (await readRelease(tag, gh)).assets;
+    const existing = new Map(remote.map((a) => [a.name, a]));
+    const pending = assets.filter(({ name, size, digest }) => {
+      const found = existing.get(name);
+      return (
+        found?.state !== "uploaded" ||
+        found.size !== size ||
+        found.digest !== digest
+      );
+    });
+    if (!pending.length) return remote;
+    for (const { name } of pending) {
+      const error = errors.get(name);
+      if (attempt > retryDelaysMs.length || (error && !retryable(error))) {
+        throw new Error(
+          `Release upload incomplete: ${name} (${error?.message ?? "remote state, size or SHA-256 mismatch"})`,
+        );
+      }
+    }
+    errors = await uploadBatch(tag, pending, existing, attempt + 1, gh);
+    // Let GitHub finish any in-flight writes before checking a lost response.
+    const delay = retryDelaysMs[attempt];
+    if (delay && errors.size && [...errors.values()].every(retryable)) {
+      console.warn(
+        `Rechecking ${[...errors.keys()].join(", ")} in ${delay} ms`,
+      );
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
 }
 /**
- * Release uploads latest.json after every package it lists, so a public
- * release that lists latest.json is complete, even one published before
- * Release ran.
+ * Release uploads latest.json after every package it lists. GitHub may
+ * list an empty "starter" asset while the upload is still incomplete.
  */
 function releaseComplete(draft, assets) {
-  return !draft && assets.some((asset) => asset.name === "latest.json");
+  if (draft) return false;
+  const latest = assets.find((asset) => asset.name === "latest.json");
+  if (!latest || latest.state === "starter") return false;
+  requireValue(
+    latest.state === "uploaded",
+    "Cannot verify upload state of latest.json",
+  );
+  return true;
 }
 function releaseKeys(env) {
   return {
@@ -796,12 +904,25 @@ function releaseKeys(env) {
     ),
   };
 }
-/** The manifests update clients read, uploaded after the files they list. */
-const manifestNames = (output) =>
-  readdirSync(output).filter(
-    (name) => name === "latest.json" || /^update-.+\.json$/.test(name),
-  );
-export function publishRelease(
+// Both the initial publish and Intel attachment must finish and verify
+// every package before publishing its manifest. latest.json goes up last.
+async function uploadRelease(output, tag, gh, remote) {
+  const packages = [],
+    manifests = [];
+  for (const name of readdirSync(output)) {
+    if (name === "latest.json" || name === "release-notes.txt") continue;
+    const group =
+      name === "SHA256SUMS" || /^update-.+\.json$/.test(name)
+        ? manifests
+        : packages;
+    group.push(path.join(output, name));
+  }
+  remote = await uploadAssets(tag, packages, gh, remote);
+  remote = await uploadAssets(tag, manifests, gh, remote);
+  await uploadAssets(tag, [path.join(output, "latest.json")], gh, remote);
+}
+
+export async function publishRelease(
   input,
   output,
   tag,
@@ -814,19 +935,19 @@ export function publishRelease(
   );
   const { prerelease } = releaseVersion(tag);
   const releases = JSON.parse(
-    gh(["api", `repos/${repository}/releases`, "--paginate", "--slurp"]),
+    await gh(["api", `repos/${repository}/releases`, "--paginate", "--slurp"]),
   ).flat();
   // A release written ahead of CI, as a draft or published, keeps its title
-  // and notes and gets the packages. One listing latest.json is never replaced.
+  // and notes and gets the packages. Never replace a published latest.json.
   const existing = releases.find((release) => release.tag_name === tag);
   requireValue(
     !existing || !releaseComplete(existing.draft, existing.assets),
     "Refusing to overwrite an already published release",
   );
   const written = existing?.body?.trim() ? existing.body : undefined;
-  const generated = () =>
+  const generated = async () =>
     JSON.parse(
-      gh([
+      await gh([
         "api",
         `repos/${repository}/releases/generate-notes`,
         "-f",
@@ -835,7 +956,7 @@ export function publishRelease(
         `target_commitish=${env.GITHUB_SHA}`,
       ]),
     ).body;
-  const notes = written ?? generated();
+  const notes = written ?? (await generated());
   collectRelease(
     input,
     output,
@@ -848,7 +969,7 @@ export function publishRelease(
   const notesFile = path.join(output, "release-notes.txt");
   writeFileSync(notesFile, notes);
   if (!existing)
-    gh([
+    await gh([
       "release",
       "create",
       tag,
@@ -864,25 +985,8 @@ export function publishRelease(
   // A temporary draft keeps incomplete uploads invisible. No human approval is required.
   // A release published ahead of CI is public already, so the manifests go
   // up after the packages they list, latest.json last.
-  const manifests = manifestNames(output);
-  uploadAssets(
-    tag,
-    readdirSync(output)
-      .filter(
-        (name) => !manifests.includes(name) && name !== "release-notes.txt",
-      )
-      .map((name) => path.join(output, name)),
-    gh,
-  );
-  uploadAssets(
-    tag,
-    manifests
-      .filter((name) => name !== "latest.json")
-      .map((name) => path.join(output, name)),
-    gh,
-  );
-  uploadAssets(tag, [path.join(output, "latest.json")], gh);
-  gh([
+  await uploadRelease(output, tag, gh, existing?.assets ?? []);
+  await gh([
     "release",
     "edit",
     tag,
@@ -895,7 +999,7 @@ export function publishRelease(
   ]);
 }
 
-export function attachRelease(
+export async function attachRelease(
   input,
   output,
   tag,
@@ -909,50 +1013,31 @@ export function attachRelease(
   );
   // Release may still be uploading, to its draft or to a release published
   // ahead of CI.
-  const { isDraft, assets } = JSON.parse(
-    gh([
-      "release",
-      "view",
-      tag,
-      "--repo",
-      repository,
-      "--json",
-      "isDraft,assets",
-    ]),
-  );
+  const { isDraft, assets } = await readRelease(tag, gh);
   requireValue(
     releaseComplete(isDraft, assets),
     "Release is not published yet",
   );
   const published = mkdtempSync(path.join(os.tmpdir(), "astrlink-release-"));
-  gh([
-    "release",
-    "download",
-    tag,
-    "--repo",
-    repository,
-    "--dir",
-    published,
-    "--pattern",
-    "latest.json",
-    "--pattern",
-    "SHA256SUMS",
-  ]);
-  extendRelease(input, published, output, tag, target, releaseKeys(env));
-  // Upload the packages before the manifests point update clients at them.
-  const manifests = [...manifestNames(output), "SHA256SUMS"];
-  uploadAssets(
-    tag,
-    readdirSync(output)
-      .filter((name) => !manifests.includes(name))
-      .map((name) => path.join(output, name)),
-    gh,
-  );
-  uploadAssets(
-    tag,
-    manifests.map((name) => path.join(output, name)),
-    gh,
-  );
+  try {
+    await gh([
+      "release",
+      "download",
+      tag,
+      "--repo",
+      repository,
+      "--dir",
+      published,
+      "--pattern",
+      "latest.json",
+      "--pattern",
+      "SHA256SUMS",
+    ]);
+    extendRelease(input, published, output, tag, target, releaseKeys(env));
+  } finally {
+    rmSync(published, { recursive: true, force: true });
+  }
+  await uploadRelease(output, tag, gh, assets);
 }
 
 if (
@@ -989,9 +1074,10 @@ if (
       // the final stapled application.
       packageUpdates(desktop, archivePlatforms[target], version, tag);
       stageUpdate(desktop, target, tag);
-    } else if (command === "publish") publishRelease(args[0], args[1], args[2]);
+    } else if (command === "publish")
+      await publishRelease(args[0], args[1], args[2]);
     else if (command === "attach")
-      attachRelease(args[0], args[1], args[2], args[3]);
+      await attachRelease(args[0], args[1], args[2], args[3]);
     else
       throw new Error(
         "Expected version, stamp, preflight, stage, publish or attach command",

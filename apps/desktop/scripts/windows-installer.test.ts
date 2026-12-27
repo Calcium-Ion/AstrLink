@@ -248,6 +248,10 @@ it("keeps registration until shutdown and removal of all owned files succeed", (
     uninstall,
     "!insertmacro customUnInstall",
     "--nsgo-unregister-toast",
+    "Call un.AstrLinkCheckManagedDirs",
+    'Push "$INSTDIR\\AstrLink.exe"',
+    "Call un.AstrLinkWaitForFile\nPop $0\n${If} $0 != 1",
+    fail,
     "ClearErrors\nCall un.AstrLinkCheckManagedDirs\n!insertmacro AstrLinkRemoveFiles\n${If} ${Errors}",
     '${OrIf} ${FileExists} "$INSTDIR\\AstrLink.exe"',
     fail,
@@ -258,6 +262,33 @@ it("keeps registration until shutdown and removal of all owned files succeed", (
   expect(
     uninstall.slice(0, uninstall.indexOf("!insertmacro AstrLinkRemoveFiles")),
   ).not.toContain("DeleteRegKey");
+});
+
+it("waits for the smoke desktop and its Core before starting the uninstaller", () => {
+  const smoke = script("scripts/verify-windows-package.ps1");
+  inOrder(
+    smoke,
+    "function Stop-SmokeDesktop",
+    "Stop-Process -InputObject $desktopProcess",
+    "$desktopProcess.WaitForExit(",
+    "$coreProcess.WaitForExit(",
+    "$desktopProcess.Dispose()",
+    "$coreProcess.Dispose()",
+    "$owner.ParentProcessId -ne $desktop.Id",
+    '$owner.ExecutablePath -ne $files["astrlink-core.exe"]',
+    "GetProcessById($owner.ProcessId)",
+    "$null = $smokeCore.Handle",
+    "Stop-SmokeDesktop $desktop $smokeCore",
+    'Start-Process -FilePath "$installDir\\Uninstall.exe"',
+    "$exited = $uninstall.WaitForExit(120000)",
+    "$uninstall.ExitCode -ne 0",
+    "exit code $($uninstall.ExitCode)",
+    '"timeout"',
+    "Remaining payload",
+    '"uninstall.log"',
+    "throw $report",
+    "Uninstall left an owned file",
+  );
 });
 
 it("only clears NSGo login values for this copy's quoted or unquoted command", () => {

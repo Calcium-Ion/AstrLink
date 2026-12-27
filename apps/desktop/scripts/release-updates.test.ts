@@ -20,7 +20,7 @@ import {
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   appImageManifestName,
   appImageName,
@@ -211,8 +211,11 @@ function staged(keys: Keys, list: readonly Target[], tag = "v1.0.0") {
 
 /** Answers the gh calls of a Release publish and keeps what it uploads. */
 function fakeGitHub(...releases: object[]) {
+  vi.spyOn(console, "log").mockImplementation(() => {});
   const calls: string[][] = [];
-  const uploaded = new Map<string, number>();
+  const batches: string[][] = [];
+  const pending: string[] = [];
+  const uploaded = new Map<string, Buffer | null>();
   const gh = (args: string[]) => {
     calls.push(args);
     const [command, action] = args;
@@ -222,20 +225,35 @@ function fakeGitHub(...releases: object[]) {
           ? { body: "Generated notes" }
           : [releases],
       );
-    if (action === "upload")
-      for (const file of args.slice(6))
-        uploaded.set(path.basename(file), readFileSync(file).length);
-    if (action === "view")
+    if (action === "upload") {
+      const file = args.at(-1)!;
+      pending.push(path.basename(file));
+      uploaded.set(path.basename(file), readFileSync(file));
+    }
+    if (action === "download") {
+      const dir = args[args.indexOf("--dir") + 1];
+      for (const name of ["latest.json", "SHA256SUMS"])
+        writeFileSync(path.join(dir, name), uploaded.get(name)!);
+    }
+    if (action === "view") {
+      if (pending.length) batches.push(pending.splice(0).sort());
       return JSON.stringify({
-        assets: [...uploaded].map(([name, size]) => ({ name, size })),
+        isDraft: false,
+        assets: [...uploaded].map(([name, bytes]) => ({
+          name,
+          state: bytes ? "uploaded" : "starter",
+          size: bytes?.length ?? 0,
+          digest: bytes && `sha256:${sha256(bytes)}`,
+        })),
       });
+    }
     return "";
   };
-  const uploads = () =>
+  const uploads = (flag?: string) =>
     calls
-      .filter(([, action]) => action === "upload")
-      .map((args) => args.slice(6).map((file) => path.basename(file)));
-  return { gh, calls, uploads };
+      .filter((args) => args[1] === "upload" && (!flag || args.includes(flag)))
+      .map((args) => path.basename(args.at(-1)!));
+  return { gh, calls, uploads, uploaded, batches };
 }
 const releaseEnv = (keys: Keys) => ({
   ...keys.env,
@@ -255,6 +273,8 @@ const directory = () => {
   return dir;
 };
 afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   for (const dir of temporary.splice(0))
     rmSync(dir, { recursive: true, force: true });
 });
@@ -852,7 +872,7 @@ describe("release updates", () => {
     );
     expect(existsSync(refused)).toBe(false);
   });
-  it("adds the packages to a release written ahead of CI and keeps its notes", () => {
+  it("adds the packages to a release written ahead of CI and keeps its notes", async () => {
     const keys = releaseKeys(),
       input = staged(keys, releaseTargets as Target[]);
     // Saved as a draft, or already published as a pre-release.
@@ -865,28 +885,36 @@ describe("release updates", () => {
         body: "Written notes",
         assets: [],
       });
-      publishRelease(input, output, "v1.0.0", releaseEnv(keys), github.gh);
+      await publishRelease(
+        input,
+        output,
+        "v1.0.0",
+        releaseEnv(keys),
+        github.gh,
+      );
       // No new release and no generated notes; the manifests go up after
       // the packages, latest.json last.
-      expect(github.calls.map((args) => args.slice(0, 2).join(" "))).toEqual([
+      expect(
+        github.calls
+          .filter(([, action]) => action !== "upload")
+          .map((args) => args.slice(0, 2).join(" ")),
+      ).toEqual([
         "api repos/Calcium-Ion/AstrLink/releases",
-        "release upload",
         "release view",
-        "release upload",
         "release view",
-        "release upload",
         "release view",
         "release edit",
       ]);
-      expect(github.uploads()[1].sort()).toEqual([
+      expect(github.batches[1]).toEqual([
+        "SHA256SUMS",
         "update-darwin-arm64.json",
         "update-linux-amd64-appimage.json",
         "update-linux-amd64-deb.json",
         "update-linux-amd64.json",
         "update-windows-amd64.json",
       ]);
-      expect(github.uploads()[2]).toEqual(["latest.json"]);
-      expect(github.uploads().flat().sort()).toEqual(
+      expect(github.batches[2]).toEqual(["latest.json"]);
+      expect(github.uploads().sort()).toEqual(
         readdirSync(output)
           .filter((name) => name !== "release-notes.txt")
           .sort(),
@@ -903,7 +931,140 @@ describe("release updates", () => {
       expect(manifestNotes(output)).toBe("Written notes");
     }
   });
-  it("drafts a new release with generated notes and never replaces a complete one", () => {
+  it("bounds concurrent uploads and reconciles timeouts before retrying incomplete assets", async () => {
+    const keys = releaseKeys(),
+      input = staged(keys, releaseTargets as Target[]),
+      github = fakeGitHub();
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const attempts = new Map<string, number>();
+    const timeouts = new Set<number>();
+    let active = 0,
+      peak = 0,
+      views = 0;
+    const gh = async (args: string[], timeout: number) => {
+      if (args[1] === "view" && ++views === 1) throw new Error("HTTP 502");
+      if (args[1] !== "upload") return github.gh(args);
+      timeouts.add(timeout);
+      peak = Math.max(peak, ++active);
+      await Promise.resolve();
+      active--;
+      const name = path.basename(args.at(-1)!);
+      const attempt = (attempts.get(name) ?? 0) + 1;
+      attempts.set(name, attempt);
+      github.gh(args);
+      if (attempt === 1) {
+        if (name === "install.sh") {
+          // GitHub finished writing the file but the response never arrived.
+          throw Object.assign(new Error("lost response"), { killed: true });
+        }
+        if (name === "install.ps1") {
+          github.uploaded.set(name, null);
+          throw new Error("HTTP 502");
+        }
+        if (name === "release-history.json") {
+          // A different digest with the right byte count must not pass.
+          github.uploaded.get(name)![0] ^= 1;
+        }
+      }
+      return "";
+    };
+    const result = publishRelease(
+      input,
+      directory(),
+      "v1.0.0",
+      releaseEnv(keys),
+      gh,
+    );
+    await vi.runAllTimersAsync();
+    await result;
+    expect(peak).toBe(4);
+    expect(timeouts).toEqual(new Set([90_000]));
+    expect(attempts.get("install.sh")).toBe(1);
+    const retries = ["install.ps1", "release-history.json"];
+    expect(
+      [...attempts]
+        .filter(([, count]) => count > 1)
+        .map(([name]) => name)
+        .sort(),
+    ).toEqual(retries);
+    expect(github.uploads("--clobber").sort()).toEqual(retries);
+    expect(github.uploads().at(-1)).toBe("latest.json");
+    expect(github.calls.at(-1)![1]).toBe("edit");
+  });
+  it.each([
+    ["HTTP 403", 1],
+    ["HTTP 503", 3],
+  ] as const)(
+    "stops before the manifests when an upload fails with %s",
+    async (message, expected) => {
+      const keys = releaseKeys(),
+        input = staged(keys, releaseTargets as Target[]),
+        github = fakeGitHub();
+      vi.useFakeTimers();
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      const gh = (args: string[]) => {
+        const result = github.gh(args);
+        if (
+          args[1] === "upload" &&
+          path.basename(args.at(-1)!) === "install.sh"
+        ) {
+          github.uploaded.delete("install.sh");
+          throw new Error(message);
+        }
+        return result;
+      };
+      const failure = expect(
+        publishRelease(input, directory(), "v1.0.0", releaseEnv(keys), gh),
+      ).rejects.toThrow(`Release upload incomplete: install.sh (${message})`);
+      await vi.runAllTimersAsync();
+      await failure;
+      expect(
+        github.uploads().filter((name) => name === "install.sh"),
+      ).toHaveLength(expected);
+      expect(
+        github
+          .uploads()
+          .some((name) => /^(SHA256SUMS|update-|latest\.json)/.test(name)),
+      ).toBe(false);
+      expect(github.calls.some(([, action]) => action === "edit")).toBe(false);
+    },
+  );
+  it("attaches Intel packages before manifests and resumes without replacing verified assets", async () => {
+    const keys = releaseKeys(),
+      env = releaseEnv(keys),
+      github = fakeGitHub(),
+      late = staged(keys, ["darwin-x86_64"]);
+    await publishRelease(
+      staged(keys, releaseTargets as Target[]),
+      directory(),
+      "v1.0.0",
+      env,
+      github.gh,
+    );
+    const attach = () =>
+      attachRelease(
+        late,
+        directory(),
+        "v1.0.0",
+        "darwin-x86_64",
+        env,
+        github.gh,
+      );
+    github.calls.length = 0;
+    await attach();
+    expect(github.uploads()).not.toContain("install.sh");
+    expect(github.uploads()).toContain("AstrLink-macOS-x86_64.app.tar.gz");
+    expect(github.batches.slice(-2)).toEqual([
+      ["SHA256SUMS", "update-darwin-amd64.json"],
+      ["latest.json"],
+    ]);
+    expect(github.uploads("--clobber")).toEqual(["SHA256SUMS", "latest.json"]);
+    github.calls.length = 0;
+    await attach();
+    expect(github.uploads()).toEqual([]);
+  });
+  it("drafts a new release with generated notes and never replaces a complete one", async () => {
     const keys = releaseKeys(),
       input = staged(keys, releaseTargets as Target[]),
       env = releaseEnv(keys);
@@ -920,10 +1081,10 @@ describe("release updates", () => {
         { ...older, tag_name: "convo/v1.0.0", draft: false },
       ),
       output = path.join(directory(), "release");
-    publishRelease(input, output, "v1.0.0", env, fresh.gh);
+    await publishRelease(input, output, "v1.0.0", env, fresh.gh);
     const history = readFileSync(path.join(output, "release-history.json"));
     expect(JSON.parse(history.toString())).toEqual([older]);
-    expect(fresh.uploads()[0]).toContain("release-history.json");
+    expect(fresh.uploads()).toContain("release-history.json");
     expect(readFileSync(path.join(output, "SHA256SUMS"), "utf8")).toContain(
       `${sha256(history)}  release-history.json\n`,
     );
@@ -941,24 +1102,25 @@ describe("release updates", () => {
       draft: false,
       prerelease: false,
       body: "Written notes",
-      assets: [{ name: "latest.json" }],
+      assets: [{ name: "latest.json", state: "uploaded" }],
     });
     const refused = path.join(directory(), "refused");
-    expect(() =>
+    await expect(
       publishRelease(input, refused, "v1.0.0", env, published.gh),
-    ).toThrow("Refusing to overwrite");
+    ).rejects.toThrow("Refusing to overwrite");
     expect(published.uploads()).toEqual([]);
     expect(existsSync(refused)).toBe(false);
 
     // The Intel macOS package waits for the same point.
     for (const release of [
-      { isDraft: true, assets: [{ name: "latest.json" }] },
+      { isDraft: true, assets: [{ name: "latest.json", state: "uploaded" }] },
+      { isDraft: false, assets: [{ name: "latest.json", state: "starter" }] },
       { isDraft: false, assets: [] },
     ])
-      expect(() =>
+      await expect(
         attachRelease(input, directory(), "v1.0.0", "darwin-x86_64", env, () =>
           JSON.stringify(release),
         ),
-      ).toThrow("not published yet");
+      ).rejects.toThrow("not published yet");
   });
 });

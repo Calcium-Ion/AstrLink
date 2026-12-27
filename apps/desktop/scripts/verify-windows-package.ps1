@@ -140,8 +140,28 @@ function Start-WorkerSmoke([string]$path) {
 Start-WorkerSmoke $files["astrlink-privacy-worker.exe"]
 Start-WorkerSmoke $files["astrlink-classifier-worker.exe"]
 
+function Stop-SmokeDesktop($desktopProcess, $coreProcess) {
+  # The desktop owns Core's kill-on-close Job Object. Both the desktop stop
+  # and the resulting Core termination are asynchronous on Windows.
+  try {
+    if (-not $desktopProcess.HasExited) {
+      Stop-Process -InputObject $desktopProcess -Force -ErrorAction SilentlyContinue
+    }
+    if (-not $desktopProcess.WaitForExit(15000)) {
+      throw "Desktop PID $($desktopProcess.Id) did not exit before uninstall"
+    }
+    if ($null -ne $coreProcess -and -not $coreProcess.WaitForExit(15000)) {
+      throw "Core PID $($coreProcess.Id) did not exit with the desktop"
+    }
+  } finally {
+    $desktopProcess.Dispose()
+    if ($null -ne $coreProcess) { $coreProcess.Dispose() }
+  }
+}
+
 $desktopStdout = Join-Path $smokeDir "AstrLink.stdout.log"
 $desktopStderr = Join-Path $smokeDir "AstrLink.stderr.log"
+$smokeCore = $null
 $desktop = Start-Process -FilePath $files["AstrLink.exe"] -WorkingDirectory (Split-Path $files["AstrLink.exe"]) -RedirectStandardOutput $desktopStdout -RedirectStandardError $desktopStderr -PassThru
 try {
   $ready = $false
@@ -160,16 +180,34 @@ try {
       $response = Invoke-WebRequest -Uri "http://127.0.0.1:18317/v1/models" -NoProxy -SkipHttpErrorCheck -TimeoutSec 2
     } catch { continue }
     if ($desktop.HasExited) { throw "AstrLink.exe exited before readiness" }
-    if ($response.StatusCode -in @(200, 401, 403)) { $ready = $true; break }
+    if ($response.StatusCode -in @(200, 401, 403)) {
+      # Pin the verified listener's process handle while it is still alive.
+      $smokeCore = [System.Diagnostics.Process]::GetProcessById($owner.ProcessId)
+      $null = $smokeCore.Handle
+      $ready = $true
+      break
+    }
   }
   if (-not $ready) { throw "desktop did not expose /v1/models" }
 } finally {
-  if (-not $desktop.HasExited) { Stop-Process -Id $desktop.Id -Force -ErrorAction SilentlyContinue }
+  Stop-SmokeDesktop $desktop $smokeCore
 }
 $protocol = (Get-Item "HKCU:\Software\Classes\astrlink\shell\open\command").GetValue("")
 if ($protocol -ne ('"{0}\AstrLink.exe" "%1"' -f $installDir)) { throw "Unexpected URL scheme handler" }
+$elapsed = [System.Diagnostics.Stopwatch]::StartNew()
 $uninstall = Start-Process -FilePath "$installDir\Uninstall.exe" -ArgumentList "/S _?=$installDir" -PassThru
-if (-not $uninstall.WaitForExit(120000) -or $uninstall.ExitCode -ne 0) { throw "Uninstall failed" }
+$exited = $uninstall.WaitForExit(120000)
+if (-not $exited -or $uninstall.ExitCode -ne 0) {
+  $reason = if ($exited) { "exit code $($uninstall.ExitCode)" } else { "timeout" }
+  $remaining = foreach ($file in $packageFiles) {
+    if ($file.Path -notin @($marker, "$installDir\Uninstall.exe") -and (Test-Path -LiteralPath $file.Path)) {
+      [IO.Path]::GetRelativePath($installDir, $file.Path)
+    }
+  }
+  $report = "Uninstall failed ($reason, $($elapsed.ElapsedMilliseconds) ms). Registered: $(Test-Path -LiteralPath $appKey). Remaining payload: $($remaining -join ', ')"
+  Set-Content -LiteralPath (Join-Path $smokeDir "uninstall.log") -Value $report
+  throw $report
+}
 if ((Test-Path -LiteralPath $appKey) -or -not (Test-Path -LiteralPath $marker)) { throw "Unsafe uninstall" }
 # _?= runs Uninstall.exe in place, so Windows can keep that image mapped.
 foreach ($file in $packageFiles) {
