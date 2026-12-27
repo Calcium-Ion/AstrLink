@@ -45,8 +45,20 @@ describe("desktop client compatibility", () => {
       new URL("./bindings.ts", import.meta.url),
       "utf8",
     );
-    expect(source.match(/^export interface /gm)).toHaveLength(83);
+    expect(source.match(/^export interface /gm)).toHaveLength(85);
     expect(source.match(/^export type /gm)).toHaveLength(38);
+  });
+
+  it("passes the selected role and client scope to the native connection handler", () => {
+    const request: bindings.ConnectionRequest = {
+      client: "lody",
+      action: "connect",
+      mode: "mcp",
+      workspace: "personal",
+      roleId: "review",
+    };
+    commandTable.acp_relay_client({ request });
+    expect(send).toHaveBeenLastCalledWith("AgentTools.RelayClient", request);
   });
 
   it("preserves every event, including the private resize subscription", () => {

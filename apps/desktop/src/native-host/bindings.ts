@@ -11,6 +11,35 @@ const rpc = {
 
 // ---- Types ----
 
+export interface ConnectionRequest {
+  client: "lody" | "t3_code" | "paseo";
+  action: "status" | "connect" | "undo";
+  mode: "acp" | "mcp";
+  roleId?: string;
+  workspace?: string;
+  project?: string;
+  provider?: "claude" | "codex";
+}
+
+export interface ConnectionStatus {
+  state:
+    | "ready"
+    | "connected"
+    | "conflict"
+    | "invalid"
+    | "missing"
+    | "login"
+    | "workspace"
+    | "catalog"
+    | "project"
+    | "unsupported"
+    | "unavailable";
+  roleId?: string;
+  workspace?: string;
+  workspaces?: { id: string; name: string }[];
+  notice?: "restart" | "sync" | "disabled";
+}
+
 /** Action is what an item does to its place. */
 export type Action = "write" | "remove";
 
@@ -2401,6 +2430,9 @@ export const AgentTools = {
   },
   relayAction(action: unknown): Promise<unknown> {
     return call("AgentTools.RelayAction", action);
+  },
+  relayClient(request: ConnectionRequest): Promise<ConnectionStatus> {
+    return call("AgentTools.RelayClient", request);
   },
   relayDetail(turn: string): Promise<unknown> {
     return call("AgentTools.RelayDetail", turn);

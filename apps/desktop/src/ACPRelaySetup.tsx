@@ -15,7 +15,6 @@ import {
   editorNames,
   sharedRoutes,
   stdioClients,
-  setupClients,
   usersOf,
   type AgentRow,
   type RelayAction,
@@ -48,13 +47,14 @@ import {
 import { ACPRouteDialog } from "./ACPRouteDialog";
 import { ACPAgentDialog } from "./ACPAgentDialog";
 import { ACPEditorDialog } from "./ACPEditorDialog";
+import { ACPQuickConnect } from "./ACPQuickConnect";
 import { ACPStdioDialog } from "./ACPStdioDialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { AgentToolIcon } from "@/components/AgentToolIcon";
-import { ClientHostMark, clientHostName } from "@/components/ClientTypeIcon";
+import { ClientHostMark } from "@/components/ClientTypeIcon";
 import { ClientMark } from "@/components/ClientMark";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { CopyableValue } from "@/components/CopyableValue";
@@ -738,23 +738,50 @@ function CallersPanel({
   tools,
   busy,
   onStdio,
+  onRoles,
   onInstall,
 }: {
   status: RelayStatus;
   tools: AgentInstallStatus | null;
   busy: boolean;
   onStdio: (preset: StdioPreset) => void;
+  onRoles: () => void;
   onInstall: (tool: AgentToolStatus) => void;
 }) {
   const t = useT();
   const shared = sharedRoutes(status);
   const ready = shared.filter(routeReady);
+  const [refresh, setRefresh] = useState(0);
+  const [managing, setManaging] = useState(false);
+  const [connecting, setConnecting] = useState(false);
   const detected = tools?.tools.filter((tool) => tool.detected) ?? [];
   const undetected = (tools?.tools.length ?? 0) - detected.length;
   const preparing = shared.find((route) => !routeReady(route));
   return (
     <Panel className="flex min-h-0 flex-col" data-slot="acp-callers">
-      <PanelHeader>
+      <PanelHeader
+        actions={
+          ready.length || managing ? (
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              disabled={connecting}
+              aria-label={t("acpRelay.quick.refresh")}
+              onClick={() => setRefresh((n) => n + 1)}
+            >
+              <RefreshCw />
+            </Button>
+          ) : (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setManaging(true)}
+            >
+              {t("acpRelay.quick.manage")}
+            </Button>
+          )
+        }
+      >
         <PanelTitle
           step={2}
           title={t("acpRelay.callers.title")}
@@ -767,7 +794,7 @@ function CallersPanel({
           }
         />
       </PanelHeader>
-      {!ready.length ? (
+      {!ready.length && !managing ? (
         <FirstUse status={status} shared={shared} />
       ) : (
         <div
@@ -775,43 +802,33 @@ function CallersPanel({
           data-tab-scroller
         >
           <section>
-            <SectionTitle
-              title={t("acpRelay.editors.title")}
-              hint={t("acpRelay.editors.hint")}
+            <ACPQuickConnect
+              status={status}
+              refresh={refresh}
+              onRoles={onRoles}
+              onAdvanced={onStdio}
+              busy={connecting}
+              setBusy={setConnecting}
             />
             <ul>
-              {setupClients.map((preset) => {
-                const generic = preset === "generic";
-                const name = generic
-                  ? t("acpRelay.other.title")
-                  : clientHostName(preset);
-                return (
-                  <CallerRow
-                    key={preset}
-                    icon={
-                      generic ? (
-                        <Terminal className="size-5 text-text-secondary" />
-                      ) : (
-                        <ClientHostMark clientHost={preset} size={20} />
-                      )
-                    }
-                    title={name}
-                    line={null}
-                    action={
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        aria-label={t("acpRelay.guide.open", { name })}
-                        onClick={() => onStdio(preset)}
-                      >
-                        {t("acpRelay.guide.setup")}
-                        <ChevronRight />
-                      </Button>
-                    }
-                  />
-                );
-              })}
+              <CallerRow
+                icon={<Terminal className="size-5 text-text-secondary" />}
+                title={t("acpRelay.other.title")}
+                line={null}
+                action={
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    aria-label={t("acpRelay.guide.open", {
+                      name: t("acpRelay.other.title"),
+                    })}
+                    onClick={() => onStdio("generic")}
+                  >
+                    {t("acpRelay.guide.setup")}
+                    <ChevronRight />
+                  </Button>
+                }
+              />
             </ul>
           </section>
           <section>
@@ -968,6 +985,7 @@ export function ACPRelaySetup({
           tools={tools}
           busy={busy || installing}
           onStdio={setStdio}
+          onRoles={onOpenRoles}
           onInstall={(tool) => {
             const skill = tool.skills.find((s) => s.id === "acp-delegate");
             setPolicy(skill?.approval ?? defaultDelegateApproval);

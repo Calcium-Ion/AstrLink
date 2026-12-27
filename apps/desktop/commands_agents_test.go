@@ -27,7 +27,7 @@ func TestEveryAgentCommandIsABoundMethod(t *testing.T) {
 		"local_client_status", "refresh_local_clients", "update_local_clients", "repair_local_clients",
 		"list_terminal_apps", "pick_terminal_directory", "open_service_terminal",
 		"pick_relay_executable", "acp_relay_status", "acp_relay_history", "acp_relay_detail", "acp_relay_action",
-		"acp_relay_launcher", "acp_relay_editors", "apply_acp_relay_editor",
+		"acp_relay_launcher", "acp_relay_editors", "apply_acp_relay_editor", "acp_relay_client",
 	}
 	var methods []string
 	for _, command := range commands {

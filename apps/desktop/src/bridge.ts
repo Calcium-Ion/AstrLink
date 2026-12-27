@@ -1,5 +1,9 @@
 import { isWebEdition } from "./edition";
 import type {
+  ConnectionRequest,
+  ConnectionStatus,
+} from "./native-host/bindings";
+import type {
   RelayAction,
   RelayEditorChange,
   RelayEditorID,
@@ -1836,6 +1840,13 @@ export async function changeRelay(action: RelayAction): Promise<RelayStatus> {
     return (await consoleRequest("/console/v1/acp", "POST", action)).value;
   requireNativeBridge();
   return invoke<RelayStatus>("acp_relay_action", { action });
+}
+
+export async function relayClient(
+  request: ConnectionRequest,
+): Promise<ConnectionStatus> {
+  requireNativeBridge();
+  return invoke<ConnectionStatus>("acp_relay_client", { request });
 }
 
 export async function getRelayEditors(): Promise<RelayEditorStatus[]> {

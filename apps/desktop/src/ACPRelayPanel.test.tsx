@@ -24,6 +24,7 @@ const bridge = vi.hoisted(() => ({
   getRelayEditors: vi.fn(),
   applyRelayEditor: vi.fn(),
   getRelayLauncher: vi.fn(),
+  relayClient: vi.fn(),
   getAgentDebugStatus: vi.fn(),
   installAgentDebug: vi.fn(),
   pickRelayExecutable: vi.fn(),
@@ -191,6 +192,9 @@ beforeEach(async () => {
   bridge.getRelayEditors.mockResolvedValue(editors);
   bridge.getAgentDebugStatus.mockResolvedValue(tools);
   bridge.getRelayLauncher.mockResolvedValue(launcher);
+  bridge.relayClient.mockReset().mockResolvedValue({ state: "ready" });
+  localStorage.removeItem("astrlink:acp-project:default:codex");
+  localStorage.removeItem("astrlink:acp-project:default:claude");
 });
 afterEach(async () => {
   await act(async () => root.unmount());
@@ -402,7 +406,7 @@ it("lets each caller choose its own target and copies the selected dev example",
   await render(true);
   const [codex, pi] = [
     ...container.querySelectorAll<HTMLButtonElement>(
-      '[data-slot="acp-callers"] button[aria-expanded]',
+      '[data-slot="acp-callers"] section:last-child button[aria-expanded]',
     ),
   ];
   await act(async () => {
@@ -453,7 +457,7 @@ it("allows delegating to a sole shared agent including the caller itself", async
   await render(true);
   const [codex, pi] = [
     ...container.querySelectorAll<HTMLButtonElement>(
-      '[data-slot="acp-callers"] button[aria-expanded]',
+      '[data-slot="acp-callers"] section:last-child button[aria-expanded]',
     ),
   ];
   await act(async () => {
@@ -559,6 +563,176 @@ it("keeps Codex examples on manual approval when configured and explains how Cod
   expect(confirm.querySelector('[role="checkbox"]')).toBeNull();
 });
 
+function quickButton(label: string) {
+  return container.querySelector<HTMLButtonElement>(
+    '[data-slot="acp-callers"] button[aria-label="' + label + '"]',
+  )!;
+}
+
+it("connects only the selected role in the chosen Lody workspace and undoes it without a wizard", async () => {
+  bridge.getRelayStatus.mockResolvedValue(
+    relay({ roles: [reviewRole, writerRole] }),
+  );
+  const workspaces = [
+    { id: "one", name: "Personal" },
+    { id: "two", name: "Team" },
+  ];
+  bridge.relayClient.mockImplementation(async (request) =>
+    request.client === "lody"
+      ? {
+          workspace: request.workspace || "one",
+          workspaces,
+          ...(request.action === "connect"
+            ? { state: "connected", roleId: request.roleId }
+            : { state: "ready" }),
+        }
+      : { state: "ready" },
+  );
+  await render(true, "setup");
+  expect(
+    bridge.relayClient.mock.calls.every(([r]) => r.action === "status"),
+  ).toBe(true);
+  await chooseOption(quickButton("Choose workspace"), "Team");
+  await chooseOption(quickButton("Allow access to"), "Technical writer");
+  await act(async () => quickButton("Connect Lody").click());
+  expect(bridge.relayClient).toHaveBeenLastCalledWith({
+    client: "lody",
+    action: "connect",
+    mode: "mcp",
+    workspace: "two",
+    roleId: writerRole.id,
+  });
+  expect(dialog()).toBeNull();
+  expect(container.textContent).toContain(
+    "New chats can now call “Technical writer”",
+  );
+  expect(
+    container.querySelector('[data-slot="acp-callers"]')!.textContent,
+  ).not.toContain(writerRole.instructions);
+  await chooseOption(quickButton("Allow access to"), "Regression review");
+  await act(async () => quickButton("Undo Lody").click());
+  expect(bridge.relayClient).toHaveBeenLastCalledWith({
+    client: "lody",
+    action: "undo",
+    mode: "mcp",
+    workspace: "two",
+    roleId: writerRole.id,
+  });
+  expect(quickButton("Connect Lody")).toBeTruthy();
+  expect(bridge.getRelayLauncher).not.toHaveBeenCalled();
+});
+
+it("installs a T3 Code role group for tools and offers only eligible single roles for direct chat", async () => {
+  bridge.getRelayStatus.mockResolvedValue(
+    relay({ roles: [groupRole, reviewRole, writerRole] }),
+  );
+  bridge.relayClient.mockImplementation(async (r) =>
+    r.mode === "acp" && r.client === "lody"
+      ? { state: "unsupported" }
+      : { state: "ready" },
+  );
+  await render(true, "setup");
+  await act(async () => quickButton("Connect T3 Code").click());
+  expect(bridge.relayClient).toHaveBeenLastCalledWith({
+    action: "connect",
+    mode: "mcp",
+    client: "t3_code",
+    roleId: groupRole.id,
+  });
+  await act(async () => quickButton("Chat with a role").click());
+  expect(quickButton("Connect Lody")).toBeNull();
+  expect(container.textContent).toContain("Lody cannot add");
+  const choices = await chooseOption(quickButton("Chat with"), reviewRole.name);
+  expect(choices).toEqual([reviewRole.name, writerRole.name]);
+  await act(async () => quickButton("Connect T3 Code").click());
+  expect(bridge.relayClient).toHaveBeenLastCalledWith({
+    action: "connect",
+    mode: "acp",
+    client: "t3_code",
+    roleId: reviewRole.id,
+  });
+  await act(async () => quickButton("Connect Paseo").click());
+  expect(bridge.relayClient).toHaveBeenLastCalledWith({
+    action: "connect",
+    mode: "acp",
+    client: "paseo",
+    roleId: reviewRole.id,
+  });
+});
+
+it.each([
+  ["codex", "Codex"],
+  ["claude", "Claude Code"],
+])(
+  "connects Paseo in a picked %s project and preserves cancellation",
+  async (provider, label) => {
+    bridge.getRelayStatus.mockResolvedValue(relay({ roles: [reviewRole] }));
+    const project = "/work/Project A";
+    bridge.relayClient.mockImplementation(async (r) =>
+      r.client !== "paseo"
+        ? { state: "ready" }
+        : r.project
+          ? { state: "connected", roleId: reviewRole.id }
+          : { state: "project" },
+    );
+    bridge.pickTerminalDirectory
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(project);
+    await render(true, "setup");
+    if (provider === "claude")
+      await chooseOption(quickButton("Which AI do you use in Paseo?"), label);
+    const select = () =>
+      act(async () => quickButton("Select project Paseo").click());
+    await select();
+    expect(
+      bridge.relayClient.mock.calls.every(([r]) => r.action === "status"),
+    ).toBe(true);
+    await select();
+    expect(bridge.relayClient).toHaveBeenCalledWith({
+      client: "paseo",
+      action: "connect",
+      mode: "mcp",
+      roleId: reviewRole.id,
+      provider,
+      project,
+    });
+    expect(container.textContent).toContain("Project A");
+    expect(container.textContent).toContain("Try this in a new Paseo chat");
+    expect(container.textContent).toContain(
+      provider === "codex" ? "trusted project" : "approve the tool",
+    );
+    expect(quickButton("Undo Paseo")).toBeTruthy();
+  },
+);
+
+it("recovers from connection failures and keeps an externally modified entry intact", async () => {
+  bridge.getRelayStatus.mockResolvedValue(relay({ roles: [reviewRole] }));
+  await render(true, "setup");
+  const row = quickButton("Connect T3 Code").closest("li")!;
+  bridge.relayClient.mockRejectedValueOnce(new Error("private data"));
+  await act(async () => quickButton("Connect T3 Code").click());
+  expect(row.textContent).toContain("Could not confirm");
+  expect(row.textContent).not.toContain("private data");
+  bridge.relayClient.mockResolvedValueOnce({ state: "conflict" });
+  await act(async () => buttonIn(row, "Retry").click());
+  expect(row.textContent).toContain("No settings were overwritten");
+  expect(quickButton("Undo T3 Code")).toBeNull();
+  expect(quickButton("Connect T3 Code")).toBeNull();
+});
+
+it("allows removing a role connection after the role becomes unavailable", async () => {
+  bridge.getRelayStatus.mockResolvedValue(relay({ roles: [] }));
+  bridge.relayClient.mockResolvedValue({ state: "connected", roleId: "gone" });
+  await render(true, "setup");
+  await act(async () => quickButton("Undo T3 Code").click());
+  expect(bridge.relayClient).toHaveBeenLastCalledWith({
+    client: "t3_code",
+    action: "undo",
+    mode: "mcp",
+    roleId: "gone",
+  });
+});
+
 async function openClientPreset(name: string) {
   await act(async () =>
     container
@@ -606,7 +780,7 @@ it.each([
       "Other clients",
     ]);
     expect(
-      rows.every((row) => row.querySelectorAll("button").length === 1),
+      rows.every((row) => row.querySelector('[aria-label^="Set up "]')),
     ).toBe(true);
     const scope = await openClientPreset(name);
     expect(guideField("App").textContent).toContain(name);

@@ -6,6 +6,7 @@ import {
   Terminal,
   type AgentSkillID,
   type ClientTarget,
+  type ConnectionRequest,
   type EditorID,
   type ServiceTerminalRequest,
 } from "./bindings";
@@ -19,6 +20,8 @@ export const agentsCommands = {
   agent_debug_status: () => AgentTools.agentDebugStatus(),
   pick_relay_executable: () => AgentTools.pickRelayExecutable(),
   acp_relay_status: () => AgentTools.relayStatus(),
+  acp_relay_client: (a: { request: ConnectionRequest }) =>
+    AgentTools.relayClient(a.request),
   acp_relay_detail: (a: { turn: string }) => AgentTools.relayDetail(a.turn),
   acp_relay_history: (a: { filter: string; before: string }) =>
     AgentTools.relayHistory(a.filter, a.before),

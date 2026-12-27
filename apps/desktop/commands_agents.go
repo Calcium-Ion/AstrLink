@@ -163,6 +163,32 @@ func (a AgentTools) RelayLauncher() (acplink.StdioLauncher, error) {
 	return launcher, installRelayLauncher(home)
 }
 
+// RelayClient reads, installs or undoes a local role connection.
+func (a AgentTools) RelayClient(ctx context.Context, request acplink.ConnectionRequest) (acplink.ConnectionStatus, error) {
+	if err := request.Validate(); err != nil {
+		return acplink.ConnectionStatus{}, err
+	}
+	launcher, home, err := a.relayLauncher()
+	if err != nil {
+		return acplink.ConnectionStatus{}, err
+	}
+	var name string
+	if request.Action == "connect" {
+		status, err := a.RelayStatus(ctx)
+		if err != nil {
+			return acplink.ConnectionStatus{}, err
+		}
+		name, err = request.ResolveRole(status)
+		if err != nil {
+			return acplink.ConnectionStatus{State: "unavailable"}, nil
+		}
+		if err := installRelayLauncher(home); err != nil {
+			return acplink.ConnectionStatus{}, err
+		}
+	}
+	return acplink.Configure(ctx, home, launcher, request, name)
+}
+
 // RelayEditors reports the routes each editor starts through ACP Link.
 func (a AgentTools) RelayEditors() ([]acplink.EditorStatus, error) {
 	launcher, home, err := a.relayLauncher()
