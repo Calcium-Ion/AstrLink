@@ -4,10 +4,8 @@ import {
   chmodSync,
   copyFileSync,
   existsSync,
-  lstatSync,
   mkdirSync,
   readFileSync,
-  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -20,6 +18,7 @@ import {
   readZipEntry,
   withUnixLineEndings,
 } from "./onnx-runtime-package.mjs";
+import { buildWorkers, rustHost } from "./build-workers.mjs";
 import { stageWindowsVcRuntime } from "./stage-windows-vc-runtime.mjs";
 
 const onnxRuntimeVersion = "1.23.2";
@@ -115,31 +114,8 @@ const classifierWorkerDirectory = path.join(
   "classifier-worker",
 );
 
-const rustVersion = execFileSync("rustc", ["-vV"], { encoding: "utf8" });
-const target = rustVersion.match(/^host:\s+(.+)$/m)?.[1]?.trim();
-
-if (!target) {
-  throw new Error("Unable to determine the Rust host target for the workers.");
-}
-
+const target = rustHost();
 const executableSuffix = target.includes("windows") ? ".exe" : "";
-let reuseWindowsWorkers = process.env.ASTRLINK_REUSE_WINDOWS_WORKERS === "1";
-if (reuseWindowsWorkers && target !== "x86_64-pc-windows-msvc") {
-  throw new Error("Prebuilt worker reuse is only supported for Windows x64.");
-}
-if (reuseWindowsWorkers) {
-  // CI enables this only after an exact source/toolchain cache hit. A cache
-  // that still holds DirectML.dll as a symlink (see
-  // materializeWindowsWorkerRuntime) is unusable on a fresh runner, so fall
-  // back to a full build rather than staging a broken worker.
-  const gaps = windowsWorkerCacheGaps();
-  if (gaps.length > 0) {
-    console.warn(
-      `Incomplete Windows worker cache, rebuilding workers:\n  ${gaps.join("\n  ")}`,
-    );
-    reuseWindowsWorkers = false;
-  }
-}
 // Intermediate outputs: the programs under their target names, the pinned
 // ONNX Runtime and the Windows VC++ runtime the installer embeds
 // (installer/windows.nsh).
@@ -340,57 +316,6 @@ async function stageLinuxRuntime() {
   return { runtimeSource, runtimeDestinations };
 }
 
-function isRegularNonEmptyFile(filePath) {
-  try {
-    const info = lstatSync(filePath);
-    return info.isFile() && info.size > 0;
-  } catch {
-    return false;
-  }
-}
-
-function windowsWorkerCacheGaps() {
-  const gaps = [];
-  for (const [directory, executable] of [
-    [workerDirectory, "astrlink-privacy-worker.exe"],
-    [classifierWorkerDirectory, "astrlink-classifier-worker.exe"],
-  ]) {
-    for (const name of [executable, "DirectML.dll"]) {
-      const cached = path.join(directory, "target", "release", name);
-      if (!isRegularNonEmptyFile(cached)) gaps.push(cached);
-    }
-  }
-  return gaps;
-}
-
-function materializeWindowsWorkerRuntime(directory) {
-  // ort-sys (`copy-dylibs`) places DirectML.dll next to the executable as a
-  // symlink into the user-level ONNX Runtime download cache. CI never caches
-  // that directory, so a restored target/ would only hold a dangling link.
-  // Replace the link with a real copy before anything archives it.
-  const runtime = path.join(directory, "target", "release", "DirectML.dll");
-  let info;
-  try {
-    info = lstatSync(runtime);
-  } catch {
-    throw new Error(`Windows worker build did not produce ${runtime}`);
-  }
-  if (!info.isSymbolicLink()) return;
-  let source;
-  try {
-    source = realpathSync(runtime);
-  } catch {
-    throw new Error(
-      `${runtime} is a dangling symlink; clear the Rust build cache and rebuild.`,
-    );
-  }
-  const temporary = `${runtime}.${process.pid}.copy`;
-  copyFileSync(source, temporary);
-  rmSync(runtime, { force: true });
-  renameSync(temporary, runtime);
-  console.log(`Materialized ${runtime} from ${source}`);
-}
-
 function assertWindowsRuntimeVersion() {
   const locked = /^name = "ort-sys"\r?\nversion = "([^"]+)"/m;
   for (const directory of [workerDirectory, classifierWorkerDirectory]) {
@@ -522,25 +447,9 @@ const macOSRuntime = await stageMacOSRuntime();
 const coreMLRuntime = await stageCoreMLRuntime();
 const linuxRuntime = await stageLinuxRuntime();
 
-if (!reuseWindowsWorkers) {
-  execFileSync(
-    "cargo",
-    [
-      "build",
-      "--locked",
-      "--release",
-      "--manifest-path",
-      path.join(workerDirectory, "Cargo.toml"),
-    ],
-    {
-      cwd: workerDirectory,
-      stdio: "inherit",
-    },
-  );
-  if (target.includes("windows")) {
-    materializeWindowsWorkerRuntime(workerDirectory);
-  }
-}
+buildWorkers(path.join(repositoryRoot, "apps"), target, {
+  reuse: process.env.ASTRLINK_REUSE_WORKERS === "1",
+});
 
 for (const runtime of [macOSRuntime, coreMLRuntime]) {
   if (!runtime) continue;
@@ -575,26 +484,6 @@ if (!target.includes("windows")) {
 console.log(`Staged astrlink-privacy-worker for NSGo: ${workerOutput}`);
 stageProgram(workerOutput, "astrlink-privacy-worker");
 
-if (!reuseWindowsWorkers) {
-  execFileSync(
-    "cargo",
-    [
-      "build",
-      "--locked",
-      "--release",
-      "--manifest-path",
-      path.join(classifierWorkerDirectory, "Cargo.toml"),
-    ],
-    {
-      cwd: classifierWorkerDirectory,
-      stdio: "inherit",
-    },
-  );
-  if (target.includes("windows")) {
-    materializeWindowsWorkerRuntime(classifierWorkerDirectory);
-  }
-}
-
 const builtClassifierWorker = path.join(
   classifierWorkerDirectory,
   "target",
@@ -619,20 +508,6 @@ if (target.includes("windows")) {
     "release",
     runtimeName,
   );
-  const classifierRuntime = path.join(
-    classifierWorkerDirectory,
-    "target",
-    "release",
-    runtimeName,
-  );
-  if (
-    !existsSync(runtimeSource) ||
-    !existsSync(classifierRuntime) ||
-    sha256(readFileSync(runtimeSource)) !==
-      sha256(readFileSync(classifierRuntime))
-  ) {
-    throw new Error("Windows workers require the same bundled DirectML.dll.");
-  }
   copyFileSync(runtimeSource, path.join(binariesDirectory, runtimeName));
   stageResource(runtimeSource, `bin/${runtimeName}`);
   console.log(`Staged Windows ONNX Runtime dependency: ${runtimeName}`);

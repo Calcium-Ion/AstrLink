@@ -25,7 +25,6 @@ env:
   TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
 
 jobs:
-  # Only publish exposes an installer that passed its smoke test.
   package:
     name: Build and verify Windows x64 installer
     runs-on: windows-latest
@@ -61,45 +60,8 @@ jobs:
           path: ${{ env.BUN_INSTALL_CACHE_DIR }}
           key: bun-packages-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/bun.lock') }}
           restore-keys: bun-packages-v1-${{ runner.os }}-${{ runner.arch }}-
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
-        with:
-          toolchain: stable
-      - name: Compute worker executable cache key
-        id: keys
-        shell: pwsh
-        env:
-          WORKER_HASH: ${{ hashFiles('apps/privacy-worker/**/*.rs', 'apps/privacy-worker/Cargo.*', 'apps/classifier-worker/**/*.rs', 'apps/classifier-worker/Cargo.*', 'apps/desktop/scripts/build-sidecar.mjs', '.cargo/**') }}
-        run: |
-          $rust = rustc -vV
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $identity = ($rust -join "`n") + "`n$env:ImageOS`n$env:ImageVersion"
-          $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($identity))).ToLowerInvariant()
-          # workers v3: earlier caches held DirectML.dll as a dangling
-          # symlink into the ort download cache; build-sidecar.mjs now stores
-          # a real copy, so older entries must never be reused.
-          "workers=windows-workers-v3-$hash-$env:WORKER_HASH" >> $env:GITHUB_OUTPUT
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: astrlink-native
-          env-vars: ImageOS ImageVersion MACOSX_DEPLOYMENT_TARGET
-          # Restore main's cache only; a release-profile cache on a tag ref is
-          # unreachable from later tags and evicts main's entries.
-          save-if: false
-          workspaces: |
-            apps/privacy-worker
-            apps/classifier-worker
-          cache-directories: apps/privacy-worker/target/onnxruntime
-      - name: Restore unchanged worker executables
+      - uses: ./.github/actions/release-workers
         id: workers
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          # No prefix fallback: skipping compilation requires identical sources and tools.
-          key: ${{ steps.keys.outputs.workers }}
-          path: |
-            apps/privacy-worker/target/release/astrlink-privacy-worker.exe
-            apps/privacy-worker/target/release/DirectML.dll
-            apps/classifier-worker/target/release/astrlink-classifier-worker.exe
-            apps/classifier-worker/target/release/DirectML.dll
       - name: Install frontend dependencies
         run: bun install --frozen-lockfile
       - name: Stamp release version
@@ -119,7 +81,7 @@ jobs:
         # Match the nested Windows PowerShell Authenticode check's module environment.
         shell: powershell
         env:
-          ASTRLINK_REUSE_WINDOWS_WORKERS: ${{ steps.workers.outputs.cache-hit == 'true' && '1' || '0' }}
+          ASTRLINK_REUSE_WORKERS: ${{ steps.workers.outputs.cache-hit == 'true' && '1' || '0' }}
         run: bun run sidecar:build
       - name: Install NSIS 3
         run: choco install nsis -y --no-progress
@@ -132,17 +94,7 @@ jobs:
         env:
           ASTRLINK_CI_NO_REMOTE_MODELS: "0"
         run: ./scripts/verify-windows-package.ps1
-      - name: Save verified worker executables
-        if: steps.workers.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          key: ${{ steps.keys.outputs.workers }}
-          path: |
-            apps/privacy-worker/target/release/astrlink-privacy-worker.exe
-            apps/privacy-worker/target/release/DirectML.dll
-            apps/classifier-worker/target/release/astrlink-classifier-worker.exe
-            apps/classifier-worker/target/release/DirectML.dll
-      - name: Stage candidate files
+      - name: Stage checked installer files
         if: inputs.release_tag == ''
         run: |
           New-Item -ItemType Directory -Force -Path package | Out-Null
@@ -159,13 +111,13 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: bun scripts/release-updates.mjs stage windows-x86_64 "$env:RELEASE_TAG"
-      - name: Upload candidate installer
+      - name: Upload checked Windows installer
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: windows-candidate-${{ github.sha }}
+          name: AstrLink-Windows-x86_64
           path: apps/desktop/package/*
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 14
       - name: Upload startup diagnostics
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -174,19 +126,3 @@ jobs:
           path: ${{ runner.temp }}/astrlink-smoke/*
           if-no-files-found: ignore
           retention-days: 7
-
-  publish:
-    name: Publish checked installer
-    needs: package
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: windows-candidate-${{ github.sha }}
-          path: installer
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: AstrLink-Windows-x86_64
-          path: installer/*
-          if-no-files-found: error
-          retention-days: 14

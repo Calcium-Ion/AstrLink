@@ -1,0 +1,41 @@
+name: Release workers
+description: Restore only the release binaries built for these sources and this Rust host.
+inputs:
+  warm:
+    description: Build missing binaries on main without downloading existing ones.
+    default: "false"
+outputs:
+  cache-hit:
+    description: Whether both workers were restored with an exact key.
+    value: ${{ steps.restore.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      with:
+        toolchain: stable
+    - name: Identify the release workers
+      id: workers
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        WORKER_SOURCES: ${{ hashFiles('apps/*-worker/src/**', 'apps/*-worker/Cargo.*', 'apps/*-worker/build.rs', 'apps/*-worker/.cargo/**', 'apps/.cargo/**', '.cargo/**', 'rust-toolchain*', 'apps/desktop/scripts/build-workers.mjs', '.github/actions/release-workers/action.yml') }}
+      run: node apps/desktop/scripts/build-workers.mjs cache-info >> "$GITHUB_OUTPUT"
+    - name: Restore unchanged worker executables
+      id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        key: ${{ steps.workers.outputs.key }}
+        path: ${{ steps.workers.outputs.paths }}
+        lookup-only: ${{ inputs.warm == 'true' }}
+    - name: Build and check release workers
+      if: inputs.warm == 'true' && steps.restore.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      run: node apps/desktop/scripts/build-workers.mjs build
+    - name: Save workers for future tags
+      if: inputs.warm == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        key: ${{ steps.workers.outputs.key }}
+        path: ${{ steps.workers.outputs.paths }}

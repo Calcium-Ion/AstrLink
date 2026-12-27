@@ -17,7 +17,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	archive "github.com/QuantumNous/astrlink/desktop/internal/updatearchive"
@@ -25,6 +27,7 @@ import (
 )
 
 const releases = "https://github.com/Calcium-Ion/AstrLink/releases/"
+const releaseList = "https://api.github.com/repos/Calcium-Ion/AstrLink/releases?per_page=100&page="
 
 type packer struct {
 	dir, target, version, tag string
@@ -142,33 +145,108 @@ func asset(tag, name string) string {
 	return releases + "download/" + url.PathEscape(tag) + "/" + url.PathEscape(name)
 }
 
-func (p packer) published() (archive.Manifest, error) {
-	name := archive.ManifestName(p.target)
-	body, err := p.get(releases + "latest/download/" + name)
-	// Intel builds can trail the latest release.
-	if err != nil && p.target == "darwin-amd64" {
-		list, e := p.get("https://api.github.com/repos/Calcium-Ion/AstrLink/releases?per_page=100")
-		if e != nil {
-			return archive.Manifest{}, e
-		}
-		defer list.Close()
-		var items []struct {
-			Tag               string `json:"tag_name"`
-			Draft, Prerelease bool
-			Assets            []struct{ Name string }
-		}
-		if e = json.NewDecoder(io.LimitReader(list, 32<<20)).Decode(&items); e != nil {
-			return archive.Manifest{}, e
+// RCs follow their own series. GitHub's latest release always points at a
+// stable version, including when a newer RC has already been published.
+func rcSeries(version string) string {
+	channel, _, _ := strings.Cut(semver.Prerelease("v"+version), ".")
+	if !strings.EqualFold(channel, "-rc") {
+		return ""
+	}
+	core, _, _ := strings.Cut(version, "-")
+	return core
+}
+
+func (p packer) acceptsBase(version string) bool {
+	if !validVersion(version) || semver.Compare("v"+version, "v"+p.version) >= 0 {
+		return false
+	}
+	if series := rcSeries(p.version); series != "" {
+		return rcSeries(version) == series
+	}
+	return semver.Prerelease("v"+version) == ""
+}
+
+// The usual X.Y.Z-rc.N sequence needs just one small public manifest,
+// even when the runner has exhausted its unauthenticated GitHub API quota.
+func (p packer) precedingRC() string {
+	channel, number, _ := strings.Cut(semver.Prerelease("v"+p.version), ".")
+	n, err := strconv.ParseUint(number, 10, 64)
+	if err != nil || n < 2 {
+		return ""
+	}
+	core, _, _ := strings.Cut(p.tag, "-")
+	return fmt.Sprintf("%s%s.%d", core, channel, n-1)
+}
+
+type listedRelease struct {
+	Tag               string `json:"tag_name"`
+	Draft, Prerelease bool
+	Assets            []struct{ Name string }
+}
+
+func (p packer) releasePage(page int) ([]listedRelease, error) {
+	list, err := p.get(releaseList + strconv.Itoa(page))
+	if err != nil {
+		return nil, err
+	}
+	defer list.Close()
+	var items []listedRelease
+	err = json.NewDecoder(io.LimitReader(list, 32<<20)).Decode(&items)
+	return items, err
+}
+
+// Releases can be published out of SemVer order. Search for gaps in RC
+// numbering and for Intel packages that trail the rest of the release.
+func (p packer) previousTag(name string) (string, error) {
+	rc := rcSeries(p.version) != ""
+	var tag string
+	for page := 1; page <= 100; page++ {
+		items, err := p.releasePage(page)
+		if err != nil {
+			return "", err
 		}
 		for _, r := range items {
-			if r.Draft || r.Prerelease || !semver.IsValid(r.Tag) || semver.Compare(r.Tag, "v"+p.version) >= 0 {
+			v := strings.TrimPrefix(r.Tag, "v")
+			if r.Draft || r.Prerelease != rc || !p.acceptsBase(v) {
+				continue
+			}
+			if tag != "" && semver.Compare("v"+v, "v"+strings.TrimPrefix(tag, "v")) <= 0 {
 				continue
 			}
 			if slices.ContainsFunc(r.Assets, func(a struct{ Name string }) bool { return a.Name == name }) {
-				body, err = p.get(asset(r.Tag, name))
-				break
+				tag = r.Tag
 			}
 		}
+		if len(items) < 100 {
+			if tag == "" {
+				return "", errors.New("no earlier release with a matching platform and channel")
+			}
+			return tag, nil
+		}
+	}
+	return "", errors.New("too many releases to select a previous version")
+}
+
+func (p packer) published() (archive.Manifest, error) {
+	name := archive.ManifestName(p.target)
+	var body io.ReadCloser
+	var tag string
+	var err error
+	rc := rcSeries(p.version) != ""
+	if rc {
+		tag = p.precedingRC()
+		if tag != "" {
+			body, err = p.get(asset(tag, name))
+		}
+	} else {
+		body, err = p.get(releases + "latest/download/" + name)
+	}
+	if body == nil && (rc || p.target == "darwin-amd64") {
+		tag, err = p.previousTag(name)
+		if err != nil {
+			return archive.Manifest{}, err
+		}
+		body, err = p.get(asset(tag, name))
 	}
 	if err != nil {
 		return archive.Manifest{}, err
@@ -179,19 +257,30 @@ func (p packer) published() (archive.Manifest, error) {
 		return archive.Manifest{}, errors.New("invalid previous manifest")
 	}
 	var m archive.Manifest
-	err = json.Unmarshal(data, &m)
-	return m, err
+	if err := json.Unmarshal(data, &m); err != nil {
+		return archive.Manifest{}, err
+	}
+	if tag != "" && m.Version != strings.TrimPrefix(tag, "v") {
+		return archive.Manifest{}, errors.New("previous manifest version does not match its tag")
+	}
+	return m, nil
 }
 
 func (p packer) deltas(m *archive.Manifest, prev archive.Manifest, entries []string) {
-	bases := append([]archive.Archive{{Version: prev.Version, URL: prev.URL, Size: prev.Size, Signature: prev.Signature}}, prev.Previous...)
+	series := rcSeries(m.Version)
+	bases := []archive.Archive{{Version: prev.Version, URL: prev.URL, Size: prev.Size, Signature: prev.Signature}}
+	// Older RC manifests contain stable history. Never follow it for an RC.
+	if series == "" {
+		bases = append(bases, prev.Previous...)
+	}
+	var selected []archive.Archive
 	seen := map[string]bool{}
 	for _, base := range bases {
 		v := base.Version
-		if len(seen) >= 3 {
+		if len(selected) == 3 {
 			break
 		}
-		if !validVersion(v) || seen[v] || semver.Compare("v"+v, "v"+m.Version) >= 0 || base.Size <= 0 || base.Size > archive.MaxArchiveSize {
+		if !p.acceptsBase(v) || seen[v] || base.Size <= 0 || base.Size > archive.MaxArchiveSize {
 			continue
 		}
 		file := archive.ArchiveName(v, p.target)
@@ -199,17 +288,37 @@ func (p packer) deltas(m *archive.Manifest, prev archive.Manifest, entries []str
 			continue
 		}
 		seen[v] = true
-		name := archive.DeltaName(v, m.Version, p.target)
-		d, err := p.makeDelta(base, name, entries)
-		if err != nil {
-			log.Printf("Skipping delta from %s: %v", v, err)
+		selected = append(selected, base)
+	}
+
+	// Each base has a private extraction directory and output file. Keep
+	// manifest order independent of download and patch completion order.
+	results := make([]archive.Delta, len(selected))
+	var wg sync.WaitGroup
+	for i, base := range selected {
+		wg.Go(func() {
+			start := time.Now()
+			name := archive.DeltaName(base.Version, m.Version, p.target)
+			d, err := p.makeDelta(base, name, entries)
+			if err != nil {
+				log.Printf("Skipping delta from %s after %s: %v", base.Version, time.Since(start).Round(time.Millisecond), err)
+				return
+			}
+			log.Printf("Built %s (%d bytes) in %s", name, d.Size, time.Since(start).Round(time.Millisecond))
+			results[i] = d
+		})
+	}
+	wg.Wait()
+	for i, d := range results {
+		if d.From == "" {
 			continue
 		}
-		// Carry two verified archives forward. This release is the third base.
-		if len(m.Previous) < 2 {
-			m.Previous = append(m.Previous, base)
+		// Carry two verified stable archives forward. This release is the third base.
+		if series == "" && len(m.Previous) < 2 {
+			m.Previous = append(m.Previous, selected[i])
 		}
 		if d.Size >= m.Size {
+			name := archive.DeltaName(d.From, m.Version, p.target)
 			if err := os.Remove(filepath.Join(p.dir, name)); err != nil {
 				log.Print(err)
 			}
