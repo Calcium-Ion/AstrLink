@@ -569,6 +569,51 @@ function quickButton(label: string) {
   )!;
 }
 
+it("shows undetected apps as a neutral status in both modes and checks again on refresh", async () => {
+  bridge.getRelayStatus.mockResolvedValue(relay({ roles: [reviewRole] }));
+  bridge.relayClient.mockResolvedValue({ state: "missing" });
+  await render(true, "setup");
+  function checkRows() {
+    for (const name of ["Lody", "T3 Code", "Paseo"]) {
+      const row = quickButton("Set up " + name).closest("li")!;
+      expect(row.textContent).toContain("Not detected");
+      expect(row.textContent).not.toMatch(
+        /This computer|Connect on selection|Retry/,
+      );
+      expect(
+        row.querySelector('[role="alert"], [role="status"], [role="combobox"]'),
+      ).toBeNull();
+      expect(row.querySelectorAll("button")).toHaveLength(1);
+    }
+  }
+  checkRows();
+  await act(async () => quickButton("Chat with a role").click());
+  checkRows();
+  bridge.relayClient.mockResolvedValue({ state: "ready" });
+  await act(async () => quickButton("Refresh app connections").click());
+  expect(quickButton("Connect T3 Code")).toBeTruthy();
+  expect(
+    bridge.relayClient.mock.calls.every(([r]) => r.action === "status"),
+  ).toBe(true);
+});
+
+it("distinguishes Lody without its CLI from a failed workspace check", async () => {
+  bridge.relayClient.mockImplementation(async (request) => ({
+    state: request.client === "lody" ? "missingCLI" : "missing",
+  }));
+  await render(true, "setup");
+  const row = () => quickButton("Set up Lody").closest("li")!;
+  expect(row().textContent).toContain("Quick setup requires the Lody CLI");
+  expect(row().textContent).not.toContain("Retry");
+  expect(row().querySelector('[role="alert"], [role="status"]')).toBeNull();
+  bridge.relayClient.mockImplementation(async (request) => ({
+    state: request.client === "lody" ? "login" : "missing",
+  }));
+  await act(async () => quickButton("Refresh app connections").click());
+  expect(row().textContent).toContain("Could not load workspaces");
+  expect(row().textContent).toContain("Retry");
+});
+
 it("connects only the selected role in the chosen Lody workspace and undoes it without a wizard", async () => {
   bridge.getRelayStatus.mockResolvedValue(
     relay({ roles: [reviewRole, writerRole] }),

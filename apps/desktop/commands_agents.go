@@ -172,6 +172,9 @@ func (a AgentTools) RelayClient(ctx context.Context, request acplink.ConnectionR
 	if err != nil {
 		return acplink.ConnectionStatus{}, err
 	}
+	if !agents.ClientDetected(request.Client) {
+		return request.WithoutClient(home, launcher)
+	}
 	var name string
 	if request.Action == "connect" {
 		status, err := a.RelayStatus(ctx)

@@ -180,6 +180,25 @@ func clearReceipt(path string) error {
 
 var changes sync.Mutex
 
+// WithoutClient allows inspection and undo of a saved connection after an
+// uninstall, without creating settings or trying to reload the missing app.
+func (r ConnectionRequest) WithoutClient(home string, launcher StdioLauncher) (ConnectionStatus, error) {
+	missing := ConnectionStatus{State: "missing"}
+	if r.Action == "connect" || r.Client == "lody" || (r.Client == "paseo" && r.Mode == "mcp" && r.Project == "") {
+		return missing, nil
+	}
+	c := connection{home: home, launcher: launcher, request: r}
+	e, err := c.fileEntry()
+	if err != nil || !isFile(c.receiptPath(e.path)) || !isFile(e.path) {
+		return missing, nil
+	}
+	status, _, err := c.editFile()
+	if err == nil && status.State == "ready" {
+		return missing, nil
+	}
+	return status, err
+}
+
 // Configure connects or undoes a single client. Reading status never installs
 // the launcher, creates files, or reloads any application.
 func Configure(ctx context.Context, home string, launcher StdioLauncher, r ConnectionRequest, roleName string) (ConnectionStatus, error) {

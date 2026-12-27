@@ -8,7 +8,7 @@ import {
   type RelayStatus,
   type StdioPreset,
 } from "./acp-relay-model";
-import { routeReady } from "./ACPRelayStatus";
+import { routeReady, StatusLine } from "./ACPRelayStatus";
 import type {
   ConnectionRequest,
   ConnectionStatus,
@@ -215,6 +215,7 @@ function ConnectionRow({
   const [success, setSuccess] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const state = saved?.state;
+  const missing = state === "missing" || state === "missingCLI";
   const linked = state === "connected";
   const linkedRole = status.roles?.find((item) => item.id === saved?.roleId);
   const roleName = linkedRole?.name || saved?.roleId || "";
@@ -346,7 +347,7 @@ function ConnectionRow({
                 ]}
               />
             )}
-            {isProject && (
+            {isProject && !loading && !missing && (
               <>
                 <FilterSelect
                   label=""
@@ -385,13 +386,15 @@ function ConnectionRow({
                 )}
               </>
             )}
-            {linked ? (
+            {missing ? (
+              <StatusLine line={{ tone: "neutral", text: message }} />
+            ) : linked ? (
               <span className="max-w-full truncate">
                 {roleName} · {t("acpRelay.quick.newChat")}
               </span>
             ) : client === "lody" && workspaceList.length > 0 ? (
               <span>{t("acpRelay.quick.shared")}</span>
-            ) : isProject && !directory ? (
+            ) : state === "project" ? (
               <span>{t("acpRelay.quick.projectHint")}</span>
             ) : !message && !isProject && !loading ? (
               <span>{t("acpRelay.quick.local")}</span>
@@ -409,7 +412,6 @@ function ConnectionRow({
           {loading ? (
             <LoaderCircle className="size-4 animate-spin text-text-secondary" />
           ) : failed ||
-            state === "missing" ||
             state === "login" ||
             state === "catalog" ||
             state === "invalid" ||
@@ -452,7 +454,7 @@ function ConnectionRow({
             <Ellipsis />
           </Button>
         </div>
-        {message && (
+        {message && !missing && (
           <FormMessage
             className="basis-full"
             tone={state === "unsupported" ? "notice" : "warning"}

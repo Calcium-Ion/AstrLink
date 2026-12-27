@@ -308,10 +308,56 @@ func TestLodyWorkspaceAddAndOwnedUndo(t *testing.T) {
 	}
 }
 
+func TestUndetectedClients(t *testing.T) {
+	for _, client := range []string{"lody", "t3_code", "paseo"} {
+		for _, mode := range []string{"mcp", "acp"} {
+			t.Run(client+"-"+mode, func(t *testing.T) {
+				c := connectionFixture(t, client, mode)
+				check := func(action, want string) {
+					t.Helper()
+					r := c.request
+					r.Action = action
+					if err := r.Validate(); err != nil {
+						t.Fatal(err)
+					}
+					got, err := r.WithoutClient(c.home, c.launcher)
+					if err != nil || got.State != want || got.Notice != "" {
+						t.Fatalf("%s got %+v, %v, want %s", action, got, err, want)
+					}
+				}
+				if client == "paseo" && mode == "mcp" {
+					c.request.Provider = "codex"
+					check("status", "missing")
+					c.request.Project = t.TempDir()
+				}
+				check("status", "missing")
+				if client == "lody" {
+					return
+				}
+				check("connect", "missing")
+				entry, err := c.fileEntry()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := os.Stat(entry.path); !os.IsNotExist(err) {
+					t.Fatal("created settings without a client")
+				}
+				applyConnection(t, c, "connect", "connected")
+				check("status", "connected")
+				check("undo", "missing")
+				check("status", "missing")
+				if _, err := os.Stat(entry.path); !os.IsNotExist(err) {
+					t.Fatal("undo did not remove managed settings")
+				}
+			})
+		}
+	}
+}
+
 func TestLodyMissingOrUnavailable(t *testing.T) {
 	c := connectionFixture(t, "lody", "mcp")
 	c.run = func(context.Context, string, ...string) ([]byte, error) { return nil, exec.ErrNotFound }
-	applyConnection(t, c, "status", "missing")
+	applyConnection(t, c, "status", "missingCLI")
 	c.run = func(context.Context, string, ...string) ([]byte, error) {
 		return nil, errors.New("private account details")
 	}

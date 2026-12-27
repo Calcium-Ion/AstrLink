@@ -37,7 +37,7 @@ func (c connection) lody(ctx context.Context) (ConnectionStatus, error) {
 	}
 	raw, err := c.run(ctx, "lody", "workspace", "list", "--json")
 	if errors.Is(err, exec.ErrNotFound) {
-		return ConnectionStatus{State: "missing"}, nil
+		return ConnectionStatus{State: "missingCLI"}, nil
 	}
 	if err != nil || json.Unmarshal(raw, &list) != nil || len(list.Workspaces) == 0 {
 		return ConnectionStatus{State: "login"}, nil

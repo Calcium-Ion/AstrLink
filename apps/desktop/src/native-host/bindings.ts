@@ -28,6 +28,7 @@ export interface ConnectionStatus {
     | "conflict"
     | "invalid"
     | "missing"
+    | "missingCLI"
     | "login"
     | "workspace"
     | "catalog"
