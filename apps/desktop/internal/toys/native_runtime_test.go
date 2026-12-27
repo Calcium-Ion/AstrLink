@@ -274,7 +274,7 @@ func TestNativeTeaAndWardrobe(t *testing.T) {
 	if stock := f.p.frame.Menu.Companion.Tea; stock.Cups != [4]int{} || !s.Find("id:toy-menu-soda").Props.Disabled || s.Exists("id:toy-menu-pat") {
 		t.Fatal("new cupboard must be empty", stock)
 	}
-	for _, source := range []string{"今日入库 0 / 2", "对话 0 / 25 轮", "0 / 1200 万 Token", "对话 0 / 60 轮", "0 / 3000 万 Token"} {
+	for _, source := range []string{"今日入库 0 / 2", "对话 0 / 30 轮", "0 / 1500 万 Token", "对话 0 / 60 轮", "0 / 3000 万 Token"} {
 		if !slices.Contains(s.Texts(), source) {
 			t.Fatalf("missing source %q in %v", source, s.Texts())
 		}
@@ -285,7 +285,7 @@ func TestNativeTeaAndWardrobe(t *testing.T) {
 		f.p.cx.Post(func() { f.p.input(scene.Input{Reading: &scene.Reading{Activity: data}}) })
 		f.Settle()
 	}
-	if tea := f.p.frame.Menu.Companion.Tea; tea.Cups != [4]int{0, 1, 0, 1} || tea.Progress != [4]int64{1, 6_550_000, 1, 550_000} || tea.EarnedToday != 2 {
+	if tea := f.p.frame.Menu.Companion.Tea; tea.Cups != [4]int{0, 1, 0, 1} || tea.Progress != [4]int64{1, 550_000, 1, 550_000} || tea.EarnedToday != 2 {
 		t.Fatal(tea)
 	}
 	if !slices.Contains(s.Texts(), "55 / 3000 万 Token") || !slices.Contains(s.Texts(), "今日 2 / 2 · 明天继续") {

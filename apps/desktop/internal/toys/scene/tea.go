@@ -19,8 +19,8 @@ type TeaRecipe struct {
 // Slots follow the saved cupboard order. Callers get a copy.
 func TeaRecipes() [4]TeaRecipe {
 	return [4]TeaRecipe{
-		{Peach, teaTurns, 25},
-		{Cocoa, teaTokens, 12_000_000},
+		{Peach, teaTurns, 30},
+		{Cocoa, teaTokens, 15_000_000},
 		{SeaSalt, teaTurns, 60},
 		{Soda, teaTokens, 30_000_000},
 	}

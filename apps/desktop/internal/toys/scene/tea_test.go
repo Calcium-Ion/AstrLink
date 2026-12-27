@@ -90,7 +90,7 @@ func TestTeaAwardsOnlyFinalAIAnswers(t *testing.T) {
 	for i := range 23 {
 		c := finish(textCall("real", 3*time.Second+time.Duration(i)*time.Millisecond), time.Millisecond)
 		if i == 0 {
-			c.TotalTokens = 13_150_007
+			c.TotalTokens = 16_150_007
 			c.OutputTokens = 8
 		}
 		calls = append(calls, c)
@@ -98,7 +98,7 @@ func TestTeaAwardsOnlyFinalAIAnswers(t *testing.T) {
 	pollActivity(t, e, calls...)
 	pollActivity(t, e, calls...)
 	got := e.teaMenu()
-	if got.EarnedToday != 1 || got.Cups != [4]int{0, 1, 0, 0} || got.Progress != [4]int64{23, 1_150_007, 23, 13_150_007} {
+	if got.EarnedToday != 1 || got.Cups != [4]int{0, 1, 0, 0} || got.Progress != [4]int64{23, 1_150_007, 23, 16_150_007} {
 		t.Fatal("wrong cup counts, missing carry or duplicate credit", got)
 	}
 	if e.Memo().Companionship.Codex.Affinity != beforeWork+1 {
@@ -110,7 +110,7 @@ func TestTeaReplyPolledAcrossMidnight(t *testing.T) {
 	e := setup()
 	before := time.Date(2026, 11, 16, 23, 59, 59, 0, local)
 	e.Step(0, before)
-	e.advanceTea(24, 11_999_900)
+	e.advanceTea(29, 14_999_900)
 	c := textCall("midnight", before.Sub(start))
 	pollActivity(t, e, c)
 	c = finish(c, 900*time.Millisecond)
@@ -118,14 +118,14 @@ func TestTeaReplyPolledAcrossMidnight(t *testing.T) {
 	e.Step(0, before.Add(1100*time.Millisecond))
 	pollActivity(t, e, c)
 	pollActivity(t, e, c)
-	if got := e.teaMenu(); got.Cups != [4]int{1, 1, 0, 0} || got.Progress != [4]int64{0, 25, 25, 12_000_025} || got.EarnedToday != 2 || e.Memo().Replies != 0 {
+	if got := e.teaMenu(); got.Cups != [4]int{1, 1, 0, 0} || got.Progress != [4]int64{0, 25, 30, 15_000_025} || got.EarnedToday != 2 || e.Memo().Replies != 0 {
 		t.Fatal("yesterday's final reply should earn tea once without changing today's count", got, e.Memo().Replies)
 	}
 }
 
 func TestTeaRewardsStayFixedAcrossPreferenceChanges(t *testing.T) {
 	e := setup()
-	e.advanceTea(24, 11_999_999)
+	e.advanceTea(29, 14_999_999)
 	m := e.Memo()
 	next := setup()
 	cfg := next.cfg
@@ -136,18 +136,18 @@ func TestTeaRewardsStayFixedAcrossPreferenceChanges(t *testing.T) {
 	}
 	next.Apply(Input{At: start.AddDate(0, 0, 1), Prefs: &cfg, Memo: &m})
 	next.Apply(Input{Prefs: &cfg})
-	if got := next.teaMenu(); got.Cups != [4]int{} || got.Progress != [4]int64{24, 11_999_999, 24, 11_999_999} {
+	if got := next.teaMenu(); got.Cups != [4]int{} || got.Progress != [4]int64{29, 14_999_999, 29, 14_999_999} {
 		t.Fatal("preferences changed tea progress", got)
 	}
 	next.advanceTea(1, 1)
-	if got := next.teaMenu(); got.Cups != [4]int{1, 1, 0, 0} || got.Progress != [4]int64{0, 0, 25, 12_000_000} {
+	if got := next.teaMenu(); got.Cups != [4]int{1, 1, 0, 0} || got.Progress != [4]int64{0, 0, 30, 15_000_000} {
 		t.Fatal("first thresholds", got)
 	}
 }
 
 func TestTeaDailyLimitSharedAcrossPetsAndRestarts(t *testing.T) {
 	e := setup()
-	e.advanceTea(25, 12_000_000)
+	e.advanceTea(30, 15_000_000)
 	if got := e.teaMenu(); got.Cups != [4]int{1, 1, 0, 0} || got.EarnedToday != 2 {
 		t.Fatal(got)
 	}
@@ -167,14 +167,18 @@ func TestTeaDailyLimitSharedAcrossPetsAndRestarts(t *testing.T) {
 		t.Fatal("drinking, switching or reloading reopened a slot or banked excess", next.teaMenu())
 	}
 	next.Step(0, start.AddDate(0, 0, 1))
-	if got := next.teaMenu(); got.EarnedToday != 0 || got.Cups != [4]int{} || got.Progress != [4]int64{0, 0, 25, 12_000_000} {
+	if got := next.teaMenu(); got.EarnedToday != 0 || got.Cups != [4]int{} || got.Progress != [4]int64{0, 0, 30, 15_000_000} {
 		t.Fatal("midnight should only reopen the two slots", got)
 	}
-	next.advanceTea(25, 12_000_000)
+	next.advanceTea(29, 14_999_999)
+	next.advanceTea(1, 1)
+	if got := next.teaMenu(); got.EarnedToday != 2 || got.Cups != [4]int{0, 0, 1, 1} || got.Progress != [4]int64{29, 14_999_999, 0, 0} {
+		t.Fatal("simultaneous thresholds should preserve the other two balances", got)
+	}
 	next.Step(0, start.AddDate(0, 0, 2))
-	next.advanceTea(10, 6_000_000)
-	if got := next.teaMenu(); got.EarnedToday != 2 || got.Cups != [4]int{1, 1, 1, 1} || got.Progress != [4]int64{10, 6_000_000, 0, 0} {
-		t.Fatal("the rarer drinks should be reachable across days", got)
+	next.advanceTea(1, 1)
+	if got := next.teaMenu(); got.EarnedToday != 2 || got.Cups != [4]int{1, 1, 1, 1} || got.Progress != [4]int64{0, 0, 1, 1} {
+		t.Fatal("saved progress should finish on the next day", got)
 	}
 }
 
@@ -182,9 +186,9 @@ func TestTeaConcurrentThresholdsAndLargeAnswers(t *testing.T) {
 	e := setup()
 	s := &e.memo.Companionship.Shelf
 	s.EarnedToday = 1
-	s.Progress = [4]TeaProgress{{Turns: 24}, {Tokens: 11_999_999}, {Turns: 59}, {Tokens: 29_999_999}}
+	s.Progress = [4]TeaProgress{{Turns: 29}, {Tokens: 14_999_999}, {Turns: 59}, {Tokens: 29_999_999}}
 	e.advanceTea(1, 1)
-	if got := e.teaMenu(); got.Cups != [4]int{0, 0, 0, 1} || got.EarnedToday != 2 || got.Progress != [4]int64{24, 11_999_999, 59, 0} {
+	if got := e.teaMenu(); got.Cups != [4]int{0, 0, 0, 1} || got.EarnedToday != 2 || got.Progress != [4]int64{29, 14_999_999, 59, 0} {
 		t.Fatal("the last slot should go to a rare drink without losing other balances", got)
 	}
 	e.Step(0, start.AddDate(0, 0, 1))

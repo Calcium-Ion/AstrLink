@@ -262,7 +262,7 @@ func TestCompanionMenuFits(t *testing.T) {
 				f.Geometry, f.Locale = size, locale
 				f.Menu = scene.Menu{Open: true, Anchor: scene.Point{X: 6, Y: 36}, Companion: scene.CompanionMenu{
 					Page: scene.MenuTea, Character: prefs.PetGeminiCLI, Days: 7, Level: 4, Affinity: 19, Favorite: scene.Soda, LastDrink: scene.SeaSalt, Wearing: "bow",
-					Tea: scene.TeaMenu{Cups: [4]int{1, 12, 0, 2}, EarnedToday: 2, Progress: [4]int64{24, 11_999_999, 59, 29_999_999}, Stamps: 2},
+					Tea: scene.TeaMenu{Cups: [4]int{1, 12, 0, 2}, EarnedToday: 2, Progress: [4]int64{29, 14_999_999, 59, 29_999_999}, Stamps: 2},
 				}}
 				m := start(t, f)
 				for _, page := range []scene.MenuID{scene.MenuTea, scene.MenuWardrobe} {
