@@ -373,7 +373,10 @@ export function RequestConversation({
   const scrollToEnd = useCallback(() => {
     const scroller = scrollerRef.current;
     if (!scroller) return;
-    scroller.scrollTop = scroller.scrollHeight;
+    // The browser may already have anchored the last turn as history loaded.
+    // scrollTop can be fractional even though both heights are integers.
+    const end = scroller.scrollHeight - scroller.clientHeight;
+    if (end - scroller.scrollTop > 1) scroller.scrollTop = end;
     atBottomRef.current = true;
     setAtBottom(true);
     setNewTurns(0);

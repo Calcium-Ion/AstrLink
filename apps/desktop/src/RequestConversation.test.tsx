@@ -554,37 +554,50 @@ describe("RequestConversation", () => {
     }
   });
 
-  it("keeps a reader who scrolled up in place while the conversation grows", async () => {
+  it("scrolls only for real growth while following and leaves a reader who scrolled up in place", async () => {
     render();
-    await vi.waitFor(() => {
-      expect(container.textContent).toContain("都在。");
-    });
+    await flush();
+    expect(container.textContent).toContain("都在。");
     const scroller = container.querySelector<HTMLElement>(
       '[data-testid="conversation-stream"]',
     )!;
+    let scrollHeight = 800;
     let scrollTop = 300;
+    const write = vi.fn((value: number) => {
+      scrollTop = Math.min(value, scrollHeight - scroller.clientHeight);
+    });
     Object.defineProperties(scroller, {
-      scrollHeight: { configurable: true, get: () => 800 },
+      scrollHeight: { configurable: true, get: () => scrollHeight },
       clientHeight: { configurable: true, get: () => 500 },
       scrollTop: {
         configurable: true,
         get: () => scrollTop,
-        set: (value: number) => {
-          scrollTop = value;
-        },
+        set: write,
       },
     });
     const scrollTo = async (top: number) => {
-      scroller.scrollTop = top;
+      scrollTop = top;
       await act(async () => {
         scroller.dispatchEvent(new Event("scroll"));
       });
     };
-    // Following the end: the model rebuilt by a live tick keeps the end in view.
-    await scrollTo(300);
-    render({ session: { ...session, status: "pending" } });
+    // Native anchoring already followed the history filling in above the
+    // viewport. The integer scrollHeight can still leave a fractional gap.
+    await scrollTo(299.5);
+    const pending: RequestSession = { ...session, status: "pending" };
+    const running: RequestRecord[] = [
+      ...calls.slice(0, -1),
+      { ...calls[4]!, status: "pending", completed_at: null },
+    ];
+    render({ session: pending, turns: running });
     await flush();
-    expect(scrollTop).toBe(800);
+    expect(write).not.toHaveBeenCalled();
+    // Real growth at the end still follows the latest call.
+    scrollHeight += 80;
+    render({ session: pending, turns: [...running] });
+    await flush();
+    expect(scrollTop).toBe(380);
+    expect(write).toHaveBeenCalledOnce();
     // Scrolled up: neither a tick nor a new call may move the reader.
     await scrollTo(0);
     const grown = [
@@ -597,12 +610,12 @@ describe("RequestConversation", () => {
         started_at: "2026-10-03T01:06:00Z",
       }),
     ];
-    render({ session: { ...session, status: "pending" }, turns: grown });
+    render({ session: pending, turns: grown });
     await flush();
     expect(scrollTop).toBe(0);
     // A whole new turn is announced instead of being scrolled to.
     render({
-      session: { ...session, status: "pending", turn_count: 3 },
+      session: { ...pending, turn_count: 3 },
       turns: [
         ...grown,
         record({

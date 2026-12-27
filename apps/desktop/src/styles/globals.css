@@ -1100,21 +1100,23 @@
   --font-mono:
     "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
-  /* Six steps, nothing in between. Anything smaller than micro is unreadable. */
+  /* Keep line boxes on whole CSS pixels at the default root size. WebKit
+     rounds scroll offsets, so fractional heights accumulating above the
+     viewport make stationary text jump as rows load or wrap. */
   --text-micro: 0.6875rem;
-  --text-micro--line-height: 1.45;
+  --text-micro--line-height: 1rem;
   --text-xs: 0.75rem;
-  --text-xs--line-height: 1.5;
+  --text-xs--line-height: 1.125rem;
   --text-sm: 0.8125rem;
-  --text-sm--line-height: 1.55;
+  --text-sm--line-height: 1.25rem;
   --text-base: 0.875rem;
-  --text-base--line-height: 1.55;
+  --text-base--line-height: 1.375rem;
   --text-lg: 1.0625rem;
-  --text-lg--line-height: 1.35;
+  --text-lg--line-height: 1.4375rem;
   --text-xl: 1.375rem;
-  --text-xl--line-height: 1.25;
+  --text-xl--line-height: 1.75rem;
   --text-2xl: 1.75rem;
-  --text-2xl--line-height: 1.2;
+  --text-2xl--line-height: 2.125rem;
 
   /* Legacy rounded-xl/2xl collapse onto the same 8px cap so pages that have
      not been migrated yet inherit the tighter geometry. */
@@ -1193,6 +1195,17 @@
   --color-star-provider: var(--star-provider);
   --color-star-warn: var(--star-warn);
   --color-star-off: var(--star-off);
+}
+
+/* A leading utility overrides the type scale at several different font
+   sizes. Round at the point of use, keeping Tailwind's ratios as fallback. */
+@supports (line-height: round(nearest, 1em, 1px)) {
+  :root {
+    --leading-tight: round(nearest, 1.25em, 1px);
+    --leading-snug: round(nearest, 1.375em, 1px);
+    --leading-normal: round(nearest, 1.5em, 1px);
+    --leading-relaxed: round(nearest, 1.625em, 1px);
+  }
 }
 
 @layer base {

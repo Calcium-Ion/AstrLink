@@ -166,13 +166,25 @@ describe("paper/hairline design system", () => {
     }
   });
 
-  it("defines exactly one type scale and one radius scale", () => {
+  it("keeps shared line heights on whole CSS pixels at the default scale", () => {
     const globals = readSource("styles/globals.css");
-
     for (const step of ["micro", "xs", "sm", "base", "lg", "xl", "2xl"]) {
       expect(globals, `--text-${step}`).toContain(`--text-${step}:`);
+      const token = `--text-${step}--line-height`;
+      const rem = globals.match(new RegExp(`${token}: ([\\d.]+)rem;`))?.[1];
+      expect(Number.isInteger(Number(rem) * 16), token).toBe(true);
     }
+    // Explicit leading overrides the font's default, e.g. a conversation
+    // combines relaxed user text with default-height badges.
+    for (const leading of ["tight", "snug", "normal", "relaxed"]) {
+      expect(globals).toMatch(
+        new RegExp(`--leading-${leading}: round\\(nearest, [\\d.]+em, 1px\\);`),
+      );
+    }
+  });
 
+  it("keeps a single radius scale", () => {
+    const globals = readSource("styles/globals.css");
     // Cards, dialogs and list rows must all land on the same 8px cap, which is
     // also what legacy rounded-xl/2xl usages collapse onto.
     expect(globals).toContain("--radius-sm: 0.25rem;");
