@@ -426,7 +426,7 @@ function ToolEditor({
                   onCommit={(base_url) => change({ base_url })}
                   placeholder={
                     kind === "web_search"
-                      ? "https://api.tavily.com"
+                      ? "https://api.exa.ai"
                       : "https://api.openai.com/v1"
                   }
                 />

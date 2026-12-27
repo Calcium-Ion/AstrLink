@@ -192,6 +192,82 @@ func publicURL(raw string) bool {
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" && u.User == nil
 }
 
+// exaSearchRoot returns the HTTPS API root when the external search backend is
+// Exa, global or EU. Exa serves its endpoints from the root, so any path is
+// dropped, and plain http:// without an explicit port is upgraded to https://
+// so Bearer credentials are not sent in plaintext or rejected on redirect.
+func exaSearchRoot(base string) (string, bool) {
+	u, err := url.Parse(base)
+	if err != nil {
+		return "", false
+	}
+	switch strings.ToLower(u.Hostname()) {
+	case "api.exa.ai", "api.eu.exa.ai":
+		if u.Scheme == "https" {
+			return "https://" + u.Host, true
+		}
+		if u.Scheme == "http" && u.Port() == "" {
+			return "https://" + u.Hostname(), true
+		}
+	}
+	return "", false
+}
+
+// exaCachedOnly reports whether the caller requested cached/indexed results only.
+func exaCachedOnly(options Object) bool {
+	if options["external_web_access"] == false || options["external_web_access"] == "cached" {
+		return true
+	}
+	return options["indexed_web_access"] == true
+}
+
+// exaUserLocation returns a two-letter ISO country code when user_location
+// specifies only a country (no city, region, or timezone).
+func exaUserLocation(raw any) (string, bool) {
+	loc := Map(raw)
+	if loc == nil {
+		return "", false
+	}
+	if err := checkOptions(loc, "type country city region timezone"); err != nil {
+		return "", false
+	}
+	if kind := loc["type"]; kind != nil {
+		if text, ok := kind.(string); !ok || (text != "" && text != "approximate") {
+			return "", false
+		}
+	}
+	for _, key := range []string{"city", "region", "timezone"} {
+		if value := loc[key]; value != nil {
+			if text, ok := value.(string); !ok || strings.TrimSpace(text) != "" {
+				return "", false
+			}
+		}
+	}
+	country := strings.TrimSpace(String(loc["country"]))
+	if len(country) != 2 {
+		return "", false
+	}
+	for i := range 2 {
+		c := country[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+			return "", false
+		}
+	}
+	return strings.ToUpper(country), true
+}
+
+// exaContent returns a page's text, or a search result's highlights.
+func exaContent(item Object) string {
+	if text := String(item["text"]); text != "" {
+		return text
+	}
+	highlights := []string{}
+	for _, raw := range Array(item["highlights"]) {
+		highlights = append(highlights, String(raw))
+	}
+	return strings.Join(highlights, "\n")
+}
+
 // deepSeekSearchBase reports whether the external search backend is DeepSeek's tools API.
 func deepSeekSearchBase(base string) bool {
 	u, err := url.Parse(strings.TrimRight(base, "/"))
@@ -246,13 +322,25 @@ func deepSeekSearchURL(base string) string {
 
 func (executor Executor) search(ctx context.Context, config contract.BuiltinTool, call Invocation) (Result, error) {
 	// Codex declares search_content_types for image-capable models and
-	// indexed_web_access in its indexed mode. Tavily searches the live web
-	// for every request, including Codex's default cached-only mode.
+	// indexed_web_access in its indexed mode. Exa honors cached-only mode via
+	// maxAgeHours: -1; Tavily and DeepSeek search the live web for every
+	// request, including Codex's default cached-only mode.
 	if err := checkOptions(call.Options, "type search_context_size filters external_web_access indexed_web_access search_content_types user_location"); err != nil {
 		return Result{}, err
 	}
-	if call.Options["user_location"] != nil {
-		return Result{}, fmt.Errorf("Tavily backend does not support precise user_location")
+	exaRoot, exa := exaSearchRoot(config.BaseURL)
+	if exa {
+		config.BaseURL = exaRoot
+	}
+	var exaLocation string
+	if raw := call.Options["user_location"]; raw != nil {
+		var ok bool
+		if exa {
+			exaLocation, ok = exaUserLocation(raw)
+		}
+		if !ok {
+			return Result{}, fmt.Errorf("external web search does not support user_location")
+		}
 	}
 	deepSeek := deepSeekSearchBase(config.BaseURL)
 	if deepSeek {
@@ -279,7 +367,25 @@ func (executor Executor) search(ctx context.Context, config contract.BuiltinTool
 		if err := checkOptions(filters, "allowed_domains blocked_domains"); err != nil {
 			return Result{}, err
 		}
-		if deepSeek {
+		if exa {
+			contents := Object{"highlights": true}
+			if exaCachedOnly(call.Options) {
+				contents["maxAgeHours"] = -1
+			}
+			payload = Object{"query": query, "type": "auto", "numResults": 5, "contents": contents}
+			if call.Options["search_context_size"] == "high" {
+				payload["numResults"] = 10
+			}
+			if exaLocation != "" {
+				payload["userLocation"] = exaLocation
+			}
+			if value := filters["allowed_domains"]; value != nil {
+				payload["includeDomains"] = value
+			}
+			if value := filters["blocked_domains"]; value != nil {
+				payload["excludeDomains"] = value
+			}
+		} else if deepSeek {
 			// DeepSeek takes domain filters in the query, not as fields.
 			query = deepSeekDomainQuery(query, filters)
 			payload = Object{"query": query, "count": 5, "need_content": true}
@@ -301,7 +407,13 @@ func (executor Executor) search(ctx context.Context, config contract.BuiltinTool
 		}
 		path = "/extract"
 		payload = Object{"urls": []string{raw}, "format": "text"}
-		if deepSeek {
+		if exa {
+			path = "/contents"
+			payload = Object{"urls": []string{raw}, "text": true}
+			if exaCachedOnly(call.Options) {
+				payload["maxAgeHours"] = -1
+			}
+		} else if deepSeek {
 			path = "/fetch"
 			payload = Object{"url": raw}
 		}
@@ -311,6 +423,20 @@ func (executor Executor) search(ctx context.Context, config contract.BuiltinTool
 	response, err := executor.jsonRequest(ctx, "web_search", config, path, payload)
 	if err != nil {
 		return Result{}, err
+	}
+	if exa && action != "search" {
+		// Exa answers 200 for a page it could not read, with the reason in
+		// statuses.
+		for _, raw := range Array(response["statuses"]) {
+			status := Map(raw)
+			tag := String(Map(status["error"])["tag"])
+			if String(status["status"]) == "error" || tag != "" {
+				if tag != "" {
+					return Result{}, fmt.Errorf("page extraction failed: %s", tag)
+				}
+				return Result{}, fmt.Errorf("page extraction failed")
+			}
+		}
 	}
 	if deepSeek && action != "search" {
 		// DeepSeek returns one page; present it as a result list.
@@ -334,6 +460,9 @@ func (executor Executor) search(ctx context.Context, config contract.BuiltinTool
 		content := String(item["raw_content"])
 		if content == "" {
 			content = String(item["content"])
+		}
+		if exa {
+			content = exaContent(item)
 		}
 		if action == "find" {
 			pattern := String(call.Arguments["pattern"])
