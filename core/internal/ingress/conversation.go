@@ -94,13 +94,19 @@ func (cache *sessionFingerprints) get(ctx context.Context, blobs AuditBlobPersis
 	return cache.fingerprint, cache.link, cache.context
 }
 
+// Agent thread IDs are local to the client and the access token. Apply
+// both constraints before choosing the newest matching record, including
+// when a rewind looks up an older turn or a fork names its source.
+func (session *recordSession) threadScope() storage.SessionCursorScope {
+	return storage.SessionCursorScope{SamePrincipal: true, LocalAccessTokenID: session.accessTokenID, ClientType: session.clientType}
+}
+
 // sessionLookup adapts the record store to convo.Lookup, binding the
 // principal to the local access token that authenticated this request.
 // learned, when not nil, learns each matched record's status and parent link
 // under matchKey, since convo.Match has no room for them.
-func sessionLookup(
+func (session *recordSession) sessionLookup(
 	store RequestRecordStore,
-	accessTokenID *contract.AccessTokenID,
 	learned map[string]matchFacts,
 ) convo.Lookup {
 	if store == nil {
@@ -109,8 +115,14 @@ func sessionLookup(
 	return func(ctx context.Context, kind convo.Kind, values []string, scope convo.Scope) (convo.Match, bool, error) {
 		cursorScope := storage.SessionCursorScope{
 			SamePrincipal:      scope.SamePrincipal,
-			LocalAccessTokenID: accessTokenID,
+			LocalAccessTokenID: session.accessTokenID,
 			NotBefore:          scope.NotBefore,
+		}
+		// An agent can repeat the same identity in a header on one
+		// request and in body metadata on the next.
+		if kind == convo.KindExplicit && (session.classified.thread.cursor != "" ||
+			session.clientType == contract.ClientPi || session.clientType == contract.ClientClaudeCode || session.clientType == contract.ClientCodex) {
+			cursorScope = session.threadScope()
 		}
 		if scope.Continues != nil {
 			for _, point := range scope.Continues.Points {

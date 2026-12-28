@@ -579,6 +579,9 @@ type RequestRecord struct {
 	// Local evidence for a Gemini tool capability, scoped to the actual outbound attempt.
 	GeminiToolRoute         string `json:"-"`
 	GeminiValidatedAccepted bool   `json:"-"`
+	// Set when opening a branch. Storage keeps the relationship once per
+	// session, independently of which individual calls are still retained.
+	BranchFromSessionID *SessionID `json:"-"`
 	// ClientType is absent on historical records.
 	ClientType ClientType `json:"client_type,omitempty"`
 	// ClientHost names the orchestrator that launched the client, when known.
@@ -840,7 +843,7 @@ func (record RequestRecord) Validate() error {
 			return fmt.Errorf("session_id: %w", err)
 		}
 	}
-	if err := validateParentSession(record.ParentSessionID, record.SessionID); err != nil {
+	if err := validateSessionSource(record.ParentSessionID, record.BranchFromSessionID, record.SessionID); err != nil {
 		return err
 	}
 	if record.PreviousResponseID != nil {
@@ -986,6 +989,10 @@ type RequestSession struct {
 	// ParentSessionID names the conversation that started this one as a
 	// subagent; absent for a top-level conversation.
 	ParentSessionID *SessionID `json:"parent_session_id,omitempty"`
+	// BranchFromSessionID links a fork to its source while both are retained.
+	// A branch has its own calls, totals and deletion lifecycle.
+	BranchFromSessionID *SessionID `json:"branch_from_session_id,omitempty"`
+	BranchCount         int        `json:"branch_count,omitempty"`
 	// SubagentCount is how many conversations this one started as
 	// subagents, theirs included.
 	SubagentCount int `json:"subagent_count,omitempty"`
@@ -1025,8 +1032,11 @@ func (session RequestSession) Validate() error {
 	if err := session.ID.Validate(); err != nil {
 		return err
 	}
-	if err := validateParentSession(session.ParentSessionID, &session.ID); err != nil {
+	if err := validateSessionSource(session.ParentSessionID, session.BranchFromSessionID, &session.ID); err != nil {
 		return err
+	}
+	if session.BranchCount < 0 {
+		return fmt.Errorf("branch_count must be non-negative")
 	}
 	if session.SubagentCount < 0 {
 		return fmt.Errorf("subagent_count must be non-negative")
@@ -1136,12 +1146,22 @@ type RequestSessionPage struct {
 	NextCursor *string          `json:"next_cursor"`
 }
 
+// SessionBranch is the navigation link to a direct fork. Opening a source
+// conversation does not load any branch's calls or usage.
+type SessionBranch struct {
+	ID        SessionID `json:"id"`
+	Title     string    `json:"title"`
+	StartedAt time.Time `json:"started_at"`
+}
+
 type RequestSessionDetail struct {
 	RequestSession
 	Turns []RequestRecord `json:"turns"`
 	// Subagents are the conversations this one started, theirs included:
 	// each comes right after the one that started it, siblings oldest first.
 	Subagents []RequestSession `json:"subagents,omitempty"`
+	// Branches lists direct forks only, newest first.
+	Branches []SessionBranch `json:"branches,omitempty"`
 	// Context follows the context the conversation sent call by call; nil
 	// for model listings.
 	Context *SessionContext `json:"context,omitempty"`
@@ -1185,6 +1205,14 @@ func (detail RequestSessionDetail) Validate() error {
 			return fmt.Errorf("subagents[%d]: %w", index, err)
 		}
 	}
+	for index, branch := range detail.Branches {
+		if branch.ID == detail.ID || branch.ID.Validate() != nil || branch.StartedAt.IsZero() {
+			return fmt.Errorf("branches[%d]: invalid branch", index)
+		}
+		if err := validateBoundedText("title", branch.Title, MaxSessionTitleRunes, true); err != nil {
+			return fmt.Errorf("branches[%d]: %w", index, err)
+		}
+	}
 	if detail.Context != nil {
 		if err := detail.Context.Validate(); err != nil {
 			return fmt.Errorf("context: %w", err)
@@ -1198,17 +1226,22 @@ func (detail RequestSessionDetail) Validate() error {
 	return nil
 }
 
-// validateParentSession checks a subagent's link to the conversation that
-// started it; a conversation cannot be its own parent.
-func validateParentSession(parent, own *SessionID) error {
-	if parent == nil {
+func validateSessionSource(parent, branchFrom, own *SessionID) error {
+	field, source := "parent_session_id", parent
+	if branchFrom != nil {
+		if parent != nil || own == nil {
+			return fmt.Errorf("branch_from_session_id requires an independent session")
+		}
+		field, source = "branch_from_session_id", branchFrom
+	}
+	if source == nil {
 		return nil
 	}
-	if err := parent.Validate(); err != nil {
-		return fmt.Errorf("parent_session_id: %w", err)
+	if err := source.Validate(); err != nil {
+		return fmt.Errorf("%s: %w", field, err)
 	}
-	if own != nil && *parent == *own {
-		return fmt.Errorf("parent_session_id must not equal the session id")
+	if own != nil && *source == *own {
+		return fmt.Errorf("%s must not equal the session id", field)
 	}
 	return nil
 }

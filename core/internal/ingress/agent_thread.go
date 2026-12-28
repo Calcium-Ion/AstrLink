@@ -38,6 +38,7 @@ var (
 	codexRootHeaders       = []string{"Session-Id", "Session_id", "Conversation_id"}
 	openCodeParentHeaders  = []string{"X-Opencode-Parent-Session-Id", "X-Parent-Session-Id"}
 	claudeCodeTitleMarkers = []string{"You are naming a coding session"}
+	agentSessionUUID       = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[47][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 )
 
 const (
@@ -64,6 +65,9 @@ type agentThread struct {
 	openingKey string
 	// parent is the explicit cursor of the thread that started this one.
 	parent string
+	// forkedFrom names a retained source thread, distinct from the
+	// supervising parent of a subagent.
+	forkedFrom string
 	// helper marks a title request the client sends under its
 	// conversation's own identity; it must not open or move a turn.
 	helper bool
@@ -96,7 +100,12 @@ func readAgentThread(
 	case contract.ProtocolAnthropicMessages:
 		readClaudeCodeThread(&thread, header, client, fields, summary)
 	case contract.ProtocolOpenAIResponses, contract.ProtocolOpenAIResponsesCompact:
-		readCodexThread(&thread, header, fields, summary)
+		readCodexThread(&thread, header, client, fields, summary)
+	}
+	// A previous_response_id names the response a Pi fork continues, not
+	// the new thread. A cache affinity header can be shared across chats.
+	if client == contract.ClientPi && thread.cursor == "" && (len(summary.ExplicitCursors) == 0 || summary.Stateful) {
+		thread.cursor = sessionUUIDFromHeaders(header, "X-Session-Id", "Session-Id", "Session_id")
 	}
 	if session := threadCursor(header.Get(openCodeSessionHeader)); session != "" {
 		thread.cursor = session
@@ -145,6 +154,9 @@ func readClaudeCodeThread(thread *agentThread, header http.Header, client contra
 	}
 	if session == "" {
 		session = threadCursor(header.Get(accountauth.ClaudeCodeSessionHeader))
+		if client == contract.ClientClaudeCode {
+			thread.cursor = sessionUUIDFromHeaders(header, accountauth.ClaudeCodeSessionHeader)
+		}
 	}
 	if agent := strings.TrimSpace(header.Get(claudeCodeAgentHeader)); agent != "" && session != "" {
 		thread.cursor = threadCursor(session + "#agent:" + agent)
@@ -178,27 +190,50 @@ func claudeCodeParentSession(raw json.RawMessage) string {
 	return threadCursor(ojson.Get(userID.Str, "parent_session_id").String())
 }
 
-func readCodexThread(thread *agentThread, header http.Header, fields map[string]json.RawMessage, summary convo.RequestSummary) {
+func readCodexThread(thread *agentThread, header http.Header, client contract.ClientType, fields map[string]json.RawMessage, summary convo.RequestSummary) {
 	metadata := ojson.ParseBytes(fields["client_metadata"])
-	turn := ojson.Parse(header.Get(codexTurnMetadataHeader))
-	if !turn.IsObject() {
-		turn = ojson.Parse(metadata.Get("x-codex-turn-metadata").String())
+	// A WebSocket reuses handshake headers. A message naming a different
+	// thread must not inherit the previous thread's parent or fork source.
+	embedded := ojson.Parse(metadata.Get("x-codex-turn-metadata").String())
+	envelope := ojson.Parse(header.Get(codexTurnMetadataHeader))
+	headerThread := firstHeaderCursor(header, codexThreadHeaders)
+	if headerThread == "" {
+		headerThread = threadCursor(envelope.Get("thread_id").Str)
 	}
-	cursor := firstHeaderCursor(header, codexThreadHeaders)
+	headerParent := header.Get(codexParentThreadHeader)
+	cursor := threadCursor(metadata.Get("thread_id").Str)
 	if cursor == "" {
-		cursor = threadCursor(metadata.Get("thread_id").String())
+		cursor = threadCursor(embedded.Get("thread_id").Str)
 	}
 	if cursor == "" {
+		cursor = headerThread
+	} else if headerThread != "" && cursor != headerThread {
+		envelope = ojson.Result{}
+		headerParent = ""
+	}
+	// Pi's Responses adapter also sends Session-Id. Handle it with the
+	// other Pi headers only after considering the body's own identity.
+	if cursor == "" && client != contract.ClientPi {
 		cursor = firstHeaderCursor(header, codexRootHeaders)
 	}
 	if cursor == "" {
-		cursor = threadCursor(metadata.Get("session_id").String())
+		cursor = threadCursor(metadata.Get("session_id").Str)
 	}
 	thread.cursor = cursor
+	turnField := func(name string) ojson.Result {
+		if field := metadata.Get(name); field.Exists() {
+			return field
+		}
+		if field := embedded.Get(name); field.Exists() {
+			return field
+		}
+		return envelope.Get(name)
+	}
+	thread.forkedFrom = threadCursor(turnField("forked_from_thread_id").Str)
 	for _, parent := range []string{
-		header.Get(codexParentThreadHeader),
-		metadata.Get("x-codex-parent-thread-id").String(),
-		turn.Get("parent_thread_id").String(),
+		metadata.Get("x-codex-parent-thread-id").Str,
+		turnField("parent_thread_id").Str,
+		headerParent,
 	} {
 		if parent = threadCursor(parent); parent != "" && parent != cursor {
 			thread.parent = parent
@@ -207,7 +242,7 @@ func readCodexThread(thread *agentThread, header http.Header, fields map[string]
 	}
 	// A TUI title is a hidden thread of its own, marked only by its source,
 	// that quotes the prompt it names.
-	source := turn.Get("thread_source")
+	source := turnField("thread_source")
 	title := strings.Contains(source.Raw, "thread_title")
 	text := summary.LastUserText
 	if title || strings.HasPrefix(text, codexTitlePrefix) {
@@ -267,6 +302,22 @@ func readDeepSeekHarnessThread(thread *agentThread, protocol contract.ProtocolID
 func spawnPrompt(opener string) string {
 	prompt, _, _ := strings.Cut(opener, deepSeekHarnessParentMarker)
 	return strings.TrimSpace(prompt)
+}
+
+// Only promote an unambiguous, client-generated UUID. Generic placeholder
+// values and conflicting header spellings must not pin unrelated requests.
+func sessionUUIDFromHeaders(header http.Header, names ...string) string {
+	var id string
+	for _, name := range names {
+		for _, raw := range header.Values(name) {
+			value := strings.TrimSpace(raw)
+			if !agentSessionUUID.MatchString(value) || (id != "" && value != id) {
+				return ""
+			}
+			id = value
+		}
+	}
+	return id
 }
 
 func firstHeaderCursor(header http.Header, names []string) string {

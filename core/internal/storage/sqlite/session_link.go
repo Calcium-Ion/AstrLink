@@ -20,7 +20,7 @@ func sessionLinkQuery(kind contract.SessionCursorKind, values []string, scope st
 	branches := make([]string, 0, 4*len(values))
 	args := make([]any, 0, 16*len(values))
 	directions := []string{"out"}
-	if kind == contract.SessionCursorExplicit {
+	if kind == contract.SessionCursorExplicit && !scope.ProducerOnly {
 		directions = append(directions, "in")
 	}
 	for _, value := range values {
@@ -44,6 +44,9 @@ WHERE c.value = ? AND c.kind = ? AND c.direction = ?
 			continue
 		}
 		for priority, column := range []string{"output_response_id", "previous_response_id"} {
+			if priority == 1 && scope.ProducerOnly {
+				continue
+			}
 			index := "request_records_output_latest_idx"
 			if priority == 1 {
 				index = "request_records_previous_latest_idx"
@@ -72,6 +75,10 @@ func sessionLinkScope(alias string, scope storagecontract.SessionCursorScope) (s
 	if scope.SamePrincipal {
 		clause.WriteString(" AND " + alias + ".local_access_token_id IS ?")
 		args = append(args, scope.LocalAccessTokenID)
+	}
+	if scope.ClientType != "" {
+		clause.WriteString(" AND r.client_type = ?")
+		args = append(args, scope.ClientType)
 	}
 	if !scope.NotBefore.IsZero() {
 		clause.WriteString(" AND " + alias + ".started_at >= ?")

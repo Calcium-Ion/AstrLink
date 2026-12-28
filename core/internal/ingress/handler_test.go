@@ -1171,7 +1171,7 @@ func (store *memoryRequestRecordStore) FindSessionLink(
 	// Producers (direction out) anchor before consumers (direction in), and
 	// only explicit cursors are searched inbound.
 	directions := []contract.SessionCursorDirection{contract.SessionCursorOut}
-	if kind == contract.SessionCursorExplicit {
+	if kind == contract.SessionCursorExplicit && !scope.ProducerOnly {
 		directions = append(directions, contract.SessionCursorIn)
 	}
 	for _, direction := range directions {
@@ -1181,6 +1181,9 @@ func (store *memoryRequestRecordStore) FindSessionLink(
 				continue
 			}
 			if scope.SamePrincipal && !sameAccessToken(record.LocalAccessTokenID, scope.LocalAccessTokenID) {
+				continue
+			}
+			if scope.ClientType != "" && scope.ClientType != record.ClientType {
 				continue
 			}
 			if !scope.NotBefore.IsZero() && record.StartedAt.Before(scope.NotBefore) {

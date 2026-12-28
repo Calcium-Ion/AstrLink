@@ -84,6 +84,10 @@ type SessionCursorScope struct {
 	// LocalAccessTokenID (a nil token only matches other nil-token roots).
 	SamePrincipal      bool
 	LocalAccessTokenID *contract.AccessTokenID
+	// ClientType, when set, keeps agent thread IDs local to their client.
+	ClientType contract.ClientType
+	// ProducerOnly excludes requests that merely referenced a response.
+	ProducerOnly bool
 	// NotBefore, when non-zero, excludes roots that started earlier.
 	NotBefore time.Time
 	// Continues, when not empty, admits only roots whose stored turn state

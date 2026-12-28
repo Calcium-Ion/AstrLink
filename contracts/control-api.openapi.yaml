@@ -8741,6 +8741,14 @@ components:
           type: integer
           minimum: 1
           description: How many conversations this one started as subagents, theirs included. Absent when it started none.
+        branch_from_session_id:
+          allOf:
+            - $ref: ./protocol-capabilities.schema.json#/$defs/ResourceId
+          description: The retained session this thread forked from. Branches have independent totals and deletion.
+        branch_count:
+          type: integer
+          minimum: 1
+          description: Number of direct branches still retained, including those outside this page.
         tool_duration_ms:
           type: [integer, "null"]
           minimum: 0
@@ -9499,6 +9507,22 @@ components:
                 when it started none.
               items:
                 $ref: "#/components/schemas/RequestSession"
+            branches:
+              type: array
+              description: Direct branches, newest first. Excluded from subagent totals.
+              items:
+                type: object
+                required: [id, title, started_at]
+                properties:
+                  id:
+                    $ref: ./protocol-capabilities.schema.json#/$defs/ResourceId
+                  title:
+                    type: string
+                    maxLength: 80
+                  started_at:
+                    type: string
+                    format: date-time
+                additionalProperties: false
             context:
               $ref: "#/components/schemas/SessionContext"
             with_subagents:
