@@ -18,6 +18,11 @@ type Option func(*PetEngine)
 // WithSeed replaces the default TypeScript seed of 5.
 func WithSeed(seed uint32) Option { return func(e *PetEngine) { e.rand = seededRandom(seed) } }
 
+// WithWardrobeEditing enables the unfinished controls for development builds.
+func WithWardrobeEditing(enabled bool) Option {
+	return func(e *PetEngine) { e.wardrobeEditable = enabled }
+}
+
 // WithLocation sets the local clock used by greetings and daily counts.
 func WithLocation(location *time.Location) Option {
 	return func(e *PetEngine) {
@@ -107,6 +112,7 @@ type PetEngine struct {
 	bubbleHover              bool
 	menu                     *Point
 	menuPage, trial, drink   MenuID
+	wardrobeEditable         bool
 	sipTime                  float64
 	layout                   Layout
 	bubbleBounds, menuBounds Rect
@@ -150,7 +156,7 @@ func ResetDay(m Memo, day string) Memo {
 	if m.Date != day {
 		m.Date = day
 		m.Replies, m.Pats = 0, 0
-		m.Companionship.Shelf.EarnedToday = 0
+		m.Companionship.Shelf.FedToday = 0
 		m.Milestones = nil
 		m.LastMilestone, m.LastMilestoneAt = 0, 0
 	}

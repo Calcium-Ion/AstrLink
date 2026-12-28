@@ -3,6 +3,7 @@ package scene
 import (
 	"bytes"
 	"encoding/json"
+	"math"
 	"testing"
 	"time"
 
@@ -13,7 +14,7 @@ import (
 func TestTeaStockIsSharedAndExhaustible(t *testing.T) {
 	e := setup()
 	e.menuPage = MenuTea
-	e.memo.Companionship.Shelf.Cups = [4]int{1, 1, 1, 1}
+	e.memo.Companionship.Shelf.Cups = [4]int{0, 0, 1, 1}
 	e.serve(SeaSalt)
 	advance(e, 1)
 	before := e.Memo().Companionship
@@ -29,13 +30,11 @@ func TestTeaStockIsSharedAndExhaustible(t *testing.T) {
 	if e.Memo().Companionship != before || e.drink != "" {
 		t.Fatal("character switch refilled an empty slot")
 	}
-	for _, d := range []MenuID{Soda, Peach, Cocoa} {
-		e.serve(d)
-		if e.drink != d {
-			t.Fatal("a stocked cup should be available on the same day", d)
-		}
-		advance(e, 4.1)
+	e.serve(Soda)
+	if e.drink != Soda || e.teaMenu().FedToday != 2 {
+		t.Fatal("an empty serving or double press used a slot", e.teaMenu())
 	}
+	advance(e, 4.1)
 	empty := e.Memo()
 	if empty.Companionship.Shelf.Cups != [4]int{} || empty.Companionship.Gemini.Affinity != 2 || empty.Companionship.DeepSeek.Affinity != 2 {
 		t.Fatal(empty)
@@ -44,12 +43,13 @@ func TestTeaStockIsSharedAndExhaustible(t *testing.T) {
 	next.Apply(Input{Memo: &empty})
 	next.Step(0, start.AddDate(0, 0, 1))
 	next.serve(Soda)
+	empty.Companionship.Shelf.FedToday = 0
 	if next.drink != "" || next.teaMenu().Cups != [4]int{} || next.Memo().Companionship != empty.Companionship {
 		t.Fatal("restart or midnight reset empty stock")
 	}
 }
 
-func TestTeaAwardsOnlyFinalAIAnswers(t *testing.T) {
+func TestTeaCreditsOnlyFinalAIAnswers(t *testing.T) {
 	e := setup()
 	old := finish(textCall("old", -time.Second), time.Millisecond)
 	old.TotalTokens = 1_000_000
@@ -98,8 +98,8 @@ func TestTeaAwardsOnlyFinalAIAnswers(t *testing.T) {
 	pollActivity(t, e, calls...)
 	pollActivity(t, e, calls...)
 	got := e.teaMenu()
-	if got.EarnedToday != 1 || got.Cups != [4]int{0, 1, 0, 0} || got.Progress != [4]int64{23, 1_150_007, 23, 16_150_007} {
-		t.Fatal("wrong cup counts, missing carry or duplicate credit", got)
+	if got.FedToday != 0 || got.Cups != [4]int{} || got.Balance != (TeaBalance{Turns: 23, Tokens: 16_150_007}) || got.Redeemable != [4]bool{} {
+		t.Fatal("incorrect or duplicate credit", got)
 	}
 	if e.Memo().Companionship.Codex.Affinity != beforeWork+1 {
 		t.Fatal("replies should still earn one daily work point")
@@ -110,7 +110,7 @@ func TestTeaReplyPolledAcrossMidnight(t *testing.T) {
 	e := setup()
 	before := time.Date(2026, 11, 16, 23, 59, 59, 0, local)
 	e.Step(0, before)
-	e.advanceTea(29, 14_999_900)
+	e.memo.Companionship.Shelf = TeaShelf{Balance: TeaBalance{Turns: 79, Tokens: 39_999_900}, FedToday: 2}
 	c := textCall("midnight", before.Sub(start))
 	pollActivity(t, e, c)
 	c = finish(c, 900*time.Millisecond)
@@ -118,89 +118,149 @@ func TestTeaReplyPolledAcrossMidnight(t *testing.T) {
 	e.Step(0, before.Add(1100*time.Millisecond))
 	pollActivity(t, e, c)
 	pollActivity(t, e, c)
-	if got := e.teaMenu(); got.Cups != [4]int{1, 1, 0, 0} || got.Progress != [4]int64{0, 25, 30, 15_000_025} || got.EarnedToday != 2 || e.Memo().Replies != 0 {
-		t.Fatal("yesterday's final reply should earn tea once without changing today's count", got, e.Memo().Replies)
+	if got := e.teaMenu(); got.Cups != [4]int{} || got.Balance != (TeaBalance{Turns: 80, Tokens: 40_000_025}) || got.FedToday != 0 || e.Memo().Replies != 0 {
+		t.Fatal("yesterday's final reply should credit the balance once without changing today's count", got, e.Memo().Replies)
 	}
 }
 
-func TestTeaRewardsStayFixedAcrossPreferenceChanges(t *testing.T) {
+func TestTeaPricesStayFixedAcrossPreferenceChanges(t *testing.T) {
 	e := setup()
-	e.advanceTea(29, 14_999_999)
 	m := e.Memo()
-	next := setup()
-	cfg := next.cfg
-	// An old saved editor value must not let one reply buy a cup.
+	m.Companionship.Shelf.Balance = TeaBalance{Turns: 79, Tokens: 39_999_999}
+	cfg := e.cfg
+	// A saved rule from the old editor cannot change redemption prices.
 	raw := []byte(`{"pet":{"size":"large"},"tea":{"peach":{"metric":"turns","goal":1},"cocoa":{"metric":"tokens","goal":1}}}`)
 	if err := json.Unmarshal(raw, &cfg.DesktopToysPreferences); err != nil {
 		t.Fatal(err)
 	}
-	next.Apply(Input{At: start.AddDate(0, 0, 1), Prefs: &cfg, Memo: &m})
-	next.Apply(Input{Prefs: &cfg})
-	if got := next.teaMenu(); got.Cups != [4]int{} || got.Progress != [4]int64{29, 14_999_999, 29, 14_999_999} {
-		t.Fatal("preferences changed tea progress", got)
+	e.Apply(Input{At: start.AddDate(0, 0, 1), Prefs: &cfg, Memo: &m})
+	e.Apply(Input{Prefs: &cfg})
+	if got := e.teaMenu(); got.Redeemable != [4]bool{} || got.Balance != m.Companionship.Shelf.Balance {
+		t.Fatal("preferences changed prices or balance", got)
 	}
-	next.advanceTea(1, 1)
-	if got := next.teaMenu(); got.Cups != [4]int{1, 1, 0, 0} || got.Progress != [4]int64{0, 0, 30, 15_000_000} {
-		t.Fatal("first thresholds", got)
+	e.creditTea(1)
+	if got := e.teaMenu(); got.Cups != [4]int{} || got.Redeemable != [4]bool{true, true, false, false} {
+		t.Fatal("eligible drinks should wait for manual redemption", got)
 	}
 }
 
-func TestTeaDailyLimitSharedAcrossPetsAndRestarts(t *testing.T) {
+func redeem(e *PetEngine, id MenuID) {
+	g := Gesture{Kind: GestureRedeemTea, Item: id}
+	for i, r := range TeaRecipes() {
+		if r.Drink == id {
+			g.Stock = e.teaMenu().Cups[i]
+		}
+	}
+	e.Apply(Input{Gesture: &g})
+}
+
+func TestTeaRedemptionSpendsSharedBalancesOnlyOnChoice(t *testing.T) {
 	e := setup()
-	e.advanceTea(30, 15_000_000)
-	if got := e.teaMenu(); got.Cups != [4]int{1, 1, 0, 0} || got.EarnedToday != 2 {
-		t.Fatal(got)
+	s := &e.memo.Companionship.Shelf
+	s.Balance = TeaBalance{Turns: 119, Tokens: 59_999_999}
+	before := *s
+	redeem(e, Peach) // closed
+	e.menu = &Point{}
+	e.menuPage = MenuWardrobe
+	redeem(e, Peach)
+	e.menuPage = MenuTea
+	redeem(e, MenuPat)
+	redeem(e, SeaSalt)
+	redeem(e, Soda)
+	if *s != before {
+		t.Fatal("invalid or unaffordable choice spent currency", *s)
+	}
+	e.creditTea(1)
+	if got := e.teaMenu(); got.Redeemable != [4]bool{true, true, true, true} || got.FedToday != 0 || got.Cups != [4]int{} {
+		t.Fatal("crossing all prices should allow any choice", got)
+	}
+	redeem(e, SeaSalt)
+	if got := e.teaMenu(); got.Redeemable != [4]bool{false, true, false, true} || got.Balance != (TeaBalance{Tokens: 60_000_000}) || got.Cups != [4]int{0, 0, 1, 0} || got.FedToday != 0 {
+		t.Fatal("sea salt must spend only turns", got)
+	}
+	redeem(e, Soda)
+	if *s != (TeaShelf{Cups: [4]int{0, 0, 1, 1}}) || e.drink != "" || e.memo.Companionship.DeepSeek != (Bond{}) {
+		t.Fatal("redeeming must not feed, give affinity or a stamp", e.memo.Companionship)
+	}
+}
+
+func TestStaleTeaRedemptionCannotSpendTwice(t *testing.T) {
+	e := setup()
+	e.menu = &Point{}
+	e.menuPage = MenuTea
+	e.memo.Companionship.Shelf.Balance.Turns = 160
+	press := Input{Gesture: &Gesture{Kind: GestureRedeemTea, Item: Peach, Stock: 0}}
+	e.Apply(press)
+	e.Apply(press)
+	if got := e.teaMenu(); got.Cups[0] != 1 || got.Balance.Turns != 80 || !got.Redeemable[0] {
+		t.Fatal("stale click spent twice or blocked a new redemption", got)
+	}
+}
+
+func TestTeaDailyFeedingLimitSharedAcrossPetsAndRestarts(t *testing.T) {
+	e := setup()
+	e.menu = &Point{}
+	e.menuPage = MenuTea
+	e.memo.Companionship.Shelf.Balance = TeaBalance{Turns: 200, Tokens: 160_000_000}
+	redeem(e, Peach)
+	redeem(e, Cocoa)
+	redeem(e, Soda)
+	redeem(e, SeaSalt)
+	if got := e.teaMenu(); got.Cups != [4]int{1, 1, 1, 1} || got.Balance != (TeaBalance{Tokens: 60_000_000}) || got.FedToday != 0 {
+		t.Fatal("redemption should be limited only by balance", got)
 	}
 	e.serve(Peach)
 	advance(e, 4.1)
 	e.client = prefs.PetGeminiCLI
 	e.serve(Cocoa)
 	advance(e, 4.1)
-	m := e.Memo()
-	if m.Companionship.Shelf.Cups != [4]int{} {
-		t.Fatal("could not spend today's cups")
+	before := e.Memo()
+	e.serve(Soda)
+	if e.Memo().Companionship != before.Companionship || e.drink != "" || e.teaMenu().FedToday != 2 {
+		t.Fatal("a third feeding changed the shelf, animation or bond", e.teaMenu())
 	}
+
 	next := setup()
-	next.Apply(Input{Memo: &m})
-	next.advanceTea(100, 100_000_000)
-	if next.Memo().Companionship.Shelf != m.Companionship.Shelf {
-		t.Fatal("drinking, switching or reloading reopened a slot or banked excess", next.teaMenu())
+	next.Apply(Input{Memo: &before})
+	next.menu = &Point{}
+	next.menuPage = MenuTea
+	next.serve(SeaSalt)
+	if next.Memo().Companionship != before.Companionship || next.drink != "" {
+		t.Fatal("reload reopened a feeding slot")
+	}
+	next.creditTea(100_000_000)
+	redeem(next, Soda)
+	redeem(next, Soda)
+	want := TeaShelf{FedToday: 2, Cups: [4]int{0, 0, 1, 3}, Balance: TeaBalance{Turns: 1, Tokens: 40_000_000}}
+	if got := next.Memo().Companionship.Shelf; got != want {
+		t.Fatal("full pets should still allow earning and redemption", got)
 	}
 	next.Step(0, start.AddDate(0, 0, 1))
-	if got := next.teaMenu(); got.EarnedToday != 0 || got.Cups != [4]int{} || got.Progress != [4]int64{0, 0, 30, 15_000_000} {
-		t.Fatal("midnight should only reopen the two slots", got)
+	want.FedToday = 0
+	if got := next.Memo().Companionship.Shelf; got != want {
+		t.Fatal("midnight should reset only the feeding count", got)
 	}
-	next.advanceTea(29, 14_999_999)
-	next.advanceTea(1, 1)
-	if got := next.teaMenu(); got.EarnedToday != 2 || got.Cups != [4]int{0, 0, 1, 1} || got.Progress != [4]int64{29, 14_999_999, 0, 0} {
-		t.Fatal("simultaneous thresholds should preserve the other two balances", got)
-	}
-	next.Step(0, start.AddDate(0, 0, 2))
-	next.advanceTea(1, 1)
-	if got := next.teaMenu(); got.EarnedToday != 2 || got.Cups != [4]int{1, 1, 1, 1} || got.Progress != [4]int64{0, 0, 1, 1} {
-		t.Fatal("saved progress should finish on the next day", got)
+	next.serve(Soda)
+	if got := next.teaMenu(); got.FedToday != 1 || got.Cups[3] != 2 || got.Stamps != 1 || !got.Sipping {
+		t.Fatal("stored tea should be available the next day", got)
 	}
 }
 
-func TestTeaConcurrentThresholdsAndLargeAnswers(t *testing.T) {
+func TestTeaLargeBalancesAndFullShelf(t *testing.T) {
 	e := setup()
+	e.menu = &Point{}
+	e.menuPage = MenuTea
 	s := &e.memo.Companionship.Shelf
-	s.EarnedToday = 1
-	s.Progress = [4]TeaProgress{{Turns: 29}, {Tokens: 14_999_999}, {Turns: 59}, {Tokens: 29_999_999}}
-	e.advanceTea(1, 1)
-	if got := e.teaMenu(); got.Cups != [4]int{0, 0, 0, 1} || got.EarnedToday != 2 || got.Progress != [4]int64{29, 14_999_999, 59, 0} {
-		t.Fatal("the last slot should go to a rare drink without losing other balances", got)
+	s.Cups[1] = MaxMemoCount
+	s.Balance = TeaBalance{Turns: math.MaxInt64, Tokens: 99}
+	e.creditTea(-1)
+	if s.Balance.Tokens != 99 {
+		t.Fatal("negative credit reduced balance")
 	}
-	e.Step(0, start.AddDate(0, 0, 1))
-	e.advanceTea(1, 1)
-	if got := e.teaMenu(); got.Cups != [4]int{0, 1, 1, 1} || got.EarnedToday != 2 {
-		t.Fatal(got)
-	}
-	e = setup()
-	e.advanceTea(1, 100_000_000)
-	got := e.teaMenu()
-	if got.EarnedToday != 2 || got.Cups[1]+got.Cups[3] != 2 {
-		t.Fatal("one large reply exceeded the daily limit", got)
+	e.creditTea(math.MaxInt64)
+	redeem(e, Cocoa)
+	if s.Balance != (TeaBalance{Turns: math.MaxInt64, Tokens: math.MaxInt64}) || s.Cups[1] != MaxMemoCount || s.FedToday != 0 || e.teaMenu().Redeemable[1] {
+		t.Fatal("overflow or debit for a full shelf", *s)
 	}
 }
 
@@ -226,6 +286,9 @@ func TestFavoriteMugIsEarnedAndReused(t *testing.T) {
 			e.client = id
 			e.memo.Companionship.Shelf = TeaShelf{Cups: [4]int{4, 4, 4, 4}}
 			for i := 1; i <= StampsPerMug+1; i++ {
+				if e.teaMenu().FedToday == DailyFeedingLimit {
+					e.Step(0, start.AddDate(0, 0, 1))
+				}
 				e.serve(favorite(id))
 				if got := e.teaMenu().Stamps; got != min(i, StampsPerMug) || e.pose().Mug != (i >= StampsPerMug) {
 					t.Fatal("incorrect mug unlock", i, got)
@@ -235,7 +298,7 @@ func TestFavoriteMugIsEarnedAndReused(t *testing.T) {
 				}
 				advance(e, 4.1)
 			}
-			if got := e.companionMenu(); got.Affinity != 2 || got.Days != 1 {
+			if got := e.companionMenu(); got.Affinity != 4 || got.Days != 2 {
 				t.Fatal("same-day stamp farming also awarded affinity", got)
 			}
 			e.t = 10

@@ -44,7 +44,7 @@ func TestTeaShelfMigrationAndEmptyStock(t *testing.T) {
 		t.Fatal(err)
 	}
 	old, err := LoadMemo(dir, day)
-	if err != nil || old.Companionship.Shelf != (scene.TeaShelf{Cups: [4]int{2, 3, 0, 1}, Progress: [4]scene.TeaProgress{{Turns: 3}, {}, {Turns: 3}, {}}}) {
+	if err != nil || old.Companionship.Shelf != (scene.TeaShelf{Cups: [4]int{2, 3, 0, 1}, Balance: scene.TeaBalance{Turns: 3}}) {
 		t.Fatal("lost existing cupboard on upgrade", old, err)
 	}
 	legacy := scene.Memo{Date: day, Character: prefs.PetCodex, Companionship: scene.Companionship{Days: 1, LastDay: day, Codex: scene.Bond{FavoriteFound: true, LastDrink: scene.Cocoa}}}
@@ -52,7 +52,7 @@ func TestTeaShelfMigrationAndEmptyStock(t *testing.T) {
 	if !ok || m.Companionship.Codex.TeaStamps != 1 {
 		t.Fatal("did not credit existing favorite", m)
 	}
-	m.Companionship.Shelf = scene.TeaShelf{Progress: [4]scene.TeaProgress{{Turns: 4}, {Tokens: 99800}, {Turns: 9}, {Tokens: 12568}}}
+	m.Companionship.Shelf = scene.TeaShelf{Balance: scene.TeaBalance{Turns: 92, Tokens: 1_800_000_001}}
 	if err := SaveMemo(dir, m); err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestTeaShelfMigrationAndEmptyStock(t *testing.T) {
 	if err != nil || got.Companionship != m.Companionship {
 		t.Fatal("empty shelf or progress lost", got, err)
 	}
-	got.Companionship.Shelf = scene.TeaShelf{Cups: [4]int{-2, 2, 1, 0}, Progress: [4]scene.TeaProgress{{Turns: -1}, {Tokens: scene.MaxMemoCount}}, LegacyReplies: 999}
+	got.Companionship.Shelf = scene.TeaShelf{Cups: [4]int{-2, 2, 1, 0}, Balance: scene.TeaBalance{Turns: -1, Tokens: -10}, LegacyProgress: [4]scene.TeaBalance{{Turns: -1}, {Tokens: scene.MaxMemoCount}}, LegacyReplies: 999}
 	got.Companionship.Gemini.TeaStamps = -1
 	got.Companionship.Normalize()
 	if got.Companionship.Shelf != (scene.TeaShelf{Cups: [4]int{0, 2, 1, 0}}) || got.Companionship.Gemini.TeaStamps != 0 {
@@ -68,22 +68,33 @@ func TestTeaShelfMigrationAndEmptyStock(t *testing.T) {
 	}
 }
 
-func TestTeaDailyEarningsSurviveReloadButResetAtMidnight(t *testing.T) {
+func TestTeaProgressBecomesOneBalancePerUnit(t *testing.T) {
 	dir := t.TempDir()
-	m := scene.Memo{Date: "2026-11-08", Character: prefs.PetCodex}
-	m.Companionship.Shelf = scene.TeaShelf{
-		EarnedToday: 2,
-		Cups:        [4]int{3, 1, 0, 1},
-		Progress:    [4]scene.TeaProgress{{Turns: 17}, {Tokens: 8_700_000}, {Turns: 54}, {Tokens: 22_000_000}},
+	raw := `{"date":"2026-11-08","character":"codex","companionship":{"shelf":{"cups":[3,1,0,1],"earnedToday":2,"progress":[{"turns":17},{"tokens":8700000},{"turns":54},{"tokens":22000000}]}}}`
+	if err := os.WriteFile(filepath.Join(dir, memoFile), []byte(raw), 0600); err != nil {
+		t.Fatal(err)
 	}
+	m, err := LoadMemo(dir, "2026-11-08")
+	want := scene.TeaShelf{
+		Cups:    [4]int{3, 1, 0, 1},
+		Balance: scene.TeaBalance{Turns: 54, Tokens: 22_000_000},
+	}
+	if err != nil || m.Companionship.Shelf != want {
+		t.Fatal("overlapping progress must carry over only once, and old awards are not feedings", m, err)
+	}
+	m.Companionship.Shelf.FedToday = 2
 	if err := SaveMemo(dir, m); err != nil {
 		t.Fatal(err)
+	}
+	saved, err := os.ReadFile(filepath.Join(dir, memoFile))
+	if err != nil || strings.Contains(string(saved), `"progress"`) || strings.Contains(string(saved), `"earnedToday"`) {
+		t.Fatal("legacy progress should be removed", err)
 	}
 	got, err := LoadMemo(dir, m.Date)
 	if err != nil || got.Companionship.Shelf != m.Companionship.Shelf {
 		t.Fatal("same-day reload lost the shared limit", got, err)
 	}
-	m.Companionship.Shelf.EarnedToday = 0
+	m.Companionship.Shelf.FedToday = 0
 	got, err = LoadMemo(dir, "2026-11-09")
 	if err != nil || got.Companionship.Shelf != m.Companionship.Shelf {
 		t.Fatal("daily reset changed inventory or progress", got, err)

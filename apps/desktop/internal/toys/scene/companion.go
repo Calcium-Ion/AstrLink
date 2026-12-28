@@ -165,13 +165,14 @@ type CompanionMenu struct {
 	Tea                   TeaMenu
 	Wearing, Trial        MenuID
 	Auto                  bool
+	WardrobeEditable      bool
 }
 
 func (e *PetEngine) companionMenu() CompanionMenu {
 	c := &e.memo.Companionship
 	b := c.bond(e.client)
 	m := CompanionMenu{Page: e.menuPage, Character: e.client, Days: c.Days, Level: b.level(), Affinity: b.Affinity, LastDrink: b.LastDrink,
-		Wearing: c.worn(e.client, "").ID, Trial: e.trial, Auto: b.Outfit == ""}
+		Wearing: c.worn(e.client, "").ID, Trial: e.trial, Auto: b.Outfit == "", WardrobeEditable: e.wardrobeEditable}
 	if b.FavoriteFound {
 		m.Favorite = favorite(e.client)
 	}
@@ -200,6 +201,9 @@ func (e *PetEngine) chooseCompanion(item MenuID) bool {
 	}
 	if e.menuPage != MenuWardrobe {
 		return false
+	}
+	if !e.wardrobeEditable {
+		return true
 	}
 	c := &e.memo.Companionship
 	b := c.bond(e.client)

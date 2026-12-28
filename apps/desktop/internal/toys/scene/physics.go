@@ -362,6 +362,8 @@ func (e *PetEngine) gesture(g Gesture, at time.Time) {
 		}
 	case GestureMenuDismiss:
 		e.closeMenu()
+	case GestureRedeemTea:
+		e.redeemTea(g)
 	case GestureMenuSelect:
 		if e.menu != nil && !e.chooseCompanion(g.Item) {
 			e.closeMenu()

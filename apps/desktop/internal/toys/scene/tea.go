@@ -1,130 +1,131 @@
 package scene
 
-import "slices"
+import "math"
 
 const (
-	StampsPerMug  = 3
-	DailyTeaLimit = 2
-	teaTurns      = "turns"
-	teaTokens     = "tokens"
+	StampsPerMug      = 3
+	DailyFeedingLimit = 2
 )
 
 type TeaRecipe struct {
-	Drink  MenuID
-	Metric string
-	Goal   int64
+	Drink      MenuID
+	Cost       int64
+	UsesTokens bool
 }
 
-// TeaRecipes is the single source for both earning cups and displaying progress.
-// Slots follow the saved cupboard order. Callers get a copy.
+// The menu and the debit use the same prices. Order matches the saved cups.
 func TeaRecipes() [4]TeaRecipe {
 	return [4]TeaRecipe{
-		{Peach, teaTurns, 30},
-		{Cocoa, teaTokens, 15_000_000},
-		{SeaSalt, teaTurns, 60},
-		{Soda, teaTokens, 30_000_000},
+		{Drink: Peach, Cost: 80},
+		{Drink: Cocoa, Cost: 40_000_000, UsesTokens: true},
+		{Drink: SeaSalt, Cost: 120},
+		{Drink: Soda, Cost: 60_000_000, UsesTokens: true},
 	}
 }
 
-// Keep units distinct when reading progress from older shelves.
-type TeaProgress struct {
+type TeaBalance struct {
 	Turns  int64 `json:"turns,omitempty"`
 	Tokens int64 `json:"tokens,omitempty"`
 }
 
-func (p *TeaProgress) balance(recipe TeaRecipe) *int64 {
-	if recipe.Metric == teaTokens {
-		return &p.Tokens
+func (b *TeaBalance) amount(r TeaRecipe) *int64 {
+	if r.UsesTokens {
+		return &b.Tokens
 	}
-	return &p.Turns
+	return &b.Turns
 }
 
-// All characters share the stock, but each keeps her own stamps.
+// The balance and redeemed drinks belong to the whole cast. Only the
+// feeding count resets at midnight. Each pet keeps her own stamps.
 type TeaShelf struct {
-	Cups          [4]int         `json:"cups"`
-	EarnedToday   int            `json:"earnedToday,omitempty"`
-	Progress      [4]TeaProgress `json:"progress,omitzero"`
-	LegacyReplies int            `json:"replies,omitempty"`
+	Cups           [4]int        `json:"cups"`
+	FedToday       int           `json:"fedToday,omitempty"`
+	Balance        TeaBalance    `json:"balance,omitzero"`
+	LegacyProgress [4]TeaBalance `json:"progress,omitzero"`
+	LegacyReplies  int           `json:"replies,omitempty"`
 }
 
 func (s *TeaShelf) normalize() {
-	s.EarnedToday = min(DailyTeaLimit, max(0, s.EarnedToday))
-	for i, recipe := range TeaRecipes() {
+	s.FedToday = min(DailyFeedingLimit, max(0, s.FedToday))
+	s.Balance.Turns = max(0, s.Balance.Turns)
+	s.Balance.Tokens = max(0, s.Balance.Tokens)
+	// Former recipe counters tracked the same usage twice. Carry forward
+	// the larger remainder in each unit once, without issuing any drinks.
+	for i, r := range TeaRecipes() {
 		s.Cups[i] = min(MaxMemoCount, max(0, s.Cups[i]))
-		amount := *s.Progress[i].balance(recipe)
-		if amount < 0 || amount >= MaxMemoCount {
-			amount = 0
+		if n := *s.LegacyProgress[i].amount(r); n > 0 && n < MaxMemoCount {
+			p := s.Balance.amount(r)
+			*p = max(*p, n)
 		}
-		// The first shelf shared a five-reply counter. Only unspent
-		// replies transfer, never idle time or progress in a different unit.
-		if recipe.Metric == teaTurns && s.LegacyReplies > 0 && s.LegacyReplies < 5 {
-			amount = max(amount, int64(s.LegacyReplies))
-		}
-		s.Progress[i] = TeaProgress{}
-		// Loading a saved balance must never mint cups.
-		*s.Progress[i].balance(recipe) = amount % recipe.Goal
 	}
+	if s.LegacyReplies > 0 && s.LegacyReplies < 5 {
+		s.Balance.Turns = max(s.Balance.Turns, int64(s.LegacyReplies))
+	}
+	s.LegacyProgress = [4]TeaBalance{}
 	s.LegacyReplies = 0
 }
 
 func (s *TeaShelf) take(drink MenuID) bool {
-	for i, recipe := range TeaRecipes() {
-		if recipe.Drink == drink && s.Cups[i] > 0 {
+	if s.FedToday >= DailyFeedingLimit {
+		return false
+	}
+	for i, r := range TeaRecipes() {
+		if r.Drink == drink && s.Cups[i] > 0 {
 			s.Cups[i]--
+			s.FedToday++
 			return true
 		}
 	}
 	return false
 }
 
-// All four drinks share a daily earning limit. Spending stock never reopens
-// a slot. Pause after the last qualifying reply, keeping partial progress.
-func (e *PetEngine) advanceTea(turns, tokens int64) {
+// A completed answer credits both balances even when the pets are full.
+func (e *PetEngine) creditTea(tokens int64) {
+	b := &e.memo.Companionship.Shelf.Balance
+	if b.Turns < math.MaxInt64 {
+		b.Turns++
+	}
+	b.Tokens += min(max(0, tokens), math.MaxInt64-b.Tokens)
+	e.dirty = true
+}
+
+func (s *TeaShelf) canRedeem(i int, r TeaRecipe) bool {
+	return s.Cups[i] < MaxMemoCount && *s.Balance.amount(r) >= r.Cost
+}
+
+// Recheck the displayed stock so a second press from the old menu cannot
+// spend twice. Serving a drink is a separate gesture.
+func (e *PetEngine) redeemTea(g Gesture) {
 	s := &e.memo.Companionship.Shelf
-	if s.EarnedToday >= DailyTeaLimit {
+	if e.menu == nil || e.menuPage != MenuTea || !e.floating() {
 		return
 	}
-	// On simultaneous crossings the rarer drinks get first choice. If a
-	// drink misses the last slot, leave its existing progress untouched.
-	recipes := TeaRecipes()
-	for i, recipe := range slices.Backward(recipes[:]) {
-		amount := turns
-		if recipe.Metric == teaTokens {
-			amount = tokens
-		}
-		if amount <= 0 {
+	for i, r := range TeaRecipes() {
+		if r.Drink != g.Item || s.Cups[i] != g.Stock || !s.canRedeem(i, r) {
 			continue
 		}
-		p := s.Progress[i].balance(recipe)
-		// Split before addition to keep even very large usage values safe.
-		total := *p + amount%recipe.Goal
-		cups := amount/recipe.Goal + total/recipe.Goal
-		if cups > 0 {
-			grant := min(int64(DailyTeaLimit-s.EarnedToday), int64(MaxMemoCount-s.Cups[i]), cups)
-			if grant == 0 {
-				continue
-			}
-			s.Cups[i] += int(grant)
-			s.EarnedToday += int(grant)
-		}
-		*p = total % recipe.Goal
+		*s.Balance.amount(r) -= r.Cost
+		s.Cups[i]++
 		e.dirty = true
+		return
 	}
 }
 
 type TeaMenu struct {
-	Cups        [4]int
-	EarnedToday int
-	Progress    [4]int64
-	Stamps      int
-	Sipping     bool
+	Cups       [4]int
+	FedToday   int
+	Balance    TeaBalance
+	Redeemable [4]bool
+	Stamps     int
+	Sipping    bool
 }
 
 func (e *PetEngine) teaMenu() TeaMenu {
 	c := &e.memo.Companionship
-	m := TeaMenu{Cups: c.Shelf.Cups, EarnedToday: c.Shelf.EarnedToday, Stamps: c.bond(e.client).TeaStamps, Sipping: e.drink != ""}
-	for i, recipe := range TeaRecipes() {
-		m.Progress[i] = *c.Shelf.Progress[i].balance(recipe)
+	s := &c.Shelf
+	m := TeaMenu{Cups: s.Cups, FedToday: s.FedToday, Balance: s.Balance, Stamps: c.bond(e.client).TeaStamps, Sipping: e.drink != ""}
+	for i, r := range TeaRecipes() {
+		m.Redeemable[i] = s.canRedeem(i, r)
 	}
 	return m
 }

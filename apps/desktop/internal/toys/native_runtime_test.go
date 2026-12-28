@@ -89,6 +89,11 @@ func (f *petFixture) apply() {
 
 func testPet(t *testing.T) *petFixture {
 	t.Helper()
+	return testPetMode(t, false)
+}
+
+func testPetMode(t *testing.T, dev bool) *petFixture {
+	t.Helper()
 	b := rect{0, 0, 1280, 720}
 	right := rect{1400, 0, 1280, 720}
 	sys := &fakeDesktop{ticks: make(chan time.Time), samples: make(chan probeSample), screens: geometry{screens: []screen{{b, b, 1}, {right, right, 1}}}}
@@ -102,7 +107,7 @@ func testPet(t *testing.T) *petFixture {
 	t.Cleanup(app.Finish)
 	ctx, cancel := context.WithCancel(shell.Context())
 	f.cancel = cancel
-	f.r = newRuntime(ctx, sys, Deps{Prefs: func() Prefs { return f.prefs }, ConfigDir: t.TempDir(), Now: clock.WallTime, Navigate: func(kind scene.ActionKind) { f.nav <- kind }})
+	f.r = newRuntime(ctx, sys, Deps{Debug: dev, Prefs: func() Prefs { return f.prefs }, ConfigDir: t.TempDir(), Now: clock.WallTime, Navigate: func(kind scene.ActionKind) { f.nav <- kind }})
 	t.Cleanup(func() { cancel(); f.run(f.r.Wait) })
 	return f
 }
@@ -255,8 +260,29 @@ func TestNativePlayAndPersistence(t *testing.T) {
 	}
 }
 
-func TestNativeTeaAndWardrobe(t *testing.T) {
+func TestNativeWardrobeReadOnly(t *testing.T) {
 	f := testPet(t)
+	f.prefs.Locale = prefs.LocaleZhCN
+	f.apply()
+	s := f.Surface("id:toy-root")
+	s.RightClick(body)
+	s.Press("id:toy-menu-wardrobe")
+	if !slices.Contains(s.Texts(), "衣橱开发中，暂时只能查看") || f.p.frame.Menu.Companion.Page != scene.MenuWardrobe {
+		t.Fatal("missing wardrobe preview", s.Texts())
+	}
+	for _, id := range []string{"star", "flower", "bow", "crown", "plain", "auto"} {
+		if !s.Find("id:toy-menu-" + id).Props.Disabled {
+			t.Fatal("wardrobe action enabled", id)
+		}
+	}
+	s.Press("id:toy-menu-tea")
+	if f.p.frame.Menu.Companion.Page != scene.MenuTea {
+		t.Fatal("could not switch out of read-only wardrobe")
+	}
+}
+
+func TestNativeTeaAndWardrobe(t *testing.T) {
+	f := testPetMode(t, true)
 	f.prefs.Pet.Reply = false
 	f.prefs.Locale = prefs.LocaleZhCN
 	f.prefs.Pet.Character = prefs.PetGeminiCLI
@@ -271,29 +297,44 @@ func TestNativeTeaAndWardrobe(t *testing.T) {
 	if s.Exists("id:toy-menu-teaRules") {
 		t.Fatal("tea rewards must not be editable")
 	}
-	if stock := f.p.frame.Menu.Companion.Tea; stock.Cups != [4]int{} || !s.Find("id:toy-menu-soda").Props.Disabled || s.Exists("id:toy-menu-pat") {
+	if stock := f.p.frame.Menu.Companion.Tea; stock.Cups != [4]int{} || !s.Find("id:toy-menu-soda").Props.Disabled || !s.Find("id:toy-menu-redeem-soda").Props.Disabled || s.Exists("id:toy-menu-pat") {
 		t.Fatal("new cupboard must be empty", stock)
 	}
-	for _, source := range []string{"今日获得 0 / 2", "对话 0 / 30 轮", "0 / 1500 万 Token", "对话 0 / 60 轮", "0 / 3000 万 Token", "更多功能还在开发中"} {
+	for _, source := range []string{"今日投喂 0 / 2", "0 轮", "0 Token", "80 轮", "4000 万 Token", "120 轮", "6000 万 Token", "兑换", "投喂", "更多功能还在开发中"} {
 		if !slices.Contains(s.Texts(), source) {
 			t.Fatalf("missing source %q in %v", source, s.Texts())
 		}
 	}
 	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.Local).Format(time.RFC3339)
-	for _, status := range []string{`"status":"pending"`, `"status":"succeeded","total_tokens":30550000,"completed_at":"` + now + `"`} {
+	for _, status := range []string{`"status":"pending"`, `"status":"succeeded","total_tokens":140550000,"completed_at":"` + now + `"`} {
 		data := json.RawMessage(`{"now":"` + now + `","calls":[{"session_id":"tea","started_at":"` + now + `","output":{"kind":"text"},` + status + `}]}`)
 		f.p.cx.Post(func() { f.p.input(scene.Input{Reading: &scene.Reading{Activity: data}}) })
 		f.Settle()
 	}
-	if tea := f.p.frame.Menu.Companion.Tea; tea.Cups != [4]int{0, 1, 0, 1} || tea.Progress != [4]int64{1, 550_000, 1, 550_000} || tea.EarnedToday != 2 {
+	if tea := f.p.frame.Menu.Companion.Tea; tea.Cups != [4]int{} || tea.Balance != (scene.TeaBalance{Turns: 1, Tokens: 140_550_000}) || tea.FedToday != 0 {
+		t.Fatal("usage automatically redeemed a drink", tea)
+	}
+	if !s.Find("id:toy-menu-soda").Props.Disabled || s.Find("id:toy-menu-redeem-soda").Props.Disabled || s.Find("id:toy-menu-redeem-cocoa").Props.Disabled {
+		t.Fatal("only redemption should be available", s.Texts())
+	}
+	before := f.p.frame.Menu.Companion.Affinity
+	press("redeem-soda")
+	if tea := f.p.frame.Menu.Companion.Tea; tea.Cups != [4]int{0, 0, 0, 1} || tea.Balance.Tokens != 80_550_000 || tea.FedToday != 0 || tea.Stamps != 0 || tea.Sipping || f.p.frame.Menu.Companion.Affinity != before {
+		t.Fatal("redemption should only add a cup and debit the balance", tea)
+	}
+	if s.Find("id:toy-menu-soda").Props.Disabled || s.Find("id:toy-menu-redeem-soda").Props.Disabled || s.Find("id:toy-menu-redeem-cocoa").Props.Disabled {
+		t.Fatal("redemption did not update all choices", s.Texts())
+	}
+	press("redeem-cocoa")
+	if tea := f.p.frame.Menu.Companion.Tea; tea.Cups != [4]int{0, 1, 0, 1} || tea.Balance != (scene.TeaBalance{Turns: 1, Tokens: 40_550_000}) || tea.FedToday != 0 {
 		t.Fatal(tea)
 	}
-	if !slices.Contains(s.Texts(), "55 / 3000 万 Token") || !slices.Contains(s.Texts(), "今日获得 2 / 2 · 明天继续") {
+	if !slices.Contains(s.Texts(), "4055 万 Token") || !slices.Contains(s.Texts(), "今日投喂 0 / 2") || !s.Find("id:toy-menu-redeem-soda").Props.Disabled {
 		t.Fatal("tea menu did not refresh the remainder", s.Texts())
 	}
 	press("soda")
 	frame := f.p.frame
-	if frame.Pose.Drink != scene.Soda || frame.Speech.Title != "我最喜欢柠檬苏打啦！" || !slices.Contains(s.Texts(), "最喜欢") {
+	if frame.Pose.Drink != scene.Soda || frame.Speech.Title != "我最喜欢柠檬苏打啦！" || frame.Menu.Companion.Favorite != scene.Soda || !slices.Contains(s.Texts(), "今日投喂 1 / 2") {
 		t.Fatal("missing favorite reaction", frame.Speech, s.Texts())
 	}
 	if !s.Find("id:toy-menu-cocoa").Props.Disabled || !s.Find("id:toy-menu-soda").Props.Disabled || frame.Menu.Companion.Tea.Cups[3] != 0 {
@@ -308,10 +349,21 @@ func TestNativeTeaAndWardrobe(t *testing.T) {
 		t.Fatal("only the empty drink should remain disabled")
 	}
 	press("cocoa")
-	if tea := f.p.frame.Menu.Companion.Tea; tea.Stamps != 1 || tea.Cups != [4]int{} || tea.EarnedToday != 2 || !tea.Sipping {
+	if tea := f.p.frame.Menu.Companion.Tea; tea.Stamps != 1 || tea.Cups != [4]int{} || tea.FedToday != 2 || !tea.Sipping {
 		t.Fatal("unable to spend a second drink the same day", tea)
 	}
+	f.Advance(4200 * time.Millisecond)
+	if !slices.Contains(s.Texts(), "今日投喂 2 / 2 · 明天再喂") || s.Find("id:toy-menu-redeem-cocoa").Props.Disabled {
+		t.Fatal("the feeding cap should not block redemption", s.Texts())
+	}
+	press("redeem-cocoa")
+	if tea := f.p.frame.Menu.Companion.Tea; tea.Cups[1] != 1 || tea.FedToday != 2 || !s.Find("id:toy-menu-cocoa").Props.Disabled || !slices.Contains(s.Texts(), "55 万 Token") {
+		t.Fatal("can redeem a third drink but cannot feed it today", tea, s.Texts())
+	}
 	press("wardrobe")
+	if slices.Contains(s.Texts(), "衣橱开发中，暂时只能查看") || s.Find("id:toy-menu-crown").Props.Disabled {
+		t.Fatal("dev wardrobe must allow trials", s.Texts())
+	}
 	press("crown")
 	if m := f.p.frame.Menu.Companion; m.Trial != "crown" || m.Wearing != "star" {
 		t.Fatal("preview persisted", m)
@@ -326,7 +378,7 @@ func TestNativeTeaAndWardrobe(t *testing.T) {
 	f.prefs.Switched.Pet = nil
 	f.apply()
 	got := f.p.latest.Load().Companionship
-	if got.Days != 1 || got.Gemini.Outfit != scene.MenuPlain || !got.Gemini.FavoriteFound || got.Gemini.LastDrink != scene.Cocoa || got.Gemini.Affinity != 3 || got.Gemini.TeaStamps != 1 || got.Shelf.Cups != [4]int{} || got.Shelf.EarnedToday != 2 {
+	if got.Days != 1 || got.Gemini.Outfit != scene.MenuPlain || !got.Gemini.FavoriteFound || got.Gemini.LastDrink != scene.Cocoa || got.Gemini.Affinity != 3 || got.Gemini.TeaStamps != 1 || got.Shelf.Cups != [4]int{0, 1, 0, 0} || got.Shelf.FedToday != 2 || got.Shelf.Balance != (scene.TeaBalance{Turns: 1, Tokens: 550_000}) {
 		t.Fatal("progress lost", got)
 	}
 }

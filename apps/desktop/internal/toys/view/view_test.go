@@ -254,6 +254,27 @@ func TestSpeechAndMenu(t *testing.T) {
 	}
 }
 
+func TestTeaTokenBalanceNeverRoundsUpToPrice(t *testing.T) {
+	for _, tc := range []struct {
+		locale prefs.Locale
+		value  int64
+		want   string
+	}{
+		{prefs.LocaleZhCN, 1, "1 Token"},
+		{prefs.LocaleZhCN, 39_999_999, "3999.99 万 Token"},
+		{prefs.LocaleZhCN, 40_000_000, "4000 万 Token"},
+		{prefs.LocaleEn, 1, "1 token"},
+		{prefs.LocaleEn, 59_999_999, "59.999M tokens"},
+		{prefs.LocaleEn, 60_000_000, "60M tokens"},
+		{prefs.LocaleJa, 59_999_999, "5999.99 万トークン"},
+	} {
+		u := companionPanel{locale: tc.locale}
+		if got := u.teaTokens(tc.value); got != tc.want {
+			t.Errorf("%s %d: got %q want %q", tc.locale, tc.value, got, tc.want)
+		}
+	}
+}
+
 func TestCompanionMenuFits(t *testing.T) {
 	for _, size := range []scene.Geometry{{W: 1280, H: 720, DPR: 2}, {W: 1024, H: 600, DPR: 1}, {W: 320, H: 600, DPR: 2}} {
 		for _, locale := range []prefs.Locale{prefs.LocaleZhCN, prefs.LocaleEn, prefs.LocaleJa} {
@@ -262,7 +283,7 @@ func TestCompanionMenuFits(t *testing.T) {
 				f.Geometry, f.Locale = size, locale
 				f.Menu = scene.Menu{Open: true, Anchor: scene.Point{X: 6, Y: 36}, Companion: scene.CompanionMenu{
 					Page: scene.MenuTea, Character: prefs.PetGeminiCLI, Days: 7, Level: 4, Affinity: 19, Favorite: scene.Soda, LastDrink: scene.SeaSalt, Wearing: "bow",
-					Tea: scene.TeaMenu{Cups: [4]int{1, 12, 0, 2}, EarnedToday: 2, Progress: [4]int64{29, 14_999_999, 59, 29_999_999}, Stamps: 2},
+					Tea: scene.TeaMenu{Cups: [4]int{1, 12, 0, 2}, FedToday: 2, Balance: scene.TeaBalance{Turns: 234, Tokens: 124_999_999}, Redeemable: [4]bool{true, true, true, true}, Stamps: 2},
 				}}
 				m := start(t, f)
 				for _, page := range []scene.MenuID{scene.MenuTea, scene.MenuWardrobe} {
@@ -281,9 +302,12 @@ func TestCompanionMenuFits(t *testing.T) {
 					m.checkHit(t, "menu", r)
 					ids := []string{"play", "tea", "wardrobe", "close"}
 					if page == scene.MenuTea {
-						ids = append(ids, "peach", "cocoa", "seaSalt", "soda")
-						if !m.Find("id:toy-menu-seaSalt").Props.Disabled || m.Find("id:toy-menu-soda").Props.Disabled {
-							t.Fatal("empty and available servings have the wrong states")
+						for _, recipe := range scene.TeaRecipes() {
+							id := string(recipe.Drink)
+							ids = append(ids, id, "redeem-"+id)
+							if m.Find("id:toy-menu-redeem-"+id).Props.Disabled || !m.Find("id:toy-menu-"+id).Props.Disabled {
+								t.Fatal("daily cap should disable only feeding", id)
+							}
 						}
 					} else {
 						ids = append(ids, "star", "flower", "bow", "crown", "plain", "auto")
