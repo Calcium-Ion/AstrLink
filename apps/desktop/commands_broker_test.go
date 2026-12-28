@@ -229,14 +229,14 @@ func TestBrokerFollowsInstalledSkill(t *testing.T) {
 		t.Fatal("enabled without skill")
 	}
 	installs := &agents.InstallContext{Home: home}
-	if _, err := agents.Install(installs, []agents.AgentSkillID{agents.SkillAPIAuthorization}, []agents.AgentToolTarget{{ID: agents.ToolCodex}}); err != nil {
+	if _, err := agents.Install(installs, []agents.AgentSkillID{agents.SkillPrivateInput}, []agents.AgentToolTarget{{ID: agents.ToolCodex}}); err != nil {
 		t.Fatal(err)
 	}
 	c.refresh()
 	if c.broker == nil {
 		t.Fatal("skill did not enable broker", c.failed)
 	}
-	skill := filepath.Join(home, ".agents", "skills", "api-authorization")
+	skill := filepath.Join(home, ".agents", "skills", "astrlink-private-input")
 	data, err := os.ReadFile(filepath.Join(skill, "SKILL.md"))
 	if err != nil || !strings.Contains(string(data), "scripts/request.sh") {
 		t.Fatal("skill does not reference its installed curl helper", err)

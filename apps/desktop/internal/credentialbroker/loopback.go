@@ -3,22 +3,17 @@ package credentialbroker
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/sha256"
 	"crypto/tls"
-	"crypto/x509"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"math/big"
 	"net"
 	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/QuantumNous/astrlink/desktop/internal/localtls"
 )
 
 // Windows curl connects to a per-run HTTPS endpoint. Only public discovery
@@ -42,29 +37,6 @@ func (l *loopbackListener) Close() error {
 	return err
 }
 
-func loopbackCertificate() (tls.Certificate, string, error) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return tls.Certificate{}, "", err
-	}
-	pub, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
-	if err != nil {
-		return tls.Certificate{}, "", err
-	}
-	now := time.Now()
-	leaf := &x509.Certificate{
-		SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Minute), NotAfter: now.AddDate(1, 0, 0),
-		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, leaf, leaf, &key.PublicKey, key)
-	if err != nil {
-		return tls.Certificate{}, "", err
-	}
-	hash := sha256.Sum256(pub)
-	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, "sha256//" + base64.StdEncoding.EncodeToString(hash[:]), nil
-}
-
 type localPeer func(client, server netip.AddrPort) (processIdentity, bool)
 
 func listenLoopback(dir string, server *http.Server, identify localPeer) (net.Listener, error) {
@@ -74,7 +46,7 @@ func listenLoopback(dir string, server *http.Server, identify localPeer) (net.Li
 	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
 		return nil, errors.New("socket_failed")
 	}
-	cert, pin, err := loopbackCertificate()
+	cert, pin, err := localtls.Certificate()
 	if err != nil {
 		return nil, err
 	}
@@ -143,6 +115,7 @@ func loopbackHandler(addr netip.AddrPort, identify localPeer, next http.Handler)
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
+		r = r.WithContext(context.WithValue(r.Context(), localUserKey{}, true))
 		if owner.pid > 1 {
 			r = r.WithContext(context.WithValue(r.Context(), peerKey{}, owner))
 		}

@@ -1,6 +1,6 @@
 import { isWebEdition } from "./edition";
 import { CredentialBrokerPanel } from "./CredentialBroker";
-import { useSkillUpdates } from "./skill-updates";
+import { skillUpdateNotice, useSkillUpdates } from "./skill-updates";
 import { ConsoleLogout } from "./ConsoleEntry";
 import { WebSettings } from "./WebSettings";
 import { PluginManager } from "./PluginManager";
@@ -902,7 +902,7 @@ export default function App() {
   const skillCount = new Set(skillNotices.map((group) => group.id)).size;
   const singleUpdate = skillNotices.length === 1 ? skillNotices[0] : undefined;
   const skillNotice = singleUpdate
-    ? t(`agentDebug.updates.${singleUpdate.state}Notice`, {
+    ? t(skillUpdateNotice(singleUpdate), {
         name: t(`agentDebug.skills.${singleUpdate.id}.name`),
         version: singleUpdate.to,
       })
@@ -1500,7 +1500,7 @@ export default function App() {
               />
             ) : page.kind === "credentialBroker" ? (
               <CredentialBrokerPanel
-                onInstall={() => setInstallSkill("api-authorization")}
+                onInstall={() => setInstallSkill("astrlink-private-input")}
               />
             ) : page.kind === "agentTools" ? (
               isWebEdition ? (

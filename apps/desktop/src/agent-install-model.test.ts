@@ -52,6 +52,22 @@ const receipt = {
 };
 
 describe("agent-install-model", () => {
+  it("reads the previous private input ID in status and receipts", () => {
+    const id = "api-authorization";
+    const legacy = { ...status.tools[0].skills[0], id };
+    const old = parseAgentInstallStatus({
+      ...status,
+      tools: [{ ...status.tools[0], skills: [legacy] }],
+    });
+    expect(old.tools[0].skills[0].id).toBe("astrlink-private-input");
+    expect(
+      parseAgentInstallReceipt({
+        ...receipt,
+        skills: [{ id, version: "0.7.1" }],
+      }).skills,
+    ).toEqual([{ id: "astrlink-private-input", version: "0.7.1" }]);
+  });
+
   it("parses a status snapshot", () => {
     expect(parseAgentInstallStatus(status).tools[0]?.id).toBe("codex");
   });

@@ -16,11 +16,11 @@ type form struct {
 	request credentialbroker.BrokerApproval
 	review  credentialbroker.Review
 
-	username, secret, source, choice *core.Signal[string]
-	values                           []*core.Signal[string]
-	remember, busy, loading          *core.Signal[bool]
-	errorKey, opened                 *core.Signal[string]
-	choices                          *core.Signal[[]credentialbroker.BrokerChoice]
+	username, secret, source, choice                      *core.Signal[string]
+	values                                                []*core.Signal[string]
+	remember, trustProgram, filteredOutput, busy, loading *core.Signal[bool]
+	errorKey, opened                                      *core.Signal[string]
+	choices                                               *core.Signal[[]credentialbroker.BrokerChoice]
 }
 
 func newForm(cx *core.Scope, request credentialbroker.BrokerApproval, review credentialbroker.Review) *form {
@@ -28,7 +28,7 @@ func newForm(cx *core.Scope, request credentialbroker.BrokerApproval, review cre
 		cx: cx, request: request, review: review,
 		username: core.NewSignal(cx, ""), secret: core.NewSignal(cx, ""),
 		source: core.NewSignal(cx, "manual"), choice: core.NewSignal(cx, ""),
-		remember: core.NewSignal(cx, false), busy: core.NewSignal(cx, false), loading: core.NewSignal(cx, false),
+		remember: core.NewSignal(cx, false), filteredOutput: core.NewSignal(cx, request.IsProcess() && request.Input.FilteredOutput), trustProgram: core.NewSignal(cx, false), busy: core.NewSignal(cx, false), loading: core.NewSignal(cx, false),
 		errorKey: core.NewSignal(cx, ""), opened: core.NewSignal(cx, ""),
 		choices: core.NewSignalFunc[[]credentialbroker.BrokerChoice](cx, nil, nil),
 	}
@@ -61,7 +61,7 @@ func (f *form) clear() {
 func (f *form) working() bool { return f.busy.Get() || f.loading.Get() }
 
 func (f *form) cannotApprove() bool {
-	return f.working() || f.source.Get() == "onepassword" && f.choice.Get() == ""
+	return f.working() || f.request.IsProcess() && !f.request.IsTerminal() && !f.trustProgram.Get() || f.source.Get() == "onepassword" && f.choice.Get() == ""
 }
 
 func (f *form) submit(allow bool) {
@@ -71,6 +71,10 @@ func (f *form) submit(allow bool) {
 	a := credentialbroker.BrokerAnswer{Source: "deny"}
 	if allow {
 		a.Source = f.source.Get()
+		// The terminal action explicitly approves filling this one command.
+		// Desktop-launched commands still need the separate execution consent.
+		a.TrustProgram = f.request.IsTerminal() || f.request.IsProcess() && f.trustProgram.Get()
+		a.FilteredOutput = f.filteredOutput.Get()
 		a.Remember = f.request.Session != "" && f.remember.Get()
 		if f.request.Scheme == "basic" {
 			a.Username = f.username.Get()

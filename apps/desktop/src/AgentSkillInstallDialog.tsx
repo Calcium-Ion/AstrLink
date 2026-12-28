@@ -29,16 +29,16 @@ import {
 } from "./client-catalog";
 import { i18n, useT } from "./i18n";
 import { notify } from "./notify";
-import type { UpdateGroup } from "./skill-updates";
+import { skillUpdateLabel, type UpdateGroup } from "./skill-updates";
 
 export interface InstallSelection {
   skills: AgentSkillId[];
   tools: AgentToolTarget[];
 }
 function titleFor(skill?: AgentSkillId) {
-  if (skill === "api-authorization")
+  if (skill === "astrlink-private-input")
     return i18n.t("broker.install", {
-      name: i18n.t("agentDebug.skills.api-authorization.name"),
+      name: i18n.t("agentDebug.skills.astrlink-private-input.name"),
     });
   return skill
     ? i18n.t("agentDebug.singleInstall", {
@@ -311,14 +311,14 @@ export function AgentSkillInstallDialog({
             <p className="text-xs leading-relaxed text-text-secondary">
               {update && (
                 <strong className="mr-2 text-foreground tabular-nums">
-                  {update.from} → {update.to}
+                  {skillUpdateLabel(update)}
                 </strong>
               )}
               {updating
                 ? skill === "acp-delegate"
                   ? t("agentDebug.updates.delegateBody")
                   : t("agentDebug.updates.updateBody")
-                : skill === "api-authorization"
+                : skill === "astrlink-private-input"
                   ? t("broker.installBody")
                   : t(`agentDebug.skills.${skill}.scope`)}
             </p>

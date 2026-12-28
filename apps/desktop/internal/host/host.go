@@ -216,13 +216,19 @@ func (h *Host) Raw() raw.Raw {
 	return raw.Raw{Core: rawCore{h}, Pins: rawPins{h}, Changed: h.RawSealingChanged, Locale: h.locale}
 }
 
-// locale is the language native prompts use.
-func (h *Host) locale() prefs.Locale {
-	if h.prefs == nil {
-		return prefs.SystemLocale()
+// NativePreferences also serves standalone approval windows. They can be
+// mounted before Start installs the native language source and loads settings.
+func (h *Host) NativePreferences() prefs.Preferences {
+	if h.prefs != nil {
+		return h.prefs.Values()
 	}
-	return h.prefs.Values().Locale
+	if h.preferredLanguages != nil {
+		return prefs.Preferences{Locale: prefs.LocaleFromPreferred(h.preferredLanguages())}
+	}
+	return prefs.Preferences{Locale: prefs.SystemLocale()}
 }
+
+func (h *Host) locale() prefs.Locale { return h.NativePreferences().Locale }
 
 // rawCore and rawPins reach the Core and the pins Start creates.
 type rawCore struct{ h *Host }

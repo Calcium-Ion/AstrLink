@@ -19,6 +19,18 @@ type focusWindow interface {
 	OnFocus(*core.Scope, func(bool))
 }
 
+// OnWindowBlur observes key-window switches within the same application
+// on hosts with per-window focus events. Register from the window scope.
+func OnWindowBlur(cx *core.Scope, onBlur func()) {
+	if w, ok := any(desktop.CurrentWindow(cx)).(focusWindow); ok {
+		w.OnFocus(cx, func(focused bool) {
+			if !focused {
+				onBlur()
+			}
+		})
+	}
+}
+
 // requestClose runs on the graph. The patched path invokes the same
 // OnClosing handler as a native close. Stock NSGo lacks that entry point.
 func (s *Surface) requestClose() {

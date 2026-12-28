@@ -96,6 +96,10 @@ func agentName(ctx context.Context) string {
 }
 
 func requestScope(r *http.Request, host, scheme string) cacheScope {
+	return requestScopeWithHints(r, host, scheme, nil)
+}
+
+func requestScopeWithHints(r *http.Request, host, scheme string, hints map[string]string) cacheScope {
 	peer, ok := r.Context().Value(peerKey{}).(processIdentity)
 	if !ok || peer.pid <= 1 || peer.started <= 0 {
 		return cacheScope{}
@@ -105,9 +109,12 @@ func requestScope(r *http.Request, host, scheme string) cacheScope {
 		return cacheScope{}
 	}
 	// A nested agent can inherit the outer agent's environment. Only consult
-	// the header for the process identified by the local socket, never another
+	// the hint for the process identified by the local socket, never another
 	// agent's ID, a terminal ID, the workspace, or the PID on its own.
 	ids := r.Header.Values(sessionHeaderPrefix + client.Command)
+	if hint, ok := hints[client.Command]; ok {
+		ids = append(ids, hint)
+	}
 	if peer.agent == "codex" {
 		ids = append(ids, r.Header.Values(threadHeader)...)
 	}

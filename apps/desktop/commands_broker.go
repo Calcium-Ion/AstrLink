@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/astrlink/desktop/internal/control"
 	"github.com/QuantumNous/astrlink/desktop/internal/credentialbroker"
 	"github.com/QuantumNous/astrlink/desktop/internal/host"
+	"github.com/QuantumNous/astrlink/desktop/internal/shell"
 )
 
 // CredentialBroker exposes only management commands to the main window.
@@ -70,10 +71,16 @@ func (c *CredentialBroker) refresh() {
 	if c.host.Instance().Isolated {
 		name = "requests-dev"
 	}
-	c.broker, c.failed = credentialbroker.Open(filepath.Join(agents.AstrlinkHome(home), name),
+	dir := filepath.Join(agents.AstrlinkHome(home), name)
+	c.broker, c.failed = credentialbroker.Open(dir,
 		inspectBrokerResponse(control.Privacy{API: &control.API{Caller: c.host}}), c.present, c.notify)
 	if c.broker != nil {
 		c.broker.SetWSL(distributions)
+		if resources, err := shell.Resources(); err == nil {
+			if bundled, err := agents.ResolveSidecar(resources, "astrlink-input"); err == nil {
+				c.broker.EnableTerminal(bundled, dir)
+			}
+		}
 	}
 }
 

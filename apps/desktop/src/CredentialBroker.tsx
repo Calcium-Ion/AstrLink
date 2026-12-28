@@ -80,6 +80,7 @@ const headerLabel = (scheme: BrokerState["grants"][number]["scheme"]) =>
   scheme === "fields"
     ? i18n.t("broker.customFields")
     : {
+        placeholder: i18n.t("broker.placeholder"),
         bearer: "Authorization · Bearer",
         basic: "Authorization · Basic",
         "api-key": "X-API-Key",
@@ -193,7 +194,7 @@ function BrokerContent({ onInstall }: { onInstall?: () => void }) {
               onClick={onInstall}
             >
               {t(state.enabled ? "broker.manage" : "broker.install", {
-                name: t("agentDebug.skills.api-authorization.name"),
+                name: t("agentDebug.skills.astrlink-private-input.name"),
               })}
             </Button>
           )}
@@ -250,7 +251,13 @@ function BrokerContent({ onInstall }: { onInstall?: () => void }) {
                     key={entry.time + "-" + index}
                     className="grid grid-cols-[1fr_auto] items-center gap-1 py-3"
                   >
-                    <strong className="break-all">{entry.host}</strong>
+                    <strong className="break-all">
+                      {entry.host === "placeholder" ||
+                      entry.host === "process" ||
+                      entry.host === "terminal"
+                        ? t("broker." + entry.host)
+                        : entry.host}
+                    </strong>
                     <StatusBadge
                       tone={entry.status < 400 ? "positive" : "negative"}
                     >

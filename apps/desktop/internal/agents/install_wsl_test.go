@@ -52,7 +52,7 @@ func TestWSLToolsInstallIntoTheirHomeAndRunTheDesktopCLI(t *testing.T) {
 		t.Fatal("the CLI or a skill landed in the wrong home")
 	}
 	for _, id := range []AgentToolID{ToolClaude, ToolCodex} {
-		helper := mustRead(t, filepath.Join(toolSkillDir(target, authorizationBundle, id), "scripts", "request.sh"))
+		helper := mustRead(t, filepath.Join(toolSkillDir(target, privateInputBundle, id), "scripts", "request.sh"))
 		if !strings.Contains(helper, "wsl_name=Ubuntu") || !strings.Contains(helper, "/System32/curl.exe") || strings.Contains(helper, "# WSL desktop paths") {
 			t.Fatal("WSL desktop paths missing")
 		}

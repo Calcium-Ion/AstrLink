@@ -35,7 +35,13 @@ for arg in "$@"; do
     *[[:cntrl:]]*) exit 2 ;;
   esac
 done
+structured=false
 case "${1:-}" in
+  /input|/terminal|/api)
+    structured=true
+    [ "$#" -eq 2 ] && [ "$account_switch" = false ] && [ -z "$reuse_ref" ] || exit 2
+    [ -n "$2" ] && [ "${#2}" -le 16384 ] || exit 2
+    route="/v2$1" ;;
   /capabilities)
     [ "$#" -eq 1 ] && [ "$account_switch" = false ] && [ -z "$reuse_ref" ] || exit 2
     route=/capabilities ;;
@@ -52,9 +58,14 @@ session() {
     ''|*[!a-zA-Z0-9_.:-]*) return 0 ;;
   esac
   [ "${#2}" -le 128 ] || return 0
-  printf 'X-AstrLink-Session-%s: %s\n' "$1" "$2"
+    if [ "$structured" = true ]; then
+    printf '%s"%s":"%s"' "$separator" "$1" "$2"
+    separator=,
+  else
+    printf 'X-AstrLink-Session-%s: %s\n' "$1" "$2"
+  fi
 }
-headers() {
+request_data() {
   if [ "$route" = /capabilities ]; then return; fi
   if [ "$account_switch" = true ]; then
     printf 'X-AstrLink-Switch-Account: true\n'
@@ -66,6 +77,9 @@ headers() {
   if [ "$#" -eq 3 ]; then
     printf 'X-AstrLink-Fields: %s\n' "$3"
   fi
+  sessions
+}
+sessions() {
   session claude "${CLAUDE_CODE_SESSION_ID:-}"
   session codex "${CODEX_THREAD_ID:-}"
   session gemini "${GEMINI_SESSION_ID:-}"
@@ -73,12 +87,48 @@ headers() {
   session oi "${OI_SESSION_ID:-}"
   session opencode "${OPENCODE_SESSION_ID:-}"
 }
+# Input descriptors go in the POST body, never in headers or a URL.
+# Only the declaration is sent. The client cannot fill in any answers.
+if [ "$structured" = true ]; then
+  spec=$2
+  set -- --data-binary @- --header 'Content-Type: application/json'
+else
+  data=$(request_data "$@")
+  set -- --header @-
+fi
+payload() {
+  if [ "$structured" = true ]; then
+    printf '{"request":%s,"sessions":{' "$spec"
+    separator=
+    sessions
+    printf '}}'
+  elif [ -n "$data" ]; then
+    printf '%s\n' "$data"
+  fi
+}
+
+# The host owns just its child, in this agent's process tree. Never send a
+# terminal request through curl, substitute a program from PATH or fall back.
+if [ "$route" = /v2/terminal ]; then
+  if [ -z "$wsl_name" ]; then
+    payload | "$HOME/.astrlink/$directory/astrlink-input" "$directory"
+  else
+    [ "${WSL_DISTRO_NAME:-$wsl_name}" = "$wsl_name" ] || exit 2
+    payload | /bin/sh -ec '
+      pipe=$(readlink "/proc/$$/fd/0")
+      "$1" "$2" "$3" "$$:$pipe"
+      exit $?
+    ' terminal "$wsl_home/$directory/astrlink-input.exe" "$directory" "$wsl_name"
+  fi
+  exit $?
+fi
+
 # --include works on curl versions before 7.84. Read the single local HTTP
 # response into memory. A final marker preserves trailing newlines through
 # shell command substitution. Never send a header to the JSON output stream.
 if [ -z "$wsl_name" ]; then
   socket="$HOME/.astrlink/$directory/api.sock"
-  reply=$(headers "$@" | curl -q -sS --globoff --noproxy '*' --header @- \
+  reply=$(payload | curl -q -sS --globoff --noproxy '*' --header 'X-AstrLink-Client: local-skill' "$@" \
     --include --write-out . --unix-socket "$socket" "http://localhost$route")
 else
   # WSL interop keeps the destination on Windows loopback in both NAT and
@@ -98,16 +148,13 @@ else
   # Keep the shell and its anonymous input pipe alive while the desktop
   # checks the caller's lineage in the installed distribution. Never send a
   # caller-selected executable or put an approval reference in curl's argv.
-  reply=$(headers "$@" | /bin/sh -ec '
+  reply=$(payload | /bin/sh -ec '
     pipe=$(readlink "/proc/$$/fd/0" 2>/dev/null || :)
-    {
-      printf "X-AstrLink-WSL-Peer: %s:%s\n" "$$" "$pipe"
-      cat
-    } | "$@"
+    "$@" --header "X-AstrLink-WSL-Peer: $$:$pipe"
     exit $?
   ' request "$wsl_curl" -q -sS --globoff --noproxy '*' --proto '=https' \
     --insecure --pinnedpubkey "sha256//$pin" --header 'X-AstrLink-Client: local-skill' \
-    --header "X-AstrLink-WSL: $wsl_name" --header @- --include --write-out . \
+    --header "X-AstrLink-WSL: $wsl_name" "$@" --include --write-out . \
     "https://127.0.0.1:$port$route")
 fi
 

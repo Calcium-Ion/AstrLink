@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/QuantumNous/astrlink/desktop/internal/agentinput"
 )
 
 const approvalTimeout = 2 * time.Minute
@@ -28,28 +30,34 @@ type BrokerState struct {
 }
 
 type BrokerApproval struct {
-	SwitchAccount bool         `json:"switch_account,omitzero"`
-	Reason        string       `json:"reason"`
-	Fields        []InputField `json:"fields,omitempty"`
-	Agent         string       `json:"agent,omitempty"`
-	Session       string       `json:"session"`
-	ID            string       `json:"id"`
-	Host          string       `json:"host"`
-	Resource      string       `json:"resource"`
-	ReusePath     string       `json:"reuse_path,omitempty"`
-	Scheme        string       `json:"scheme"`
-	Sources       []string     `json:"sources"`
+	Input         *agentinput.Request `json:"-"`
+	Method        string              `json:"-"`
+	BodyPreview   string              `json:"-"`
+	BodyPaths     []string            `json:"-"`
+	SwitchAccount bool                `json:"switch_account,omitzero"`
+	Reason        string              `json:"reason"`
+	Fields        []InputField        `json:"fields,omitempty"`
+	Agent         string              `json:"agent,omitempty"`
+	Session       string              `json:"session"`
+	ID            string              `json:"id"`
+	Host          string              `json:"host"`
+	Resource      string              `json:"resource"`
+	ReusePath     string              `json:"reuse_path,omitempty"`
+	Scheme        string              `json:"scheme"`
+	Sources       []string            `json:"sources"`
 }
 
 // BrokerAnswer travels only from the trusted desktop prompt to the waiting
 // handler. It must never appear in a state snapshot, diagnostic or receipt.
 type BrokerAnswer struct {
-	Values   []string `json:"values,omitempty"`
-	Remember bool     `json:"remember"`
-	Source   string   `json:"source"`
-	Username string   `json:"username"`
-	Secret   string   `json:"secret"`
-	Choice   string   `json:"choice"`
+	TrustProgram   bool     `json:"-"`
+	FilteredOutput bool     `json:"-"`
+	Values         []string `json:"values,omitempty"`
+	Remember       bool     `json:"remember"`
+	Source         string   `json:"source"`
+	Username       string   `json:"username"`
+	Secret         string   `json:"secret"`
+	Choice         string   `json:"choice"`
 }
 
 type Receipt struct {
@@ -92,6 +100,7 @@ type Broker struct {
 	server    *http.Server
 	cancel    context.CancelFunc
 	done      chan struct{}
+	terminal  *terminalIdentity
 }
 
 type approval struct {
@@ -102,6 +111,8 @@ type approval struct {
 }
 
 type decision struct {
+	api                         *apiRequest
+	filteredOutput              bool
 	fields                      []fieldBinding
 	values                      [][]byte
 	scope                       cacheScope
@@ -121,6 +132,7 @@ func openWith(dir string, inspect Inspect, sources providers, transport http.Rou
 		Handler:           http.HandlerFunc(b.serveHTTP),
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      4 * time.Minute,
 		MaxHeaderBytes:    8 << 10,
 		ErrorLog:          log.New(io.Discard, "", 0),
@@ -146,10 +158,13 @@ func (b *Broker) Close() {
 		b.discardLocked(scope)
 	}
 	b.pending = nil
+	terminal := b.terminal
+	b.terminal = nil
 	b.mu.Unlock()
 	b.cancel()
 	_ = b.server.Close()
 	<-b.done
+	terminal.remove()
 }
 
 func IdleState() BrokerState {
@@ -176,17 +191,51 @@ func (b *Broker) current(id string) bool {
 	return !b.closed && b.pending != nil && b.pending.view.ID == id && b.pending.ctx.Err() == nil
 }
 
+func (v BrokerApproval) IsProcess() bool {
+	return v.Input != nil && (v.Input.Kind == agentinput.Process || v.IsTerminal())
+}
+
+func (v BrokerApproval) IsTerminal() bool {
+	return v.Input != nil && v.Input.Kind == agentinput.Terminal
+}
+
 // ValidInput lets the prompt flag invalid entries before clearing the form.
 // Decide checks again and resolves opaque choices against the current review.
 func (v BrokerApproval) ValidInput(a BrokerAnswer) bool {
+	if a.FilteredOutput && (!v.IsProcess() || !v.Input.FilteredOutput || a.Source != "manual") {
+		return false
+	}
 	if a.Source == "deny" {
 		return !a.Remember
 	}
-	if !slices.Contains(v.Sources, a.Source) || len(a.Values) != len(v.Fields) || a.Remember && v.Session == "" {
+	if !slices.Contains(v.Sources, a.Source) || len(a.Values) != len(v.Fields) || a.Remember && (v.Session == "" || v.Method != "") {
 		return false
 	}
+	if v.Input != nil {
+		if a.Source != "manual" || a.Remember || a.Username != "" || a.Secret != "" || a.Choice != "" || a.TrustProgram != v.IsProcess() {
+			return false
+		}
+		for i, value := range a.Values {
+			if v.Fields[i].Placeholder != "" {
+				if value != "" || !v.IsProcess() {
+					return false
+				}
+				continue
+			}
+			if !v.Input.Accepts(i, value) {
+				return false
+			}
+		}
+		return true
+	}
 	for i, field := range v.Fields {
-		if !field.accepts(a.Values[i]) {
+		if field.Placeholder != "" {
+			if v.Method == "" || a.Values[i] != "" {
+				return false
+			}
+			continue
+		}
+		if !field.Accepts(a.Values[i]) {
 			return false
 		}
 	}
@@ -221,7 +270,7 @@ func (b *Broker) Decide(id string, a BrokerAnswer) error {
 	if !p.view.ValidInput(a) {
 		return errors.New("invalid_input")
 	}
-	d := decision{source: a.Source, username: a.Username}
+	d := decision{source: a.Source, username: a.Username, filteredOutput: a.FilteredOutput}
 	if a.Remember {
 		d.until = time.Now().Add(credentialLifetime)
 	}
@@ -250,16 +299,18 @@ func (b *Broker) Decide(id string, a BrokerAnswer) error {
 }
 
 func (b *Broker) authorize(ctx context.Context, host, resource, scheme string, scope cacheScope, form requestForm) (decision, bool) {
+	return b.review(ctx, scope, BrokerApproval{
+		Reason: form.reason, Fields: form.fields, SwitchAccount: form.switchAccount,
+		Session: scope.label(),
+		Host:    host, Resource: resource, ReusePath: form.reusePath, Scheme: scheme, Sources: b.sources.names(scheme),
+	})
+}
+
+func (b *Broker) review(ctx context.Context, scope cacheScope, view BrokerApproval) (decision, bool) {
 	ctx, cancel := context.WithTimeout(ctx, approvalTimeout)
 	defer cancel()
-	p := &approval{
-		ctx: ctx, decision: make(chan decision),
-		view: BrokerApproval{
-			Reason: form.reason, Fields: form.fields, SwitchAccount: form.switchAccount,
-			Agent: agentName(ctx), Session: scope.label(), ID: rand.Text(),
-			Host: host, Resource: resource, ReusePath: form.reusePath, Scheme: scheme, Sources: b.sources.names(scheme),
-		},
-	}
+	view.ID, view.Agent = rand.Text(), agentName(ctx)
+	p := &approval{ctx: ctx, decision: make(chan decision), view: view}
 	b.mu.Lock()
 	if b.closed || ctx.Err() != nil {
 		b.mu.Unlock()

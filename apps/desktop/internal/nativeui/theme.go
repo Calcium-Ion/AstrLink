@@ -22,6 +22,7 @@ type Palette struct {
 	Primary, PrimaryForeground, PrimaryFill, PrimaryFillForeground, PrimaryHover core.Color
 	Accent, AccentForeground                                                     core.Color
 	Positive, PositiveForeground, PositiveWash                                   core.Color
+	Mark, MarkForeground                                                         core.Color
 	Warning, WarningForeground, WarningWash                                      core.Color
 	Danger, DangerForeground, DangerWash, DangerFill, DangerFillForeground       core.Color
 	ChartBar, ChartBarMuted                                                      core.Color
@@ -40,6 +41,7 @@ func Theme(dark bool) Palette {
 		PrimaryFill: rgb(0x1d4d87), PrimaryFillForeground: rgb(0xffffff),
 		Accent: rgb(0xe8f1fb), AccentForeground: rgb(0x2456a0),
 		Positive: rgb(0x1f9d6b), PositiveForeground: rgb(0x14724f), PositiveWash: rgb(0xe9f7f1),
+		Mark: rgb(0xffe785), MarkForeground: rgb(0x503800),
 		Warning: rgb(0xd2911a), WarningForeground: rgb(0x8a6013), WarningWash: rgb(0xfcf4e4),
 		Danger: rgb(0xc2384f), DangerForeground: rgb(0xa52c43), DangerWash: rgb(0xfdeef1),
 		DangerFill: rgb(0xc2384f), DangerFillForeground: rgb(0xffffff),
@@ -52,6 +54,7 @@ func Theme(dark bool) Palette {
 			PrimaryFill: rgb(0x3d5f8a), PrimaryFillForeground: rgb(0xe4ebf4),
 			Accent: rgb(0x2b3849), AccentForeground: rgb(0xaac0dc),
 			Positive: rgb(0x78aa94), PositiveForeground: rgb(0x99bfac), PositiveWash: rgb(0x26362f),
+			Mark: rgb(0x69500e), MarkForeground: rgb(0xffec9f),
 			Warning: rgb(0xbfa16e), WarningForeground: rgb(0xcfb58d), WarningWash: rgb(0x373127),
 			Danger: rgb(0xcd8c96), DangerForeground: rgb(0xd5a0a8), DangerWash: rgb(0x38292e),
 			DangerFill: rgb(0x884453), DangerFillForeground: rgb(0xf3e5e8),

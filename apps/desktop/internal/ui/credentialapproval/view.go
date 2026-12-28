@@ -8,6 +8,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 
+	"github.com/QuantumNous/astrlink/desktop/internal/agentinput"
 	"github.com/QuantumNous/astrlink/desktop/internal/credentialbroker"
 	"github.com/QuantumNous/astrlink/desktop/internal/nativeui"
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
@@ -53,6 +54,24 @@ func (v view) hint(s string) core.Text {
 }
 
 func (v view) heading() string {
+	if v.request.Input.IsSudo() {
+		if v.request.Agent != "" {
+			return v.request.Agent + " · " + v.t("sudoRequest")
+		}
+		return v.t("sudoRequest")
+	}
+	if v.request.IsTerminal() {
+		if v.request.Agent == "" {
+			return v.t("terminalRequest")
+		}
+		return v.t("agentTerminal", "agent", v.request.Agent)
+	}
+	if v.request.IsProcess() {
+		if v.request.Agent == "" {
+			return v.t("reviewCommand")
+		}
+		return v.t("agentCommand", "agent", v.request.Agent)
+	}
 	if v.request.Agent != "" {
 		return v.t("agentRequest", "agent", v.request.Agent)
 	}
@@ -66,25 +85,143 @@ func (v view) heading() string {
 	}
 }
 
-func (v view) body(cx *core.Scope) core.Node {
+func (v view) commandDetails(cx *core.Scope) core.Group {
+	r, p := v.request, v.p
+	entry, resolved, linked := strings.Cut(r.Host, " → ")
+	program := v.text(entry)
+	program.TestID, program.Style.FontWeight, program.Selectable = "credential.program", core.FontWeightSemibold, core.SelectableOn
+	info := core.Group{nativeui.Divider(p), v.hint(v.t("program")), program}
+	if linked {
+		actual := v.hint("→ " + resolved)
+		actual.TestID, actual.Selectable = "credential.resolved", core.SelectableOn
+		info = append(info, actual)
+	}
+	if args := r.Input.PreviewArguments(); len(args) != 0 {
+		line := v.text("")
+		line.TestID, line.Selectable = "credential.args", core.SelectableOn
+		for i, arg := range args {
+			if i != 0 {
+				line.Spans = append(line.Spans, core.Span{Content: " "})
+			}
+			span := core.Span{Content: arg.Text}
+			if arg.IsField {
+				span = nativeui.Mark(p, arg.Text)
+			}
+			line.Spans = append(line.Spans, span)
+		}
+		info = append(info, v.hint(v.t("arguments")), line)
+	}
+	if ids := r.Input.StdinIDs(); len(ids) > 0 {
+		line := v.text("")
+		line.TestID, line.Selectable = "credential.stdin", core.SelectableOn
+		for i, id := range ids {
+			if i != 0 {
+				line.Spans = append(line.Spans, core.Span{Content: "\n"})
+			}
+			line.Spans = append(line.Spans, core.Span{Content: v.t("toStdin", "position", strconv.Itoa(i+1)) + "  ", Style: core.Style{Color: p.Secondary, FontSize: p.Font.XS}}, nativeui.Mark(p, "{"+id+"}"))
+		}
+		info = append(info, line)
+	}
+	if prompt := r.Input.Prompt; prompt != nil && !r.Input.IsSudo() {
+		line := v.text("")
+		line.TestID, line.Selectable = "credential.prompt", core.SelectableOn
+		line.Spans = []core.Span{{Content: strconv.Quote(prompt.Match) + "  →  "}, nativeui.Mark(p, "{"+prompt.Field+"}")}
+		title := v.t("promptMatch")
+		if n := len(r.Input.Prompts); n > 1 {
+			title = v.t("promptStep", "current", strconv.Itoa(r.Input.Destinations[0].Position), "total", strconv.Itoa(n))
+		}
+		info = append(info, v.hint(title), line)
+	}
+	if r.Input.FilteredOutput {
+		info = append(info, nativeui.CheckboxRow(cx, p, nativeui.CheckboxRowProps{
+			TestID: "credential.output", Title: v.t("filteredOutput"), Description: v.t("filteredOutputHint"), Checked: v.filteredOutput.Get, OnChange: v.filteredOutput.Set, Disabled: v.busy.Get,
+		}))
+	} else {
+		info = append(info, v.hint(v.t("statusOnly")))
+	}
+	return info
+}
+
+// Only references in the validated plan are highlighted. User-provided
+// values never participate in the preview or its copyable representation.
+func (v view) destination(field credentialbroker.InputField, delivery string) core.Text {
+	line := v.hint(delivery)
+	if v.request.IsProcess() || v.request.Method != "" && field.ID != "" {
+		line.Content = ""
+		line.Spans = []core.Span{nativeui.Mark(v.p, "{"+field.ID+"}"), {Content: " · " + delivery}}
+	}
+	return line
+}
+
+func (v view) requestDetails(cx *core.Scope) core.Group {
 	r, p := v.request, v.p
 	heading := v.text(v.heading())
 	heading.Role, heading.Style.FontWeight = core.RoleHeader, core.FontWeightSemibold
+	if r.Input != nil {
+		reason := v.text(r.Reason)
+		reason.Selectable = core.SelectableOn
+		info := core.Group{nativeui.Badge(p, v.t(r.Input.Kind)+" · "+r.Resource, nativeui.ToneNeutral), v.hint(v.t("reason")), reason}
+		warning := "placeholderWarning"
+		if r.IsProcess() {
+			info = append(info, v.commandDetails(cx)...)
+			warning = "processWarning"
+			if r.IsTerminal() {
+				warning = "terminalWarning"
+				if r.Input.IsSudo() {
+					warning = "sudoWarning"
+				} else if r.Input.Prompt != nil {
+					warning = "promptWarning"
+				}
+			}
+		}
+		return core.Group{heading, nativeui.DetailCard(p, "credential.request", info...),
+			nativeui.RiskCallout(cx, p, nativeui.RiskCalloutProps{TestID: "credential.warning", Body: v.t(warning), Tone: nativeui.ToneDanger})}
+	}
 	host := v.text("https://" + r.Host)
 	host.Style.FontWeight = core.FontWeightSemibold
-	resource, reason := v.hint("GET "+r.Resource), v.text(r.Reason)
+	method := r.Method
+	if method == "" {
+		method = "GET"
+	}
+	resource, reason := v.hint(method+" "+r.Resource), v.text(r.Reason)
+	resource.TestID = "credential.resource"
 	host.Selectable, resource.Selectable, reason.Selectable = core.SelectableOn, core.SelectableOn, core.SelectableOn
 	header := map[string]string{"bearer": "Authorization · Bearer", "basic": "Authorization · Basic", "api-key": "X-API-Key"}[r.Scheme]
 	if header == "" {
 		header = v.t("customFields")
 	}
-	body := core.Group{
-		heading,
-		nativeui.DetailCard(p, "credential.request",
-			host, resource, nativeui.Badge(p, header, nativeui.ToneNeutral),
-			nativeui.Divider(p), v.hint(v.t("reason")), reason),
-		nativeui.RiskCallout(cx, p, nativeui.RiskCalloutProps{TestID: "credential.warning", Body: v.t("warning")}),
+	destination := core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, AlignItems: core.AlignCenter, Gap: 6},
+		Children: []core.Node{nativeui.Badge(p, header, nativeui.ToneNeutral)}}
+	var ids []string
+	switch r.Scheme {
+	case "bearer", "api-key":
+		ids = []string{"api_key"}
+	case "basic":
+		ids = []string{"username", "password"}
 	}
+	for _, id := range ids {
+		token := v.hint("")
+		token.TestID = "credential.header." + id
+		token.Spans = []core.Span{nativeui.Mark(p, "{"+id+"}")}
+		destination.Children = append(destination.Children, token)
+	}
+	info := core.Group{host, resource, destination, nativeui.Divider(p), v.hint(v.t("reason")), reason}
+	if r.BodyPreview != "" {
+		body := v.text(r.BodyPreview)
+		body.TestID, body.Selectable = "credential.body", core.SelectableOn
+		info = append(info, nativeui.Divider(p), v.hint(v.t("jsonBody")), body)
+	}
+	warn := nativeui.RiskCalloutProps{TestID: "credential.warning", Body: v.t("warning")}
+	if method != "GET" {
+		warn.Body = v.t("writeWarning", "method", method)
+		warn.Tone = nativeui.ToneDanger
+	}
+	return core.Group{heading, nativeui.DetailCard(p, "credential.request", info...), nativeui.RiskCallout(cx, p, warn)}
+}
+
+func (v view) body(cx *core.Scope) core.Node {
+	r, p := v.request, v.p
+	body := v.requestDetails(cx)
 	if r.SwitchAccount && r.Session != "" {
 		body = append(body, nativeui.RiskCallout(cx, p, nativeui.RiskCalloutProps{TestID: "credential.switchAccount", Body: v.t("switchAccount"), Tone: nativeui.ToneDanger}))
 	}
@@ -101,10 +238,45 @@ func (v view) body(cx *core.Scope) core.Node {
 			target = new(core.Ref)
 			ref = target
 		}
-		control := v.input(cx, "credential.field."+strconv.Itoa(i), field, v.values[i], ref)
+		delivery := field.Header
+		if i < len(r.BodyPaths) && r.BodyPaths[i] != "" {
+			delivery = "JSON · " + r.BodyPaths[i]
+		}
+		if r.Input != nil {
+			dest := r.Input.Destinations[i]
+			delivery = v.t("toPlaceholder")
+			switch dest.Kind {
+			case agentinput.Argument:
+				delivery = v.t("toArgument", "position", strconv.Itoa(dest.Position))
+			case agentinput.Stdin:
+				delivery = v.t("toStdin", "position", strconv.Itoa(dest.Position))
+			case agentinput.Prompt:
+				delivery = v.t("toPrompt")
+				if r.Input.IsSudo() {
+					field.Label = v.t("password")
+				}
+				if r.Input.Prompt.Via == agentinput.Askpass {
+					delivery = v.t("toAskpass")
+				}
+			}
+			if !r.IsProcess() {
+				delivery = field.ID + " · " + delivery
+			}
+		}
+		if field.Placeholder != "" {
+			body = append(body, nativeui.DetailCard(p, "credential.protected."+strconv.Itoa(i),
+				v.text(field.Label), v.destination(field, delivery), v.hint(v.t("protectedSource"))))
+			continue
+		}
+		control := v.input(cx, "credential.field."+strconv.Itoa(i), field, v.values[i], ref, delivery)
 		body = append(body, control)
 	}
 	body = append(body, v.sources(cx, target))
+	if r.IsProcess() && !r.IsTerminal() {
+		body = append(body, nativeui.CheckboxRow(cx, p, nativeui.CheckboxRowProps{
+			TestID: "credential.trust", Title: v.t("trustProgram"), Checked: v.trustProgram.Get, Disabled: v.busy.Get, OnChange: v.trustProgram.Set,
+		}))
+	}
 	if r.Session != "" {
 		path, _, _ := strings.Cut(r.Resource, "?")
 		if r.ReusePath != "" {
@@ -125,7 +297,7 @@ func (v view) body(cx *core.Scope) core.Node {
 	return body
 }
 
-func (v view) input(cx *core.Scope, id string, field credentialbroker.InputField, value *core.Signal[string], ref *core.Ref) core.Node {
+func (v view) input(cx *core.Scope, id string, field credentialbroker.InputField, value *core.Signal[string], ref *core.Ref, delivery string) core.Node {
 	change := func(s string) {
 		if !v.busy.Get() {
 			value.Set(s)
@@ -160,8 +332,10 @@ func (v view) input(cx *core.Scope, id string, field credentialbroker.InputField
 	label := v.text(field.Label)
 	label.Style.FontWeight = core.FontWeightMedium
 	row := core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 6}, Children: []core.Node{label}}
-	if field.Header != "" {
-		row.Children = append(row.Children, nativeui.Badge(v.p, field.Header, nativeui.ToneNeutral))
+	if v.request.IsProcess() || v.request.Method != "" && field.ID != "" {
+		row.Children = append(row.Children, v.destination(field, delivery))
+	} else if delivery != "" {
+		row.Children = append(row.Children, nativeui.Badge(v.p, delivery, nativeui.ToneNeutral))
 	}
 	group := core.View{Style: core.Style{Gap: 4, MinWidth: core.Pt(0)}, Children: []core.Node{row}}
 	if field.Hint != "" {
@@ -185,6 +359,21 @@ func (v view) footer(cx *core.Scope) core.Node {
 	allow := nativeui.ActionButton(cx, v.p, nativeui.ActionButtonProps{
 		TestID: "credential.allow", OnPress: func() { v.submit(true) },
 		LabelFunc: func() string {
+			if v.request.Method != "" {
+				return v.t("sendOnce", "method", v.request.Method)
+			}
+			if v.request.IsTerminal() {
+				if v.request.Input.Prompt != nil {
+					return v.t("fillOnce")
+				}
+				return v.t("fillAndRun")
+			}
+			if v.request.IsProcess() {
+				return v.t("runOnce")
+			}
+			if v.request.Input != nil {
+				return v.t("createPlaceholder")
+			}
 			if v.remember.Get() {
 				return v.t("allow15")
 			}
@@ -224,7 +413,7 @@ func (v view) sources(cx *core.Scope, target *core.Ref) core.Node {
 		nodes = append(nodes, buttons)
 	}
 	if v.request.Scheme == "basic" {
-		nodes = append(nodes, v.input(cx, "credential.username", credentialbroker.InputField{Type: "text", Label: v.t("username")}, v.username, nil))
+		nodes = append(nodes, v.input(cx, "credential.username", credentialbroker.InputField{Type: "text", Label: v.t("username")}, v.username, nil, ""))
 	}
 	return append(nodes, core.Dynamic(func(cx *core.Scope) core.Node {
 		switch v.source.Get() {
@@ -245,7 +434,7 @@ func (v view) manual(cx *core.Scope, target *core.Ref, managers []string) core.N
 		if v.request.Scheme == "basic" {
 			label = v.t("password")
 		}
-		nodes = append(nodes, v.input(cx, "credential.secret", credentialbroker.InputField{Type: "secret", Label: label}, v.secret, target))
+		nodes = append(nodes, v.input(cx, "credential.secret", credentialbroker.InputField{Type: "secret", Label: label}, v.secret, target, ""))
 	}
 	if len(managers) == 0 || target == nil {
 		return nodes

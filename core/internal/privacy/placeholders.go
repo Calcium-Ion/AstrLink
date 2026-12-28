@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	placeholderTokenHexLength   = 16
+	placeholderTokenHexLength   = contract.PrivacyTokenHexLength
 	placeholderNaturalHexLength = 12
 	placeholderDerivationTrials = 64
 )
@@ -135,7 +135,7 @@ func (allocator *placeholderAllocator) exhaustedKinds() map[Kind]bool {
 func (allocator *placeholderAllocator) allocateToken(kind Kind, value string) (string, error) {
 	for trial := range placeholderDerivationTrials {
 		suffix := allocator.derive(kind, value, trial, placeholderTokenHexLength)
-		candidate := withPlaceholderSuffix(replacementFor(kind), suffix)
+		candidate := contract.PrivacyToken(replacementFor(kind), suffix)
 		if allocator.reserve(candidate, "") {
 			return candidate, nil
 		}
@@ -212,13 +212,6 @@ func (allocator *placeholderAllocator) derive(
 	mac.Write([]byte{0})
 	mac.Write([]byte{byte(trial >> 8), byte(trial)})
 	return hex.EncodeToString(mac.Sum(nil))[:hexLength]
-}
-
-func withPlaceholderSuffix(base, suffix string) string {
-	if strings.HasPrefix(base, "<") && strings.HasSuffix(base, ">") {
-		return base[:len(base)-1] + "_" + suffix + ">"
-	}
-	return base + "_" + suffix
 }
 
 // naturalPlaceholderDomain sits under the .invalid TLD that RFC 2606 reserves

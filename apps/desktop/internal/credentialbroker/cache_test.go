@@ -384,7 +384,7 @@ func testAgentCurl(t *testing.T, agent, env string) {
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	srv := &http.Server{Handler: http.HandlerFunc(b.serveHTTP), BaseContext: func(net.Listener) context.Context {
-		return context.WithValue(ctx, peerKey{}, processIdentity{42, 400, agent})
+		return context.WithValue(context.WithValue(ctx, localUserKey{}, true), peerKey{}, processIdentity{42, 400, agent})
 	}}
 	stopped := make(chan error, 1)
 	go func() { stopped <- srv.Serve(l) }()
@@ -395,7 +395,7 @@ func testAgentCurl(t *testing.T, agent, env string) {
 	}
 	run := func(id, path, reason string, prompt, allow bool, flags ...string) string {
 		t.Helper()
-		args := append([]string{"../agents/bundle/api-authorization/scripts/request.sh"}, flags...)
+		args := append([]string{"../agents/bundle/astrlink-private-input/scripts/request.sh"}, flags...)
 		args = append(args, "/bearer/api.example.com/v1/"+path, reason, `[{"label":"公司编号","type":"text","header":"X-Company-ID"}]`)
 		cmd := exec.CommandContext(ctx, "sh", args...)
 		cmd.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), env + "=" + id}
@@ -479,11 +479,19 @@ func testAgentCurl(t *testing.T, agent, env string) {
 	if calls.Load() != 5 {
 		t.Fatal("unexpected number of forwarded requests")
 	}
+	checkPrivateSkill(t, b, prompts, func(ctx context.Context, spec string) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, "sh", "../agents/bundle/astrlink-private-input/scripts/request.sh", "/input", spec)
+		cmd.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), env + "=" + testThread}
+		if agent != "codex" {
+			cmd.Env = append(cmd.Env, "CODEX_THREAD_ID="+otherThread)
+		}
+		return cmd
+	})
 	t.Log("A balance approved, A payments explicitly reused, missing selection prompted, B switch approved, stale A blocked, B payments explicitly reused")
 }
 
 func TestHelperRejectsAmbiguousReuse(t *testing.T) {
-	const helper = "../agents/bundle/api-authorization/scripts/request.sh"
+	const helper = "../agents/bundle/astrlink-private-input/scripts/request.sh"
 	const ref = "alr_ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 	for _, flags := range [][]string{
 		{"--reuse"}, {"--reuse", ""}, {"--reuse", "true"}, {"--reuse", ref + "\ninvalid"},

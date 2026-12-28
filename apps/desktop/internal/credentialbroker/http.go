@@ -12,11 +12,13 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/QuantumNous/astrlink/core/contract"
+	"github.com/QuantumNous/astrlink/desktop/internal/agentinput"
 )
 
 // Check the resolved address at connect time, not in a separate DNS lookup.
@@ -121,6 +123,42 @@ func target(r *http.Request) (string, *url.URL) {
 	return scheme, &url.URL{Scheme: "https", Host: host, Path: "/" + suffix, RawQuery: query.Encode()}
 }
 
+func (b *Broker) capabilities() map[string]any {
+	// Preserve the original GET metadata for installed clients. The structured
+	// API and terminal are separate, explicitly discoverable contracts.
+	caps := map[string]any{
+		"method": "GET", "protocol": "https", "authentication": []string{"bearer", "api-key", "basic", "fields"},
+		"reason_required": true, "field_types": []string{"text", "secret", "number", "select"},
+		"field_target": "header", "max_fields": agentinput.MaxFields, "approval": "each_request",
+		"optional_session_seconds": int(credentialLifetime.Seconds()), "switch_account": true,
+		"reuse": "explicit_ref", "reuse_scope": "same_path_or_sibling_endpoint_and_same_query",
+		"api": map[string]any{
+			"path": "/api", "methods": []string{"GET", "POST", "PUT", "PATCH", "DELETE"},
+			"body": "json", "approval": "once", "reuse": false,
+		},
+		"input": map[string]any{
+			"path": "/input", "targets": []string{"placeholder", "process"},
+			"bindings": []string{"placeholder", "argument", "stdin"}, "process_output": []string{"status", "filtered"},
+			"output_limit_per_stream": agentinput.MaxOutput, "placeholder_lifetime_seconds": int(credentialLifetime.Seconds()),
+			"placeholder_use": "same_session_once_approved_stdin", "placeholder_targets": []string{"stdin", "prompt", "header", "json"},
+			"secrets": "stdin_only", "reuse": false,
+		},
+	}
+	if b.terminalHost() != nil {
+		terminal := map[string]any{
+			"path": "/terminal", "target": "terminal", "prompt": []string{"askpass", "stdin"},
+			"match": "exact_line_once", "max_prompts": agentinput.MaxFields, "output": "filtered",
+		}
+		if agentinput.HasNativeSudo() {
+			terminal["sudo_askpass"] = true
+		} else if runtime.GOOS == "windows" {
+			terminal["wsl_sudo_askpass"] = true
+		}
+		caps["terminal"] = terminal
+	}
+	return caps
+}
+
 func (b *Broker) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
@@ -129,14 +167,22 @@ func (b *Broker) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": code})
 	}
-	if r.Method != "GET" || r.Host != "localhost" || r.URL.IsAbs() || r.URL.Host != "" ||
-		r.ContentLength != 0 || len(r.TransferEncoding) > 0 || r.URL.RawPath != "" || len(r.RequestURI) > 4096 ||
+	if r.Host != "localhost" || r.URL.IsAbs() || r.URL.Host != "" ||
+		len(r.TransferEncoding) > 0 || r.URL.RawPath != "" || len(r.RequestURI) > 4096 ||
 		r.Header.Get("Authorization") != "" || r.Header.Get("Proxy-Authorization") != "" || r.Header.Get("Cookie") != "" {
 		reject(403, "request_not_allowed")
 		return
 	}
+	if r.Method == http.MethodPost && (r.RequestURI == "/v2/input" || r.RequestURI == terminalPath || r.RequestURI == apiPath) {
+		b.serveInput(w, r, reject)
+		return
+	}
+	if r.Method != "GET" || r.ContentLength != 0 {
+		reject(403, "request_not_allowed")
+		return
+	}
 	if r.URL.Path == "/capabilities" && r.URL.RawQuery == "" {
-		_, _ = io.WriteString(w, `{"method":"GET","protocol":"https","authentication":["bearer","api-key","basic","fields"],"reason_required":true,"field_types":["text","secret","number","select"],"field_target":"header","max_fields":6,"approval":"each_request","optional_session_seconds":900,"switch_account":true,"reuse":"explicit_ref","reuse_scope":"same_path_or_sibling_endpoint_and_same_query"}`)
+		_ = json.NewEncoder(w).Encode(b.capabilities())
 		return
 	}
 	scheme, dest := target(r)
@@ -149,15 +195,11 @@ func (b *Broker) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		reject(400, problem)
 		return
 	}
-	b.mu.Lock()
-	if b.closed || b.busy {
-		b.mu.Unlock()
+	if !b.beginRequest() {
 		reject(429, "request_busy")
 		return
 	}
-	b.busy = true
-	b.mu.Unlock()
-	defer func() { b.mu.Lock(); b.busy = false; b.mu.Unlock() }()
+	defer b.endRequest()
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	if len(r.Header.Values(wslHeader)) > 0 || len(r.Header.Values(wslPeerHeader)) > 0 {
@@ -245,11 +287,27 @@ func (b *Broker) forward(ctx context.Context, dest *url.URL, scheme string, d de
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, dest.String(), nil)
+	method := http.MethodGet
+	var payload io.Reader
+	if d.api != nil {
+		method = d.api.Method
+		if d.api.Body != nil {
+			raw, err := d.api.render(d.values)
+			if err != nil {
+				return 400, nil, "invalid_input"
+			}
+			defer clear(raw)
+			payload = bytes.NewReader(raw)
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, method, dest.String(), payload)
 	if err != nil {
 		return 502, nil, "upstream_failed"
 	}
 	req.Header.Set("Accept", "application/json")
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	switch scheme {
 	case "basic":
 		req.SetBasicAuth(d.username, string(key))
@@ -259,7 +317,9 @@ func (b *Broker) forward(ctx context.Context, dest *url.URL, scheme string, d de
 		req.Header.Set("Authorization", "Bearer "+string(key))
 	}
 	for i, field := range d.fields {
-		req.Header.Set(field.Header, string(d.values[i]))
+		if field.Header != "" {
+			req.Header.Set(field.Header, string(d.values[i]))
+		}
 	}
 	resp, err := b.transport.RoundTrip(req)
 	if err != nil {
@@ -276,12 +336,19 @@ func (b *Broker) forward(ctx context.Context, dest *url.URL, scheme string, d de
 	}
 	const limit = contract.MaxPolicyDryRunSampleBytes
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	defer clear(raw)
 	if err != nil || len(raw) > limit {
 		return 502, nil, "invalid_response"
 	}
+	if ctx.Err() != nil {
+		return 403, nil, "denied"
+	}
+	if d.api != nil && len(raw) == 0 {
+		return resp.StatusCode, []byte("null"), "forwarded"
+	}
 	// Block reflected credentials before even local policy inspection. Normalize
 	// escapes and check the transmitted Basic value as well as the password.
-	body := jsontext.Value(raw)
+	body := jsontext.Value(bytes.Clone(raw))
 	reflected := func(data []byte) bool {
 		for _, value := range d.values {
 			if containsInput(data, value) {
@@ -302,6 +369,9 @@ func (b *Broker) forward(ctx context.Context, dest *url.URL, scheme string, d de
 	if body.Format() != nil || reflected(body) {
 		return 502, nil, "response_blocked"
 	}
+	if b.inspect == nil {
+		return 502, nil, "privacy_blocked"
+	}
 	filtered, err := b.inspect(ctx, body)
 	if err != nil || !jsontext.Value(filtered).IsValid() || reflected(filtered) {
 		return 502, nil, "privacy_blocked"
@@ -309,7 +379,7 @@ func (b *Broker) forward(ctx context.Context, dest *url.URL, scheme string, d de
 	if ctx.Err() != nil {
 		return 403, nil, "denied"
 	}
-	if !d.until.IsZero() && resp.StatusCode/100 == 2 {
+	if d.api == nil && !d.until.IsZero() && resp.StatusCode/100 == 2 {
 		if ref := b.remember(d.scope, d.until, d.username, key, d.values...); ref != "" {
 			// Local metadata is never read from the upstream response.
 			reply.Set(refHeader, ref)

@@ -9,8 +9,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"unicode"
-	"unicode/utf8"
+
+	"github.com/QuantumNous/astrlink/desktop/internal/agentinput"
 )
 
 const (
@@ -23,13 +23,7 @@ const (
 
 // Descriptors are untrusted display text plus a constrained destination.
 // They never carry defaults, executable content, vault selectors or answers.
-type InputField struct {
-	Label   string   `json:"label"`
-	Type    string   `json:"type"`
-	Header  string   `json:"header"`
-	Hint    string   `json:"hint,omitempty"`
-	Options []string `json:"options,omitempty"`
-}
+type InputField = agentinput.Field
 
 type requestForm struct {
 	switchAccount bool
@@ -39,22 +33,11 @@ type requestForm struct {
 	fields        []InputField
 }
 
-func visibleText(s string, limit int) bool {
-	if s == "" || strings.TrimSpace(s) != s || !utf8.ValidString(s) || utf8.RuneCountInString(s) > limit {
-		return false
-	}
-	for _, r := range s {
-		if !unicode.IsPrint(r) {
-			return false
-		}
-	}
-	return true
-}
+func visibleText(s string, limit int) bool { return agentinput.Visible(s, limit) }
 
 var (
-	refPattern  = regexp.MustCompile(`^alr_[A-Z2-7]{26,64}$`)
-	headerName  = regexp.MustCompile(`^X-[A-Za-z0-9]+(-[A-Za-z0-9]+)*$`)
-	numberValue = regexp.MustCompile(`^-?[0-9]+(\.[0-9]+)?$`)
+	refPattern = regexp.MustCompile(`^alr_[A-Z2-7]{26,64}$`)
+	headerName = regexp.MustCompile(`^X-[A-Za-z0-9]+(-[A-Za-z0-9]+)*$`)
 )
 
 // Keep the local namespace, HTTP control, routing, client identity and
@@ -96,7 +79,7 @@ func parseForm(h http.Header, scheme string) (requestForm, string) {
 	if len(raw) == 0 && scheme != "fields" {
 		return form, ""
 	}
-	if len(raw) != 1 || len(raw[0]) > 4096 || json.Unmarshal([]byte(raw[0]), &form.fields, json.RejectUnknownMembers(true)) != nil || len(form.fields) == 0 || len(form.fields) > 6 {
+	if len(raw) != 1 || len(raw[0]) > 4096 || json.Unmarshal([]byte(raw[0]), &form.fields, json.RejectUnknownMembers(true)) != nil || len(form.fields) == 0 || len(form.fields) > agentinput.MaxFields {
 		return requestForm{}, "invalid_fields"
 	}
 	headers := map[string]bool{}
@@ -105,27 +88,10 @@ func parseForm(h http.Header, scheme string) (requestForm, string) {
 		f := &form.fields[i]
 		f.Header = http.CanonicalHeaderKey(f.Header)
 		label := strings.ToLower(f.Label)
-		if !visibleText(f.Label, 40) || f.Hint != "" && !visibleText(f.Hint, 96) || !serviceHeader(f.Header) || headers[f.Header] || labels[label] {
+		if !f.Valid() || f.ID != "" || f.Placeholder != "" || !serviceHeader(f.Header) || headers[f.Header] || labels[label] {
 			return requestForm{}, "invalid_fields"
 		}
 		headers[f.Header], labels[label] = true, true
-		switch f.Type {
-		case "text", "secret", "number":
-			if f.Options != nil {
-				return requestForm{}, "invalid_fields"
-			}
-		case "select":
-			if len(f.Options) < 2 || len(f.Options) > 12 {
-				return requestForm{}, "invalid_fields"
-			}
-			for j, value := range f.Options {
-				if !visibleText(value, 64) || slices.Contains(f.Options[:j], value) {
-					return requestForm{}, "invalid_fields"
-				}
-			}
-		default:
-			return requestForm{}, "invalid_fields"
-		}
 	}
 	return form, ""
 }
@@ -155,23 +121,6 @@ func (f requestForm) bindings() ([]fieldBinding, [32]byte) {
 	// the reason nor the labels/hints are authority to access a credential.
 	schema, _ := json.Marshal(bindings)
 	return bindings, sha256.Sum256(schema)
-}
-
-func (f InputField) accepts(value string) bool {
-	if len(value) > maxKeyBytes || !visibleText(value, maxKeyBytes) {
-		return false
-	}
-	switch f.Type {
-	case "number":
-		return len(value) <= 64 && numberValue.MatchString(value)
-	case "select":
-		return slices.Contains(f.Options, value)
-	case "text":
-		return len(value) <= 512
-	case "secret":
-		return true
-	}
-	return false
 }
 
 func (d decision) clearInputs() {

@@ -128,12 +128,7 @@ func (a *App) Services() []any {
 	return []any{MainWindow{a}, Files{a}, Currency{a}, Tray{a}, TrajectoryInspector{a}, Toys{a}}
 }
 
-func (a *App) prefs() prefs.Preferences {
-	if store := a.h.PreferencesStore(); store != nil {
-		return store.Values()
-	}
-	return prefs.Preferences{Locale: prefs.SystemLocale()}
-}
+func (a *App) prefs() prefs.Preferences { return a.h.NativePreferences() }
 
 func (a *App) locale() prefs.Locale { return a.prefs().Locale }
 

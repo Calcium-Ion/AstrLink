@@ -7,6 +7,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func peerImage(pid int) string {
+	image, _ := os.Readlink("/proc/" + strconv.Itoa(pid) + "/exe")
+	return image
+}
+
 func peerPID(fd int) int {
 	u, err := unix.GetsockoptUcred(fd, unix.SOL_SOCKET, unix.SO_PEERCRED)
 	if err != nil || int(u.Uid) != os.Getuid() {

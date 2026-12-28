@@ -222,7 +222,7 @@ describe("AgentDebugSettings", () => {
               skills: [
                 ...tool.skills,
                 {
-                  id: "api-authorization",
+                  id: "astrlink-private-input",
                   installed: true,
                   preview_paths: [],
                   update: { state: "available", from: "0.2.0", to: "0.3.0" },
@@ -233,16 +233,17 @@ describe("AgentDebugSettings", () => {
       ),
     });
     await act(async () => root.render(<AgentDebugSettings />));
+    expect(container.textContent).toContain("识别到当前会话后");
     const cell = [...container.querySelectorAll("tbody tr")]
       .find((row) => row.textContent?.includes("Cursor"))
       ?.querySelectorAll("td")[1];
     expect(cell?.textContent).toBe("已安装");
     await act(async () => button("更新 Skill").click());
     const dialog = document.querySelector('[role="alertdialog"]')!;
-    expect(dialog.textContent).toContain("更新「向你申请密码和密钥」Skill");
+    expect(dialog.textContent).toContain("更新「私密输入」Skill");
     await act(async () => button("为 1 个 Agent 更新", dialog).click());
     expect(bridge.installAgentDebug).toHaveBeenCalledExactlyOnceWith(
-      ["api-authorization"],
+      ["astrlink-private-input"],
       local("cursor"),
     );
     // The mock still reports an available update after the install.
@@ -365,10 +366,13 @@ describe("AgentDebugSettings", () => {
 
     const dialog = document.querySelector("[role='alertdialog']");
     const requestSkill = dialog
-      ?.querySelector("#agent-skill-api-authorization")
+      ?.querySelector("#agent-skill-astrlink-private-input")
       ?.closest("label");
-    expect(requestSkill?.textContent).toContain("向你申请密码和密钥");
-    expect(requestSkill?.textContent).toContain("填写内容只发给你批准的网站");
+    expect(requestSkill?.textContent).toContain("私密输入");
+    expect(requestSkill?.textContent).toContain(
+      "在 AstrLink 弹窗里输入密码或密钥",
+    );
+    expect(requestSkill?.textContent).toContain("不会发给 Agent");
     const confirm = dialog
       ? [...dialog.querySelectorAll("button")].find(
           (button) => button.textContent === "安装到 3 个 Agent",
@@ -766,7 +770,7 @@ describe("AgentDebugSettings", () => {
       "true",
     );
     const passwordSkill = dialog.querySelector<HTMLButtonElement>(
-      "#agent-skill-api-authorization",
+      "#agent-skill-astrlink-private-input",
     )!;
     await act(async () => passwordSkill.click());
     expect(checkbox("wsl-Ubuntu-codex-pi").getAttribute("aria-checked")).toBe(

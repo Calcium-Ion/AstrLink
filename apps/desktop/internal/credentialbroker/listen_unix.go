@@ -72,6 +72,10 @@ func peerContext(ctx context.Context, conn net.Conn) context.Context {
 	if err := raw.Control(func(fd uintptr) { pid = peerPID(int(fd)) }); err != nil {
 		return ctx
 	}
+	if pid > 1 {
+		ctx = context.WithValue(ctx, localUserKey{}, true)
+		ctx = context.WithValue(ctx, terminalPIDKey{}, pid)
+	}
 	if owner, ok := agentAncestor(pid, processInfo); ok {
 		return context.WithValue(ctx, peerKey{}, owner)
 	}

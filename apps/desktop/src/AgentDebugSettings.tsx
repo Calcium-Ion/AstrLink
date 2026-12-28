@@ -46,7 +46,10 @@ import { i18n, useT } from "./i18n";
 import { notify } from "./notify";
 import { PageHeader } from "./PageHeader";
 import {
+  inputRenamed,
   skillUpdateApplied,
+  skillUpdateLabel,
+  skillUpdateNotice,
   skillUpdates,
   type UpdateGroup,
 } from "./skill-updates";
@@ -59,11 +62,11 @@ import {
 const updateOrder = { available: 0, modified: 1, updated: 2 };
 const updateNotes: Record<string, string> = {
   "acp-delegate/0.3.1": "agentDebug.updates.roleGroups",
-  "api-authorization/0.3.0": "agentDebug.updates.sessionSupport",
-  "api-authorization/0.4.0": "agentDebug.updates.fieldSupport",
-  "api-authorization/0.5.0": "agentDebug.updates.reuseScope",
-  "api-authorization/0.6.0": "agentDebug.updates.explicitReuse",
-  "api-authorization/0.7.0": "agentDebug.updates.urlScope",
+  "astrlink-private-input/0.3.0": "agentDebug.updates.sessionSupport",
+  "astrlink-private-input/0.4.0": "agentDebug.updates.fieldSupport",
+  "astrlink-private-input/0.5.0": "agentDebug.updates.reuseScope",
+  "astrlink-private-input/0.6.0": "agentDebug.updates.explicitReuse",
+  "astrlink-private-input/0.7.0": "agentDebug.updates.urlScope",
 };
 
 function messageOf(error: unknown): string {
@@ -200,7 +203,7 @@ export function AgentDebugSettings({
           return;
         }
         notify.success(
-          t("agentDebug.updates.updatedNotice", {
+          t(skillUpdateNotice({ ...update, state: "updated" }), {
             name: t(`agentDebug.skills.${update.id}.name`),
             version: update.to,
           }),
@@ -335,9 +338,11 @@ export function AgentDebugSettings({
             role="region"
           >
             {updates.map((update) => {
-              const { id, key, state, from, to, tools } = update;
-              const note =
-                updateNotes[`${id}/${to}`] ?? `agentDebug.skills.${id}.scope`;
+              const { id, key, state, to, tools } = update;
+              const note = inputRenamed(update)
+                ? "agentDebug.updates.privateInput"
+                : (updateNotes[`${id}/${to}`] ??
+                  `agentDebug.skills.${id}.scope`);
               const names = tools
                 .map((tool) =>
                   [catalogClientName(skillClientId(tool.id)), tool.wsl]
@@ -356,7 +361,7 @@ export function AgentDebugSettings({
                       </StatusBadge>
                       <strong>{t(`agentDebug.skills.${id}.name`)} Skill</strong>
                       <span className="text-xs text-text-secondary tabular-nums">
-                        {from} → {to}
+                        {skillUpdateLabel(update)}
                       </span>
                     </div>
                     <p className="text-xs leading-relaxed text-text-secondary [overflow-wrap:anywhere]">

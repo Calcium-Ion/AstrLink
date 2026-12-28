@@ -1,10 +1,12 @@
 {
   "broker": {
-    "installBody": "新开会话后，Agent 可在独立窗口说明用途，请你填写密码、密钥或公司编号等信息。填写内容只发给你批准的网站。",
+    "installBody": "安装后，新开一个 Agent 对话。需要密码或密钥时，在 AstrLink 弹窗里填就行。你可以先看清哪个程序或网站会收到它，再决定是否发送。",
     "tab": "凭据代理",
-    "enabledIntro": "直接让 Agent 查询 API。独立窗口会显示用途、请求地址和所需字段，填写内容只发给你批准的网站。",
+    "enabledIntro": "Agent 在自己的终端运行命令。需要填写信息时，在独立窗口核对用途和接收方。普通表单只返回占位符。",
     "title": "Agent 授权请求",
-    "intro": "给常用的 Agent 安装一次 Skill。之后直接说你想查什么，Agent 需要公司编号、密码或密钥时，会在独立窗口说明用途并请你填写。",
+    "intro": "安装 Skill 后，Agent 可以在独立窗口请求输入。表单只返回占位符，运行命令或查询 API 前由你确认接收方。",
+    "agentCommand": "{{agent}} 请求运行本机命令",
+    "reviewCommand": "确认运行本机命令",
     "agentRequest": "{{agent}} 请你填写信息",
     "needsPassword": "本机请求需要密码",
     "needsKey": "本机请求需要 API 密钥",
@@ -29,7 +31,7 @@
     "warning": "请核对网址和用途。本机其他进程也能发起请求。填写内容仅发送给上方网站，Agent 只收到过滤后的响应。",
     "remember": "允许本会话按需复用 15 分钟",
     "allow15": "允许 15 分钟",
-    "scope": "Agent 须明确指定本次授权才能免弹窗。仅限本站 GET {{path}} 的同层接口，查询参数、认证方式和字段须相同，申请理由可以不同。",
+    "scope": "仅限本站 GET {{path}}，* 只匹配同一级接口名。查询参数、认证方式和字段须相同。Agent 每次须指定原授权编号，申请理由可以不同。",
     "rememberWarning": "Agent 会收到本次授权编号。凭据仅在内存中加密缓存，15 分钟后失效，不自动续期，可随时撤销。",
     "active": "有效的临时授权",
     "expires": "{{time}} 到期",
@@ -44,9 +46,9 @@
     "manage": "管理「{{name}}」Skill",
     "shortcuts": "可打开 {{apps}}，由你选择条目并填入。",
     "ask": "试着这样问 Agent",
-    "example": "用 curl 查一下 Stripe 的测试余额，需要密钥时向我请求。",
+    "example": "帮我登录 Docker Hub。账号和密码我在弹窗里填，登录失败时告诉我报错。",
     "limits": "支持范围和隐私过滤",
-    "filter": "支持 macOS、Linux、Windows 和 WSL。WSL 通过 Windows 互操作调用 curl.exe。仅允许向公网 API 发起 HTTPS GET，支持 Bearer、Basic、X-API-Key 和自定义请求头。仅接收 256 KiB 以内的 JSON，检查输入回显并应用当前隐私策略。",
+    "filter": "同一会话的占位符在本机内存中加密保留最多 15 分钟，可随时撤销。确认后可使用一次，填入程序的标准输入、API 请求头或 JSON 请求体。命令可按顺序申请最多 6 次输入。输出经过脱敏和隐私检查，超限或检查失败时仅返回状态。支持 macOS、Linux、Windows 和 WSL，sudo 限 macOS、Linux 和 WSL。公网 HTTPS 支持 GET、POST、PUT、PATCH 和 DELETE，写操作逐次确认。JSON 响应上限为 256 KiB。",
     "recent": "最近的请求",
     "waiting": "暂无授权请求",
     "waitingHint": "请求会自动弹出，无需创建服务或启动任务。",
@@ -67,14 +69,49 @@
       "privacy_blocked": "隐私检查未通过",
       "upstream_failed": "服务连接失败",
       "invalid_response": "需要 256 KiB 以内的 JSON",
-      "reuse_unavailable": "授权已失效或请求超出授权范围"
+      "reuse_unavailable": "授权已失效或请求超出授权范围",
+      "protected": "已生成占位符",
+      "executed": "命令已执行",
+      "process_failed": "命令执行失败"
     },
-    "reason": "Agent 申请理由",
+    "reason": "申请理由",
     "customFields": "自定义字段",
     "needsFields": "本机请求需要填写信息",
     "select": "请选择",
     "switchAccount": "Agent 请求切换账号。批准后将清除本会话在该域名下的旧授权。",
-    "exactScope": "Agent 须明确指定本次授权才能免弹窗。仅限本站 GET {{path}} 这一个路径，查询参数、认证方式和字段须相同，申请理由可以不同。"
+    "exactScope": "Agent 须明确指定本次授权才能免弹窗。仅限本站 GET {{path}} 这一个路径，查询参数、认证方式和字段须相同，申请理由可以不同。",
+    "placeholderWarning": "Agent 只会收到占位符。输入在本机内存中加密保留最多 15 分钟，可随时撤销。仅限本会话使用一次，交给程序或 API 前会再次请你确认。",
+    "processWarning": "程序将以你的权限运行，可能保存或转发输入。其他进程可能看到命令参数。请核对程序和全部参数。",
+    "program": "程序路径",
+    "arguments": "命令参数",
+    "filteredOutput": "将脱敏后的输出返回给 Agent",
+    "filteredOutputHint": "会替换输入原文并检查隐私规则。输出可能含有其他信息，取消勾选只返回退出状态。",
+    "statusOnly": "仅返回退出状态，不返回程序输出。",
+    "protectedSource": "来自本会话的受保护输入，使用后失效。",
+    "toArgument": "参数 {{position}}",
+    "toStdin": "标准输入 · 第 {{position}} 行",
+    "toPlaceholder": "仅向 Agent 返回占位符",
+    "trustProgram": "我信任这个程序和以上参数",
+    "runOnce": "运行一次",
+    "createPlaceholder": "生成占位符",
+    "placeholder": "受保护的输入",
+    "terminal": "Agent 终端",
+    "agentTerminal": "{{agent}} 请求在终端填写信息",
+    "terminalRequest": "终端请求填写信息",
+    "sudoRequest": "sudo 需要密码",
+    "sudoWarning": "请核对运行环境、命令和参数。验证通过后命令将以管理员权限运行。密码仅交给上方环境的 sudo，是否需要再次输入由 sudo 决定。",
+    "promptStep": "第 {{current}} / {{total}} 步 · 程序正在等待输入",
+    "jsonBody": "JSON 请求体 · field 标识下方的输入项",
+    "writeWarning": "{{method}} 可能更改或删除远端数据。请核对网址、请求体和每个字段的去向。仅发送这一次，Agent 只收到过滤后的响应。",
+    "sendOnce": "发送一次 {{method}} 请求",
+    "promptMatch": "程序正在等待输入",
+    "toPrompt": "当前提示 · 标准输入",
+    "toAskpass": "当前密码提示 · Askpass",
+    "fillOnce": "仅填入一次",
+    "fillAndRun": "填写并运行一次",
+    "terminalWarning": "请核对程序和全部参数。程序可以保存或转发输入，其他进程可能看到命令参数。",
+    "promptWarning": "只填入当前程序的这一次提示。请核对程序、参数和目标，程序可能保存或转发输入。",
+    "process": "本机命令"
   },
   "batchTest": {
     "mode": "测试模式",
@@ -1209,6 +1246,9 @@
       "update": "更新 Skill",
       "pendingNotice": "{{count}} 个 Skill 有更新待处理",
       "availableNotice": "「{{name}}」Skill 可更新至 {{version}}",
+      "renameAvailableNotice": "「{{name}}」Skill 可从 api-authorization 迁移到 astrlink-private-input。",
+      "renamedNotice": "「{{name}}」Skill 已从 api-authorization 更名为 astrlink-private-input。请新开对话使用。",
+      "privateInput": "现在登录服务器、安装软件时也能用私密输入了。需要密码时，在 AstrLink 弹窗里填就行，不用发给 Agent。",
       "modifiedNotice": "「{{name}}」Skill 有本地修改，已跳过更新。",
       "updating": "正在更新…",
       "updatedNotice": "「{{name}}」Skill 已更新至 {{version}}。请新开对话使用新版。",
@@ -1226,7 +1266,7 @@
       "urlScope": "新增 Windows 和 WSL 支持。Agent 每次复用都要指定授权编号，路径超出批准范围或查询参数改变时会停止请求。"
     },
     "title": "Agent 工具",
-    "description": "让 Agent 排查请求、处理脱敏内容，或在调用 API 时向你申请临时授权。",
+    "description": "让 Agent 排查请求、保留脱敏内容，或向你申请输入和授权。",
     "panelTitle": "工具接入",
     "failed": "操作未完成，请重试。",
     "install": "安装工具",
@@ -1312,10 +1352,10 @@
         "short": "ACP 委派",
         "scope": "安装委派 Skill 和 ACP Link 启动器，让当前 AI 把任务交给其他 Agent。"
       },
-      "api-authorization": {
-        "name": "向你申请密码和密钥",
-        "short": "密码与密钥",
-        "scope": "Agent 会在独立窗口说明用途，请你填写密码、密钥或公司编号等信息。填写内容只发给你批准的网站。"
+      "astrlink-private-input": {
+        "name": "私密输入",
+        "short": "私密输入",
+        "scope": "在 AstrLink 弹窗里输入密码或密钥。你确认后，AstrLink 只把它发给对应的程序或网站，不会发给 Agent。"
       },
       "astrlink-debug": {
         "name": "AstrLink 调试",
@@ -4218,7 +4258,7 @@
     "window": {
       "trajectoryInspector": "AstrLink · 轨迹链路",
       "trajectoryInspectorPinned": "AstrLink · 轨迹链路（已置顶）",
-      "credentialApproval": "AstrLink · API 访问申请",
+      "credentialApproval": "AstrLink · 输入与授权",
       "rawAccessApproval": "AstrLink · 原文申请",
       "pluginApproval": "AstrLink · 插件确认"
     },
@@ -4228,7 +4268,7 @@
     },
     "credentialApproval": {
       "notificationTitle": "有一项本地请求需要你确认",
-      "notificationBody": "请在 AstrLink 中核对目标网站和需要填写的信息。"
+      "notificationBody": "请在 AstrLink 中核对请求用途、接收方和需要填写的信息。"
     },
     "pluginApproval": {
       "notificationTitle": "插件需要你的确认",

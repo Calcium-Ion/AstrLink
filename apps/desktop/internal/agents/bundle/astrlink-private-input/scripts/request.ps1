@@ -17,7 +17,12 @@ if (($Path + $Reason + $Fields) -match '[\x00-\x1f\x7f]' -or
     throw 'Invalid request arguments.'
 }
 $headers = @('X-AstrLink-Client: local-skill')
-if ($Path -ceq '/capabilities') {
+$isTerminal = $Path -ceq '/terminal'
+$isForm = $Path -ceq '/input' -or $Path -ceq '/api' -or $isTerminal
+if ($isForm) {
+    if (!$Reason -or $Fields -or $SwitchAccount -or $Reuse) { throw 'Expected only an input declaration.' }
+    $Path = '/v2' + $Path
+} elseif ($Path -ceq '/capabilities') {
     if ($Reason -or $Fields -or $SwitchAccount -or $Reuse) { throw 'Unexpected discovery arguments.' }
 } else {
     if ($Path -cnotmatch '^/(basic|bearer|api-key|fields)/' -or !$Reason) { throw 'Missing request target or reason.' }
@@ -26,6 +31,9 @@ if ($Path -ceq '/capabilities') {
     if ($Fields) { $headers += "X-AstrLink-Fields: $Fields" }
     if ($SwitchAccount) { $headers += 'X-AstrLink-Switch-Account: true' }
     if ($Reuse) { $headers += "X-AstrLink-Reuse: $Reuse" }
+}
+$hints = @{}
+if ($Path -cne '/capabilities') {
     $sessions = @{
         claude = $env:CLAUDE_CODE_SESSION_ID
         codex = $env:CODEX_THREAD_ID
@@ -36,7 +44,11 @@ if ($Path -ceq '/capabilities') {
     }
     foreach ($entry in $sessions.GetEnumerator()) {
         if ($entry.Value -cmatch '\A[a-zA-Z0-9_.:-]{16,128}\z') {
-            $headers += "X-AstrLink-Session-$($entry.Key): $($entry.Value)"
+            if ($isForm) {
+                $hints[$entry.Key] = $entry.Value
+            } else {
+                $headers += "X-AstrLink-Session-$($entry.Key): $($entry.Value)"
+            }
         }
     }
 }
@@ -55,6 +67,7 @@ $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
 # the first piped header, even when $OutputEncoding has no BOM. Keep
 # the UTF-8 code page and restore the original encoding on every exit.
 $previous = $null
+$oldOutput = [Console]::OutputEncoding
 if ($PSVersionTable.PSEdition -eq 'Desktop') {
     $encoding = [Console]::InputEncoding
     if ($encoding.CodePage -eq 65001 -and $encoding.GetPreamble().Length -gt 0) {
@@ -63,10 +76,26 @@ if ($PSVersionTable.PSEdition -eq 'Desktop') {
 }
 try {
     if ($null -ne $previous) { [Console]::InputEncoding = $OutputEncoding }
-    $reply = @($headers | & $curl -q -sS --globoff --noproxy '*' --proto '=https' --insecure --pinnedpubkey $pin `
-        --header '@-' --include "https://127.0.0.1:$port$Path")
+    if ($isForm) {
+        [Console]::OutputEncoding = $OutputEncoding
+        $payload = '{"request":' + $Reason + ',"sessions":' + (ConvertTo-Json -InputObject $hints -Compress) + '}'
+        if ($isTerminal) {
+            $terminal = Join-Path $env:USERPROFILE ".astrlink\$directory\astrlink-input.exe"
+            $result = @($payload | & $terminal $directory)
+            if ($LASTEXITCODE -ne 0) { throw 'Terminal host unavailable.' }
+            $result -join "`n"
+            return
+        }
+        $reply = @($payload | & $curl -q -sS --globoff --noproxy '*' --proto '=https' --insecure --pinnedpubkey $pin `
+            --header 'X-AstrLink-Client: local-skill' --header 'Content-Type: application/json' `
+            --data-binary '@-' --include "https://127.0.0.1:$port$Path")
+    } else {
+        $reply = @($headers | & $curl -q -sS --globoff --noproxy '*' --proto '=https' --insecure --pinnedpubkey $pin `
+            --header '@-' --include "https://127.0.0.1:$port$Path")
+    }
     if ($LASTEXITCODE -ne 0) { throw "Local request failed ($LASTEXITCODE)." }
 } finally {
+    if ($isForm) { [Console]::OutputEncoding = $oldOutput }
     if ($null -ne $previous) { [Console]::InputEncoding = $previous }
 }
 

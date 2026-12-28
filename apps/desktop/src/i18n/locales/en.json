@@ -1,10 +1,12 @@
 {
   "broker": {
-    "installBody": "In a new session the agent can explain why it needs a password, API key or company ID in a separate window. Your entries go only to the site you approve.",
-    "tab": "API access",
-    "enabledIntro": "Ask your agent to query an API. Review the purpose, destination and fields in a separate window. Entries go only to the approved site.",
+    "installBody": "After installation, start a new chat with your agent. When you need a password or API key, enter it in the AstrLink window. You can see which app or website will receive it before you decide to send it.",
+    "tab": "Agent input",
+    "enabledIntro": "The agent runs commands in its terminal. Review the purpose and destination of each input in a separate window. Forms return only placeholders.",
     "title": "Agent authorization",
-    "intro": "Install the Skill for the agents you use. Ask for the data you need. A separate window explains why a company ID, password or key is required.",
+    "intro": "Install the Skill to let agents request private input in a separate window. Forms return only placeholders. You approve the receiving program or site.",
+    "agentCommand": "{{agent}} wants to run a local command",
+    "reviewCommand": "Review a local command",
     "agentRequest": "{{agent}} needs your input",
     "needsPassword": "A local request needs a password",
     "needsKey": "A local request needs an API key",
@@ -29,7 +31,7 @@
     "warning": "Check the destination and purpose. Other local processes can also make requests. Entries go to this site only. The agent receives the filtered response.",
     "remember": "Allow reuse on request for 15 minutes",
     "allow15": "Allow for 15 minutes",
-    "scope": "The agent must select this approval. Only GET {{path}} on this site at the same path depth, with the same query, authentication and fields. The reason can change.",
+    "scope": "Only GET {{path}} on this site. * matches a single sibling endpoint. The query, authentication and fields must match. The agent must specify this grant each time. The reason may change.",
     "rememberWarning": "The agent receives a reference to this approval. Credentials are encrypted in memory for up to 15 minutes from approval. Reuse never extends the deadline. Revoke anytime.",
     "active": "Active grants",
     "expires": "Expires at {{time}}",
@@ -44,9 +46,9 @@
     "manage": "Manage “{{name}}” Skill",
     "shortcuts": "You can open {{apps}} to choose and fill an item.",
     "ask": "Try asking your agent",
-    "example": "Use curl to check my Stripe test balance. Prompt me for the key when needed.",
+    "example": "Log in to Docker Hub. I’ll enter my username and password in the prompt. Tell me the error if login fails.",
     "limits": "Scope and privacy filtering",
-    "filter": "Works on macOS, Linux, Windows and WSL. WSL uses Windows interop to run curl.exe. Public HTTPS GET only, with Bearer, Basic, X-API-Key or custom headers. JSON responses up to 256 KiB are checked for echoed inputs and filtered by the current privacy policy.",
+    "filter": "Placeholders stay encrypted in local memory for up to 15 minutes and can be revoked. Approve each use once in the same session for standard input, an API header or a JSON body. Commands can request up to six inputs in sequence. Output is filtered and checked for privacy. Oversized or blocked output is withheld. Supports macOS, Linux, Windows and WSL, with sudo on macOS, Linux and WSL. Public HTTPS supports GET, POST, PUT, PATCH and DELETE. Each write needs confirmation. JSON responses are limited to 256 KiB.",
     "recent": "Recent requests",
     "waiting": "No requests yet",
     "waitingHint": "Requests appear automatically. No service setup or task launch is needed.",
@@ -67,14 +69,49 @@
       "privacy_blocked": "Privacy check blocked",
       "upstream_failed": "Service unreachable",
       "invalid_response": "JSON up to 256 KiB required",
-      "reuse_unavailable": "Approval expired, revoked or out of scope"
+      "reuse_unavailable": "Approval expired, revoked or out of scope",
+      "protected": "Placeholders created",
+      "executed": "Command executed",
+      "process_failed": "Command failed"
     },
     "reason": "Reason given by the agent",
     "customFields": "Custom fields",
     "needsFields": "Local request for information",
     "select": "Choose an option",
     "switchAccount": "The agent requested an account switch. Approval clears previous grants for this host in this session.",
-    "exactScope": "The agent must select this approval. Only GET {{path}} on this site with exactly this path, query, authentication and fields. The reason can change."
+    "exactScope": "The agent must select this approval. Only GET {{path}} on this site with exactly this path, query, authentication and fields. The reason can change.",
+    "placeholderWarning": "The agent receives only placeholders. Entries stay encrypted in local memory for up to 15 minutes. You can revoke them at any time. Confirm each entry once in the same session before sending it to a program or API.",
+    "processWarning": "This program runs with the desktop user’s permissions on the system shown. It can save or forward input. Other processes may see arguments. Check the program and every argument.",
+    "program": "Executable",
+    "arguments": "Arguments",
+    "filteredOutput": "Return filtered output to the agent",
+    "filteredOutputHint": "Entries are masked and the privacy policy is applied. Output can still contain other information. Uncheck to return only the exit status.",
+    "statusOnly": "Only the exit status is returned. Program output stays private.",
+    "protectedSource": "Protected input from this session. Expires after one use.",
+    "toArgument": "Argument {{position}}",
+    "toStdin": "Standard input · line {{position}}",
+    "toPlaceholder": "Only a placeholder goes to the agent",
+    "trustProgram": "I trust this program and its arguments",
+    "runOnce": "Run once",
+    "createPlaceholder": "Create placeholders",
+    "placeholder": "Protected input",
+    "terminal": "Agent terminal",
+    "agentTerminal": "{{agent}} requests terminal input",
+    "terminalRequest": "Terminal input requested",
+    "sudoRequest": "sudo needs your password",
+    "sudoWarning": "Check the environment, command and arguments. The command will run with administrator privileges if authorized. Only sudo in the displayed environment receives your password and decides when to ask again.",
+    "promptStep": "Step {{current}} of {{total}} · The program is waiting for input",
+    "jsonBody": "JSON request body · field refers to an input below",
+    "writeWarning": "{{method}} can change or delete remote data. Check the URL, request body and field destinations. This sends one request. The agent receives only the filtered response.",
+    "sendOnce": "Send {{method}} once",
+    "promptMatch": "The program is waiting at this prompt",
+    "toPrompt": "Current prompt · standard input",
+    "toAskpass": "Current password prompt · Askpass",
+    "fillOnce": "Fill once",
+    "fillAndRun": "Fill and run once",
+    "terminalWarning": "Review the program and all arguments. Programs can save or forward input. Other processes may see arguments.",
+    "promptWarning": "Only this prompt will be filled once. Review the program, arguments and destination. The program can save or forward input.",
+    "process": "Local command"
   },
   "batchTest": {
     "mode": "Test mode",
@@ -1209,6 +1246,9 @@
       "update": "Update skill",
       "pendingNotice": "Skill updates to review ({{count}})",
       "availableNotice": "Version {{version}} is available for the “{{name}}” skill.",
+      "renameAvailableNotice": "The “{{name}}” skill can move from api-authorization to astrlink-private-input.",
+      "renamedNotice": "The “{{name}}” skill was renamed from api-authorization to astrlink-private-input. Start a new chat to use it.",
+      "privateInput": "You can now use private input when logging in to a server or installing software. Enter your password in the AstrLink window without sharing it with the agent.",
       "modifiedNotice": "Skipped the “{{name}}” skill update to keep your local edits.",
       "updating": "Updating…",
       "updatedNotice": "Updated the “{{name}}” skill to {{version}}. Start a new chat to use it.",
@@ -1226,7 +1266,7 @@
       "urlScope": "Adds support for Windows and WSL. The agent must select an approval each time. A different path scope or query stops the request."
     },
     "title": "Agent tools",
-    "description": "Let agents troubleshoot requests, handle redacted content or ask you for temporary API access.",
+    "description": "Let agents troubleshoot requests, preserve redacted content or ask for input and approval.",
     "panelTitle": "Tool setup",
     "failed": "Could not complete the action. Please try again.",
     "install": "Install tools",
@@ -1312,10 +1352,10 @@
         "short": "ACP delegation",
         "scope": "Install the skill and the ACP Link launcher to delegate tasks to enabled local agents."
       },
-      "api-authorization": {
-        "name": "Ask for passwords and API keys",
-        "short": "Passwords & keys",
-        "scope": "A separate window explains why the agent needs a password, key or company ID. Your entries go only to the site you approve."
+      "astrlink-private-input": {
+        "name": "Private input",
+        "short": "Private input",
+        "scope": "Enter a password or API key in the AstrLink window. AstrLink sends it only to the app or website you approve. Your agent never receives it from AstrLink."
       },
       "astrlink-debug": {
         "name": "AstrLink debugging",
@@ -4218,7 +4258,7 @@
     "window": {
       "trajectoryInspector": "AstrLink · Trajectory call",
       "trajectoryInspectorPinned": "AstrLink · Trajectory call (Pinned)",
-      "credentialApproval": "AstrLink · API access request",
+      "credentialApproval": "AstrLink · Input and approval",
       "rawAccessApproval": "AstrLink · Raw access requests",
       "pluginApproval": "AstrLink · Plugin confirmation"
     },
@@ -4228,7 +4268,7 @@
     },
     "credentialApproval": {
       "notificationTitle": "A local request needs your approval",
-      "notificationBody": "Review the destination and requested information in AstrLink."
+      "notificationBody": "Review the purpose, recipient and requested information in AstrLink."
     },
     "pluginApproval": {
       "notificationTitle": "Plugin requires your confirmation",

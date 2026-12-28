@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/QuantumNous/astrlink/desktop/internal/agentinput"
 )
 
 const (
@@ -85,10 +87,14 @@ func (b *Broker) discardLocked(scope cacheScope) {
 // Retain a credential only after an approved request succeeds and passes
 // response inspection. A hit never extends the original expiry.
 func (b *Broker) remember(scope cacheScope, until time.Time, username string, secret []byte, values ...[]byte) string {
+	return b.rememberWithRef(scope, until, "alr_"+rand.Text(), username, secret, values...)
+}
+
+func (b *Broker) rememberWithRef(scope cacheScope, until time.Time, ref, username string, secret []byte, values ...[]byte) string {
 	if scope.label() == "" || until.IsZero() {
 		return ""
 	}
-	g := &grant{id: rand.Text(), ref: "alr_" + rand.Text(), expires: until}
+	g := &grant{id: rand.Text(), ref: ref, expires: until}
 	rand.Read(g.key[:])
 	aead, err := g.aead()
 	if err != nil {
@@ -152,7 +158,7 @@ func (b *Broker) forgetAccount(scope cacheScope, switchAccount bool) {
 		return
 	}
 	for other := range b.grants {
-		if other.process == scope.process && other.session == scope.session && other.host == scope.host {
+		if other.process == scope.process && other.session == scope.session && other.host == scope.host && other.scheme != agentinput.Placeholder {
 			b.discardLocked(other)
 		}
 	}

@@ -131,7 +131,7 @@ func assertRealSkillCopy(t *testing.T, home string, bundle *skillBundle, dir str
 }
 
 func TestBundlesMatchTheRepository(t *testing.T) {
-	for _, bundle := range []*skillBundle{debugBundle, placeholderBundle, delegateBundle, authorizationBundle} {
+	for _, bundle := range []*skillBundle{debugBundle, placeholderBundle, delegateBundle, privateInputBundle} {
 		root := filepath.Join("..", "..", "..", "..", "agent-bundle", bundle.name)
 		var onDisk []string
 		err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
@@ -476,7 +476,7 @@ func TestInstallAndUninstallDetectedTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantSkills := []ReceiptSkill{{SkillAstrlinkDebug, debugBundle.version}, {SkillRedactionPlaceholders, placeholderBundle.version}, {SkillACPDelegate, delegateBundle.version}, {SkillAPIAuthorization, authorizationBundle.version}}
+	wantSkills := []ReceiptSkill{{SkillAstrlinkDebug, debugBundle.version}, {SkillRedactionPlaceholders, placeholderBundle.version}, {SkillACPDelegate, delegateBundle.version}, {SkillPrivateInput, privateInputBundle.version}}
 	if !reflect.DeepEqual(receipt.Skills, wantSkills) {
 		t.Fatalf("skills = %v", receipt.Skills)
 	}
@@ -576,25 +576,25 @@ func TestManagedSkillUpdateNotices(t *testing.T) {
 	home := t.TempDir()
 	allDirs(t, home)
 	ctx := newContext(home)
-	if _, err := installLocal(ctx, []AgentSkillID{SkillAPIAuthorization}, []AgentToolID{ToolClaude, ToolCodex}); err != nil {
+	if _, err := installLocal(ctx, []AgentSkillID{SkillPrivateInput}, []AgentToolID{ToolClaude, ToolCodex}); err != nil {
 		t.Fatal(err)
 	}
 	local := Local(home)
 	check := func(id AgentToolID, state string) {
 		t.Helper()
-		got := skillStatus(local, SkillAPIAuthorization, id, true).Update
+		got := skillStatus(local, SkillPrivateInput, id, true).Update
 		if state == "" && got == nil {
 			return
 		}
-		if got == nil || got.State != state || got.From != "0.2.0" || got.To != authorizationBundle.version {
+		if got == nil || got.State != state || got.From != "0.2.0" || got.To != privateInputBundle.version {
 			t.Fatalf("%s want %q, got %+v", id, state, got)
 		}
 	}
 	check(ToolClaude, "")
 	check(ToolCodex, "")
 	for _, id := range []AgentToolID{ToolClaude, ToolCodex} {
-		dir := toolSkillDir(local, authorizationBundle, id)
-		old := *authorizationBundle
+		dir := toolSkillDir(local, privateInputBundle, id)
+		old := *privateInputBundle
 		old.version = "0.2.0"
 		if err := os.Remove(filepath.Join(dir, "scripts", "request.sh")); err != nil {
 			t.Fatal(err)
@@ -608,7 +608,7 @@ func TestManagedSkillUpdateNotices(t *testing.T) {
 		}
 		check(id, "available")
 	}
-	claude := filepath.Join(toolSkillDir(local, authorizationBundle, ToolClaude), "SKILL.md")
+	claude := filepath.Join(toolSkillDir(local, privateInputBundle, ToolClaude), "SKILL.md")
 	mustWrite(t, claude, "my local edits")
 	check(ToolClaude, "modified")
 	for range 2 {
@@ -642,7 +642,7 @@ func TestManagedSkillUpdateNotices(t *testing.T) {
 	if got := mustRead(t, filepath.Join(filepath.Dir(claude), "scripts", "request.sh")); !strings.Contains(got, "CLAUDE_CODE_SESSION_ID") {
 		t.Fatal("curl helper was not installed")
 	}
-	unmanaged := toolSkillDir(local, authorizationBundle, ToolCursor)
+	unmanaged := toolSkillDir(local, privateInputBundle, ToolCursor)
 	mustWrite(t, filepath.Join(unmanaged, "SKILL.md"), "external skill")
 	check(ToolCursor, "")
 }
@@ -660,11 +660,11 @@ func TestAuthorizationSkillOptInAndRemoval(t *testing.T) {
 	if APIAuthorizationInstalled(home) {
 		t.Fatal("enabled by unrelated install")
 	}
-	receipt, err := installLocal(ctx, []AgentSkillID{SkillAPIAuthorization}, []AgentToolID{ToolCodex})
+	receipt, err := installLocal(ctx, []AgentSkillID{SkillPrivateInput}, []AgentToolID{ToolCodex})
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := toolSkillDir(Local(home), authorizationBundle, ToolCodex)
+	dir := toolSkillDir(Local(home), privateInputBundle, ToolCodex)
 	if !isFile(filepath.Join(dir, "scripts", "request.ps1")) || !isFile(filepath.Join(dir, "scripts", "request.sh")) {
 		t.Fatal("missing native request helper")
 	}

@@ -70,7 +70,7 @@ func loadBundle(name, version string, needsCLI bool, relatives ...string) *skill
 	bundle := &skillBundle{name: name, version: version, needsCLI: needsCLI}
 	for _, relative := range relatives {
 		source := agentskills.Bundles
-		if name == "astrlink-debug" || name == "api-authorization" {
+		if name == "astrlink-debug" || name == string(SkillPrivateInput) {
 			source = bundleFS
 		}
 		data, err := source.ReadFile("bundle/" + name + "/" + relative)
@@ -83,8 +83,8 @@ func loadBundle(name, version string, needsCLI bool, relatives ...string) *skill
 }
 
 var (
-	authorizationBundle = loadBundle("api-authorization", "0.7.1", false, "SKILL.md", "manifest.json", "scripts/request.sh", "scripts/request.ps1")
-	debugBundle         = loadBundle("astrlink-debug", "0.3.0", true,
+	privateInputBundle = loadBundle(string(SkillPrivateInput), "0.7.1", false, "SKILL.md", "manifest.json", "scripts/request.sh", "scripts/request.ps1")
+	debugBundle        = loadBundle("astrlink-debug", "0.3.0", true,
 		"SKILL.md", "references/trajectory.md", "manifest.json")
 	// Hosts may send skill names and descriptions upstream with every
 	// request, so this bundle stays free of AstrLink branding and of the CLI
@@ -98,20 +98,29 @@ var (
 type AgentSkillID string
 
 const (
+	SkillPrivateInput AgentSkillID = "astrlink-private-input"
+	// Accepted from older clients, never advertised as a second skill.
 	SkillAPIAuthorization      AgentSkillID = "api-authorization"
 	SkillAstrlinkDebug         AgentSkillID = "astrlink-debug"
 	SkillRedactionPlaceholders AgentSkillID = "redaction-placeholders"
 	SkillACPDelegate           AgentSkillID = "acp-delegate"
 )
 
-var allSkills = []AgentSkillID{SkillAstrlinkDebug, SkillRedactionPlaceholders, SkillACPDelegate, SkillAPIAuthorization}
+var allSkills = []AgentSkillID{SkillAstrlinkDebug, SkillRedactionPlaceholders, SkillACPDelegate, SkillPrivateInput}
 
-// Valid reports whether id names a known skill.
-func (id AgentSkillID) Valid() bool { return slices.Contains(allSkills, id) }
+func (id AgentSkillID) canonical() AgentSkillID {
+	if id == SkillAPIAuthorization {
+		return SkillPrivateInput
+	}
+	return id
+}
+
+// Valid reports whether id names a known skill, including the old input ID.
+func (id AgentSkillID) Valid() bool { return slices.Contains(allSkills, id.canonical()) }
 
 func (id AgentSkillID) bundle() *skillBundle {
-	if id == SkillAPIAuthorization {
-		return authorizationBundle
+	if id.canonical() == SkillPrivateInput {
+		return privateInputBundle
 	}
 	if id == SkillACPDelegate {
 		return delegateBundle
@@ -434,6 +443,10 @@ func Status(context *InstallContext) AgentInstallStatus {
 // its access rules, and the host guards when a skill drives the CLI.
 func Install(context *InstallContext, skillIDs []AgentSkillID, tools []AgentToolTarget) (InstallReceipt, error) {
 	defer LockHostFiles()()
+	skillIDs = slices.Clone(skillIDs)
+	for i, id := range skillIDs {
+		skillIDs[i] = id.canonical()
+	}
 	if len(skillIDs) == 0 {
 		return InstallReceipt{}, errors.New("select at least one skill to install")
 	}
@@ -576,7 +589,7 @@ func Install(context *InstallContext, skillIDs []AgentSkillID, tools []AgentTool
 		// A distribution keeps its own receipt, so it syncs and uninstalls
 		// like the desktop user's home.
 		if distribution := home.Distribution(); distribution != "" {
-			if slices.Contains(skills, SkillAPIAuthorization) {
+			if slices.Contains(skills, SkillPrivateInput) {
 				authorizationWSL = append(authorizationWSL, distribution)
 			}
 			receipt, err := writeReceipt(home.Dir(), skills, cliBinary, slices.Clone(homeFiles), nil, nil)
@@ -694,6 +707,9 @@ func uninstallHome(home Home) error {
 	if err := removePiWatcher(home); err != nil {
 		return err
 	}
+	if err := retireOldInput(home); err != nil {
+		return err
+	}
 	for _, skill := range allSkills {
 		for _, id := range allTools {
 			if err := uninstallTool(home, skill.bundle(), id); err != nil {
@@ -722,6 +738,9 @@ func SyncInstalledSkills(home Home) error {
 	defer LockHostFiles()()
 	if !isFile(receiptPath(home.Dir())) {
 		return nil
+	}
+	if err := syncPrivateInputName(home); err != nil {
+		return err
 	}
 	for _, skill := range allSkills {
 		bundle := skill.bundle()
@@ -929,10 +948,16 @@ func APIAuthorizationInstalled(home string) bool {
 		return true
 	}
 	local := Local(home)
-	canonical := canonicalSkillDir(home, authorizationBundle)
-	for _, id := range allTools {
-		dir := toolSkillDir(local, authorizationBundle, id)
-		if isOursSkill(dir, canonical, authorizationBundle) && isFile(filepath.Join(dir, "SKILL.md")) {
+	for _, bundle := range []*skillBundle{privateInputBundle, oldInputBundle} {
+		canonical := canonicalSkillDir(home, bundle)
+		for _, id := range allTools {
+			dir := toolSkillDir(local, bundle, id)
+			if isOursSkill(dir, canonical, bundle) && isFile(filepath.Join(dir, "SKILL.md")) {
+				return true
+			}
+		}
+		dir := legacyCodexSkillDir(home, bundle)
+		if isOursSkill(dir, canonical, bundle) && isFile(filepath.Join(dir, "SKILL.md")) {
 			return true
 		}
 	}
@@ -983,13 +1008,16 @@ func migrateLegacyCodexSkill(home Home, bundle *skillBundle) error {
 	if isLink {
 		return RemovePath(legacy)
 	}
+	return archiveSkill(home, legacy, bundle, "codex")
+}
 
+func archiveSkill(home Home, legacy string, bundle *skillBundle, source string) error {
 	backups := filepath.Join(AstrlinkHome(home.Dir()), "agent-skill-backups")
 	if err := os.MkdirAll(backups, 0o777); err != nil {
 		return fmt.Errorf("unable to create %s: %v", backups, ioError(err))
 	}
 	for index := uint64(0); ; index++ {
-		backup := filepath.Join(backups, fmt.Sprintf("codex-%d-%d", unixNow(), index))
+		backup := filepath.Join(backups, fmt.Sprintf("%s-%d-%d", source, unixNow(), index))
 		err := os.Mkdir(backup, 0o777)
 		if errors.Is(err, fs.ErrExist) {
 			continue
@@ -1001,7 +1029,7 @@ func migrateLegacyCodexSkill(home Home, bundle *skillBundle) error {
 		if err := os.Rename(legacy, dest); err != nil {
 			return fmt.Errorf("unable to archive %s to %s: %v", legacy, dest, ioError(err))
 		}
-		fmt.Fprintf(os.Stderr, "migrated duplicate AstrLink Codex skill to %s\n", dest)
+		fmt.Fprintf(os.Stderr, "archived previous AstrLink skill at %s\n", dest)
 		return nil
 	}
 }
@@ -1132,6 +1160,7 @@ func toolStatus(context *InstallContext, home Home, id AgentToolID) AgentToolSta
 }
 
 func skillStatus(home Home, skill AgentSkillID, id AgentToolID, detected bool) AgentSkillStatus {
+	skill = skill.canonical()
 	bundle := skill.bundle()
 	dir := toolSkillDir(home, bundle, id)
 	previewPaths := []string{dir}
@@ -1159,6 +1188,13 @@ func skillStatus(home Home, skill AgentSkillID, id AgentToolID, detected bool) A
 		ID:           skill,
 		Installed:    detected && skillPresent(dir, canonicalSkillDir(home.Dir(), bundle)) && (skill != SkillACPDelegate || isFile(acpBinaryDest(home.Host))),
 		PreviewPaths: deduplicatePaths(previewPaths),
+	}
+	if skill == SkillPrivateInput && detected {
+		if old := oldInputStatus(home, id); old != nil {
+			status.Installed = true
+			status.Update = old
+			return status
+		}
 	}
 	if status.Installed || skill == SkillACPDelegate {
 		if m, ok := readManagedManifest(dir); ok && m.isOurs(bundle) {
@@ -1252,6 +1288,14 @@ func writeCanonicalSkill(home Home, bundle *skillBundle) (string, error) {
 
 func installTool(home Home, bundle *skillBundle, id AgentToolID, approval string) (string, func() error, error) {
 	skill := toolSkillDir(home, bundle, id)
+	if bundle == privateInputBundle {
+		if update := oldInputStatus(home, id); update != nil {
+			if update.State == "modified" {
+				return "", nil, refuseOverwrite(bundle, skill)
+			}
+			return skill, nil, migratePrivateInput(home, id)
+		}
+	}
 	// Never leave a duplicate Codex copy beside a shared installation.
 	if id.usesSharedSkills() {
 		if err := migrateLegacyCodexSkill(home, bundle); err != nil {
@@ -1320,6 +1364,14 @@ func writeSkillTreeTracked(home Home, bundle *skillBundle, dest, approval string
 	if !ok || !managed.isOurs(bundle) {
 		return refuseOverwrite(bundle, dest)
 	}
+	if bundle == privateInputBundle {
+		// A normal refresh keeps individual edits in writeSkillFiles. Only
+		// a rename must verify the entire old tree before retiring its name.
+		order, valid := contract.CompareClientVersions(bundle.version, managed.version)
+		if !valid || order < 0 || managed.hashes == nil || order == 0 && managed.modified(bundle, dest, false) {
+			return nil
+		}
+	}
 	if approval == "" {
 		approval = managed.approval
 	}
@@ -1357,7 +1409,7 @@ func writeSkillFiles(home Home, dest string, bundle *skillBundle, existing *mana
 	for _, file := range bundle.files {
 		path := filepath.Join(dest, filepath.FromSlash(file.relative))
 		contents := strings.ReplaceAll(file.contents, cliPlaceholder, cli)
-		if home.WSL != nil && bundle == authorizationBundle && file.relative == "scripts/request.sh" {
+		if home.WSL != nil && bundle == privateInputBundle && file.relative == "scripts/request.sh" {
 			contents = renderWSLRequest(home, contents)
 		}
 		if bundle == delegateBundle {
@@ -1412,7 +1464,9 @@ func writeSkillFiles(home Home, dest string, bundle *skillBundle, existing *mana
 			switch {
 			case order > 0 && skipped:
 				version = existing.version
-			case order > 0:
+			case order > 0 || order == 0 && bundle == privateInputBundle && existing.isOurs(oldInputBundle):
+				// The name change can happen within one published version.
+				// Preserve that transition for the UI after startup sync.
 				previous = existing.version
 			case order == 0:
 				previous = existing.previous
@@ -1532,12 +1586,19 @@ func (m managedManifest) update(bundle *skillBundle, dir string) *SkillUpdate {
 		return nil
 	}
 	if order == 0 {
-		if delta, valid := contract.CompareClientVersions(m.version, m.previous); valid && delta > 0 {
+		if delta, valid := contract.CompareClientVersions(m.version, m.previous); valid && (delta > 0 || delta == 0 && bundle == privateInputBundle) {
 			return &SkillUpdate{From: m.previous, To: m.version, State: "updated"}
 		}
 		return nil
 	}
 	state := "available"
+	if m.modified(bundle, dir, true) {
+		state = "modified"
+	}
+	return &SkillUpdate{From: m.version, To: bundle.version, State: state}
+}
+
+func (m managedManifest) modified(bundle *skillBundle, dir string, checkContents bool) bool {
 	// Check the release before replacing any files. Never follow a local
 	// link into another directory or read files the manifest doesn't own.
 	for _, file := range bundle.files {
@@ -1551,8 +1612,7 @@ func (m managedManifest) update(bundle *skillBundle, dir string) *SkillUpdate {
 				continue
 			}
 			if err != nil || !info.IsDir() {
-				state = "modified"
-				break
+				return true
 			}
 		}
 		info, err := os.Lstat(path)
@@ -1561,16 +1621,17 @@ func (m managedManifest) update(bundle *skillBundle, dir string) *SkillUpdate {
 		}
 		recorded, owned := m.hashes[file.relative]
 		if err != nil || !owned || !info.Mode().IsRegular() {
-			state = "modified"
-			break
+			return true
+		}
+		if !checkContents {
+			continue
 		}
 		data, err := os.ReadFile(path)
 		if err != nil || sha256Hex(data) != recorded {
-			state = "modified"
-			break
+			return true
 		}
 	}
-	return &SkillUpdate{From: m.version, To: bundle.version, State: state}
+	return false
 }
 
 func (m managedManifest) isOurs(bundle *skillBundle) bool {
@@ -1578,7 +1639,11 @@ func (m managedManifest) isOurs(bundle *skillBundle) bool {
 }
 
 func readManagedManifest(dest string) (managedManifest, bool) {
-	data, err := os.ReadFile(managedFilesPath(dest))
+	path := managedFilesPath(dest)
+	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+		return managedManifest{}, false
+	}
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return managedManifest{}, false
 	}

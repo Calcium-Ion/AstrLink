@@ -15,6 +15,24 @@ export type UpdateGroup = SkillUpdate & {
   tools: AgentToolTarget[];
 };
 
+export function inputRenamed({ id, from, to }: UpdateGroup) {
+  return id === "astrlink-private-input" && from === to;
+}
+
+export function skillUpdateLabel(group: UpdateGroup) {
+  return inputRenamed(group)
+    ? "api-authorization → astrlink-private-input"
+    : `${group.from} → ${group.to}`;
+}
+
+export function skillUpdateNotice(group: UpdateGroup) {
+  if (inputRenamed(group) && group.state !== "modified")
+    return group.state === "updated"
+      ? "agentDebug.updates.renamedNotice"
+      : "agentDebug.updates.renameAvailableNotice";
+  return `agentDebug.updates.${group.state}Notice` as const;
+}
+
 export function skillUpdates(status: AgentInstallStatus | null): UpdateGroup[] {
   const groups = new Map<string, UpdateGroup>();
   for (const { id: tool, wsl, skills } of status?.tools ?? []) {
@@ -50,7 +68,11 @@ function unread(group: UpdateGroup, seen: boolean) {
   try {
     const key = "astrlink.skill.seen." + group.id;
     if (seen) localStorage.setItem(key, group.to);
-    return !seen && localStorage.getItem(key) !== group.to;
+    const previous =
+      group.id === "astrlink-private-input" && !inputRenamed(group)
+        ? localStorage.getItem("astrlink.skill.seen.api-authorization")
+        : null;
+    return !seen && (localStorage.getItem(key) ?? previous) !== group.to;
   } catch {
     return !seen;
   }

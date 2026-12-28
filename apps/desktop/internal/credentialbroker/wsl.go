@@ -78,6 +78,10 @@ func withWSLLineage(ctx context.Context, name, pid, output string) context.Conte
 		}
 		records[id] = line
 	}
+	if _, _, started := linuxProcessInfo(records[first]); started <= 0 {
+		return ctx
+	}
+	ctx = context.WithValue(ctx, wslKey{}, wslSource{name, boot})
 	var child int64
 	owner, ok := agentAncestor(first, func(id int) (string, int, int64) {
 		command, parent, started := linuxProcessInfo(records[id])
@@ -90,6 +94,5 @@ func withWSLLineage(ctx context.Context, name, pid, output string) context.Conte
 	if !ok {
 		return ctx
 	}
-	ctx = context.WithValue(ctx, wslKey{}, wslSource{name, boot})
 	return context.WithValue(ctx, peerKey{}, owner)
 }

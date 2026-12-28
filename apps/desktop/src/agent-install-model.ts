@@ -8,7 +8,7 @@ export type AgentToolId = AgentToolID;
  */
 export type AgentSkillId =
   | "astrlink-debug"
-  | "api-authorization"
+  | "astrlink-private-input"
   | "redaction-placeholders"
   | "acp-delegate";
 
@@ -101,7 +101,7 @@ export const SKILL_IDS: readonly AgentSkillId[] = [
   "astrlink-debug",
   "redaction-placeholders",
   "acp-delegate",
-  "api-authorization",
+  "astrlink-private-input",
 ];
 const GUARD_KINDS: readonly AgentGuardKind[] = [
   "deny_rules",
@@ -153,6 +153,7 @@ function booleanAt(value: unknown, path: string): boolean {
 }
 
 function skillIdAt(value: unknown, path: string): AgentSkillId {
+  if (value === "api-authorization") return "astrlink-private-input";
   if (!SKILL_IDS.includes(value as AgentSkillId))
     invalid(path, "unknown skill");
   return value as AgentSkillId;
@@ -332,7 +333,7 @@ export const installableSkills = SKILL_IDS.filter(
 // A separate opt-in. A debug install neither starts the request socket nor
 // becomes incomplete when the user chooses not to install this skill.
 export const debugSkills = installableSkills.filter(
-  (id) => id !== "api-authorization",
+  (id) => id !== "astrlink-private-input",
 );
 
 /** Identifies a tool by where it runs: this computer or a WSL distribution. */
@@ -373,7 +374,7 @@ type ToolPart = AgentSkillId | "cliAccess" | "guard";
 // ask on first run, never ask, or have no guard location need no rule.
 export function missingParts(tool: AgentToolStatus): ToolPart[] {
   if (
-    skillInstalled(tool, "api-authorization") &&
+    skillInstalled(tool, "astrlink-private-input") &&
     !debugSkills.some((id) => skillInstalled(tool, id))
   )
     return [];

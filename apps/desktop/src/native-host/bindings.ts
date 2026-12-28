@@ -16,7 +16,7 @@ export interface BrokerState {
     id: string;
     session: string;
     host: string;
-    scheme: "bearer" | "basic" | "api-key" | "fields";
+    scheme: "bearer" | "basic" | "api-key" | "fields" | "placeholder";
     expires: number;
   }[];
   enabled: boolean;
@@ -103,7 +103,7 @@ export interface AgentInstallStatus {
 /** AgentSkillID names a skill AstrLink installs. */
 export type AgentSkillID =
   | "astrlink-debug"
-  | "api-authorization"
+  | "astrlink-private-input"
   | "redaction-placeholders"
   | "acp-delegate";
 

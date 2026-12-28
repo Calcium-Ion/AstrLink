@@ -24,7 +24,7 @@ func TestPalette(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		p := Theme(dark)
 		for _, pair := range [][2]core.Color{
-			{p.Foreground, p.Card}, {p.Foreground, p.Popover},
+			{p.MarkForeground, p.Mark}, {p.Foreground, p.Card}, {p.Foreground, p.Popover},
 			{p.MutedForeground, p.Popover}, {p.MutedForeground, p.Card},
 			{p.MutedForeground, p.Background}, {p.MutedForeground, p.Muted},
 			{p.Primary, p.PrimaryForeground}, {p.PrimaryFill, p.PrimaryFillForeground},

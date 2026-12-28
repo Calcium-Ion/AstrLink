@@ -2240,7 +2240,7 @@ describe("App workspace navigation", () => {
     expect(bridgeMocks.getLocalDataStatus).toHaveBeenCalledTimes(reads);
   });
 
-  it("installs only API authorization and stays on the broker when cancelling or confirming", async () => {
+  it("installs only private input and stays on the broker when cancelling or confirming", async () => {
     const native = await import("./native-host/core");
     vi.spyOn(native, "invoke").mockResolvedValue({
       enabled: false,
@@ -2252,7 +2252,7 @@ describe("App workspace navigation", () => {
     eventMocks.listen.mockResolvedValue(() => {});
     await act(async () => button("凭据代理").click());
     const open = async () => {
-      await act(async () => button("安装「向你申请密码和密钥」Skill").click());
+      await act(async () => button("安装「私密输入」Skill").click());
       const dialog = document.querySelector<HTMLElement>(
         '[role="alertdialog"]',
       )!;
@@ -2279,7 +2279,7 @@ describe("App workspace navigation", () => {
     await act(async () => action(second, "安装到 1 个 Agent").click());
     await settleClosedLayer();
     expect(bridgeMocks.installAgentDebug).toHaveBeenCalledExactlyOnceWith(
-      ["api-authorization"],
+      ["astrlink-private-input"],
       [{ id: "codex", wsl: null }],
     );
     expect(workspaceHeading().textContent).toBe("凭据代理");
@@ -2305,20 +2305,25 @@ describe("App workspace navigation", () => {
     expect(workspaceHeading().textContent).toBe("凭据代理");
   });
 
-  it.each(["updated", "available", "modified"])(
+  it.each(["updated", "available", "modified", "renamed"])(
     "announces a %s skill update outside the tools page",
-    async (state) => {
-      const key = "astrlink.skill.seen.api-authorization";
+    async (scenario) => {
+      const renamed = scenario === "renamed";
+      const state = renamed ? "updated" : scenario;
+      const to = renamed ? "0.7.1" : "0.7.0";
+      const oldKey = "astrlink.skill.seen.api-authorization";
+      if (renamed) localStorage.setItem(oldKey, to);
+      const key = "astrlink.skill.seen.astrlink-private-input";
       localStorage.removeItem(key);
       const tool = {
         wsl: null,
         detected: true,
         skills: [
           {
-            id: "api-authorization",
+            id: "astrlink-private-input",
             installed: true,
             preview_paths: [],
-            update: { from: "0.6.0", to: "0.7.0", state },
+            update: { from: renamed ? to : "0.6.0", to, state },
           },
         ],
         cli_access: "prompt",
@@ -2339,12 +2344,25 @@ describe("App workspace navigation", () => {
       const badge = () => button("Agent 工具").querySelector('[role="status"]');
       expect(badge()?.textContent).toBe("1");
       const notice = updateMocks.info.mock.calls[0][0];
-      expect(notice).toContain("「向你申请密码和密钥」Skill");
-      expect(notice).toContain(state === "modified" ? "已跳过更新" : "0.7.0");
+      expect(notice).toContain("「私密输入」Skill");
+      expect(notice).toContain(
+        renamed
+          ? "已从 api-authorization 更名为 astrlink-private-input"
+          : state === "modified"
+            ? "已跳过更新"
+            : to,
+      );
       await act(async () => updateMocks.info.mock.calls[0][1].action.onClick());
       const panel = container.querySelector('[aria-label="查看 Skill 更新"]')!;
-      expect(panel.textContent).toContain("0.6.0 → 0.7.0");
-      if (state !== "modified")
+      expect(panel.textContent).toContain(
+        renamed
+          ? "api-authorization → astrlink-private-input"
+          : "0.6.0 → 0.7.0",
+      );
+      if (renamed) {
+        expect(panel.textContent).toContain("登录服务器、安装软件");
+        expect(panel.textContent).toContain("不用发给 Agent");
+      } else if (state !== "modified")
         expect(panel.textContent).toContain(
           "路径超出批准范围或查询参数改变时会停止请求",
         );
@@ -2352,7 +2370,7 @@ describe("App workspace navigation", () => {
       if (state === "updated") {
         expect(panel.textContent).toContain("新开 Agent 会话后生效");
         expect(badge()).toBeNull();
-        expect(localStorage.getItem(key)).toBe("0.7.0");
+        expect(localStorage.getItem(key)).toBe(to);
         await act(async () => root.unmount());
         root = createRoot(container);
         await renderApp();
@@ -2366,6 +2384,7 @@ describe("App workspace navigation", () => {
         expect(localStorage.getItem(key)).toBeNull();
       }
       localStorage.removeItem(key);
+      localStorage.removeItem(oldKey);
     },
   );
   it("offers a delegation update in ACP Link and refreshes only its own notice", async () => {

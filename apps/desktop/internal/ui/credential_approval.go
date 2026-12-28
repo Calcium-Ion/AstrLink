@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"os"
+	"sync/atomic"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
@@ -27,7 +28,7 @@ type credentialSession struct {
 	review       credentialbroker.Review
 	cancelNotice context.CancelFunc
 	window       *shell.Surface
-	returnTo     int // set during the initial mount, before NewNativeWindow returns
+	returnTo     atomic.Int64 // cleared permanently when the user switches away
 }
 
 // PresentCredentialApproval runs on the broker's request worker. Serialize the
@@ -88,9 +89,11 @@ func (s *credentialSession) finish() {
 	}
 	// Closing the key window while AstrLink is active can raise the
 	// main window. A superseded review must never move the focus.
-	if current && s.returnTo > 0 && s.window.IsFocused() && s.a.returnForeground(s.window, s.returnTo) {
-		s.window.CloseAfterBlur(popoverHandoffTimeout)
-		return
+	if current && s.window.IsFocused() {
+		if pid := int(s.returnTo.Swap(0)); pid > 0 && s.a.returnForeground(s.window, pid) {
+			s.window.CloseAfterBlur(popoverHandoffTimeout)
+			return
+		}
 	}
 	s.window.Close()
 }
@@ -107,9 +110,22 @@ func (a *App) openCredentialApproval(label string) {
 
 func (s *credentialSession) show(focus bool) {
 	if s.window == nil {
+		width, height := 496, 540
+		if s.request.IsProcess() || s.request.Method != "" {
+			// Keep the command, highlighted destinations and decision controls together
+			// on a laptop while leaving space for native window chrome.
+			width, height = 560, 720
+			if s.request.IsProcess() && len(s.request.Fields) == 1 && !s.request.Input.FilteredOutput {
+				height = 560
+			}
+			if work := shell.PrimaryDisplay().WorkArea; work.Width > 0 && work.Height > 0 {
+				width = min(width, max(380, work.Width-32))
+				height = min(height, max(360, work.Height-64))
+			}
+		}
 		s.window = shell.NewNativeWindow(s.label, shell.NativeWindowOptions{
 			Title: prefs.T(s.a.locale(), "host.window.credentialApproval"),
-			Width: 496, Height: 540, MinWidth: 380, MinHeight: 360,
+			Width: width, Height: height, MinWidth: 380, MinHeight: 360,
 			AlwaysOnTop: true, Resizable: true,
 		}, s.mount)
 		if s.window == nil {
@@ -141,7 +157,21 @@ func (s *credentialSession) mount(cx *core.Scope, _ func(func())) core.Node {
 	// this same window, even after AstrLink has become active.
 	if cx.Env().OS() == core.OSMacOS {
 		if pid := desktop.FrontmostApp(cx).PID; pid > 0 && pid != os.Getpid() {
-			s.returnTo = pid
+			s.returnTo.Store(int64(pid))
+			// Inactive presentation may outlive the originating app. Once the
+			// user switches, refocusing this review must not resurrect its target.
+			var activated bool
+			cx.Effect(func() {
+				front := desktop.FrontmostApp(cx).PID
+				active := cx.Env().Lifecycle() == core.LifecycleActive
+				if (front != pid && front != os.Getpid()) || (activated && (!active || front != os.Getpid())) {
+					s.returnTo.Store(0)
+				}
+				if front == os.Getpid() && active {
+					activated = true
+				}
+			})
+			shell.OnWindowBlur(cx, func() { s.returnTo.Store(0) })
 			// Cancel the review immediately on the graph. Its completion
 			// will return focus before disposing the native window.
 			desktop.CurrentWindow(cx).OnClosing(cx, func(c *desktop.WindowClosing) {

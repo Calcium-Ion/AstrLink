@@ -191,7 +191,7 @@ func testPowerShellRequests(t *testing.T, shell string) {
 		t.Helper()
 		cmdCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 		defer cancel()
-		args := []string{"-NoProfile", "-NonInteractive", "-File", "../agents/bundle/api-authorization/scripts/request.ps1", path, reason, `[{"label":"公司编号","type":"text","header":"X-Company-ID"}]`}
+		args := []string{"-NoProfile", "-NonInteractive", "-File", "../agents/bundle/astrlink-private-input/scripts/request.ps1", path, reason, `[{"label":"公司编号","type":"text","header":"X-Company-ID"}]`}
 		if ref != "" {
 			args = append(args, "-Reuse", ref)
 		}
@@ -233,6 +233,9 @@ func testPowerShellRequests(t *testing.T, shell string) {
 		t.Fatal("unexpected reference in reused response")
 	}
 	run("/bearer/api.example.com/v2/payments", "查询另一版本", ref, false, `{"error":"reuse_unavailable"}`)
+	checkPrivateSkill(t, b, prompts, func(ctx context.Context, spec string) *exec.Cmd {
+		return exec.CommandContext(ctx, shell, "-NoProfile", "-NonInteractive", "-File", "../agents/bundle/astrlink-private-input/scripts/request.ps1", "/input", spec)
+	})
 	dev := filepath.Join(home, ".astrlink", "requests-dev")
 	if err := os.Mkdir(dev, 0700); err != nil {
 		t.Fatal(err)
@@ -243,7 +246,7 @@ func testPowerShellRequests(t *testing.T, shell string) {
 	}
 	checkCtx, cancelCheck := context.WithTimeout(ctx, 25*time.Second)
 	defer cancelCheck()
-	check := exec.CommandContext(checkCtx, shell, "-NoProfile", "-NonInteractive", "-File", "../agents/bundle/api-authorization/scripts/request.ps1", "/capabilities", "-Dev")
+	check := exec.CommandContext(checkCtx, shell, "-NoProfile", "-NonInteractive", "-File", "../agents/bundle/astrlink-private-input/scripts/request.ps1", "/capabilities", "-Dev")
 	check.WaitDelay = 2 * time.Second
 	var checkOut, checkErr bytes.Buffer
 	check.Stdout, check.Stderr = &checkOut, &checkErr

@@ -263,6 +263,46 @@ func TestCredentialApprovalClosesWithoutHandoff(t *testing.T) {
 	}
 }
 
+func TestCredentialApprovalDoesNotReturnAfterSwitch(t *testing.T) {
+	for _, scenario := range []string{"before-focus", "after-focus", "back-to-origin", "lost-tracking"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newCredentialFixture(t)
+			const id = "switch"
+			origin := os.Getpid() + 1
+			env := core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, CanReadFrontmostApp: true, Lifecycle: core.LifecycleInactive}
+			env.FrontmostApp.PID = origin
+			f.m.SetEnvironment(env)
+			attempts := make(chan int, 2)
+			f.a.returnForeground = func(_ *shell.Surface, pid int) bool { attempts <- pid; return false }
+			_, _, answers := f.present(t, id, true)
+			focus := func() {
+				env.CanReadFrontmostApp = true
+				env.Lifecycle, env.FrontmostApp.PID = core.LifecycleActive, os.Getpid()
+				f.m.SetEnvironment(env)
+				f.run(func() { windowByLabel(CredentialApprovalPrefix + id).Focus() })
+			}
+			if scenario != "before-focus" {
+				focus()
+			}
+			env.Lifecycle, env.FrontmostApp.PID = core.LifecycleInactive, origin+1
+			if scenario == "back-to-origin" {
+				env.FrontmostApp.PID = origin
+			}
+			if scenario == "lost-tracking" {
+				env.CanReadFrontmostApp = false
+			}
+			f.m.SetEnvironment(env)
+			focus()
+			w := f.m.Surface("id:credential.root")
+			w.Press("id:credential.deny")
+			f.cleared(t)
+			if len(answers) != 1 || len(attempts) != 0 {
+				t.Fatal("closing the refocused prompt reactivated the earlier app")
+			}
+		})
+	}
+}
+
 func TestCredentialApprovalNotificationOnly(t *testing.T) {
 	f := newCredentialFixture(t)
 	_, _, answers := f.present(t, "wayland", false)

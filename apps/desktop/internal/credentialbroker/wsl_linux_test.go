@@ -23,7 +23,7 @@ func TestWSLShellToDesktop(t *testing.T) {
 		t.Skip("curl unavailable")
 	}
 	home := t.TempDir()
-	src, err := os.ReadFile("../agents/bundle/api-authorization/scripts/request.sh")
+	src, err := os.ReadFile("../agents/bundle/astrlink-private-input/scripts/request.sh")
 	if err != nil {
 		t.Fatal(err)
 	}

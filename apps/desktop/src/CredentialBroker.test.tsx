@@ -57,7 +57,7 @@ it("offers skill installation without a project, service or key form", async () 
     root.render(<CredentialBrokerPanel onInstall={install} />),
   );
   expect(host.querySelector("input")).toBeNull();
-  await click("安装「向你申请密码和密钥」Skill");
+  await click("安装「私密输入」Skill");
   expect(install).toHaveBeenCalledOnce();
   expect(rpc).toHaveBeenCalledTimes(1);
 });
@@ -88,6 +88,32 @@ it("shows the scoped grant and revokes it using only its public identifier", asy
   expect(host.textContent).not.toContain("b0a826fb");
 });
 
+it("can revoke an unused private entry without exposing its marker", async () => {
+  rpc.mockResolvedValueOnce({
+    enabled: true,
+    sources: ["manual"],
+    receipts: [],
+    grants: [
+      {
+        id: "revoke-project",
+        host: "项目名称",
+        scheme: "placeholder",
+        expires: Date.now() + 900000,
+        session: "Claude Code · b0a826fb",
+      },
+    ],
+  });
+  rpc.mockResolvedValueOnce(undefined);
+  await act(async () => root.render(<CredentialBrokerPanel />));
+  expect(host.textContent).toContain("项目名称");
+  expect(host.textContent).toContain("受保护的输入");
+  expect(host.textContent).not.toContain("revoke-project");
+  await click("立即撤销");
+  expect(rpc).toHaveBeenCalledWith("credential_broker_revoke", {
+    id: "revoke-project",
+  });
+  expect(host.textContent).not.toContain("项目名称");
+});
 it("refreshes receipts from the change event without requesting credentials", async () => {
   await act(async () => root.render(<CredentialBrokerPanel />));
   rpc.mockResolvedValueOnce({
@@ -101,6 +127,27 @@ it("refreshes receipts from the change event without requesting credentials", as
         result: "redacted",
         reused: false,
       },
+      {
+        host: "placeholder",
+        status: 200,
+        time: Date.now(),
+        result: "protected",
+        reused: false,
+      },
+      {
+        host: "terminal",
+        status: 200,
+        time: Date.now(),
+        result: "executed",
+        reused: false,
+      },
+      {
+        host: "process",
+        status: 200,
+        time: Date.now(),
+        result: "executed",
+        reused: false,
+      },
     ],
     grants: [],
   });
@@ -108,6 +155,11 @@ it("refreshes receipts from the change event without requesting credentials", as
     window.dispatchEvent(new Event("credential-broker-changed"));
   });
   expect(host.textContent).toContain("example.org");
+  expect(host.textContent).toContain("受保护的输入");
+  expect(host.textContent).toContain("已生成占位符");
+  expect(host.textContent).toContain("本机命令");
+  expect(host.textContent).toContain("Agent 终端");
+  expect(host.textContent).toContain("命令已执行");
   expect(host.querySelector("input")).toBeNull();
   expect(rpc.mock.calls).toEqual([
     ["credential_broker_state"],

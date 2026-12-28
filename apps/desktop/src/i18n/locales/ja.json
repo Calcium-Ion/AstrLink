@@ -1,10 +1,12 @@
 {
   "broker": {
-    "installBody": "新しいセッションから、別ウィンドウで目的を確認し、パスワードやキー、会社 ID などを入力できます。入力内容は許可したサイトにだけ送信されます。",
-    "tab": "API 認証",
-    "enabledIntro": "エージェントに API 照会を依頼してください。別のウィンドウで目的、送信先、入力項目を確認できます。入力は承認したサイトにのみ送信されます。",
+    "installBody": "インストール後、Agent との新しいチャットを開いてください。パスワードや API キーが必要になったら、AstrLink のウィンドウで入力し、送信先のアプリやサイトを確認してから送信できます。",
+    "tab": "入力と承認",
+    "enabledIntro": "Agent は自身のターミナルでコマンドを実行します。別ウィンドウで用途と入力先を確認してください。フォームはプレースホルダーだけを返します。",
     "title": "エージェントの承認",
-    "intro": "よく使うエージェントに Skill を導入してください。会社 ID やパスワード、キーが必要なときは、別ウィンドウで用途を確認して入力できます。",
+    "intro": "Skill をインストールすると、Agent は別ウィンドウで入力を依頼できます。フォームはプレースホルダーだけを返します。送信先のプログラムやサイトはその都度確認できます。",
+    "agentCommand": "{{agent}} がローカルコマンドの実行を求めています",
+    "reviewCommand": "ローカルコマンドの実行を確認",
     "agentRequest": "{{agent}} からの入力依頼",
     "needsPassword": "ローカルリクエストにパスワードが必要です",
     "needsKey": "ローカルリクエストに API キーが必要です",
@@ -29,7 +31,7 @@
     "warning": "送信先と目的を確認してください。他のローカルプロセスも申請できます。入力は上記サイトにのみ送信され、エージェントには処理後の応答だけが返ります。",
     "remember": "このセッションで指定時に限り 15 分間再利用",
     "allow15": "15 分間許可",
-    "scope": "この許可を指定した場合のみ、同じサイトで同じ階層の GET {{path}} に再利用できます。クエリ、認証方式、項目は同一、理由は変更可能です。",
+    "scope": "このサイトの GET {{path}} のみ。* は同じ階層のエンドポイント名 1 つに一致します。クエリ、認証方式、項目は同一で、Agent は毎回この許可を指定する必要があります。理由は変更できます。",
     "rememberWarning": "エージェントには今回の承認番号を渡します。認証情報はメモリ内でのみ暗号化し、承認から 15 分で失効します。自動延長はなく、いつでも取り消せます。",
     "active": "有効な一時許可",
     "expires": "{{time}} に失効",
@@ -44,9 +46,9 @@
     "manage": "「{{name}}」Skill を管理",
     "shortcuts": "{{apps}} を開き、項目を選んで入力できます。",
     "ask": "エージェントへの依頼例",
-    "example": "curl で Stripe のテスト残高を確認して、必要なときにキーを要求してください。",
+    "example": "Docker Hub にログインしてください。ユーザー名とパスワードは別ウィンドウで入力します。失敗したらエラーを教えてください。",
     "limits": "対象範囲とプライバシー保護",
-    "filter": "macOS、Linux、Windows、WSL に対応します。WSL では Windows 相互運用機能で curl.exe を実行します。公開 API への HTTPS GET のみで、Bearer、Basic、X-API-Key とカスタムヘッダーが使えます。256 KiB 以内の JSON に入力の反映がないか確認し、現在のプライバシーポリシーを適用します。",
+    "filter": "入力はローカルメモリ上で最長 15 分間暗号化して保持され、いつでも取り消せます。承認後、同じセッションで一度だけ、標準入力、API ヘッダーまたは JSON 本文に使えます。コマンドは順に最大 6 回入力を求められます。出力はマスキングし、上限超過や検査失敗時にはステータスだけを返します。macOS、Linux、Windows、WSL に対応し、sudo は macOS、Linux、WSL で利用できます。公開 HTTPS は GET、POST、PUT、PATCH、DELETE に対応し、書き込みは毎回確認します。JSON 応答は 256 KiB までです。",
     "recent": "最近のリクエスト",
     "waiting": "リクエストなし",
     "waitingHint": "リクエストは自動的に表示されます。サービス登録やタスク開始は不要です。",
@@ -67,14 +69,49 @@
       "privacy_blocked": "プライバシー検査で拒否",
       "upstream_failed": "接続失敗",
       "invalid_response": "256 KiB 以下の JSON が必要",
-      "reuse_unavailable": "許可が無効か対象範囲外です"
+      "reuse_unavailable": "許可が無効か対象範囲外です",
+      "protected": "プレースホルダーを作成しました",
+      "executed": "コマンドを実行済み",
+      "process_failed": "コマンドの実行に失敗"
     },
     "reason": "エージェントが申告した理由",
     "customFields": "カスタム項目",
     "needsFields": "ローカルリクエストの入力項目",
     "select": "選択してください",
     "switchAccount": "エージェントがアカウントの切り替えを要求しています。承認すると、このセッションで同じホストへの以前の許可が取り消されます。",
-    "exactScope": "この許可を指定した場合のみ、同じサイトの GET {{path}} に再利用できます。パス、クエリ、認証方式、項目は同一、理由は変更可能です。"
+    "exactScope": "この許可を指定した場合のみ、同じサイトの GET {{path}} に再利用できます。パス、クエリ、認証方式、項目は同一、理由は変更可能です。",
+    "placeholderWarning": "Agent にはプレースホルダーだけが渡されます。入力はローカルメモリ上で最長 15 分間暗号化して保持され、いつでも取り消せます。プログラムまたは API に渡す前に再度確認し、同じセッションで一度だけ使えます。",
+    "processWarning": "表示された環境でデスクトップユーザーの権限で実行します。プログラムは入力を保存または転送できます。引数は他のプロセスから見える場合があります。プログラムと全引数を確認してください。",
+    "program": "実行プログラム",
+    "arguments": "引数",
+    "filteredOutput": "マスキング後の出力を Agent に返す",
+    "filteredOutputHint": "入力を置き換え、プライバシールールを適用します。他の情報が含まれる可能性があります。オフにすると終了ステータスのみ返します。",
+    "statusOnly": "終了ステータスのみ返します。出力は渡しません。",
+    "protectedSource": "このセッションで保護した入力です。一度使うと無効になります。",
+    "toArgument": "引数 {{position}}",
+    "toStdin": "標準入力 · {{position}} 行目",
+    "toPlaceholder": "Agent にはプレースホルダーだけを返す",
+    "trustProgram": "このプログラムと引数を信頼します",
+    "runOnce": "一度だけ実行",
+    "createPlaceholder": "プレースホルダーを作成",
+    "placeholder": "保護された入力",
+    "terminal": "Agent のターミナル",
+    "agentTerminal": "{{agent}} がターミナルへの入力を求めています",
+    "terminalRequest": "ターミナルへの入力依頼",
+    "sudoRequest": "sudo にパスワードが必要です",
+    "sudoWarning": "実行環境、コマンド、引数を確認してください。認証後は管理者権限で実行されます。パスワードは表示された環境の sudo のみに渡され、次の入力が必要かは sudo が判断します。",
+    "promptStep": "ステップ {{current}} / {{total}} · 入力待ち",
+    "jsonBody": "JSON リクエスト本文 · field は下の入力項目を示します",
+    "writeWarning": "{{method}} は送信先のデータを変更または削除する場合があります。URL、本文と各入力の送信先を確認してください。送信は今回限りで、Agent はフィルター後の応答のみ受け取ります。",
+    "sendOnce": "{{method}} を一度だけ送信",
+    "promptMatch": "入力待ちのプロンプト",
+    "toPrompt": "現在のプロンプト · 標準入力",
+    "toAskpass": "現在のパスワード入力 · Askpass",
+    "fillOnce": "今回のみ入力",
+    "fillAndRun": "入力して一度だけ実行",
+    "terminalWarning": "プログラムとすべての引数を確認してください。入力は保存または転送される場合があり、他のプロセスに引数が見えることがあります。",
+    "promptWarning": "このプロンプトに一度だけ入力します。プログラム、引数、送信先を確認してください。プログラムが入力を保存または転送する場合があります。",
+    "process": "ローカルコマンド"
   },
   "batchTest": {
     "mode": "テストモード",
@@ -1209,6 +1246,9 @@
       "update": "スキルを更新",
       "pendingNotice": "確認が必要なスキルの更新が {{count}} 件あります",
       "availableNotice": "「{{name}}」Skill を {{version}} に更新できます",
+      "renameAvailableNotice": "「{{name}}」Skill を api-authorization から astrlink-private-input に移行できます。",
+      "renamedNotice": "「{{name}}」Skill の名前が api-authorization から astrlink-private-input に変わりました。新しいチャットでご利用ください。",
+      "privateInput": "サーバーへのログインやソフトウェアのインストールでも使えるようになりました。パスワードは AstrLink のウィンドウで入力でき、Agent に伝える必要はありません。",
       "modifiedNotice": "「{{name}}」Skill のローカル変更を保持するため、更新をスキップしました。",
       "updating": "更新しています…",
       "updatedNotice": "「{{name}}」Skill を {{version}} に更新しました。新しいチャットでご利用ください。",
@@ -1226,7 +1266,7 @@
       "urlScope": "Windows と WSL に対応しました。再利用には毎回許可番号が必要です。パスが範囲外の場合やクエリが変わった場合はリクエストを停止します。"
     },
     "title": "Agent ツール",
-    "description": "エージェントがリクエストの調査、マスク済みデータの処理、API への一時アクセスの申請を行えるようにします。",
+    "description": "リクエストの調査、マスク済みデータの保持、入力や承認の依頼に対応します。",
     "panelTitle": "ツールのセットアップ",
     "failed": "操作を完了できませんでした。もう一度お試しください。",
     "install": "ツールをインストール",
@@ -1312,10 +1352,10 @@
         "short": "ACP 委任",
         "scope": "スキルと ACP Link のランチャーをインストールし、有効なローカルエージェントにタスクを委任します。"
       },
-      "api-authorization": {
-        "name": "パスワードや API キーの入力依頼",
-        "short": "パスワードとキー",
-        "scope": "別ウィンドウで目的を確認し、パスワードやキー、会社 ID などを入力します。入力内容は許可したサイトにだけ送信されます。"
+      "astrlink-private-input": {
+        "name": "プライベート入力",
+        "short": "プライベート入力",
+        "scope": "パスワードや API キーは AstrLink のウィンドウで入力します。AstrLink は確認したアプリやサイトにだけ送信し、Agent には渡しません。"
       },
       "astrlink-debug": {
         "name": "AstrLink デバッグ",
@@ -4218,7 +4258,7 @@
     "window": {
       "trajectoryInspector": "AstrLink · 軌跡の呼び出し",
       "trajectoryInspectorPinned": "AstrLink · 軌跡の呼び出し（最前面）",
-      "credentialApproval": "AstrLink · API アクセス申請",
+      "credentialApproval": "AstrLink · 入力と承認",
       "rawAccessApproval": "AstrLink · 原文アクセス申請",
       "pluginApproval": "AstrLink · プラグインの確認"
     },
@@ -4228,7 +4268,7 @@
     },
     "credentialApproval": {
       "notificationTitle": "ローカルのリクエストに承認が必要です",
-      "notificationBody": "AstrLink で送信先と入力を求められた情報を確認してください。"
+      "notificationBody": "AstrLink で目的、送信先、入力を求められた情報を確認してください。"
     },
     "pluginApproval": {
       "notificationTitle": "プラグインの確認が必要です",
