@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -73,6 +74,7 @@ var astrLinkGuardKinds = [...]contract.CanonicalKind{
 func astrLinkGuardCatalogEntry() contract.PrivacyModelCatalogItem {
 	item := astrLinkGuardPinnedEntry()
 	item.Variants = offeredAstrLinkGuardVariants(item.Variants)
+	preferAstrLinkGuardCoreMLGPU(item.Variants)
 	return item
 }
 
@@ -97,7 +99,7 @@ func astrLinkGuardEntry(revision, version string, fp16 bool) contract.PrivacyMod
 
 // astrLinkGuardVariants lists the CPU variants and, with fp16, one variant
 // per accelerated choice of any system, under the ids and names local FP16
-// imports use. INT8 on the CPU stays the recommended variant.
+// imports use. CPU INT8 is the fallback recommendation.
 func astrLinkGuardVariants(fp16 bool) []contract.PrivacyModelVariant {
 	variants := []contract.PrivacyModelVariant{
 		{
@@ -152,6 +154,20 @@ func offeredAstrLinkGuardVariants(
 		result = append(result, variant)
 	}
 	return result
+}
+
+// Prefer the GPU only after platform filtering and release validation.
+// A release with a missing or invalid fp16/ folder keeps its CPU default.
+func preferAstrLinkGuardCoreMLGPU(variants []contract.PrivacyModelVariant) {
+	gpu := slices.IndexFunc(variants, func(variant contract.PrivacyModelVariant) bool {
+		return variant.ID == "coreml_fp16_gpu" && variant.Supported
+	})
+	if gpu < 0 {
+		return
+	}
+	for index := range variants {
+		variants[index].Recommended = index == gpu
+	}
 }
 
 // Each variant is a self-contained folder; releases keep this layout and

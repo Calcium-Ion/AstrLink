@@ -657,8 +657,12 @@ describe("SafetyPolicy", () => {
         ["coreml_fp16_ane", "Core ML FP16 · Neural Engine"],
       ],
       reason: null,
-      shown: ["Core ML FP16 · GPU", "Core ML FP16 · 神经网络引擎（较慢）"],
-      choose: "Core ML FP16 · GPU",
+      recommended: "coreml_fp16_gpu",
+      shown: [
+        "CPU INT8",
+        "Core ML FP16 · GPU · 推荐",
+        "Core ML FP16 · 神经网络引擎（较慢）",
+      ],
       hint: "开始使用 Core ML 版本时",
     },
     {
@@ -668,24 +672,25 @@ describe("SafetyPolicy", () => {
         ["coreml_fp16_ane", "Core ML FP16 · Neural Engine"],
       ],
       reason: "requires_macos_26" as const,
+      recommended: "cpu_int8",
       shown: [
+        "CPU INT8 · 推荐",
         "Core ML FP16 · GPU · 需要 macOS 26 或更高版本",
         "Core ML FP16 · 神经网络引擎（较慢） · 需要 macOS 26 或更高版本",
       ],
-      choose: null,
       hint: null,
     },
     {
       system: "Windows",
       accelerated: [["directml_fp16_gpu", "DirectML FP16 · GPU"]],
       reason: null,
-      shown: ["DirectML FP16 · GPU"],
-      choose: "DirectML FP16 · GPU",
+      recommended: "cpu_int8",
+      shown: ["CPU INT8 · 推荐", "DirectML FP16 · GPU"],
       hint: "开始使用 DirectML 版本时",
     },
   ])(
     "offers AstrLink Guard's FP16 variants from the catalog on $system",
-    async ({ accelerated, reason, shown, choose, hint }) => {
+    async ({ accelerated, reason, recommended, shown, hint }) => {
       const guard: PrivacyCatalogModel = {
         ...catalogModel,
         id: "catalog_astrlink_guard",
@@ -695,14 +700,17 @@ describe("SafetyPolicy", () => {
         version: "0.1.3",
         recommended: true,
         variants: [
-          catalogModel.variants[0],
+          {
+            ...catalogModel.variants[0],
+            recommended: recommended === "cpu_int8",
+          },
           ...accelerated.map(([id, name]) => ({
             ...catalogModel.variants[0],
             id,
             name,
             quantization: "f16",
             bytes_total: 75_462_203,
-            recommended: false,
+            recommended: id === recommended,
             supported: reason === null,
             unsupported_reason: reason,
           })),
@@ -716,8 +724,12 @@ describe("SafetyPolicy", () => {
 
       const selector = '[aria-label="AstrLink Guard 模型版本"]';
       const trigger = container.querySelector<HTMLButtonElement>(selector);
-      expect(trigger?.textContent).toBe("CPU INT8 · 推荐");
-      expect(container.textContent).not.toContain("开始使用");
+      expect(trigger?.textContent).toBe(
+        shown[recommended === "cpu_int8" ? 0 : 1],
+      );
+      if (recommended === "cpu_int8") {
+        expect(container.textContent).not.toContain("开始使用");
+      }
       await act(async () => {
         trigger?.dispatchEvent(
           new PointerEvent("pointerdown", {
@@ -731,12 +743,9 @@ describe("SafetyPolicy", () => {
       const options = [
         ...document.querySelectorAll<HTMLElement>('[role="option"]'),
       ];
-      // INT8 stays the one recommended variant; the Core ML GPU name does
-      // not claim it too.
-      expect(options.map((option) => option.textContent?.trim())).toEqual([
-        "CPU INT8 · 推荐",
-        ...shown,
-      ]);
+      expect(options.map((option) => option.textContent?.trim())).toEqual(
+        shown,
+      );
       expect(
         options.slice(1).map((option) => option.dataset.disabled !== undefined),
       ).toEqual(accelerated.map(() => reason !== null));
@@ -746,10 +755,13 @@ describe("SafetyPolicy", () => {
         );
         await Promise.resolve();
       });
-      if (choose === null || hint === null) return;
-
-      await chooseOption(selector, choose);
-      expect(trigger?.textContent).toBe(choose);
+      await settleClosedLayer();
+      if (hint === null) return;
+      if (recommended === "cpu_int8") {
+        await chooseOption(selector, shown[1]);
+        await settleClosedLayer();
+      }
+      expect(trigger?.textContent).toBe(shown[1]);
       expect(container.textContent).toContain(hint);
       expect(container.textContent).toContain("下载 72 MB");
 
@@ -943,6 +955,19 @@ describe("SafetyPolicy", () => {
       version: "0.2.0",
       variants: [{ ...guard.variants[0], bytes_total: 40_000_000 }],
     };
+    const gpuRelease: PrivacyCatalogModel = {
+      ...release,
+      variants: [
+        { ...release.variants[0], recommended: false },
+        {
+          ...release.variants[0],
+          id: "coreml_fp16_gpu",
+          name: "Core ML FP16 · GPU",
+          quantization: "f16",
+          recommended: true,
+        },
+      ],
+    };
     const installedGuard = () =>
       installation({
         catalog_id: guard.id,
@@ -956,6 +981,48 @@ describe("SafetyPolicy", () => {
 
     beforeEach(() => {
       bridgeMocks.getPrivacyModelCatalog.mockResolvedValue({ items: [guard] });
+    });
+
+    it("uses the newer release's GPU recommendation unless the user picks a variant", async () => {
+      bridgeMocks.getPrivacyModelReleases.mockResolvedValueOnce({
+        items: [gpuRelease],
+      });
+      const pinned = installedGuard();
+      bridgeMocks.getPrivacyPolicy.mockResolvedValueOnce(
+        policyRecord({ detector: "local_model", local_model_id: pinned.id }),
+      );
+      bridgeMocks.listPrivacyModelInstallations.mockResolvedValueOnce({
+        items: [pinned],
+      });
+      await renderPolicy();
+      await openModels();
+      const selector = '[aria-label="AstrLink Guard 模型版本"]';
+      const trigger = container.querySelector(selector);
+      expect(trigger?.textContent).toBe("Core ML FP16 · GPU · 推荐");
+      await chooseOption(selector, "CPU INT8");
+      await settleClosedLayer();
+      expect(trigger?.textContent).toBe("CPU INT8");
+      expect(container.textContent).not.toContain("开始使用 Core ML 版本时");
+      expect(button("更新到 v0.2.0")).toBeTruthy();
+      expect(bridgeMocks.updatePrivacyPolicy).not.toHaveBeenCalled();
+    });
+
+    it("shows the GPU recommendation once when probing the Guard repository", async () => {
+      bridgeMocks.probePrivacyModel.mockResolvedValueOnce(
+        probe({
+          repo_id: guard.repo_id,
+          variants: gpuRelease.variants,
+          requires_label_mapping: false,
+        }),
+      );
+      await renderPolicy();
+      await openModels();
+      await act(async () => button("自定义").click());
+      await setInput('[aria-label="Hugging Face 仓库"]', guard.repo_id);
+      await act(async () => button("检查兼容性").click());
+      expect(
+        container.querySelector('[aria-label="自定义模型版本"]')?.textContent,
+      ).toBe("Core ML FP16 · GPU · 推荐");
     });
 
     it("recommends Guard and installs the pinned release while offline", async () => {

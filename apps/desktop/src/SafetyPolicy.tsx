@@ -576,13 +576,17 @@ function variantName(id: string, name: string): string {
   }
 }
 
-// The catalog recommends INT8 on the CPU, so its Core ML GPU variant does
-// not also claim to be recommended, as it does next to the Neural Engine one
-// in a Core ML import.
-function catalogVariantName(variant: PrivacyModelVariant): string {
-  return variant.id === "coreml_fp16_gpu"
-    ? i18n.t("safety.coreMLVariantGPUInCatalog")
-    : variantName(variant.id, variant.name);
+// The catalog and repository probes supply the recommendation separately.
+// Use the plain GPU name so the suffix appears only once.
+function remoteVariantLabel(variant: PrivacyModelVariant): string {
+  const name =
+    variant.id === "coreml_fp16_gpu"
+      ? i18n.t("safety.coreMLVariantGPUInCatalog")
+      : variantName(variant.id, variant.name);
+  const recommendation = variant.recommended
+    ? i18n.t("safety.recommended")
+    : "";
+  return name + recommendation + unsupportedVariantSuffix(variant);
 }
 
 // What happens when the policy starts using an accelerated variant: Core ML
@@ -1859,14 +1863,9 @@ export function SafetyPolicy({
       }
       setCatalog(nextCatalog.items);
       setInstallations(nextInstallations.items);
-      setSelectedVariants(
-        Object.fromEntries(
-          nextCatalog.items.flatMap((model) => {
-            const variant = recommendedVariant(model.variants);
-            return variant === null ? [] : [[model.id, variant.id]];
-          }),
-        ),
-      );
+      // Only track explicit choices. A newer release may recommend a
+      // different variant from the pinned catalog.
+      setSelectedVariants({});
       applyOverviewAvailability(available, pickDefault);
       setStatus("ready");
     } catch (loadError) {
@@ -5339,11 +5338,7 @@ export function SafetyPolicy({
                                       key={candidate.id}
                                       value={candidate.id}
                                     >
-                                      {catalogVariantName(candidate)}
-                                      {candidate.recommended
-                                        ? t("safety.recommended")
-                                        : ""}
-                                      {unsupportedVariantSuffix(candidate)}
+                                      {remoteVariantLabel(candidate)}
                                     </SelectItem>
                                   ))}
                                 </SelectContent>
@@ -5779,11 +5774,7 @@ export function SafetyPolicy({
                                 key={variant.id}
                                 value={variant.id}
                               >
-                                {variantName(variant.id, variant.name)}
-                                {variant.recommended
-                                  ? t("safety.recommended")
-                                  : ""}
-                                {unsupportedVariantSuffix(variant)}
+                                {remoteVariantLabel(variant)}
                               </SelectItem>
                             ))}
                           </SelectContent>

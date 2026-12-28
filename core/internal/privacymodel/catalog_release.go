@@ -339,13 +339,15 @@ func (registry *Registry) fetchAstrLinkGuardRelease(
 		if runtime.execution != nil {
 			runtime.execution.PadTokenID = folder.padTokenID
 		}
-		plans[variant.ID] = variantPlan{
-			variant: variant, assets: assets, runtime: runtime,
-		}
+		plans[variant.ID] = variantPlan{assets: assets, runtime: runtime}
 	}
-	for id, plan := range plans {
-		plan.item = item
-		plans[id] = plan
+	preferAstrLinkGuardCoreMLGPU(item.Variants)
+	for _, variant := range item.Variants {
+		if plan, exists := plans[variant.ID]; exists {
+			plan.item = item
+			plan.variant = variant
+			plans[variant.ID] = plan
+		}
 	}
 	return catalogRelease{item: item, plans: plans}, nil
 }
@@ -506,6 +508,7 @@ func pinnedAstrLinkGuardRelease() catalogRelease {
 		}
 		if plan, exists := builtinVariantPlan(item.RepoID, item.Revision, variant.ID); exists {
 			plan.item = copyCatalogItem(item)
+			plan.variant = variant
 			plans[variant.ID] = plan
 		}
 	}
