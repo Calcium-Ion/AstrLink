@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -142,6 +143,123 @@ func TestCredentialApprovalNativeWindow(t *testing.T) {
 	}
 	if got := <-answers; got.Source != "manual" || !got.Remember || got.Secret != "test-key" {
 		t.Fatal("incorrect approval")
+	}
+}
+
+func TestCredentialApprovalReturnsForeground(t *testing.T) {
+	for _, action := range []string{"allow", "deny", "close", "escape", "timeout"} {
+		t.Run(action, func(t *testing.T) {
+			f := newCredentialFixture(t)
+			m := f.m
+			f.a.h.OnMainWindowOpened(func(w *shell.Surface) { w.Show() })
+			f.run(func() { f.a.h.OpenMainWindow() })
+			main := f.a.h.MainWindow()
+			page := m.Surface("index:0")
+			before := len(page.Window())
+
+			// The main window remains open behind the operator's app.
+			other := os.Getpid() + 1
+			env := core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, CanReadFrontmostApp: true, Lifecycle: core.LifecycleInactive}
+			env.FrontmostApp.PID = other
+			m.SetEnvironment(env)
+			attempts := make(chan int, 2)
+			f.a.returnForeground = func(w *shell.Surface, pid int) bool {
+				if w.Label != CredentialApprovalPrefix+"focus" || w.IsDestroyed() {
+					t.Error("foreground handoff must precede closing this review")
+				}
+				attempts <- pid
+				return true
+			}
+			ctx, _, answers := f.present(t, "focus", true)
+			w := m.Surface("id:credential.root")
+			if ordered(w) {
+				t.Fatal("automatic presentation took focus")
+			}
+
+			// Simulate a click making the review key or an explicit notification press.
+			env.Lifecycle, env.FrontmostApp.PID = core.LifecycleActive, os.Getpid()
+			m.SetEnvironment(env)
+			if action == "allow" {
+				f.run(func() { windowByLabel(CredentialApprovalPrefix + "focus").Focus() })
+			} else {
+				m.PressNotification(CredentialApprovalPrefix + "focus")
+				m.WaitUntil(time.Second, func() bool { return ordered(w) })
+			}
+			switch action {
+			case "deny":
+				w.Press("id:credential.deny")
+			case "escape":
+				w.Key("Escape")
+			case "close":
+				if w.Close() || ctx.Err() == nil {
+					t.Fatal("the title bar should cancel immediately and defer window disposal")
+				}
+			default:
+				w.Type("id:credential.secret", "test-key")
+				w.Press("id:credential.allow")
+			}
+
+			m.WaitUntil(time.Second, func() bool { return len(attempts) != 0 || len(m.Surfaces()) != 2 })
+			// Wait until the ordered worker has armed the blur listener.
+			done := make(chan struct{})
+			shell.Enqueue(func() { close(done) })
+			f.run(func() { <-done })
+			if len(attempts) != 1 || <-attempts != other || len(m.Surfaces()) != 2 {
+				t.Fatal("closed the key window before returning the foreground to the previous app")
+			}
+			if action == "timeout" {
+				m.Advance(popoverHandoffTimeout)
+			} else {
+				env.Lifecycle, env.FrontmostApp.PID = core.LifecycleInactive, other
+				m.SetEnvironment(env)
+			}
+			if len(m.Surfaces()) != 1 || main != f.a.h.MainWindow() || m.Badge != 0 || len(m.Notifications) != 0 {
+				t.Fatal("review did not close independently")
+			}
+			if slices.ContainsFunc(page.Window()[before:], func(r nsgotest.WindowRequest) bool {
+				return r.Action == nsgotest.WindowShow || r.Action == nsgotest.WindowOrderFront || r.Action == nsgotest.WindowHide
+			}) {
+				t.Fatal("review changed main window visibility or ordering")
+			}
+			if action == "close" || action == "escape" {
+				if len(answers) != 0 {
+					t.Fatal("dismissal submitted an answer")
+				}
+			} else if len(answers) != 1 {
+				t.Fatal("expected one decision")
+			}
+		})
+	}
+}
+
+func TestCredentialApprovalClosesWithoutHandoff(t *testing.T) {
+	for _, scenario := range []string{"already-active", "background", "unavailable"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newCredentialFixture(t)
+			env := core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, CanReadFrontmostApp: true}
+			env.FrontmostApp.PID = os.Getpid() + 1
+			if scenario == "already-active" {
+				env.FrontmostApp.PID = os.Getpid()
+			}
+			f.m.SetEnvironment(env)
+			attempts := make(chan int, 2)
+			f.a.returnForeground = func(_ *shell.Surface, pid int) bool { attempts <- pid; return false }
+			_, cancel, _ := f.present(t, "focus", true)
+			f.run(func() { windowByLabel(CredentialApprovalPrefix + "focus").Focus() })
+			if scenario == "background" {
+				env.Lifecycle = core.LifecycleInactive
+				f.m.SetEnvironment(env)
+			}
+			cancel()
+			f.cleared(t)
+			want := 0
+			if scenario == "unavailable" {
+				want = 1
+			}
+			if len(attempts) != want {
+				t.Fatalf("foreground requests = %d, want %d", len(attempts), want)
+			}
+		})
 	}
 }
 

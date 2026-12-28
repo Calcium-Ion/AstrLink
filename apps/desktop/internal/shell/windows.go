@@ -271,6 +271,22 @@ func (s *Surface) Hide() {
 
 func (s *Surface) Focus() { s.present(func() { s.window.Focus() }) }
 
+// CloseAfterBlur lets an in-flight foreground change finish before the
+// key window goes away. Both callbacks expire with this surface.
+func (s *Surface) CloseAfterBlur(timeout time.Duration) {
+	s.do(func() {
+		cx := s.window.Scope()
+		cx.Run(func() {
+			cx.AfterFunc(timeout, s.window.Close)
+			cx.Effect(func() {
+				if !s.focused() {
+					cx.Post(s.window.Close)
+				}
+			})
+		})
+	})
+}
+
 // Close and Destroy permanently dispose a window. Only user actions run the policy.
 func (s *Surface) Close() { s.Destroy() }
 

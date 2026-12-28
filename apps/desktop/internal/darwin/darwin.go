@@ -112,6 +112,11 @@ func FrontmostOtherApp() int {
 	return pid
 }
 
+// IsKeyWindow checks a live NSWindow on the main thread.
+func IsKeyWindow(object uintptr) bool {
+	return object != 0 && loaded() && msgBool(objc.ID(object), sel("isKeyWindow"))
+}
+
 // ReturnForeground hands the foreground from this app back to pid's. It
 // reports whether this app is about to deactivate as a result: hiding the
 // key window of the active app makes AppKit raise its next window, so a
