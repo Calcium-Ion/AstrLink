@@ -6,6 +6,8 @@ import {
 } from "./currency-display";
 import { isLocale, type Locale } from "./i18n/locale";
 import { isThemePreference, type ThemePreference } from "./theme-model";
+import type { HotkeyPreferences, HotkeyStatus } from "./native-host/bindings";
+import { isHotkey } from "./hotkey";
 
 export type CloseBehavior = "hide_to_tray" | "quit";
 
@@ -250,6 +252,7 @@ export interface Preferences {
   quota_display_mode: QuotaDisplayMode;
   display_currency: DisplayCurrencyChoice;
   tray: TrayPreferences;
+  hotkeys: HotkeyPreferences;
   updates: UpdatePreferences;
   desktop_toys: DesktopToysPreferences;
 }
@@ -275,6 +278,7 @@ const LOCAL_KEY_STORAGE: readonly LocalKeyStorage[] = [
 
 export interface SettingsSnapshot {
   values: Preferences;
+  quota_panel_hotkey?: HotkeyStatus;
   load_warning: string | null;
   autostart_actual: boolean | null;
   autostart_error: string | null;
@@ -365,12 +369,28 @@ export function parseTrayPreferences(
   return tray as unknown as TrayPreferences;
 }
 
+export function isHotkeyStatus(value: unknown): value is HotkeyStatus {
+  if (!value || typeof value !== "object") return false;
+  const status = value as Partial<HotkeyStatus>;
+  return (
+    Object.keys(status).length === 2 &&
+    isHotkey(status.shortcut) &&
+    (status.state === "pending" ||
+      status.state === "registered" ||
+      status.state === "taken" ||
+      status.state === "unsupported")
+  );
+}
+
 export function parseSettingsSnapshot(value: unknown): SettingsSnapshot {
   const root = objectAt(value, "$");
   exactKeys(
     root,
     [
       "values",
+      ...(Object.hasOwn(root, "quota_panel_hotkey")
+        ? ["quota_panel_hotkey"]
+        : []),
       "load_warning",
       "autostart_actual",
       "autostart_error",
@@ -379,7 +399,10 @@ export function parseSettingsSnapshot(value: unknown): SettingsSnapshot {
     ],
     "$",
   );
-  const values = objectAt(root.values, "$.values");
+  const values: Record<string, unknown> = {
+    hotkeys: { quota_panel: "" },
+    ...objectAt(root.values, "$.values"),
+  };
   exactKeys(
     values,
     [
@@ -399,6 +422,7 @@ export function parseSettingsSnapshot(value: unknown): SettingsSnapshot {
       "quota_display_mode",
       "display_currency",
       "tray",
+      "hotkeys",
       "updates",
       "desktop_toys",
     ],
@@ -411,6 +435,21 @@ export function parseSettingsSnapshot(value: unknown): SettingsSnapshot {
     invalid("$.values.display_currency", "unknown display currency");
   }
   parseTrayPreferences(values.tray, "$.values.tray");
+  const hotkeys = objectAt(values.hotkeys, "$.values.hotkeys");
+  exactKeys(hotkeys, ["quota_panel"], "$.values.hotkeys");
+  if (hotkeys.quota_panel !== "" && !isHotkey(hotkeys.quota_panel)) {
+    invalid("$.values.hotkeys.quota_panel", "invalid global shortcut");
+  }
+  const status = root.quota_panel_hotkey;
+  if (
+    status !== undefined &&
+    (!isHotkeyStatus(status) || status.shortcut !== hotkeys.quota_panel)
+  ) {
+    invalid(
+      "$.quota_panel_hotkey",
+      "expected registration status for the saved shortcut",
+    );
+  }
   parseUpdatePreferences(values.updates);
   parseDesktopToys(values.desktop_toys, "$.values.desktop_toys");
   if (
@@ -490,6 +529,7 @@ export function parseSettingsSnapshot(value: unknown): SettingsSnapshot {
   }
   return {
     values: values as unknown as Preferences,
+    quota_panel_hotkey: status,
     load_warning: nullableString(root.load_warning, "$.load_warning"),
     autostart_actual: root.autostart_actual as boolean | null,
     autostart_error: nullableString(root.autostart_error, "$.autostart_error"),

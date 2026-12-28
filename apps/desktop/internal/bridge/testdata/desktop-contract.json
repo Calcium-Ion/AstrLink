@@ -373,6 +373,7 @@
     "privacy-model-update",
     "provider-import",
     "quota-display-mode-changed",
+    "quota-panel-hotkey-changed",
     "raw-sealing-changed",
     "theme-preference-changed",
     "trajectory-inspector:select",

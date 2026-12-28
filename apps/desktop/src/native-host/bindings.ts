@@ -589,6 +589,15 @@ export interface HealthResponse {
   status: string;
 }
 
+export interface HotkeyPreferences {
+  quota_panel: string;
+}
+
+export interface HotkeyStatus {
+  shortcut: string;
+  state: "pending" | "registered" | "taken" | "unsupported";
+}
+
 /** InferenceListen is which network interfaces the inference port answers. */
 export type InferenceListen = "loopback" | "all_interfaces";
 
@@ -766,6 +775,7 @@ export interface Preferences {
    */
   display_currency: string;
   tray: TrayPreferences;
+  hotkeys: HotkeyPreferences;
   updates: UpdatePreferences;
   /**
    * DesktopToys is saved on its own, like Updates, so the settings page
@@ -1008,6 +1018,7 @@ export interface ServiceTerminalRequest {
  */
 export interface SettingsSnapshot {
   values: Preferences;
+  quota_panel_hotkey?: HotkeyStatus;
   load_warning: string | null;
   autostart_actual: boolean | null;
   autostart_error: string | null;
@@ -2685,6 +2696,7 @@ export const events = {
    * what remains.
    */
   quotaDisplayModeChanged: event<string>("quota-display-mode-changed"),
+  quotaPanelHotkeyChanged: event<HotkeyStatus>("quota-panel-hotkey-changed"),
   /** ThemePreferenceChanged carries the theme the user chose. */
   themePreferenceChanged: event<string>("theme-preference-changed"),
   /**

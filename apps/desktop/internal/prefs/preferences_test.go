@@ -76,6 +76,43 @@ func TestAutostartHiddenDefaultsOffForExistingPreferencesAndIsPersisted(t *testi
 	}
 }
 
+func TestQuotaPanelHotkeyPreferences(t *testing.T) {
+	directory := t.TempDir()
+	writeFile(t, filepath.Join(directory, fileName), `{"inference_port":19000,"locale":"ja"}`)
+	store := load(directory)
+	values := store.Values()
+	if values.Hotkeys.QuotaPanel != "" || values.InferencePort != 19000 || store.Snapshot().LoadWarning != nil {
+		t.Fatalf("legacy preferences: %+v", store.Snapshot())
+	}
+	values.Hotkeys.QuotaPanel = " Shift + Control + Q "
+	if _, err := store.Replace(values); err != nil {
+		t.Fatal(err)
+	}
+	if got := load(directory).Values().Hotkeys.QuotaPanel; got != "ctrl+shift+q" {
+		t.Fatalf("saved shortcut = %q", got)
+	}
+	for _, locale := range []Locale{LocaleEn, LocaleZhCN, LocaleJa} {
+		values.Locale = locale
+		const message = "host.preferences.invalidHotkey"
+		for _, key := range []string{"q", "ctrl+ctrl+q", "ctrl+bogus", "alt++q", " "} {
+			values.Hotkeys.QuotaPanel = key
+			if err := values.Validate(); !HasKey(locale, message) || err == nil || err.Error() != T(locale, message) {
+				t.Errorf("invalid %q in %s: %v", key, locale, err)
+			}
+			if _, err := store.Replace(values); err == nil {
+				t.Errorf("saved invalid shortcut %q", key)
+			}
+		}
+	}
+	if store.Values().Hotkeys.QuotaPanel != "ctrl+shift+q" {
+		t.Fatal("rejected input replaced the saved shortcut")
+	}
+	values.Hotkeys.QuotaPanel = ""
+	if _, err := store.Replace(values); err != nil || load(directory).Values().Hotkeys.QuotaPanel != "" {
+		t.Fatalf("clear shortcut: %v", err)
+	}
+}
+
 func TestSavedPreferencesAreOwnerOnly(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX modes")
@@ -383,6 +420,7 @@ func TestParseInputRequiresTheSettingsFieldsAndDefaultsTheRest(t *testing.T) {
 	values := Default(DefaultInferencePort)
 	values.InferencePort = 19200
 	values.InferenceListen = ListenAllInterfaces
+	values.Hotkeys.QuotaPanel = "ctrl+q"
 	encoded, err := json.Marshal(values)
 	if err != nil {
 		t.Fatal(err)
@@ -395,6 +433,11 @@ func TestParseInputRequiresTheSettingsFieldsAndDefaultsTheRest(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(parsed, values) {
 		t.Fatalf("parse = %+v, %v", parsed, err)
 	}
+	fields["hotkeys"] = json.RawMessage(`{"quota_panel":"ctrl+q","extra":"alt+e"}`)
+	encoded, _ = json.Marshal(fields)
+	if _, err := ParseInput(encoded); err == nil {
+		t.Fatal("accepted an unknown hotkey")
+	}
 
 	for _, name := range optionalInputFields {
 		delete(fields, name)
@@ -402,7 +445,7 @@ func TestParseInputRequiresTheSettingsFieldsAndDefaultsTheRest(t *testing.T) {
 	encoded, _ = json.Marshal(fields)
 	parsed, err = ParseInput(encoded)
 	defaults := Default(DefaultInferencePort)
-	if err != nil || parsed.InferenceListen != defaults.InferenceListen || parsed.AutostartHidden ||
+	if err != nil || parsed.InferenceListen != defaults.InferenceListen || parsed.AutostartHidden || parsed.Hotkeys.QuotaPanel != "" ||
 		!reflect.DeepEqual(parsed.Tray, defaults.Tray) || !reflect.DeepEqual(parsed.Updates, defaults.Updates) {
 		t.Fatalf("parse without optional fields = %+v, %v", parsed, err)
 	}

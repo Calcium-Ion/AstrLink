@@ -41,6 +41,8 @@ import { applyQuotaDisplayMode } from "./quota-display";
 import { applyDisplayCurrency, USD_DISPLAY } from "./currency-display";
 import { SubscriptionQuotaMeter } from "./components/SubscriptionQuotaMeter";
 import { applyTheme } from "./theme";
+import { events, type HotkeyStatus } from "./native-host/bindings";
+import * as nativeHost from "./native-host/core";
 
 const snapshot = {
   phase: "ready",
@@ -74,6 +76,7 @@ const settings = {
     display_currency: "auto" as const,
     locale: "zh-CN" as const,
     tray: defaultTrayPreferences(),
+    hotkeys: { quota_panel: "" },
     updates: defaultUpdatePreferences(),
     desktop_toys: defaultDesktopToys(),
   },
@@ -126,6 +129,7 @@ describe("SettingsCenter", () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     applyTheme("system");
     await applyLocale("zh-CN");
     await act(async () => root.unmount());
@@ -651,6 +655,144 @@ describe("SettingsCenter", () => {
     expect(bridge.updatePreferences).toHaveBeenLastCalledWith(
       expect.objectContaining({ autostart: true, autostart_hidden: false }),
     );
+  });
+
+  const recorder = () => {
+    const button = container.querySelector<HTMLButtonElement>(
+      'button[aria-label^="额度面板快捷键"]',
+    );
+    if (!button) throw new Error("missing quota shortcut recorder");
+    return button;
+  };
+
+  const pressShortcut = async (
+    key: string,
+    options: KeyboardEventInit = {},
+  ) => {
+    const event = new KeyboardEvent("keydown", {
+      key,
+      bubbles: true,
+      cancelable: true,
+      ...options,
+    });
+    await act(async () => {
+      recorder().dispatchEvent(event);
+    });
+    return event.defaultPrevented;
+  };
+
+  it("records only valid combinations, cancels on Escape or blur and allows Tab to leave", async () => {
+    await render();
+    expect(recorder().textContent).toBe("已停用");
+    expect(buttonNamed("清除")?.disabled).toBe(true);
+    await act(async () => recorder().click());
+    expect(document.activeElement).toBe(recorder());
+    expect(recorder().getAttribute("aria-pressed")).toBe("true");
+    expect(await pressShortcut("Control", { ctrlKey: true })).toBe(true);
+    expect(await pressShortcut("q")).toBe(true);
+    expect(recorder().getAttribute("aria-invalid")).toBe("true");
+    expect(container.textContent).toContain("至少一个");
+    await pressShortcut("F13", { ctrlKey: true });
+    await pressShortcut("x", { ctrlKey: true, repeat: true });
+    expect(await pressShortcut("Escape")).toBe(true);
+    expect(recorder().textContent).toBe("已停用");
+    await act(async () => recorder().click());
+    expect(await pressShortcut("Tab")).toBe(false);
+    await act(async () => recorder().blur());
+    expect(recorder().getAttribute("aria-pressed")).toBe("false");
+    expect(bridge.updatePreferences).not.toHaveBeenCalled();
+  });
+
+  it("immediately saves the shortcut, preserves drafts and supports both ways to clear it", async () => {
+    bridge.updatePreferences.mockImplementation(async (values) => ({
+      ...settings,
+      values,
+      quota_panel_hotkey: values.hotkeys.quota_panel
+        ? { shortcut: values.hotkeys.quota_panel, state: "registered" }
+        : undefined,
+    }));
+    await render();
+    await openTab("网关与网络");
+    await edit(portInput(), "9123");
+    await openTab("常规");
+    for (const clear of ["Backspace", "Delete", "button"]) {
+      await act(async () => recorder().click());
+      await pressShortcut("^", {
+        code: "Digit6",
+        ctrlKey: true,
+        shiftKey: true,
+      });
+      expect(recorder().textContent).toBe("Ctrl+Shift+6");
+      expect(bridge.updatePreferences).toHaveBeenLastCalledWith({
+        ...settings.values,
+        hotkeys: { quota_panel: "ctrl+shift+6" },
+      });
+      if (clear === "button") {
+        await act(async () => buttonNamed("清除")!.click());
+      } else {
+        await act(async () => recorder().click());
+        await pressShortcut(clear);
+      }
+      expect(recorder().textContent).toBe("已停用");
+      expect(bridge.updatePreferences).toHaveBeenLastCalledWith(
+        settings.values,
+      );
+    }
+    await openTab("网关与网络");
+    expect(portInput().value).toBe("9123");
+    expect(bridge.restartCore).not.toHaveBeenCalled();
+  });
+
+  it("shows late OS refusals for the saved key and ignores stale answers", async () => {
+    let report!: (status: HotkeyStatus) => void;
+    const off = vi.fn();
+    vi.spyOn(nativeHost, "isDesktopHost").mockReturnValue(true);
+    vi.spyOn(events.quotaPanelHotkeyChanged, "on").mockImplementation(
+      (callback) => {
+        report = callback;
+        return off;
+      },
+    );
+    const shortcut = "alt+space";
+    bridge.updatePreferences.mockImplementation(async (values) => {
+      report({ shortcut, state: "taken" });
+      return {
+        ...settings,
+        values,
+        quota_panel_hotkey: { shortcut, state: "pending" },
+      };
+    });
+    await render();
+    await act(async () => recorder().click());
+    await pressShortcut(" ", { altKey: true, code: "Space" });
+    expect(recorder().textContent).toBe("Alt+Space");
+    expect(container.textContent).toContain("被占用或未获授权");
+    await act(async () => report({ shortcut, state: "pending" }));
+    expect(container.textContent).toContain("正在等待系统确认");
+    await act(async () => report({ shortcut, state: "unsupported" }));
+    expect(container.textContent).toContain("不支持全局快捷键");
+    await act(async () => report({ shortcut, state: "registered" }));
+    await act(async () => report({ shortcut: "ctrl+x", state: "taken" }));
+    expect(container.textContent).not.toContain("被占用或未获授权");
+    expect(container.textContent).not.toContain("正在等待系统确认");
+    await act(async () => root.render(null));
+    expect(off).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the previous shortcut and its status when saving fails", async () => {
+    const shortcut = "ctrl+alt+k";
+    bridge.getPreferences.mockResolvedValue({
+      ...settings,
+      values: { ...settings.values, hotkeys: { quota_panel: shortcut } },
+      quota_panel_hotkey: { shortcut, state: "unsupported" },
+    });
+    bridge.updatePreferences.mockRejectedValue(new Error("无法保存快捷键"));
+    await render();
+    await act(async () => recorder().click());
+    await pressShortcut("Q", { ctrlKey: true, shiftKey: true });
+    expect(recorder().textContent).toBe("Ctrl+Alt+K");
+    expect(container.textContent).toContain("无法保存快捷键");
+    expect(container.textContent).toContain("不支持全局快捷键");
   });
 
   it("applies the close behavior immediately", async () => {

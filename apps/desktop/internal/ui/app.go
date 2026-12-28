@@ -31,12 +31,13 @@ const mac = runtime.GOOS == "darwin"
 // approval window, and answers a second launch, links and the session
 // lock.
 type App struct {
-	h          *host.Host
-	startup    Startup
-	reclaim    *Reclaim
-	tray       *trayController
-	inspectors inspectorRegistry
-	rates      atomic.Pointer[currency.Rates]
+	h           *host.Host
+	startup     Startup
+	reclaim     *Reclaim
+	tray        *trayController
+	quotaHotkey quotaHotkey
+	inspectors  inspectorRegistry
+	rates       atomic.Pointer[currency.Rates]
 	// toys is the desktop pet, once the host started.
 	toys atomic.Pointer[toys.Runtime]
 
@@ -140,6 +141,7 @@ func (a *App) startBackground() {
 	shell.Current().Observe(func(context.Context) { a.removeLegacyAutostart() })
 	a.startCurrency(ctx)
 	a.tray.start(ctx)
+	a.applyQuotaHotkey()
 	shell.Current().Observe(a.watchResetCredits)
 	shell.Current().Observe(a.watchACPPermissions)
 	// The native pet can run at silent login without creating any WebView.
@@ -479,6 +481,7 @@ func (a *App) NotifyRawSealingChanged() {
 }
 
 func (a *App) preferencesChanged(previous, current prefs.Preferences) {
+	a.applyQuotaHotkey()
 	if previous.DisplayCurrency != current.DisplayCurrency || previous.UseSystemProxy != current.UseSystemProxy {
 		if rates := a.rates.Load(); rates != nil {
 			rates.Wake()
