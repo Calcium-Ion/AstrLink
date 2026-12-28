@@ -4205,12 +4205,17 @@
     "window": {
       "trajectoryInspector": "AstrLink · 轨迹链路",
       "trajectoryInspectorPinned": "AstrLink · 轨迹链路（已置顶）",
+      "credentialApproval": "AstrLink · API 访问申请",
       "rawAccessApproval": "AstrLink · 原文申请",
       "pluginApproval": "AstrLink · 插件确认"
     },
     "notification": {
       "review": "查看并审批",
       "deny": "拒绝"
+    },
+    "credentialApproval": {
+      "notificationTitle": "有一项本地请求需要你确认",
+      "notificationBody": "请在 AstrLink 中核对目标网站和需要填写的信息。"
     },
     "pluginApproval": {
       "notificationTitle": "插件需要你的确认",

@@ -17,10 +17,6 @@ import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
 import App from "./App";
-import {
-  CredentialApprovalWindow,
-  isCredentialApprovalWindow,
-} from "./CredentialBroker";
 import { getAppBranding } from "./app-branding";
 import { AppErrorBoundary } from "./AppErrorBoundary";
 import {
@@ -160,8 +156,6 @@ const surface = isWebEdition ? (
   <ConsoleEntry>
     <App />
   </ConsoleEntry>
-) : isCredentialApprovalWindow() ? (
-  <CredentialApprovalWindow />
 ) : isTrajectoryInspectorWindow() ? (
   <TrajectoryInspectorWindow />
 ) : (

@@ -250,7 +250,7 @@ func testLocalBroker(t *testing.T, home string, support *wslSupport) (context.Co
 	prompts := make(chan BrokerApproval, 1)
 	api := &localDemoAPI{}
 	b := &Broker{changed: func() {}, transport: api, inspect: func(_ context.Context, body []byte) ([]byte, error) { return body, nil },
-		present: func(_ context.Context, p BrokerApproval, _ context.CancelFunc) { prompts <- p },
+		present: func(_ context.Context, p BrokerApproval, _ Review) { prompts <- p },
 		cancel:  cancel, done: make(chan struct{})}
 	b.server = &http.Server{Handler: http.HandlerFunc(b.serveHTTP), BaseContext: func(net.Listener) context.Context { return ctx }}
 	l, err := listenLoopback(filepath.Join(home, ".astrlink", "requests"), b.server, func(netip.AddrPort, netip.AddrPort) (processIdentity, bool) {

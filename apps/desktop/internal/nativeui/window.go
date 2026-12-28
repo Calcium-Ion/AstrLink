@@ -141,6 +141,7 @@ func CheckboxRow(_ *core.Scope, p Palette, props CheckboxRowProps) core.Node {
 }
 
 type PasswordInputProps struct {
+	Ref                        *core.Ref
 	TestID, Label, Placeholder string
 	Value                      func() string
 	OnChange                   func(string)
@@ -149,17 +150,77 @@ type PasswordInputProps struct {
 
 // PasswordInput leaves Unicode length validation and clearing to its caller.
 // NSGo's MaxLength counts UTF-16 units and would silently truncate passwords.
-func PasswordInput(_ *core.Scope, p Palette, props PasswordInputProps) core.Node {
-	return core.Input{
-		TestID: props.TestID, Label: props.Label, Placeholder: props.Placeholder,
-		Masked: true, NoAutoCorrect: true, Value: props.Value, OnChange: props.OnChange,
+func PasswordInput(cx *core.Scope, p Palette, props PasswordInputProps) core.Node {
+	return TextInput(cx, p, core.Input{
+		Ref: props.Ref, TestID: props.TestID, Label: props.Label, Placeholder: props.Placeholder,
+		Masked: true, Value: props.Value, OnChange: props.OnChange,
 		Disabled: props.Disabled, Invalid: props.Invalid,
-		Style: core.Style{
-			MinWidth: core.Pt(0), MinHeight: core.Pt(34), Padding: core.Symmetric(6, 10),
-			CornerRadius: p.Radii.MD, BorderWidth: 1, BorderColor: p.Border,
-			FontSize: p.Font.SM, Color: p.Foreground, Background: p.Card,
-			Focus: &core.Style{BorderColor: p.Ring}, AriaInvalid: &core.Style{BorderColor: p.Danger},
-			Disabled: &core.Style{Opacity: core.Alpha(.45)},
+	})
+}
+
+func inputStyle(p Palette) core.Style {
+	return core.Style{
+		MinWidth: core.Pt(0), MinHeight: core.Pt(34), Padding: core.Symmetric(6, 10),
+		CornerRadius: p.Radii.MD, BorderWidth: 1, BorderColor: p.Border,
+		FontSize: p.Font.SM, Color: p.Foreground, Background: p.Card,
+		Focus: &core.Style{BorderColor: p.Ring}, AriaInvalid: &core.Style{BorderColor: p.Danger},
+		Disabled: &core.Style{Opacity: core.Alpha(.45)},
+	}
+}
+
+func TextInput(_ *core.Scope, p Palette, input core.Input) core.Input {
+	input.NoAutoCorrect = true
+	input.Style = inputStyle(p)
+	return input
+}
+
+type SelectProps struct {
+	TestID, Label, Placeholder string
+	Items                      []base.SelectItem
+	Value                      func() string
+	OnChange                   func(string)
+	Disabled                   func() bool
+}
+
+// Select keeps the display title separate from the chosen value. An empty
+// value is the placeholder, never an implicit selection of the first item.
+func Select(_ *core.Scope, p Palette, props SelectProps) core.Node {
+	style := inputStyle(p)
+	style.Direction, style.AlignItems, style.Gap = core.Row, core.AlignCenter, 6
+	style.FocusVisible = &core.Style{BorderColor: p.Ring}
+	title := func() string {
+		value := props.Value()
+		for _, item := range props.Items {
+			if item.Value == value {
+				return item.Title
+			}
+		}
+		return props.Placeholder
+	}
+	return base.Select{
+		TestID: props.TestID, Label: props.Label, Disabled: props.Disabled,
+		Items: func() []base.SelectItem { return props.Items },
+		Value: func() *string {
+			v := props.Value()
+			if v == "" {
+				return nil
+			}
+			return &v
 		},
+		OnChange: func(v *string) {
+			if v != nil {
+				props.OnChange(*v)
+			}
+		},
+		Style: style, Presentation: base.PresentPopup, Margin: 8,
+		Trigger: core.Group{
+			core.Text{ContentFunc: title, Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}},
+			core.Icon{SVGFunc: lucide.ChevronDown, Style: core.Style{FontSize: p.Font.SM, Color: p.Secondary}},
+		},
+		PopupStyle: core.Style{Background: p.Popover, Color: p.Foreground, CornerRadius: p.Radii.MD, BorderWidth: 1, BorderColor: p.Border, Padding: core.All(4)},
+		ListStyle:  core.Style{MaxHeight: core.Pt(240)},
+		ItemStyle: core.Style{Padding: core.Symmetric(6, 8), MinHeight: core.Pt(28), CornerRadius: p.Radii.SM, FontSize: p.Font.SM,
+			Selected: &core.Style{Background: p.Accent, Color: p.AccentForeground},
+			Focus:    &core.Style{Background: p.Muted}, Hover: &core.Style{Background: p.Muted}},
 	}
 }

@@ -13,6 +13,7 @@ import (
 
 	"github.com/QuantumNous/astrlink/desktop/internal/control"
 	desktopcore "github.com/QuantumNous/astrlink/desktop/internal/core"
+	"github.com/QuantumNous/astrlink/desktop/internal/credentialbroker"
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
 	"github.com/QuantumNous/astrlink/desktop/internal/shell"
 )
@@ -33,15 +34,17 @@ func TestApprovalBadgesAggregateAndClear(t *testing.T) {
 	b.setPlugin(1)
 	b.setRaw(2)
 	b.setACP(3)
+	b.setCredential(1)
 	b.setPlugin(1)
-	if b.total() != 6 {
+	if b.total() != 7 {
 		t.Fatal(b.total())
 	}
 	b.setACP(0)
 	b.setPlugin(0)
 	b.setRaw(0)
-	b.setRaw(0)
-	if !slices.Equal(counts, []int{0, 1, 3, 6, 3, 2, 0}) {
+	b.setCredential(0)
+	b.setCredential(0)
+	if !slices.Equal(counts, []int{0, 1, 3, 6, 7, 4, 3, 1, 0}) {
 		t.Fatal(counts)
 	}
 }
@@ -311,7 +314,7 @@ func TestACPDenyConflictReconcilesAgainstLiveSnapshot(t *testing.T) {
 }
 
 func TestApprovalResolutionDoesNotWaitForNativeDelivery(t *testing.T) {
-	for _, source := range []string{"acp", "raw", "plugin"} {
+	for _, source := range []string{"acp", "raw", "plugin", "credential"} {
 		t.Run(source, func(t *testing.T) {
 			f := newPluginFixture(t, true)
 			m, a, run := f.m, f.a, f.run
@@ -330,11 +333,21 @@ func TestApprovalResolutionDoesNotWaitForNativeDelivery(t *testing.T) {
 				delivered <- err
 				return err
 			}
+			review, dismiss := context.WithCancel(t.Context())
+			defer dismiss()
 			var previous map[string]string
 			var watcher coreWatcher
 			view := readyView()
 			update := func(pending bool) {
 				switch source {
+				case "credential":
+					if pending {
+						shell.Enqueue(func() {
+							a.presentCredentialApproval(review, credentialRequest("late"), credentialbroker.Review{Dismiss: dismiss}, false)
+						})
+					} else {
+						dismiss()
+					}
 				case "acp":
 					var requests []acpPermission
 					if pending {
@@ -363,6 +376,7 @@ func TestApprovalResolutionDoesNotWaitForNativeDelivery(t *testing.T) {
 				f.checkFinished(t, pluginID, "notes", false, false)
 			} else {
 				run(func() { update(false) })
+				m.WaitUntil(time.Second, func() bool { return m.Badge == 0 })
 			}
 			m.Settle()
 			if ctx.Err() == nil || m.Badge != 0 || a.badges.total() != 0 {

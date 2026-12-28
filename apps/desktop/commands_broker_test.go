@@ -8,11 +8,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/nsgo-dev/nsgo/nsgotest"
 
 	"github.com/QuantumNous/astrlink/core/contract"
 	"github.com/QuantumNous/astrlink/desktop/internal/agents"
@@ -26,21 +25,23 @@ import (
 
 func TestCredentialCommandsRespectWindowRoles(t *testing.T) {
 	c := &CredentialBroker{}
+	r := bridge.NewRouter()
+	if err := r.Bind(c); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(r.Methods(), []string{"CredentialBroker.Revoke", "CredentialBroker.State"}) {
+		t.Fatalf("unexpected broker IPC: %v", r.Methods())
+	}
 	for _, label := range []string{"", host.MainLabel, "inspector", "plugin-approval", ui.CredentialApprovalPrefix + "stale"} {
 		ctx := bridge.ContextWithCaller(t.Context(), bridge.Caller{Label: label})
-		_, prompt := c.Pending(ctx)
-		_, choices := c.Choices(ctx, "x")
-		for _, err := range []error{prompt, choices, c.OpenManager(ctx, "x", "X"), c.Decide(ctx, "x", credentialbroker.BrokerAnswer{})} {
-			if err == nil || err.Error() != "approval_window_required" {
-				t.Fatalf("review access for %q: %v", label, err)
-			}
-		}
-		if label != host.MainLabel {
-			_, read := c.State(ctx)
-			for _, err := range []error{read, c.Revoke(ctx, "x")} {
-				if err == nil || err.Error() != "main_window_required" {
-					t.Fatalf("management access for %q", label)
+		_, read := c.State(ctx)
+		for _, err := range []error{read, c.Revoke(ctx, "x")} {
+			if label == host.MainLabel {
+				if err != nil {
+					t.Fatal(err)
 				}
+			} else if err == nil || err.Error() != "main_window_required" {
+				t.Fatalf("management access for %q", label)
 			}
 		}
 	}
@@ -63,6 +64,7 @@ func TestCredentialWindowLifecycle(t *testing.T) {
 	r := bridge.NewRouter()
 	c := &CredentialBroker{host: host.New()}
 	model := commandApp(t, r, func(app *shell.App) error {
+		c.present = ui.New(c.host).PresentCredentialApproval
 		if err := r.Bind(c); err != nil {
 			return err
 		}
@@ -71,7 +73,7 @@ func TestCredentialWindowLifecycle(t *testing.T) {
 	c.broker, err = credentialbroker.Open(dir, func(context.Context, []byte) ([]byte, error) {
 		t.Error("unexpected forwarded request")
 		return nil, errors.New("unexpected request")
-	}, ui.CredentialApprovalPresenter(c.host), c.notify)
+	}, c.present, c.notify)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,45 +98,21 @@ func TestCredentialWindowLifecycle(t *testing.T) {
 				t.Fatal("finished without approval", got)
 			default:
 			}
-			return len(model.Surfaces()) > 0
+			return len(model.Notifications) == 1 && model.Badge == 1
 		})
 		p := c.broker.Pending()
-		if p == nil || p.ID == previous || c.host.MainWindow() != nil || len(model.Surfaces()) != 1 {
+		if p == nil || p.ID == previous || c.host.MainWindow() != nil || model.Notifications[0].ID != ui.CredentialApprovalPrefix+p.ID {
 			t.Fatal("expected one fresh independent review")
 		}
-		page := model.Surface("index:0")
-		const view = "id:desktop-page"
-		preload := page.FindMounted(view).Web.InjectedJavaScriptBeforeContent
-		if !strings.Contains(preload, shell.Preload(ui.CredentialApprovalPrefix+p.ID)) || strings.Contains(preload, p.Host) {
-			t.Fatal("unexpected approval preload")
+		model.PressNotification(model.Notifications[0].ID)
+		model.WaitUntil(2*time.Second, func() bool { return len(model.Surfaces()) == 1 })
+		page := model.Surface("id:credential.root")
+		if len(page.QueryMounted("id:desktop-page")) != 0 || !page.Exists("text:https://api.example.com") ||
+			!page.Exists("text:GET /v1/balance") || !page.Exists("text:Check test balance") {
+			t.Fatal("unexpected native approval or target")
 		}
-		page.PostMessage(view, `{"v":1,"kind":"ready","document":"review"}`)
-		page.PostMessage(view, `{"v":1,"kind":"call","document":"review","id":"1","method":"CredentialBroker.Pending","args":[]}`)
-		model.WaitUntil(2*time.Second, func() bool {
-			for _, cmd := range page.FindMounted(view).WebCommands {
-				if cmd.Command != nsgotest.WebPostMessage {
-					continue
-				}
-				var msg bridge.Envelope
-				if err := json.Unmarshal([]byte(cmd.Value), &msg); err != nil {
-					t.Fatal(err)
-				}
-				if msg.ID != "1" {
-					continue
-				}
-				var got credentialbroker.BrokerApproval
-				if msg.Kind != bridge.KindResult || json.Unmarshal(msg.Value, &got) != nil || got.ID != p.ID || got.Host != "api.example.com" {
-					t.Fatal("request did not reach its own window", msg.Kind)
-				}
-				return true
-			}
-			return false
-		})
-		if previous != "" {
-			stale := bridge.ContextWithCaller(ctx, bridge.Caller{Label: ui.CredentialApprovalPrefix + previous})
-			if err := c.Decide(stale, p.ID, credentialbroker.BrokerAnswer{Source: "deny"}); err == nil {
-				t.Fatal("old prompt answered new request")
-			}
+		if previous != "" && c.broker.Decide(previous, credentialbroker.BrokerAnswer{Source: "deny"}) == nil {
+			t.Fatal("old prompt answered new request")
 		}
 		previous = p.ID
 		want := `{"error":"denied"}`
@@ -144,7 +122,11 @@ func TestCredentialWindowLifecycle(t *testing.T) {
 				t.Fatal("native close blocked")
 			}
 		case "deny":
-			page.PostMessage(view, `{"v":1,"kind":"call","document":"review","id":"2","method":"CredentialBroker.Decide","args":["`+p.ID+`",{"source":"deny"}]}`)
+			page.Press("id:credential.allow")
+			if !page.Exists("id:credential.error") || c.broker.Pending() == nil {
+				t.Fatal("empty credential accepted")
+			}
+			page.Press("id:credential.deny")
 		case "disconnect":
 			cancel()
 			want = "disconnected"
@@ -158,7 +140,7 @@ func TestCredentialWindowLifecycle(t *testing.T) {
 				}
 			default:
 			}
-			return got != "" && len(model.Surfaces()) == 0 && c.broker.Pending() == nil
+			return got != "" && len(model.Surfaces()) == 0 && c.broker.Pending() == nil && model.Badge == 0 && len(model.Notifications) == 0
 		})
 		cancel()
 		if c.host.MainWindow() != nil || model.Quits != 0 {

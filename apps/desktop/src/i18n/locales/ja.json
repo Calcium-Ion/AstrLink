@@ -4205,12 +4205,17 @@
     "window": {
       "trajectoryInspector": "AstrLink · 軌跡の呼び出し",
       "trajectoryInspectorPinned": "AstrLink · 軌跡の呼び出し（最前面）",
+      "credentialApproval": "AstrLink · API アクセス申請",
       "rawAccessApproval": "AstrLink · 原文アクセス申請",
       "pluginApproval": "AstrLink · プラグインの確認"
     },
     "notification": {
       "review": "確認する",
       "deny": "拒否"
+    },
+    "credentialApproval": {
+      "notificationTitle": "ローカルのリクエストに承認が必要です",
+      "notificationBody": "AstrLink で送信先と入力を求められた情報を確認してください。"
     },
     "pluginApproval": {
       "notificationTitle": "プラグインの確認が必要です",

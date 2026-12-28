@@ -11,45 +11,12 @@ const rpc = {
 
 // ---- Types ----
 
-export interface BrokerApproval {
-  switch_account?: boolean;
-  agent?: string;
-  session: string;
-  id: string;
-  host: string;
-  resource: string;
-  reuse_path?: string;
-  reason: string;
-  fields?: {
-    label: string;
-    type: "text" | "secret" | "number" | "select";
-    header: string;
-    hint?: string;
-    options?: string[];
-  }[];
-  scheme: "bearer" | "basic" | "api-key" | "fields";
-  sources: string[];
-}
-export interface BrokerChoice {
-  id: string;
-  title: string;
-  vault: string;
-  matched: boolean;
-}
-export interface BrokerAnswer {
-  values?: string[];
-  remember: boolean;
-  source: "deny" | "manual" | "keychain" | "onepassword";
-  username: string;
-  secret: string;
-  choice: string;
-}
 export interface BrokerState {
   grants: {
     id: string;
     session: string;
     host: string;
-    scheme: BrokerApproval["scheme"];
+    scheme: "bearer" | "basic" | "api-key" | "fields";
     expires: number;
   }[];
   enabled: boolean;
@@ -68,18 +35,6 @@ export const CredentialBroker = {
   },
   state(): Promise<BrokerState> {
     return call("CredentialBroker.State");
-  },
-  pending(): Promise<BrokerApproval | null> {
-    return call("CredentialBroker.Pending");
-  },
-  choices(id: string): Promise<BrokerChoice[]> {
-    return call("CredentialBroker.Choices", id);
-  },
-  openManager(id: string, name: string): Promise<void> {
-    return call("CredentialBroker.OpenManager", id, name);
-  },
-  decide(id: string, answer: BrokerAnswer): Promise<void> {
-    return call("CredentialBroker.Decide", id, answer);
   },
 };
 

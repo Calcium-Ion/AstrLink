@@ -1,8 +1,4 @@
-import { useEffect, useId, useRef, type ReactNode } from "react";
-import { getAppBranding } from "@/app-branding";
-import { PanelBody, PanelFooter, PanelHeader } from "@/components/Panel";
-import { Button } from "@/components/ui/button";
-import { isImeKeyEvent } from "@/lib/ime";
+import { useRef, type ReactNode } from "react";
 
 import { i18n } from "@/i18n";
 import { useExitSnapshot } from "@/lib/exit-snapshot";
@@ -38,86 +34,6 @@ interface ConfirmDialogProps {
   wide?: boolean;
   /** Pin title and actions while a long form or list scrolls. */
   scrollBody?: boolean;
-}
-
-/** A confirmation that owns its OS window. Keep the title bar accessible,
- * scroll just the body, and never turn incidental typing into consent. */
-export function ConfirmWindow({
-  title,
-  description,
-  cancelLabel = i18n.t("common.cancel"),
-  confirmLabel,
-  disabled,
-  confirmDisabled,
-  onCancel,
-  onConfirm,
-}: Omit<
-  ConfirmDialogProps,
-  "open" | "wide" | "scrollBody" | "tone" | "destructive"
->) {
-  const heading = useId();
-  const brand = getAppBranding();
-  useEffect(() => {
-    const escape = (event: KeyboardEvent) => {
-      if (
-        disabled ||
-        event.key !== "Escape" ||
-        event.repeat ||
-        event.defaultPrevented ||
-        isImeKeyEvent(event)
-      )
-        return;
-      event.preventDefault();
-      onCancel();
-    };
-    window.addEventListener("keydown", escape);
-    return () => window.removeEventListener("keydown", escape);
-  }, [disabled, onCancel]);
-  return (
-    <main
-      role="alertdialog"
-      aria-labelledby={heading}
-      className="flex h-dvh min-h-0 flex-col overflow-hidden bg-card pt-[var(--window-chrome-height)] text-card-foreground"
-    >
-      <PanelHeader
-        size="sm"
-        icon={<img alt="" className="size-6" src={brand.logo} />}
-        actions={
-          <span className="text-xs font-medium text-muted-foreground">
-            {brand.name}
-          </span>
-        }
-      >
-        <h1 id={heading} className="text-sm font-semibold">
-          {title}
-        </h1>
-      </PanelHeader>
-      <PanelBody className="py-3 text-xs leading-relaxed text-text-secondary">
-        {description}
-      </PanelBody>
-      <PanelFooter
-        actions={
-          <>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={disabled}
-              onClick={onCancel}
-            >
-              {cancelLabel}
-            </Button>
-            <Button
-              type="button"
-              disabled={disabled || confirmDisabled}
-              onClick={onConfirm}
-            >
-              {confirmLabel}
-            </Button>
-          </>
-        }
-      />
-    </main>
-  );
 }
 
 export function ConfirmDialog(props: ConfirmDialogProps) {

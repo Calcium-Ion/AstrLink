@@ -45,8 +45,20 @@ describe("desktop client compatibility", () => {
       new URL("./bindings.ts", import.meta.url),
       "utf8",
     );
-    expect(source.match(/^export interface /gm)).toHaveLength(89);
+    expect(source.match(/^export interface /gm)).toHaveLength(86);
     expect(source.match(/^export type /gm)).toHaveLength(38);
+  });
+
+  it("exposes only credential history and revocation to WebViews", () => {
+    expect(Object.keys(bindings.CredentialBroker).sort()).toEqual([
+      "revoke",
+      "state",
+    ]);
+    expect(
+      Object.keys(commandTable)
+        .filter((name) => name.startsWith("credential_broker_"))
+        .sort(),
+    ).toEqual(["credential_broker_revoke", "credential_broker_state"]);
   });
 
   it("passes the selected role and client scope to the native connection handler", () => {

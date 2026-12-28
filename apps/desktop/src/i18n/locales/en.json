@@ -4205,12 +4205,17 @@
     "window": {
       "trajectoryInspector": "AstrLink · Trajectory call",
       "trajectoryInspectorPinned": "AstrLink · Trajectory call (Pinned)",
+      "credentialApproval": "AstrLink · API access request",
       "rawAccessApproval": "AstrLink · Raw access requests",
       "pluginApproval": "AstrLink · Plugin confirmation"
     },
     "notification": {
       "review": "Review",
       "deny": "Deny"
+    },
+    "credentialApproval": {
+      "notificationTitle": "A local request needs your approval",
+      "notificationBody": "Review the destination and requested information in AstrLink."
     },
     "pluginApproval": {
       "notificationTitle": "Plugin requires your confirmation",

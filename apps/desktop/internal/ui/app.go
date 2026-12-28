@@ -46,6 +46,7 @@ type App struct {
 	badges             approvalBadges
 	acpNotices         acpNotices
 	pluginPresentation pluginPresentation
+	credentialApproval *credentialSession // ordered shell callback worker only
 	rawNotice          rawNotice
 	rawApproval        rawApprovalState
 	approvalMu         sync.Mutex
@@ -106,6 +107,8 @@ func (a *App) notificationPressed(id string) {
 	case id == control.PluginApprovalLabel || strings.HasPrefix(id, control.PluginApprovalLabel+":"):
 		shell.CloseNotification(id)
 		_ = a.PluginApprovalWindow().Open(true)
+	case strings.HasPrefix(id, CredentialApprovalPrefix):
+		a.openCredentialApproval(id)
 	case strings.HasPrefix(id, resetCreditNotificationPrefix):
 		a.tray.navigate("list")
 	case strings.HasPrefix(id, acpPermissionPrefix+"config-"):
