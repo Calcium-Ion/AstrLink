@@ -236,7 +236,7 @@ describe("AgentDebugSettings", () => {
     const cell = [...container.querySelectorAll("tbody tr")]
       .find((row) => row.textContent?.includes("Cursor"))
       ?.querySelectorAll("td")[1];
-    expect(cell?.textContent).toBe("密码与密钥已安装");
+    expect(cell?.textContent).toBe("已安装");
     await act(async () => button("更新 Skill").click());
     const dialog = document.querySelector('[role="alertdialog"]')!;
     expect(dialog.textContent).toContain("更新「向你申请密码和密钥」Skill");

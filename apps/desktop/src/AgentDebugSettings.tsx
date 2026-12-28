@@ -104,14 +104,7 @@ function AgentSetupCell({
   const missing = missingParts(tool);
   if (missing.length === 0) {
     return (
-      <span className="inline-flex flex-wrap items-center justify-end gap-x-2 gap-y-1">
-        {skillInstalled(tool, "api-authorization") && (
-          <span className="text-xs text-muted-foreground">
-            {t("agentDebug.skills.api-authorization.short")}
-          </span>
-        )}
-        <StatusBadge tone="positive">{t("agentDebug.installed")}</StatusBadge>
-      </span>
+      <StatusBadge tone="positive">{t("agentDebug.installed")}</StatusBadge>
     );
   }
   return (
