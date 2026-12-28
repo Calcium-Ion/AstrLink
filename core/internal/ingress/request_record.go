@@ -1920,8 +1920,8 @@ func (session *recordSession) requestID() contract.RequestID {
 	return session.id
 }
 
-// inboundClientType is the client recognized from the request headers; empty
-// when unknown or when the request is not recorded.
+// inboundClientType identifies the caller, including in-process service tests.
+// It is empty when the request is not recorded.
 func (session *recordSession) inboundClientType() contract.ClientType {
 	if session == nil {
 		return ""

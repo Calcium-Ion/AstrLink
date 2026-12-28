@@ -455,6 +455,9 @@ func TestATaskThatSucceedsFinishesItsRecord(t *testing.T) {
 	if len(records) != 4 {
 		t.Fatalf("%d records", len(records))
 	}
+	if records[0].ClientType != contract.ClientUnknown || records[3].ClientType != contract.ClientAstrLink {
+		t.Errorf("task client = %q, provider test client = %q", records[0].ClientType, records[3].ClientType)
+	}
 	for _, record := range records {
 		if record.Status != contract.RequestStatusSucceeded || record.ServiceID == nil || *record.ServiceID != "svc_alibaba" || record.Plan == nil {
 			t.Fatalf("record %s = %s on %v, plan %+v", record.InputProtocol, record.Status, record.ServiceID, record.Plan)

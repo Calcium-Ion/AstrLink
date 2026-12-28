@@ -1,7 +1,7 @@
 package contract
 
-// ClientType is a best-effort label derived from inbound client headers. It is
-// display metadata, never an authenticated identity or an upstream instruction.
+// ClientType labels the caller from inbound headers or an in-process test.
+// It is display metadata, never an authenticated identity or an upstream instruction.
 type ClientType string
 
 const (
@@ -33,6 +33,7 @@ const (
 	ClientGoose           ClientType = "goose"
 	ClientAntigravity     ClientType = "antigravity"
 	ClientOi              ClientType = "oi"
+	ClientAstrLink        ClientType = "astrlink"
 )
 
 func (client ClientType) Valid() bool {
@@ -42,7 +43,7 @@ func (client ClientType) Valid() bool {
 		ClientDeepSeekHarness, ClientCodewhale, ClientReasonix, ClientDimAgent, ClientQwenCode,
 		ClientKimiCode, ClientCodeBuddy, ClientCopilot, ClientDroid, ClientCrush,
 		ClientKiloCode, ClientRooCode, ClientMistralVibe, ClientZed, ClientCherryStudio,
-		ClientGoose, ClientAntigravity, ClientOi:
+		ClientGoose, ClientAntigravity, ClientOi, ClientAstrLink:
 		return true
 	default:
 		return false

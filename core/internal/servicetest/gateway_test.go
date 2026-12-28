@@ -52,7 +52,8 @@ func onlyGatewayRecord(t *testing.T, store *sqlite.Store) contract.RequestRecord
 		t.Fatalf("records=%+v err=%v", page, err)
 	}
 	record := page.Items[0]
-	if record.ServiceID == nil || *record.ServiceID != "service_test" || record.LocalAccessTokenID != nil ||
+	if record.ClientType != contract.ClientAstrLink || record.LocalAccessTokenID != nil ||
+		record.ServiceID == nil || *record.ServiceID != "service_test" ||
 		record.ChildCount != 0 || record.ParentRequestID != nil || record.CompletedAt == nil || record.RouteID != nil {
 		t.Fatalf("record attribution/finalization=%+v", record)
 	}

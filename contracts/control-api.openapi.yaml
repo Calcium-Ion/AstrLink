@@ -7964,8 +7964,9 @@ components:
           goose,
           antigravity,
           oi,
+          astrlink,
         ]
-      description: Best-effort client label from original inbound headers, before upstream identity rewriting. Display metadata only; never an authenticated identity. Unknown means no recognized signature. Historical records omit this field.
+      description: Best-effort client label from original inbound headers, before upstream identity rewriting. In-process service tests use astrlink. This label is for display only and does not authenticate the client. Unknown means no recognized signature. Historical records omit this field.
     ClientHost:
       type: string
       enum: [lody, paseo, t3_code]

@@ -1108,7 +1108,11 @@ func (handler *Handler) loadAuditSettings(ctx context.Context) contract.AuditSet
 func (handler *Handler) startRecordSession(request *http.Request, classified Request) *recordSession {
 	accessTokenID, _ := AccessTokenIDFromContext(request.Context())
 	session := newRecordSession(classified, accessTokenID, handler.loadAuditSettings(request.Context()))
-	session.clientType = detectClientType(request.Header)
+	if test, _ := request.Context().Value(serviceTestKey{}).(bool); test {
+		session.clientType = contract.ClientAstrLink
+	} else {
+		session.clientType = detectClientType(request.Header)
+	}
 	session.clientHost = classified.clientHost
 	if session.clientHost == "" {
 		session.clientHost = detectClientHostFromHeaders(request.Header)

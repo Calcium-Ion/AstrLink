@@ -1,6 +1,7 @@
 import type { StatusTone } from "@/components/StatusDot";
 import {
   AmpColor,
+  AstrLinkColor,
   BaiduColor,
   CherryStudioColor,
   ClaudeCodeColor,
@@ -51,6 +52,7 @@ export type ClientBrandMark = typeof CursorMono;
  * `ClientMark`.
  */
 const brandMarks: Record<string, ClientBrandMark> = {
+  astrlink: AstrLinkColor,
   claude: ClaudeCodeColor,
   codex: CodexColor,
   gemini: GeminiColor,

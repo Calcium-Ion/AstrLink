@@ -32,6 +32,8 @@ type serviceTestExecution struct {
 	responseError error
 }
 
+type serviceTestKey struct{}
+
 // ServeServiceTest is an in-process entry point for the authenticated control
 // API, never an HTTP route or a client-controlled execution mode. It shares the
 // inference pipeline while fixing the target and allowing exactly one attempt.
@@ -48,6 +50,9 @@ func (handler *Handler) ServeServiceTest(
 		writeInferenceError(writer, http.StatusUnprocessableEntity, "invalid_test", err.Error(), false, nil)
 		return nil
 	}
+	// Keep the test's origin local. Subscription headers can identify a
+	// different client to the provider, and task plugins read these headers too.
+	request = request.WithContext(context.WithValue(request.Context(), serviceTestKey{}, true))
 	// A task plugin's provider answers a test as it answers clients: with
 	// its plugin's task, run on this provider alone.
 	if service.Kind == contract.ServiceKindPlugin && service.Plugin != nil && service.Plugin.Provider == contract.PluginProviderTask {

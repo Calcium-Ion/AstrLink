@@ -3,6 +3,7 @@ package servicetest
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"github.com/QuantumNous/astrlink/core/contract"
 	"github.com/QuantumNous/astrlink/core/internal/accountauth"
 	"github.com/QuantumNous/astrlink/core/internal/endpoint"
+	"github.com/QuantumNous/astrlink/core/internal/storage"
 )
 
 type tokens struct{}
@@ -42,8 +44,15 @@ func TestProviderRequests(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			calls := 0
+			store := gatewayStore(t)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls++
+				// The desktop can list the session before the provider responds.
+				page, err := store.ListRequestSessions(r.Context(), storage.RequestSessionListOptions{})
+				if err != nil || len(page.Items) != 1 || page.Items[0].Status != contract.SessionStatusPending ||
+					page.Items[0].ClientType != contract.ClientAstrLink {
+					t.Errorf("live test session = %+v, err = %v", page, err)
+				}
 				if r.Method != "POST" || r.URL.RequestURI() != test.path {
 					t.Errorf("unexpected request %s %s", r.Method, r.URL.RequestURI())
 				}
@@ -60,6 +69,9 @@ func TestProviderRequests(t *testing.T) {
 				var body map[string]any
 				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 					t.Error(err)
+				}
+				if strings.Contains(strings.ToLower(fmt.Sprint(r.Header, r.URL, body)), "astrlink") {
+					t.Error("local client identity reached the provider")
 				}
 				if test.protocol != contract.ProtocolGoogleGenerateContent && body["model"] != "test-model" {
 					t.Errorf("model = %v", body["model"])
@@ -84,10 +96,15 @@ func TestProviderRequests(t *testing.T) {
 				service.HTTP = nil
 				service.Subscription = &contract.SubscriptionConnection{Provider: test.kind.SubscriptionProvider(), Status: contract.SubscriptionStatusConnected}
 			}
-			tester := New(endpoint.NewServiceAuthorizer(nil, tokens{}), nil, func(contract.SubscriptionProvider) string { return server.URL + test.base })
+			deps := gatewayDependencies(t, store)
+			deps.Authorizer = endpoint.NewServiceAuthorizer(nil, tokens{})
+			tester := NewWithDependencies(deps, func(contract.SubscriptionProvider) string { return server.URL + test.base })
 			result := tester.Test(context.Background(), service, contract.ServiceTestRequest{Protocol: test.protocol, Model: "test-model", Stream: test.stream})
 			if !result.OK || result.Output != "OK" || result.StatusCode != 200 || calls != 1 {
 				t.Fatalf("result = %+v; calls = %d", result, calls)
+			}
+			if got := onlyGatewayRecord(t, store).Status; got != contract.RequestStatusSucceeded {
+				t.Errorf("final test status = %q", got)
 			}
 			if test.stream && result.FirstTokenMS == nil {
 				t.Fatal("streaming text was not timed")

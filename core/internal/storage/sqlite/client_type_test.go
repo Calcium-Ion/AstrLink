@@ -13,7 +13,7 @@ import (
 )
 
 func TestClientTypeRecordAndSessionRoundTrip(t *testing.T) {
-	for _, client := range []contract.ClientType{contract.ClientPi, contract.ClientDimAgent, contract.ClientOi} {
+	for _, client := range []contract.ClientType{contract.ClientPi, contract.ClientDimAgent, contract.ClientOi, contract.ClientAstrLink} {
 		t.Run(string(client), func(t *testing.T) {
 			store := openTestStore(t, filepath.Join(t.TempDir(), "client.db"))
 			defer store.Close()

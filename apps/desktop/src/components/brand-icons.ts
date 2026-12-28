@@ -5,6 +5,7 @@
 export { default as AmpColor } from "@lobehub/icons/es/Amp/components/Color";
 export { default as AnthropicMono } from "@lobehub/icons/es/Anthropic/components/Mono";
 export { default as AntigravityColor } from "@lobehub/icons/es/Antigravity/components/Color";
+export { AstrLinkColor } from "./AstrLinkColor";
 export { default as BaiduColor } from "@lobehub/icons/es/Baidu/components/Color";
 export { default as ByteDanceColor } from "@lobehub/icons/es/ByteDance/components/Color";
 export { default as CherryStudioColor } from "@lobehub/icons/es/CherryStudio/components/Color";
