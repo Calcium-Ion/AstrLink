@@ -7,6 +7,8 @@ import "time"
 // FrontmostOtherApp reports no app outside macOS.
 func FrontmostOtherApp() int { return 0 }
 
+func IsKeyWindow(uintptr) bool { return false }
+
 // ReturnForeground hands nothing back outside macOS.
 func ReturnForeground(pid int) bool { return false }
 

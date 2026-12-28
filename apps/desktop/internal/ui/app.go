@@ -53,6 +53,7 @@ type App struct {
 	approvalMu         sync.Mutex
 	approvalUpdates    []*approvalUpdate
 	notifyApproval     func(context.Context, shell.NotificationOptions) error
+	returnForeground   func(*shell.Surface, int) bool
 	// notices are the notices shown once.
 	notices notices
 	// legacyStorage is the main window's script handing the pages what
@@ -68,7 +69,8 @@ func New(h *host.Host) *App {
 	a := &App{
 		h: h, badges: newApprovalBadges(shell.SetBadge),
 		setDockVisible: shell.SetDockVisible, notifyApproval: shell.Notify,
-		legacyRun: systemLegacyRunEntries(),
+		returnForeground: returnApprovalForeground,
+		legacyRun:        systemLegacyRunEntries(),
 	}
 	current.Store(a)
 	a.reclaim = NewReclaim(a.lookup)
