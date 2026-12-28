@@ -1442,6 +1442,7 @@ export async function previewClientConfigChanges(input: {
   action: ClientConfigAction;
   models: ClientConfigModels;
   inferenceUrl: string;
+  network_ip?: string;
 }): Promise<ClientConfigPreview> {
   requireNativeBridge();
   return parseClientConfigPreview(

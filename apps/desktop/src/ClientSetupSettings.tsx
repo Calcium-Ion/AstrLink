@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import { CodexModelMenu } from "./CodexModelMenu";
 import type { CodexModelReasoning } from "./native-host/bindings";
 
@@ -45,7 +45,10 @@ import {
   type ModelCatalog,
   type ModelDraft,
 } from "./client-delivery-model";
-import type { ConversionEngineCapability } from "./core-model";
+import {
+  networkClientURL,
+  type ConversionEngineCapability,
+} from "./core-model";
 import { i18n } from "./i18n";
 import { protocolLabel } from "./service-presets";
 
@@ -54,6 +57,79 @@ const piDefaults = { contextWindow: 128000, maxTokens: 16384 } as const;
 
 /** The Select value standing for a blank effort; Radix reserves "". */
 const defaultEffort = "default";
+
+/** The address written into one config. Keep a missing IP visible until
+ * the user chooses its replacement, including when LAN access is off. */
+export function ClientAddressField({
+  inferenceURL,
+  addresses,
+  ip,
+  target,
+  disabled,
+  onChange,
+}: {
+  inferenceURL: string;
+  addresses: ReadonlyMap<string, string>;
+  ip: string;
+  target?: string;
+  disabled: boolean;
+  onChange: (ip: string) => void;
+}) {
+  const t = i18n.t.bind(i18n);
+  const port = Number(new URL(inferenceURL).port || 80);
+  const targetID = useId();
+  const id = target ? targetID : "client-setup-address";
+  const label = [target, t("overview.apiAddress")].filter(Boolean).join(" · ");
+  const missing = ip !== "" && !addresses.has(ip);
+  const option = (
+    value: string,
+    url: string,
+    hint: string,
+    unavailable = false,
+  ) => (
+    <SelectItem key={value} value={value} disabled={unavailable}>
+      <span className="min-w-0 truncate font-mono text-xs" title={url}>
+        {url}
+      </span>
+      <span className="max-w-32 truncate text-xs text-muted-foreground">
+        {hint}
+      </span>
+    </SelectItem>
+  );
+  return (
+    <Field
+      className="min-w-0 @[420px]/pane:flex-row @[420px]/pane:items-center @[420px]/pane:gap-3"
+      label={label}
+      htmlFor={id}
+    >
+      <Select
+        disabled={disabled}
+        value={ip || "local"}
+        onValueChange={(value) => {
+          if (value) onChange(value === "local" ? "" : value);
+        }}
+      >
+        <SelectTrigger
+          id={id}
+          aria-label={label}
+          aria-invalid={missing}
+          className="w-full min-w-0 @[420px]/pane:flex-1 *:data-[slot=select-value]:min-w-0"
+        >
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {option("local", inferenceURL, t("clientSetup.placeLocal"))}
+          {missing
+            ? option(ip, ip, t("clientSetup.addressUnavailable"), true)
+            : null}
+          {Array.from(addresses, ([address, name]) =>
+            option(address, networkClientURL(address, port), name),
+          )}
+        </SelectContent>
+      </Select>
+    </Field>
+  );
+}
 
 /**
  * One client's model settings. Every edit is committed as it happens, so a

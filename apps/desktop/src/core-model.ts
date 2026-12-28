@@ -90,6 +90,11 @@ export interface NetworkAddressesResponse {
   addresses: NetworkAddress[];
 }
 
+/** The URL another device uses for one of the gateway's interfaces. */
+export function networkClientURL(ip: string, port: number): string {
+  return ip.includes(":") ? `http://[${ip}]:${port}` : `http://${ip}:${port}`;
+}
+
 export interface CoreSnapshot {
   phase: CorePhase;
   pid: number | null;

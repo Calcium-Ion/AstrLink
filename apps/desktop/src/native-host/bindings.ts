@@ -246,6 +246,7 @@ export interface ApplyItem {
   target: string | null;
   action: Action;
   models: Models | null;
+  network_ip?: string;
 }
 
 /** AuthorizationStart is a started authorization session. */
@@ -316,6 +317,7 @@ export type ClientID = "codex" | "claude" | "cursor" | "pi";
  */
 export interface ClientOverview {
   clients: ClientStatus[];
+  network_addresses?: { interface: string; ip: string }[];
   /** WSLUnchecked are WSL distributions whose clients were not checked. */
   wsl_unchecked: string[];
   /**
@@ -363,6 +365,7 @@ export interface ClientStatus {
   exists: boolean[];
   state: State;
   token_id: string | null;
+  network_ip?: string;
   /** Models are the models a config AstrLink wrote holds now. */
   models: CurrentModels;
   /** Notes are situations the dialog explains for this place, by id. */
@@ -2425,6 +2428,7 @@ export const Clients = {
     action: Action,
     models: Models | null,
     inferenceURL: string,
+    networkIP: string,
   ): Promise<Preview | null> {
     return call(
       "Clients.PreviewClientConfigChanges",
@@ -2435,6 +2439,7 @@ export const Clients = {
       action,
       models,
       inferenceURL,
+      networkIP,
     );
   },
   /**

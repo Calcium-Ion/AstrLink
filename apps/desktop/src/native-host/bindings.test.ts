@@ -61,6 +61,33 @@ describe("desktop client compatibility", () => {
     expect(send).toHaveBeenLastCalledWith("AgentTools.RelayClient", request);
   });
 
+  it("passes the selected IP separately from the local preview session", () => {
+    const request = {
+      tokenId: "token_01",
+      client: "claude",
+      action: "write",
+      models: {},
+      inferenceUrl: "http://localhost:18317",
+    };
+    for (const ip of [undefined, "192.168.1.20"]) {
+      commandTable.preview_client_config_changes({
+        ...request,
+        network_ip: ip,
+      });
+      expect(send).toHaveBeenLastCalledWith(
+        "Clients.PreviewClientConfigChanges",
+        request.tokenId,
+        "claude",
+        null,
+        null,
+        "write",
+        {},
+        request.inferenceUrl,
+        ip ?? "",
+      );
+    }
+  });
+
   it("preserves every event, including the private resize subscription", () => {
     for (const [name, event] of Object.entries(eventTable)) {
       event.on(vi.fn());

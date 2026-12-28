@@ -202,13 +202,19 @@ type Config struct {
 
 // ParseConfig opens a client's files; existing holds each one's text, nil
 // for a missing file.
-func ParseConfig(client Client, existing []*string) (*Config, *FileError) {
+func ParseConfig(client Client, existing []*string, record *Record) (*Config, *FileError) {
 	files := client.Files()
 	if len(existing) != len(files) {
 		return nil, &FileError{Message: "was read without its companion files"}
 	}
 	config := &Config{Files: files, Changed: make([]bool, len(files))}
 	for i, file := range files {
+		// Some model lists have no provider ID. They need the previous
+		// address and token fingerprint to recognize their own entries.
+		if scoped, ok := file.(interface{ WithNetworkRecord(*Record) File }); ok && record.NetworkIP() != "" {
+			file = scoped.WithNetworkRecord(record)
+			files[i] = file
+		}
 		if opener, ok := file.(interface{ Open(*string) format.Document }); ok {
 			config.Documents = append(config.Documents, opener.Open(existing[i]))
 			continue

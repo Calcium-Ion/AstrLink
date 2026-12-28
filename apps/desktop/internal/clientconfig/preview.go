@@ -301,12 +301,12 @@ func text(file *string) string {
 
 // describe is the changes from before to after per file, masked. keys are
 // the keys worth counting.
-func describe(client Client, paths []string, before, after []*string, keys []string, secrets []Hidden) []FileChanges {
-	old, err := ParseConfig(client, before)
+func describe(client Client, paths []string, before, after []*string, previous, next *Record, keys []string, secrets []Hidden) []FileChanges {
+	old, err := ParseConfig(client, before, previous)
 	if err != nil {
 		return []FileChanges{}
 	}
-	new, err := ParseConfig(client, after)
+	new, err := ParseConfig(client, after, next)
 	if err != nil {
 		return []FileChanges{}
 	}
@@ -366,13 +366,19 @@ type PreviewWrite struct {
 
 // PreviewChanges is what writing or removing one place would change, for
 // the dialog. The token never leaves: it shows as its hint.
-func PreviewChanges(ctx context.Context, gateway Gateway, homes *agents.Homes, tokenID *string, place Place, wsl *string, action Action, models *Models, inferenceURL string) (*Preview, error) {
+func PreviewChanges(ctx context.Context, gateway SetupGateway, homes *agents.Homes, tokenID *string, place Place, wsl *string, action Action, models *Models, inferenceURL, networkIP string) (*Preview, error) {
 	origin, err := LocalOrigin(inferenceURL)
 	if err != nil {
 		return nil, err
 	}
 	var write *PreviewWrite
 	if action == ActionWrite {
+		if networkIP != "" {
+			origin, err = clientOrigin(origin, networkIP, gateway.NetworkAddresses(ctx))
+			if err != nil {
+				return nil, err
+			}
+		}
 		if models == nil {
 			return nil, errors.New("models are required")
 		}
@@ -439,7 +445,7 @@ func PreviewPlace(home agents.Home, place Place, origin string, write *PreviewWr
 			keys = append(keys, slices.Collect(mapKeys(record.Keys))...)
 		}
 		return &Preview{
-			Files:    describe(client, paths, before, after, keys, []Hidden{{write.Secret.Token, write.Hint}}),
+			Files:    describe(client, paths, before, after, record, plan.Record, keys, []Hidden{{write.Secret.Token, write.Hint}}),
 			Replaced: len(plan.Conflicts),
 		}, nil
 	}
@@ -460,5 +466,5 @@ func PreviewPlace(home agents.Home, place Place, origin string, write *PreviewWr
 		}
 	}
 	keys := append(slices.Collect(mapKeys(record.Keys)), slices.Collect(mapKeys(record.Backup))...)
-	return &Preview{Files: describe(client, paths, before, after, keys, nil), Restored: restored}, nil
+	return &Preview{Files: describe(client, paths, before, after, record, nil, keys, nil), Restored: restored}, nil
 }

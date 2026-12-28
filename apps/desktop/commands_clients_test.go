@@ -8,9 +8,27 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/QuantumNous/astrlink/core/contract"
 	cc "github.com/QuantumNous/astrlink/desktop/internal/clientconfig"
+	"github.com/QuantumNous/astrlink/desktop/internal/core"
 	"github.com/QuantumNous/astrlink/desktop/internal/instance"
+	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
 )
+
+func TestClientNetworkUsesOnlyTheRunningListener(t *testing.T) {
+	s := core.Snapshot{Phase: core.PhaseReady, Ready: &core.Ready{}, RestartPending: true, InferenceListenActive: cc.Some(prefs.ListenLoopback)}
+	if clientNetworkActive(s) {
+		t.Fatal("pending restart cannot enable address selection")
+	}
+	s.InferenceListenActive = cc.Some(prefs.ListenAllInterfaces)
+	if !clientNetworkActive(s) {
+		t.Fatal("running network listener should offer its addresses")
+	}
+	s.Phase = core.PhaseStopping
+	if clientNetworkActive(s) {
+		t.Fatal("stopping listener still offers network addresses")
+	}
+}
 
 // snippetGateway is a ready gateway with one access token.
 type snippetGateway struct {
@@ -19,6 +37,8 @@ type snippetGateway struct {
 }
 
 func (g snippetGateway) Session() (string, string, bool) { return g.inferenceURL, "session", true }
+
+func (snippetGateway) NetworkAddresses(context.Context) []contract.NetworkAddress { return nil }
 
 func (snippetGateway) ListAccessTokens(context.Context) (json.RawMessage, error) {
 	return json.RawMessage(`{"items": [{"id": "tok_a", "name": "Laptop", "hint": "sk-...cal"}]}`), nil

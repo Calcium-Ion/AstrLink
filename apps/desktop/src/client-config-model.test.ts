@@ -108,6 +108,32 @@ function inWSL(name: string) {
 }
 
 describe("client-config status parsing", () => {
+  it("accepts an address per place including a previously selected interface that disappeared", () => {
+    const value = {
+      clients: statuses({
+        codex: {
+          state: "outdated",
+          token_id: "token_01",
+          network_ip: "fd00::10",
+          notes: ["network_unavailable"],
+        },
+      }),
+      network_addresses: [{ interface: "en0", ip: "192.168.1.20" }],
+      wsl_unchecked: [],
+      wsl_localhost: false,
+      installed: [],
+    };
+    expect(parseClientConfigOverview(value, catalog)).toEqual(value);
+    expect(() =>
+      parseClientConfigOverview(
+        { ...value, network_addresses: [{ ip: "10.0.0.3" }] },
+        catalog,
+      ),
+    ).toThrow();
+    expect(() =>
+      parseStatuses(statuses({ claude: { network_ip: "ip\nvalue" } })),
+    ).toThrow();
+  });
   it("accepts this computer's six clients, then each WSL home's", () => {
     const value = {
       clients: [...statuses(), ...inWSL("Ubuntu"), ...inWSL("Debian")],

@@ -35,6 +35,7 @@ export const clientsCommands = {
     action: Action;
     models?: Models | null;
     inferenceUrl: string;
+    network_ip?: string;
   }) =>
     Clients.previewClientConfigChanges(
       a.tokenId ?? null,
@@ -44,6 +45,7 @@ export const clientsCommands = {
       a.action,
       a.models ?? null,
       a.inferenceUrl,
+      a.network_ip ?? "",
     ),
   remove_client_config: (a: {
     client: string;

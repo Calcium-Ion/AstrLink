@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/QuantumNous/astrlink/desktop/internal/agents"
 	cc "github.com/QuantumNous/astrlink/desktop/internal/clientconfig"
@@ -22,7 +21,9 @@ var Droid = cc.Register(droid{})
 type droid struct{}
 
 // droidSettings is `settings.json`.
-type droidSettings struct{}
+type droidSettings struct{ record *cc.Record }
+
+func (droidSettings) WithNetworkRecord(record *cc.Record) cc.File { return droidSettings{record} }
 
 const (
 	droidModelsKey  = "customModels"
@@ -60,13 +61,13 @@ func droidRank(name string) int {
 	return len(order)
 }
 
-// droidOwned reports whether an entry sends an AstrLink token to a gateway
-// on this computer.
-func droidOwned(entry any) bool {
+func (f droidSettings) owned(entry any) bool {
 	key, _ := field(entry, "apiKey")
 	url, _ := field(entry, "baseUrl")
-	return strings.HasPrefix(key, "astr_") &&
-		(strings.HasPrefix(url, "http://127.0.0.1:") || strings.HasPrefix(url, "http://localhost:"))
+	if provider, _ := field(entry, "provider"); provider == "anthropic" {
+		url += "/v1"
+	}
+	return ownedEndpoint(f.record, url, key)
 }
 
 func droidEntry(id, protocol string, connection *cc.Connection, details cc.Catalog) map[string]any {
@@ -199,25 +200,25 @@ func (droidSettings) Format() format.Format {
 }
 
 // Get reads the list as AstrLink's entries in it, compact.
-func (droidSettings) Get(document format.Document, key string) (string, bool, bool) {
+func (f droidSettings) Get(document format.Document, key string) (string, bool, bool) {
 	json, ok := document.(*format.JSONDocument)
 	if !ok || key != droidModelsKey {
 		return document.Get(key)
 	}
-	return getOwned(json, key, droidOwned)
+	return getOwned(json, key, f.owned)
 }
 
-func (droidSettings) Set(document format.Document, key, value string) error {
+func (f droidSettings) Set(document format.Document, key, value string) error {
 	json, ok := document.(*format.JSONDocument)
 	if !ok || key != droidModelsKey {
 		return document.Set(key, value)
 	}
-	return setOwned(json, key, value, droidOwned, droidRank)
+	return setOwned(json, key, value, f.owned, droidRank)
 }
 
-func (droidSettings) Remove(document format.Document, key string) {
+func (f droidSettings) Remove(document format.Document, key string) {
 	if json, ok := document.(*format.JSONDocument); ok && key == droidModelsKey {
-		json.RemoveItems(key, droidOwned)
+		json.RemoveItems(key, f.owned)
 		return
 	}
 	document.Remove(key)

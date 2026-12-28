@@ -653,6 +653,118 @@ describe("ClientSetupDialog", () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 
+  it("keeps each address through preview, confirmation and a failed-item retry", async () => {
+    const local = "http://localhost:18317";
+    const ip = "fd00::12";
+    bridgeMocks.getClientConfigStatus.mockResolvedValue(
+      overview(
+        {
+          claude: { state: "configured", token_id: otherToken.id },
+          codex: ours("configured", { model: "gpt-5.6" }),
+          gemini: {
+            ...ours("configured", { model: "claude-sonnet-5" }),
+            network_ip: "10.1.2.3",
+          },
+        },
+        {
+          network_addresses: [
+            { interface: "en0", ip: "10.1.2.3" },
+            { interface: "utun3", ip },
+          ],
+        },
+      ),
+    );
+    bridgeMocks.applyClientConfigs
+      .mockResolvedValueOnce({
+        status: "needs_confirmation",
+        items: [
+          {
+            client: "claude",
+            wsl: null,
+            target: null,
+            dir: "/Users/me/.claude",
+            remove: false,
+            keys: [],
+            gateway: null,
+            token_id: otherToken.id,
+          },
+        ],
+      })
+      .mockImplementationOnce(async ({ items }) =>
+        done(items, { claude: "write failed" }),
+      );
+    await renderDialog({ inferenceURL: local });
+    await open("gemini");
+    expect(
+      pane().querySelector("#client-setup-address")?.textContent,
+    ).toContain("http://10.1.2.3:18317");
+    await open("claude");
+    const trigger = pane().querySelector<HTMLElement>("#client-setup-address")!;
+    expect(trigger.textContent).toContain(local);
+    await chooseOption(trigger, "http://[fd00::12]:18317");
+    expect(trigger.textContent).toContain("utun3");
+    expect(pane().textContent).toContain("仅同步到可信设备");
+    await click(button("改动"));
+    expect(bridgeMocks.previewClientConfigChanges).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        client: "claude",
+        inferenceUrl: local,
+        network_ip: ip,
+      }),
+    );
+    await click(button("写入 3 个客户端"));
+    const items = lastItems();
+    expect(items.map(({ client, network_ip }) => [client, network_ip])).toEqual(
+      [
+        ["claude", ip],
+        ["codex", undefined],
+        ["gemini", "10.1.2.3"],
+      ],
+    );
+    await click(button("改用并写入", confirmation()!));
+    await settleClosedLayer();
+    expect(bridgeMocks.applyClientConfigs).toHaveBeenLastCalledWith({
+      tokenId: token.id,
+      inferenceUrl: local,
+      items,
+      confirmed: true,
+    });
+    await click(button("重新写入 Claude Code"));
+    expect(lastItems()).toEqual([items[0]]);
+  });
+
+  it("leaves an unavailable address untouched until explicitly replaced", async () => {
+    bridgeMocks.getClientConfigStatus.mockResolvedValue(
+      overview({
+        claude: {
+          ...ours("outdated"),
+          network_ip: "10.1.2.3",
+          notes: ["network_unavailable"],
+        },
+        codex: ours("configured", { model: "gpt-5.6" }),
+      }),
+    );
+    await renderDialog();
+    await open("codex");
+    expect(pane().querySelector("#client-setup-address")).toBeNull();
+    await open("claude");
+    expect(checked("Claude Code")).toBe("false");
+    expect(row("claude").textContent).toContain("地址不可用");
+    const trigger = pane().querySelector<HTMLElement>("#client-setup-address")!;
+    expect(trigger.textContent).toContain("10.1.2.3");
+    expect(pane().textContent).toContain("原配置会保留");
+    await click(box("Claude Code"));
+    expect(button("写入 2 个客户端").disabled).toBe(true);
+    await click(box("Claude Code"));
+    expect(button("写入 1 个客户端").disabled).toBe(false);
+    expect(dialog().textContent).not.toContain("将移除");
+    await chooseOption(trigger, "http://127.0.0.1:8317");
+    expect(button("写入 2 个客户端").disabled).toBe(false);
+    await click(button("写入 2 个客户端"));
+    expect(lastItems()[0]).toMatchObject({ client: "claude", action: "write" });
+    expect(lastItems()[0]).not.toHaveProperty("network_ip");
+  });
+
   it("confirms every replaced setting in one dialog before writing", async () => {
     bridgeMocks.getClientConfigStatus.mockResolvedValue(
       overview({
@@ -2101,6 +2213,7 @@ describe("ClientSetupDialog", () => {
       });
       bridgeMocks.getClientConfigStatus.mockResolvedValue({
         ...overview(missingSix),
+        network_addresses: [{ interface: "en0", ip: "192.168.1.20" }],
         clients: [
           ...overview(missingSix).clients,
           targetPlace("cn"),
@@ -2110,6 +2223,10 @@ describe("ClientSetupDialog", () => {
       await renderDialog();
       await click(box("WorkBuddy"));
       expect(row("workbuddy").textContent).toContain("未配置 · 国内版、国际版");
+      await chooseOption(
+        pane().querySelector<HTMLElement>('[aria-label="国内版 · API 地址"]')!,
+        "http://192.168.1.20:8317",
+      );
 
       await click(button("改动"));
       expect(bridgeMocks.previewClientConfigChanges).toHaveBeenCalledTimes(2);
@@ -2118,6 +2235,11 @@ describe("ClientSetupDialog", () => {
           ([request]) => request.target,
         ),
       ).toEqual(["cn", "intl"]);
+      expect(
+        bridgeMocks.previewClientConfigChanges.mock.calls.map(
+          ([request]) => request.network_ip,
+        ),
+      ).toEqual(["192.168.1.20", undefined]);
       expect(
         [...pane().querySelectorAll("section[aria-label]")].map((item) =>
           item.getAttribute("aria-label"),

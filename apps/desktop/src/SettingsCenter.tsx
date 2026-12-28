@@ -57,6 +57,7 @@ import {
   updatePreferences,
 } from "./bridge";
 import {
+  networkClientURL,
   phaseLabel,
   phaseTone,
   type AppSnapshot,
@@ -122,15 +123,10 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : i18n.t("settings.failed");
 }
 
-/** The URL a client on another device types for one of this machine's addresses. */
-function networkClientURL(ip: string, port: number): string {
-  return ip.includes(":") ? `http://[${ip}]:${port}` : `http://${ip}:${port}`;
-}
-
 function activePort(snapshot: AppSnapshot | null): number | null {
   if (!snapshot?.ready) return null;
   try {
-    const port = Number(new URL(snapshot.ready.inference_url).port);
+    const port = Number(new URL(snapshot.ready.inference_url).port || 80);
     return Number.isInteger(port) ? port : null;
   } catch {
     return null;

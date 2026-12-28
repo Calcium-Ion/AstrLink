@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/QuantumNous/astrlink/core/contract"
 	"github.com/QuantumNous/astrlink/desktop/internal/agents"
 )
 
@@ -30,9 +31,10 @@ type ClientStatus struct {
 	Dir   string   `json:"dir"`
 	Paths []string `json:"paths"`
 	// Exists reports whether each of Paths exists now.
-	Exists  []bool  `json:"exists"`
-	State   State   `json:"state"`
-	TokenID *string `json:"token_id"`
+	Exists    []bool  `json:"exists"`
+	State     State   `json:"state"`
+	TokenID   *string `json:"token_id"`
+	NetworkIP string  `json:"network_ip,omitempty"`
 	// Models are the models a config AstrLink wrote holds now.
 	Models CurrentModels `json:"models"`
 	// Notes are situations the dialog explains for this place, by id.
@@ -47,7 +49,8 @@ type ClientStatus struct {
 // ClientOverview is client configs across the desktop user's home and WSL
 // homes.
 type ClientOverview struct {
-	Clients []ClientStatus `json:"clients"`
+	Clients          []ClientStatus            `json:"clients"`
+	NetworkAddresses []contract.NetworkAddress `json:"network_addresses,omitempty"`
 	// WSLUnchecked are WSL distributions whose clients were not checked.
 	WSLUnchecked []string `json:"wsl_unchecked"`
 	// WSLLocalhost reports whether WSL clients reach the gateway at
@@ -60,12 +63,12 @@ type ClientOverview struct {
 // Status is every place of each client AstrLink writes files for, in the
 // dialog's order. inferenceURL is "" when the gateway is not running, and
 // tokens nil when unknown.
-func Status(home agents.Home, inferenceURL string, tokens Tokens) ([]ClientStatus, error) {
-	return StatusOf(home, All(), inferenceURL, tokens)
+func Status(home agents.Home, inferenceURL string, tokens Tokens, addresses ...contract.NetworkAddress) ([]ClientStatus, error) {
+	return StatusOf(home, All(), inferenceURL, tokens, addresses...)
 }
 
 // StatusOf is Status for clients.
-func StatusOf(home agents.Home, clients []Client, inferenceURL string, tokens Tokens) ([]ClientStatus, error) {
+func StatusOf(home agents.Home, clients []Client, inferenceURL string, tokens Tokens, addresses ...contract.NetworkAddress) ([]ClientStatus, error) {
 	origin := ""
 	if inferenceURL != "" {
 		var err error
@@ -90,10 +93,17 @@ func StatusOf(home agents.Home, clients []Client, inferenceURL string, tokens To
 				existing = make([]*string, len(paths))
 			}
 			state := Invalid
-			if !unreadable {
-				state = PlaceState(records, place, existing, origin, tokens)
+			ip := record.NetworkIP()
+			destination, addressErr := clientOrigin(origin, ip, addresses)
+			if addressErr != nil {
+				// Compare against the current listener so an unavailable
+				// address needs attention without losing the saved choice.
+				destination = origin
 			}
-			config, fileErr := ParseConfig(client, existing)
+			if !unreadable {
+				state = PlaceState(records, place, existing, destination, tokens)
+			}
+			config, fileErr := ParseConfig(client, existing, record)
 			if fileErr != nil {
 				config = nil
 			} else {
@@ -127,6 +137,9 @@ func StatusOf(home agents.Home, clients []Client, inferenceURL string, tokens To
 			switch {
 			case record != nil && state != NotConfigured:
 				status.TokenID = Some(record.TokenID)
+				if state != Elsewhere {
+					status.NetworkIP = ip
+				}
 				status.PasteSinceUnix = record.PasteSinceUnix
 				status.Models = currentModels(client, config)
 			case manual != "":
@@ -137,6 +150,9 @@ func StatusOf(home agents.Home, clients []Client, inferenceURL string, tokens To
 				status.PasteInto = client.PasteInto(config)
 			}
 			status.Notes = client.Notes(home, place.Target, config)
+			if addressErr != nil && state == Outdated {
+				status.Notes = append(status.Notes, "network_unavailable")
+			}
 			if unreadable {
 				status.Notes = append(status.Notes, "unreadable")
 			}

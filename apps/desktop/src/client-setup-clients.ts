@@ -200,6 +200,9 @@ export function configBadge(
   if (otherToken) {
     return { tone: "neutral", label: t("clientSetup.state.other_token") };
   }
+  if (status.notes.includes("network_unavailable")) {
+    return { tone: "pending", label: t("clientSetup.addressUnavailable") };
+  }
   if (
     missing.length > 0 &&
     (status.state === "configured" || status.state === "outdated")
