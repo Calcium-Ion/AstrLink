@@ -498,7 +498,7 @@ func TestNativeWindowLabels(t *testing.T) {
 	}
 	web, _ := testWindow(t, m, "main")
 	if !worker(m, func() bool {
-		return NewNativeWindow("main", o, mount) == nil && NewWindow("main", WindowOptions{Panel: true}) == nil && Lookup("main") == web
+		return NewNativeWindow("main", o, mount) == nil && NewNativePanel("main", NativePanelOptions{}, mount) == nil && Lookup("main") == web
 	}) || len(m.Surfaces()) != 3 {
 		t.Fatal("kind mismatch reused a WebView label")
 	}
@@ -543,7 +543,7 @@ func TestNativeOverlayLifetime(t *testing.T) {
 		worker(m, s.Bounds) != o.Bounds {
 		t.Fatalf("wrong overlay opening options: %+v", cfg)
 	}
-	if s.view != nil || s.page != nil || s.webCreated || s.epoch != 0 || len(panel.QueryMounted("id:desktop-page")) != 0 {
+	if s.view != nil || s.page != nil || s.epoch != 0 || len(panel.QueryMounted("id:desktop-page")) != 0 {
 		t.Fatal("overlay created a WebView or bridge endpoint")
 	}
 	var ready atomic.Int32
@@ -631,7 +631,7 @@ func TestNativeOverlayLabels(t *testing.T) {
 		s := NewNativeOverlay("pet", o, mount)
 		return s != nil && NewNativeOverlay("pet", o, mount) == s &&
 			NewNativePanel("pet", p, mount) == nil && NewNativeWindow("pet", NativeWindowOptions{}, mount) == nil &&
-			NewWindow("pet", WindowOptions{Panel: true, NoActivate: true}) == nil &&
+			NewWindow("pet", WindowOptions{}) == nil &&
 			NewNativePanel("tray", p, mount) != nil && NewNativeOverlay("tray", o, mount) == nil
 	}) || len(m.Surfaces()) != 2 {
 		t.Fatal("overlay label collision returned the wrong surface")
@@ -649,7 +649,7 @@ func TestNativeOverlayLosesTransparency(t *testing.T) {
 	// SetWindowEnvironment targets titled windows only. Use one to inject
 	// compositor loss into the same mounted overlay observer as a panel.
 	s := worker(m, func() *Surface {
-		return newSurface("overlay", WindowOptions{Panel: true, NoActivate: true, Transparent: true}, &nativeSurface{
+		return newSurface("overlay", surfaceOptions{Panel: true, NoActivate: true, Transparent: true}, &nativeSurface{
 			open: func(cx *core.Scope, _ *Surface) *desktop.Window {
 				return desktop.OpenWindow(cx, desktop.WindowOptions{
 					Title: "Overlay", Width: 800, Height: 600, Hidden: true, Transparent: true,

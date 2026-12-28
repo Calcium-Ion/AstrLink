@@ -14,7 +14,6 @@ import (
 )
 
 type patchedWebHost interface {
-	CreateWeb(string)
 	FailWebInit(string, error)
 }
 
@@ -30,9 +29,7 @@ func requirePatchedNSGo(t *testing.T) {
 		}
 		t.Skipf("stock NSGo lacks %v; run bun scripts/nsgo.mjs test", api)
 	}
-	check((*core.Ref)(nil), reflect.TypeFor[transparentView]())
 	check((*core.Ref)(nil), reflect.TypeFor[dragView]())
-	check((*core.Ref)(nil), reflect.TypeFor[webCreatedView]())
 	check((*desktop.Tray)(nil), reflect.TypeFor[secondaryTray]())
 	check((*desktop.Window)(nil), reflect.TypeFor[inactiveWindow]())
 	check((*desktop.Window)(nil), reflect.TypeFor[focusWindow]())
@@ -40,36 +37,10 @@ func requirePatchedNSGo(t *testing.T) {
 	check((*nsgotest.Surface)(nil), reflect.TypeFor[patchedWebHost]())
 }
 
-func TestPatchedNSGoTransparentOverlayCreation(t *testing.T) {
+// nsgotest discards the driver command ID, so inspect a raw commit.
+func TestPatchedNSGoDragCommand(t *testing.T) {
 	requirePatchedNSGo(t)
-	m, a, _ := testAppOn(t, core.OSLinux)
-	s := testOverlay(t, m)
-	page := m.Surface("index:0")
-	commands := page.FindMounted("id:desktop-page").WebCommands
-	if len(commands) != 1 || commands[0].Value != "1" || commands[0].Data != nil {
-		t.Fatalf("transparent overlay commands = %+v", commands)
-	}
-
-	worker(m, func() bool { s.OnReadyToShow(s.ShowInactive); return true })
-	drainWindowCallbacks(m, a)
-	if s.webCreated || s.window.Visible() {
-		t.Fatal("overlay presented before native WebView creation")
-	}
-	any(page).(patchedWebHost).CreateWeb("id:desktop-page")
-	drainWindowCallbacks(m, a)
-	if !s.webCreated || !s.window.Visible() || s.focused() || s.page != nil {
-		t.Fatal("WebView creation should reveal the overlay without focus or navigation")
-	}
-}
-
-// NSGo 0.7.0's nsgotest maps both extension commands to kind zero. Inspect
-// a raw commit too, before the model discards the driver's command IDs.
-func TestPatchedNSGoWebCommands(t *testing.T) {
-	requirePatchedNSGo(t)
-	const (
-		webSetTransparent = 240
-		webSetDragRegions = 241
-	)
+	const webSetDragRegions = 241
 	root := core.NewRoot(core.RootOptions{CheckCommits: true})
 	defer root.Dispose()
 	tree := core.NewTree(root, core.ApproxTextEngine{})
@@ -77,15 +48,10 @@ func TestPatchedNSGoWebCommands(t *testing.T) {
 	ref := &core.Ref{}
 	tree.Mount(func(*core.Scope) core.Node { return core.WebView{Ref: ref} })
 	tree.Commit()
-	transparent(ref)
 	setDragRegions(ref, nil)
 	batch := tree.Commit()
-	if batch == nil || len(batch.Items) != 2 {
-		t.Fatalf("expected transparency and drag commands, got %+v", batch)
-	}
-	first, second := batch.Items[0], batch.Items[1]
-	if first.WebCommand != webSetTransparent || first.Value != "1" || second.WebCommand != webSetDragRegions || first.ID != second.ID {
-		t.Fatalf("wrong WebView commands: %+v", batch.Items)
+	if batch == nil || len(batch.Items) != 1 || batch.Items[0].WebCommand != webSetDragRegions {
+		t.Fatalf("expected one drag command, got %+v", batch)
 	}
 }
 

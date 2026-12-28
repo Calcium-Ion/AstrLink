@@ -175,7 +175,6 @@ export function testDesktop(
     } else if (platform.startsWith("windows-")) {
       modules.push("./internal/platform/windows");
       tests.push(
-        "TestWebFocusRespectsNoActivate",
         "TestWebWithoutRuntimeReportsPermanentFailure",
         "TestWindowCloseDoesNotCommitToDestruction",
         "TestPrimaryFinishQuitDestroysWindowOnClose",
