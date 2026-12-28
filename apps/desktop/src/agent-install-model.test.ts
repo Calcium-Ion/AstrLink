@@ -83,6 +83,21 @@ describe("agent-install-model", () => {
     ).toThrow(/skills\[0\]\.preview_paths/);
   });
 
+  it("reads managed skill transitions and rejects ambiguous states", () => {
+    const item = status.tools[0];
+    const read = (update: unknown) =>
+      parseAgentInstallStatus({
+        ...status,
+        tools: [{ ...item, skills: [{ ...item.skills[0], update }] }],
+      }).tools[0].skills[0].update;
+    const transition = { from: "0.2.0", to: "0.3.0", state: "updated" };
+    expect(read(transition)).toEqual(transition);
+    expect(() => read({ ...transition, state: "other" })).toThrow(
+      /update.state/,
+    );
+    expect(() => read({ ...transition, from: "" })).toThrow(/update.from/);
+  });
+
   it("validates the per-skill status", () => {
     const [debug, placeholder] = status.tools[0].skills;
     const withSkills = (skills: unknown[]) => ({

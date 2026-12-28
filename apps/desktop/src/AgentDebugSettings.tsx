@@ -8,14 +8,16 @@ import { DataRow } from "@/components/DataRow";
 import { FormMessage } from "@/components/FormMessage";
 import { DisclosureToggle, HelpDisclosure } from "@/components/HelpDisclosure";
 import { HelpPopover } from "@/components/HelpPopover";
-import { RefreshCw, ShieldCheck } from "@/components/icons";
+import { LockKeyhole, RefreshCw, ShieldCheck } from "@/components/icons";
 import { Panel, PanelFooter, PanelHeader } from "@/components/Panel";
 import { ScrollWorkspace } from "@/components/ScrollWorkspace";
 import { StatusBadge } from "@/components/StatusBadge";
 import { StatusDot } from "@/components/StatusDot";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
-import { Label } from "@/components/ui/label";
+import {
+  AgentSkillInstallDialog,
+  type InstallSelection,
+} from "./AgentSkillInstallDialog";
 import {
   Table,
   TableBody,
@@ -31,7 +33,11 @@ import {
   uninstallAgentDebug,
 } from "./bridge";
 import {
-  SKILL_IDS,
+  anySkillInstalled,
+  missingParts,
+  skillInstalled,
+  toolKey,
+  toolRows,
   type AgentInstallStatus,
   type AgentSkillId,
   type AgentToolStatus,
@@ -40,71 +46,23 @@ import {
 import { i18n, useT } from "./i18n";
 import { notify } from "./notify";
 import { PageHeader } from "./PageHeader";
+import { skillUpdates } from "./skill-updates";
 import {
   catalogClientName,
   skillClientId,
-  skillToolIds,
-  sharedSkillTools,
-  sharedSkillNames,
   supportedSkillNames,
 } from "./client-catalog";
 
-const debugSkills = SKILL_IDS.filter((id) => id !== "acp-delegate");
-
-/** Identifies a tool by where it runs: this computer or a WSL distribution. */
-type ToolKey = string;
-
-function toolKey(tool: AgentToolTarget): ToolKey {
-  return `${tool.wsl ?? ""}/${tool.id}`;
-}
-
-/** This computer's tools always show; a WSL distribution lists what it has. */
-function toolRows(status: AgentInstallStatus | null): AgentToolTarget[] {
-  return [
-    ...skillToolIds.map((id) => ({ id, wsl: null })),
-    ...(status?.tools
-      .filter((tool) => tool.wsl !== null)
-      .map(({ id, wsl }) => ({ id, wsl })) ?? []),
-  ];
-}
+const authorizationUpdates: Record<string, string> = {
+  "0.3.0": "agentDebug.updates.sessionSupport",
+  "0.4.0": "agentDebug.updates.fieldSupport",
+  "0.5.0": "agentDebug.updates.reuseScope",
+  "0.6.0": "agentDebug.updates.explicitReuse",
+  "0.7.0": "agentDebug.updates.urlScope",
+};
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : i18n.t("agentDebug.failed");
-}
-
-function skillInstalled(
-  tool: AgentToolStatus | undefined,
-  id: AgentSkillId,
-): boolean {
-  return Boolean(
-    tool?.skills.some((skill) => skill.id === id && skill.installed),
-  );
-}
-
-function anySkillInstalled(tool: AgentToolStatus | undefined): boolean {
-  return Boolean(tool?.skills.some((skill) => skill.installed));
-}
-
-type ToolPart = AgentSkillId | "cliAccess" | "guard";
-
-// Every skill counts, and once the debug skill is there so do the host rules
-// that let it run the CLI and keep agents out of AstrLink's files. Hosts that
-// ask on first run, never ask, or have no guard location need no rule.
-function missingParts(tool: AgentToolStatus): ToolPart[] {
-  const missing: ToolPart[] = debugSkills.filter(
-    (id) => !skillInstalled(tool, id),
-  );
-  if (skillInstalled(tool, "astrlink-debug")) {
-    if (
-      (tool.cli_access === "allow_rules" ||
-        tool.cli_access === "exec_policy") &&
-      !tool.cli_access_installed
-    )
-      missing.push("cliAccess");
-    if (tool.guard !== "skill_only" && !tool.guard_installed)
-      missing.push("guard");
-  }
-  return missing;
 }
 
 function isInstalled(tool: AgentToolStatus): boolean {
@@ -141,7 +99,14 @@ function AgentSetupCell({
   const missing = missingParts(tool);
   if (missing.length === 0) {
     return (
-      <StatusBadge tone="positive">{t("agentDebug.installed")}</StatusBadge>
+      <span className="inline-flex flex-wrap items-center justify-end gap-x-2 gap-y-1">
+        {skillInstalled(tool, "api-authorization") && (
+          <span className="text-xs text-muted-foreground">
+            {t("agentDebug.skills.api-authorization.short")}
+          </span>
+        )}
+        <StatusBadge tone="positive">{t("agentDebug.installed")}</StatusBadge>
+      </span>
     );
   }
   return (
@@ -163,12 +128,15 @@ function AgentSetupCell({
 }
 
 export interface AgentDebugSettingsProps {
-  /** Opens the install dialog with only this skill selected once status loads. */
-  preselectSkill?: AgentSkillId;
+  onBroker?: () => void;
+  onDelegate?: () => void;
+  onStatus?: (status: AgentInstallStatus) => void;
 }
 
 export function AgentDebugSettings({
-  preselectSkill,
+  onBroker,
+  onDelegate,
+  onStatus,
 }: AgentDebugSettingsProps) {
   const t = useT();
   const [status, setStatus] = useWorkspaceSnapshot<AgentInstallStatus | null>(
@@ -179,12 +147,12 @@ export function AgentDebugSettings({
   const [error, setError] = useState<string | null>(null);
   const [checking, setChecking] = useState(status === null);
   const [busy, setBusy] = useState<"install" | "uninstall" | null>(null);
-  const [confirm, setConfirm] = useState<"install" | "uninstall" | null>(null);
-  const [selectedSkills, setSelectedSkills] = useState<AgentSkillId[]>([]);
-  // The cached snapshot may predate a tool install; preselection waits for a
-  // fresh status.
+  const [removing, setRemoving] = useState(false);
+  const [install, setInstall] = useState<{
+    skill?: AgentSkillId;
+    targets?: AgentToolTarget[];
+  } | null>(null);
   const [fresh, setFresh] = useState(false);
-  const [selectedTools, setSelectedTools] = useState<ToolKey[]>([]);
   const [showFolded, setShowFolded] = useState(false);
   const foldedId = useId();
 
@@ -201,6 +169,7 @@ export function AgentDebugSettings({
       const next = await getAgentDebugStatus();
       if (!current()) return false;
       setStatus(next);
+      onStatus?.(next);
       setFresh(true);
       setError(null);
       return true;
@@ -220,23 +189,16 @@ export function AgentDebugSettings({
     };
   }, []);
 
-  const run = async (operation: "install" | "uninstall"): Promise<void> => {
-    if (
-      operation === "install" &&
-      (selectedSkills.length === 0 || selectedTools.length === 0)
-    )
-      return;
+  const run = async (selection?: InstallSelection): Promise<void> => {
+    const operation = selection ? "install" : "uninstall";
     refreshGeneration.current += 1;
     setBusy(operation);
-    setConfirm(null);
+    setInstall(null);
+    setRemoving(false);
     setError(null);
     try {
-      if (operation === "install") {
-        await installAgentDebug(
-          SKILL_IDS.filter((id) => selectedSkills.includes(id)),
-          rows.filter((row) => selectedTools.includes(toolKey(row))),
-        );
-      } else await uninstallAgentDebug();
+      if (selection) await installAgentDebug(selection.skills, selection.tools);
+      else await uninstallAgentDebug();
       if (await refresh()) {
         notify.success(
           i18n.t(
@@ -268,43 +230,6 @@ export function AgentDebugSettings({
     anyInstalled ? "agentDebug.manage" : "agentDebug.install",
   );
   const locked = busy !== null || checking;
-  const sharedGroup = (key: ToolKey): ToolKey[] => {
-    const tool = detected.find((item) => toolKey(item) === key);
-    if (!tool || !sharedSkillTools.includes(tool.id)) return [key];
-    return detected
-      .filter(
-        (item) => item.wsl === tool.wsl && sharedSkillTools.includes(item.id),
-      )
-      .map(toolKey);
-  };
-  const withShared = (keys: ToolKey[]): ToolKey[] => [
-    ...new Set(keys.flatMap((key) => [key, ...sharedGroup(key)])),
-  ];
-  const sharesSkills = detected.some(
-    (tool) => sharedGroup(toolKey(tool)).length > 1,
-  );
-  // A shared group shows once, on its first detected tool.
-  const installRows = rows.filter(
-    (row) => sharedGroup(toolKey(row))[0] === toolKey(row),
-  );
-  const toolStatusLabel = (tool: AgentToolStatus | undefined): string =>
-    t(
-      !tool?.detected
-        ? "agentDebug.notDetected"
-        : isInstalled(tool)
-          ? "agentDebug.installed"
-          : anySkillInstalled(tool)
-            ? "agentDebug.partial"
-            : "agentDebug.detected",
-    );
-  const toggleTool = (key: ToolKey, checked: boolean): void => {
-    const group = sharedGroup(key);
-    setSelectedTools((current) =>
-      checked
-        ? withShared([...current, key])
-        : current.filter((item) => item !== key && !group.includes(item)),
-    );
-  };
   // Until a status arrives every row shows; after that, tools that are
   // neither detected nor set up fold behind one toggle.
   const listed = (row: AgentToolTarget): boolean => {
@@ -318,12 +243,6 @@ export function AgentDebugSettings({
   };
   const listedRows = rows.filter(listed);
   const foldedRows = rows.filter((row) => !listed(row));
-  const detectedInstallRows = installRows.filter(
-    (row) => toolAt(row)?.detected,
-  );
-  const undetectedInstallRows = installRows.filter(
-    (row) => !toolAt(row)?.detected,
-  );
   const renderToolRow = (row: AgentToolTarget) => {
     const { id } = row;
     const tool = toolAt(row);
@@ -370,82 +289,7 @@ export function AgentDebugSettings({
       </TableRow>
     );
   };
-  const renderInstallRow = (row: AgentToolTarget) => {
-    const { id } = row;
-    const key = toolKey(row);
-    const tool = toolAt(row);
-    const group = sharedGroup(key);
-    const shared = group.length > 1;
-    const members = detected.filter((item) => group.includes(toolKey(item)));
-    const inputId = `agent-install-${row.wsl === null ? "" : `wsl-${row.wsl}-`}${shared ? members.map((item) => item.id).join("-") : id}`;
-    return (
-      <Label className="min-w-0 items-start gap-2" htmlFor={inputId} key={key}>
-        <Checkbox
-          checked={selectedTools.includes(key)}
-          disabled={locked || !tool?.detected}
-          id={inputId}
-          onCheckedChange={(checked) => toggleTool(key, checked === true)}
-        />
-        <span className="grid min-w-0 gap-0.5">
-          <span className="text-foreground">
-            {shared
-              ? t("agentDebug.sharedTools", {
-                  names: members
-                    .map((item) => catalogClientName(skillClientId(item.id)))
-                    .join(" / "),
-                })
-              : catalogClientName(skillClientId(id))}
-            {row.wsl !== null ? (
-              <span className="ml-1.5 text-xs font-normal text-muted-foreground">
-                {t("agentDebug.wslPlace", { name: row.wsl })}
-              </span>
-            ) : null}
-          </span>
-          <span className="flex flex-wrap gap-x-2 gap-y-0.5 text-xs font-normal text-muted-foreground">
-            {shared
-              ? members.map((item) => (
-                  <span key={toolKey(item)}>
-                    {catalogClientName(skillClientId(item.id))} ·{" "}
-                    {toolStatusLabel(item)}
-                  </span>
-                ))
-              : toolStatusLabel(tool)}
-          </span>
-        </span>
-      </Label>
-    );
-  };
-  const previewPaths =
-    status && selectedSkills.length > 0 && selectedTools.length > 0
-      ? [
-          ...new Set([
-            ...status.shared_paths,
-            ...status.tools
-              .filter((tool) => selectedTools.includes(toolKey(tool)))
-              .flatMap((tool) => tool.skills)
-              .filter((skill) => selectedSkills.includes(skill.id))
-              .flatMap((skill) => skill.preview_paths),
-          ]),
-        ]
-      : [];
-
-  // Every skill starts selected, or only the preselected one, on every
-  // detected tool here and in WSL. Installed tools stay selected too: an
-  // install records only the tools it ran for, so leaving one out would drop
-  // it from what uninstall removes, and reinstalling brings it up to date.
-  const openInstall = (skill?: AgentSkillId): void => {
-    setSelectedSkills(skill ? [skill] : [...debugSkills]);
-    setSelectedTools(withShared(detected.map(toolKey)));
-    setConfirm("install");
-  };
-
-  const preselectHandled = useRef(false);
-  useEffect(() => {
-    if (!preselectSkill || preselectHandled.current || !fresh) return;
-    preselectHandled.current = true;
-    if (detected.length > 0) openInstall(preselectSkill);
-  }, [preselectSkill, fresh]);
-
+  const updates = skillUpdates(status);
   return (
     <>
       <ScrollWorkspace
@@ -457,20 +301,88 @@ export function AgentDebugSettings({
             title={t("agentDebug.title")}
             variant="compact"
             actions={
-              <div className="flex items-center gap-1 text-xs text-muted-foreground">
-                <ShieldCheck aria-hidden="true" className="size-3.5" />
-                <span>{t("agentDebug.readOnly")}</span>
-                <HelpPopover label={t("agentDebug.permissionsTitle")}>
-                  {t("agentDebug.permissionsBody")}
-                </HelpPopover>
-              </div>
+              <>
+                {onBroker && (
+                  <Button variant="outline" size="sm" onClick={onBroker}>
+                    <LockKeyhole aria-hidden="true" />
+                    {t("broker.tab")}
+                  </Button>
+                )}
+                <div className="flex items-center gap-1 text-xs text-muted-foreground">
+                  <ShieldCheck aria-hidden="true" className="size-3.5" />
+                  <span>{t("agentDebug.readOnly")}</span>
+                  <HelpPopover label={t("agentDebug.permissionsTitle")}>
+                    {t("agentDebug.permissionsBody")}
+                  </HelpPopover>
+                </div>
+              </>
             }
           />
         }
       >
-        <p className="mb-4 text-sm text-text-secondary">
-          {t("agentDebug.description")}
-        </p>
+        {updates.length > 0 ? (
+          <Panel
+            className="mb-3"
+            aria-label={t("agentDebug.updates.details")}
+            role="region"
+          >
+            {updates.map(({ id, key, state, from, to, tools }) => (
+              <DataRow key={key} className="flex-wrap gap-x-3 gap-y-2">
+                <div className="min-w-0 flex-1 basis-64 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2 text-sm">
+                    <StatusBadge
+                      tone={state === "updated" ? "positive" : "pending"}
+                    >
+                      {t(`agentDebug.updates.${state}`)}
+                    </StatusBadge>
+                    <strong>{t(`agentDebug.skills.${id}.name`)} Skill</strong>
+                    <span className="text-xs text-text-secondary tabular-nums">
+                      {from} → {to}
+                    </span>
+                  </div>
+                  <p className="text-xs leading-relaxed text-text-secondary [overflow-wrap:anywhere]">
+                    {tools
+                      .map((tool) =>
+                        [catalogClientName(skillClientId(tool.id)), tool.wsl]
+                          .filter(Boolean)
+                          .join(" · "),
+                      )
+                      .join(t("agentDebug.partsSeparator"))}
+                    {" · "}
+                    {state === "modified"
+                      ? t("agentDebug.updates.localEdits")
+                      : id === "api-authorization" && authorizationUpdates[to]
+                        ? t(authorizationUpdates[to])
+                        : t(`agentDebug.skills.${id}.scope`)}
+                    {state === "updated" &&
+                      " " + t("agentDebug.updates.reopen")}
+                  </p>
+                </div>
+                {state === "available" && (
+                  <Button
+                    size="sm"
+                    disabled={locked || !fresh}
+                    onClick={() =>
+                      id === "acp-delegate"
+                        ? onDelegate?.()
+                        : setInstall({ skill: id, targets: tools })
+                    }
+                  >
+                    {t(
+                      id === "acp-delegate"
+                        ? "acpRelay.title"
+                        : "agentDebug.updates.update",
+                    )}
+                  </Button>
+                )}
+              </DataRow>
+            ))}
+          </Panel>
+        ) : (
+          <p className="mb-4 text-sm text-text-secondary">
+            {t("agentDebug.description")}
+          </p>
+        )}
         {error ? (
           <FormMessage className="mb-3 [overflow-wrap:anywhere]" tone="error">
             {error}
@@ -584,7 +496,7 @@ export function AgentDebugSettings({
                   {anyInstalled ? (
                     <Button
                       disabled={locked}
-                      onClick={() => setConfirm("uninstall")}
+                      onClick={() => setRemoving(true)}
                       size="sm"
                       type="button"
                       variant="ghost"
@@ -596,7 +508,7 @@ export function AgentDebugSettings({
                   ) : null}
                   <Button
                     disabled={locked || !status || detected.length === 0}
-                    onClick={() => openInstall()}
+                    onClick={() => setInstall({})}
                     type="button"
                   >
                     {busy === "install"
@@ -681,125 +593,23 @@ export function AgentDebugSettings({
         </div>
       </ScrollWorkspace>
 
+      {install && status && (
+        <AgentSkillInstallDialog
+          status={status}
+          {...install}
+          onCancel={() => setInstall(null)}
+          onInstall={(selection) => void run(selection)}
+        />
+      )}
       <ConfirmDialog
-        confirmLabel={
-          confirm === "uninstall"
-            ? t("agentDebug.remove")
-            : t("agentDebug.installSelected", { count: selectedTools.length })
-        }
-        confirmDisabled={
-          confirm === "install" &&
-          (selectedSkills.length === 0 || selectedTools.length === 0)
-        }
-        description={
-          confirm === "uninstall" ? (
-            <p>{t("agentDebug.removeBody")}</p>
-          ) : (
-            <div className="grid gap-3">
-              <p>{t("agentDebug.installBody")}</p>
-              <fieldset
-                className="grid min-w-0 gap-2 text-left"
-                disabled={locked}
-              >
-                <legend className="mb-2 text-sm font-medium text-foreground">
-                  {t("agentDebug.selectSkills")}
-                </legend>
-                <div className="grid gap-3">
-                  {debugSkills.map((id) => (
-                    <Label
-                      className="min-w-0 items-start gap-2"
-                      htmlFor={`agent-skill-${id}`}
-                      key={id}
-                    >
-                      <Checkbox
-                        checked={selectedSkills.includes(id)}
-                        disabled={locked}
-                        id={`agent-skill-${id}`}
-                        onCheckedChange={(checked) =>
-                          setSelectedSkills((current) =>
-                            checked === true
-                              ? [...current, id]
-                              : current.filter((item) => item !== id),
-                          )
-                        }
-                      />
-                      <span className="grid min-w-0 gap-0.5">
-                        <span className="text-foreground">
-                          {t(`agentDebug.skills.${id}.name`)}
-                        </span>
-                        <span className="text-xs font-normal text-muted-foreground">
-                          {t(`agentDebug.skills.${id}.scope`)}
-                        </span>
-                      </span>
-                    </Label>
-                  ))}
-                </div>
-              </fieldset>
-              <fieldset
-                className="grid min-w-0 gap-2 text-left"
-                disabled={locked}
-              >
-                <legend className="mb-2 text-sm font-medium text-foreground">
-                  {t("agentDebug.selectTools")}
-                </legend>
-                {detectedInstallRows.length > 0 ? (
-                  <div className="grid grid-cols-2 gap-x-4 gap-y-3">
-                    {detectedInstallRows.map(renderInstallRow)}
-                  </div>
-                ) : (
-                  <FormMessage>
-                    {t("agentDebug.noTools", {
-                      names: supportedSkillNames(i18n.language),
-                    })}
-                  </FormMessage>
-                )}
-                {sharesSkills ? (
-                  <p className="text-xs text-muted-foreground">
-                    {t("agentDebug.sharedSkills", { names: sharedSkillNames })}
-                  </p>
-                ) : null}
-                {undetectedInstallRows.length > 0 ? (
-                  <HelpDisclosure
-                    title={t("agentDebug.undetectedTools", {
-                      count: undetectedInstallRows.length,
-                    })}
-                  >
-                    <div className="grid grid-cols-2 gap-x-4 gap-y-3">
-                      {undetectedInstallRows.map(renderInstallRow)}
-                    </div>
-                    <p className="text-xs text-muted-foreground">
-                      {t("agentDebug.undetectedHint")}
-                    </p>
-                  </HelpDisclosure>
-                ) : null}
-              </fieldset>
-              <p>{t("agentDebug.selectionHint")}</p>
-              {previewPaths.length ? (
-                <HelpDisclosure title={t("agentDebug.pathsTitle")}>
-                  <ul className="max-h-40 overflow-y-auto list-disc pl-4 text-left font-mono text-xs text-text-secondary">
-                    {previewPaths.map((path) => (
-                      <li key={path} className="[overflow-wrap:anywhere]">
-                        {path}
-                      </li>
-                    ))}
-                  </ul>
-                </HelpDisclosure>
-              ) : null}
-            </div>
-          )
-        }
-        destructive={confirm === "uninstall"}
+        confirmLabel={t("agentDebug.remove")}
+        description={<p>{t("agentDebug.removeBody")}</p>}
+        destructive
         disabled={locked}
-        onCancel={() => setConfirm(null)}
-        onConfirm={() =>
-          void run(confirm === "uninstall" ? "uninstall" : "install")
-        }
-        open={confirm !== null}
-        title={t(
-          confirm === "uninstall"
-            ? "agentDebug.removeTitle"
-            : "agentDebug.installTitle",
-        )}
+        onCancel={() => setRemoving(false)}
+        onConfirm={() => void run()}
+        open={removing}
+        title={t("agentDebug.removeTitle")}
       />
     </>
   );

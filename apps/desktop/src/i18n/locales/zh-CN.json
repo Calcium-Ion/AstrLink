@@ -1,4 +1,81 @@
 {
+  "broker": {
+    "installBody": "新开会话后，Agent 可在独立窗口说明用途，请你填写密码、密钥或公司编号等信息。填写内容只发给你批准的网站。",
+    "tab": "凭据代理",
+    "enabledIntro": "直接让 Agent 查询 API。独立窗口会显示用途、请求地址和所需字段，填写内容只发给你批准的网站。",
+    "title": "Agent 授权请求",
+    "intro": "给常用的 Agent 安装一次 Skill。之后直接说你想查什么，Agent 需要公司编号、密码或密钥时，会在独立窗口说明用途并请你填写。",
+    "agentRequest": "{{agent}} 请你填写信息",
+    "needsPassword": "本机请求需要密码",
+    "needsKey": "本机请求需要 API 密钥",
+    "source": "输入方式",
+    "username": "用户名",
+    "password": "密码",
+    "key": "API 密钥",
+    "enter": "在这里输入或使用密码管理器填充",
+    "manual": "直接输入",
+    "keychain": "系统钥匙串",
+    "keychainHint": "仅查找与上方 HTTPS 域名和用户名对应的互联网密码。",
+    "passwords": "密码",
+    "open": "打开密码管理器",
+    "opened": "请在 {{name}} 中选择条目，填入上方输入框。AstrLink 不会自动读取剪贴板。",
+    "onepassword": "从 1Password 选择",
+    "item": "1Password 中的 API 凭据",
+    "choose": "选择已有条目",
+    "match": "域名匹配",
+    "unlinked": "无网站，请核对",
+    "itemHint": "只显示 API 凭据的名称。允许后才会读取所选条目的 credential 字段。",
+    "noItems": "没有找到匹配的 API 凭据，可以改为直接输入。",
+    "warning": "请核对网址和用途。本机其他进程也能发起请求。填写内容仅发送给上方网站，Agent 只收到过滤后的响应。",
+    "remember": "允许本会话按需复用 15 分钟",
+    "allow15": "允许 15 分钟",
+    "scope": "Agent 须明确指定本次授权才能免弹窗。仅限本站 GET {{path}} 的同层接口，查询参数、认证方式和字段须相同，申请理由可以不同。",
+    "rememberWarning": "Agent 会收到本次授权编号。凭据仅在内存中加密缓存，15 分钟后失效，不自动续期，可随时撤销。",
+    "active": "有效的临时授权",
+    "expires": "{{time}} 到期",
+    "revoke": "立即撤销",
+    "reused": "已复用",
+    "reuseHint": "默认每次弹窗。允许复用后，Agent 仍须在同一会话中指定原授权编号。仅限同一域名下弹窗列出的 GET 路径范围，查询参数、认证方式和字段须相同。超出范围会停止请求，切换账号需重新批准。",
+    "allow": "仅允许这一次",
+    "deny": "拒绝",
+    "ready": "已就绪",
+    "off": "未安装 Skill",
+    "install": "安装「{{name}}」Skill",
+    "manage": "管理「{{name}}」Skill",
+    "shortcuts": "可打开 {{apps}}，由你选择条目并填入。",
+    "ask": "试着这样问 Agent",
+    "example": "用 curl 查一下 Stripe 的测试余额，需要密钥时向我请求。",
+    "limits": "支持范围和隐私过滤",
+    "filter": "支持 macOS、Linux、Windows 和 WSL。WSL 通过 Windows 互操作调用 curl.exe。仅允许向公网 API 发起 HTTPS GET，支持 Bearer、Basic、X-API-Key 和自定义请求头。仅接收 256 KiB 以内的 JSON，检查输入回显并应用当前隐私策略。",
+    "recent": "最近的请求",
+    "waiting": "暂无授权请求",
+    "waitingHint": "请求会自动弹出，无需创建服务或启动任务。",
+    "errors": {
+      "failed": "操作未完成，请重试。",
+      "invalid_input": "请检查输入内容及认证方式。",
+      "source_unavailable": "无法访问所选来源，可改为直接输入。",
+      "unavailable": "无法连接本机授权窗口。请确认 AstrLink 正在运行且已安装 Skill。",
+      "stale_approval": "此请求已失效。"
+    },
+    "results": {
+      "auth_failed": "认证失败，已撤销复用",
+      "source_unavailable": "凭据来源不可用",
+      "forwarded": "已转发",
+      "redacted": "已脱敏",
+      "denied": "已拒绝或超时",
+      "response_blocked": "响应已拦截",
+      "privacy_blocked": "隐私检查未通过",
+      "upstream_failed": "服务连接失败",
+      "invalid_response": "需要 256 KiB 以内的 JSON",
+      "reuse_unavailable": "授权已失效或请求超出授权范围"
+    },
+    "reason": "Agent 申请理由",
+    "customFields": "自定义字段",
+    "needsFields": "本机请求需要填写信息",
+    "select": "请选择",
+    "switchAccount": "Agent 请求切换账号。批准后将清除本会话在该域名下的旧授权。",
+    "exactScope": "Agent 须明确指定本次授权才能免弹窗。仅限本站 GET {{path}} 这一个路径，查询参数、认证方式和字段须相同，申请理由可以不同。"
+  },
   "batchTest": {
     "mode": "测试模式",
     "single": "单模型",
@@ -1110,8 +1187,27 @@
     }
   },
   "agentDebug": {
+    "updates": {
+      "title": "更新「{{name}}」Skill",
+      "confirm": "为 {{count}} 个 Agent 更新",
+      "updateBody": "已选中使用此 Skill 的工具。更新后请新开 Agent 会话，现有会话可能仍在使用旧版。",
+      "available": "有更新",
+      "updated": "已更新",
+      "modified": "保留了本地修改",
+      "update": "更新 Skill",
+      "pendingNotice": "{{count}} 个 Skill 有更新待处理",
+      "doneNotice": "{{count}} 个 Skill 已更新，新开 Agent 会话即可使用。",
+      "details": "查看 Skill 更新",
+      "localEdits": "本地修改已保留。请先核对修改，再重新安装。",
+      "reopen": "新开 Agent 会话后生效。",
+      "sessionSupport": "识别到当前会话后，可选择加密复用授权 15 分钟。切换 Agent 或会话会重新询问。",
+      "fieldSupport": "授权弹窗现在会显示申请理由和每个字段的发送位置。",
+      "reuseScope": "勾选 15 分钟复用后，同一会话、域名、认证方式和字段下，申请理由不同也可复用。切换账号时会重新询问。",
+      "explicitReuse": "Agent 每次都要指定授权编号才能复用。未指定时会重新询问，切换账号时需单独批准。",
+      "urlScope": "新增 Windows 和 WSL 支持。Agent 每次复用都要指定授权编号，路径超出批准范围或查询参数改变时会停止请求。"
+    },
     "title": "Agent 工具",
-    "description": "让 Agent 查看 AstrLink 请求记录，帮你排查调用失败、路由和隐私拦截问题。",
+    "description": "让 Agent 排查请求、处理脱敏内容，或在调用 API 时向你申请临时授权。",
     "panelTitle": "工具接入",
     "failed": "操作未完成，请重试。",
     "install": "安装工具",
@@ -1121,14 +1217,13 @@
     "installing": "正在安装…",
     "remove": "卸载",
     "removing": "正在卸载…",
-    "installTitle": "安装 Agent 调试工具",
-    "installBody": "为所选工具安装所选 Skill。AstrLink 调试 Skill 还会安装只读命令行工具，并写入命令放行规则和本地文件访问限制；隐私脱敏 Skill 只写入 Skill 文件。配置对当前用户生效，保留你已有的其他规则。安装后需新开会话。",
+    "installTitle": "安装或更新 Skill",
     "selectSkills": "Skill",
-    "selectTools": "安装到",
-    "installSelected": "安装所选工具（{{count}}）",
+    "selectTools": "选择 Agent",
+    "installSelected": "安装到 {{count}} 个 Agent",
     "sharedTools": "{{names}}（共享 Skill）",
-    "sharedSkills": "{{names}} 共用 ~/.agents/skills，将一起安装或更新。",
-    "selectionHint": "至少选择一个 Skill 和一个工具。取消勾选不会卸载已有配置。",
+    "sharedSkills": "标记为共享的工具使用同一个 ~/.agents/skills 目录，会一起安装或更新。",
+    "selectionHint": "取消勾选会保留已安装的 Skill。新开会话后生效。",
     "removeTitle": "卸载 Agent Skill 与工具？",
     "removeBody": "将从所有工具中移除 AstrLink 管理的 Skill、命令放行规则、访问限制条目和命令行工具。你自己的规则不受影响。",
     "notifyInstalled": "安装完成。新开一个 Agent 会话即可使用。",
@@ -1198,6 +1293,11 @@
         "short": "ACP 委派",
         "scope": "安装委派 Skill 和 ACP Link 启动器，让当前 AI 把任务交给其他 Agent。"
       },
+      "api-authorization": {
+        "name": "向你申请密码和密钥",
+        "short": "密码与密钥",
+        "scope": "Agent 会在独立窗口说明用途，请你填写密码、密钥或公司编号等信息。填写内容只发给你批准的网站。"
+      },
       "astrlink-debug": {
         "name": "AstrLink 调试",
         "short": "调试",
@@ -1206,9 +1306,13 @@
       "redaction-placeholders": {
         "name": "隐私脱敏",
         "short": "隐私脱敏",
-        "scope": "仅 Skill，不含命令行工具和命令权限。隐私保护替换敏感内容后，教 Agent 原样保留替换后的内容，不猜测原文。"
+        "scope": "仅 Skill，不含命令行工具和命令权限。保留脱敏后的占位符。"
       }
-    }
+    },
+    "singleInstall": "安装{{name}} Skill",
+    "selectAll": "全选",
+    "selectNone": "取消全选",
+    "overwriteWarning": "所选 Skill 有本地修改，重新安装会覆盖这些修改。"
   },
   "today": {
     "unattributed": "未归属",
@@ -4093,7 +4197,10 @@
       "rawAccessApproval": "AstrLink · 原文申请",
       "pluginApproval": "AstrLink · 插件确认"
     },
-    "notification": { "review": "查看并审批", "deny": "拒绝" },
+    "notification": {
+      "review": "查看并审批",
+      "deny": "拒绝"
+    },
     "pluginApproval": {
       "notificationTitle": "插件需要你的确认",
       "notificationBody": "请在 AstrLink 的插件确认窗口中核对权限或变更。"

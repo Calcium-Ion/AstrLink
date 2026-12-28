@@ -1,4 +1,81 @@
 {
+  "broker": {
+    "installBody": "In a new session the agent can explain why it needs a password, API key or company ID in a separate window. Your entries go only to the site you approve.",
+    "tab": "API access",
+    "enabledIntro": "Ask your agent to query an API. Review the purpose, destination and fields in a separate window. Entries go only to the approved site.",
+    "title": "Agent authorization",
+    "intro": "Install the Skill for the agents you use. Ask for the data you need. A separate window explains why a company ID, password or key is required.",
+    "agentRequest": "{{agent}} needs your input",
+    "needsPassword": "A local request needs a password",
+    "needsKey": "A local request needs an API key",
+    "source": "Credential source",
+    "username": "Username",
+    "password": "Password",
+    "key": "API key",
+    "enter": "Enter here or fill with a password manager",
+    "manual": "Enter manually",
+    "keychain": "Keychain",
+    "keychainHint": "Look up the Internet password for this exact HTTPS host and username.",
+    "passwords": "Passwords",
+    "open": "Open a password manager",
+    "opened": "Choose an item in {{name}} and fill the field above. AstrLink does not read your clipboard automatically.",
+    "onepassword": "Choose from 1Password",
+    "item": "API credential in 1Password",
+    "choose": "Select an existing item",
+    "match": "Matching host",
+    "unlinked": "No website, verify first",
+    "itemHint": "Only API credential labels are listed. Approval reads the selected credential field once.",
+    "noItems": "No matching API credentials. You can enter one manually.",
+    "warning": "Check the destination and purpose. Other local processes can also make requests. Entries go to this site only. The agent receives the filtered response.",
+    "remember": "Allow reuse on request for 15 minutes",
+    "allow15": "Allow for 15 minutes",
+    "scope": "The agent must select this approval. Only GET {{path}} on this site at the same path depth, with the same query, authentication and fields. The reason can change.",
+    "rememberWarning": "The agent receives a reference to this approval. Credentials are encrypted in memory for up to 15 minutes from approval. Reuse never extends the deadline. Revoke anytime.",
+    "active": "Active grants",
+    "expires": "Expires at {{time}}",
+    "revoke": "Revoke",
+    "reused": "Reused",
+    "reuseHint": "Each request prompts by default. To reuse an approval, the agent must supply its reference in the same session. GET requests must stay within the host and path shown, with the same query, authentication and fields. Out-of-scope requests stop. Switching accounts requires fresh approval.",
+    "allow": "Allow once",
+    "deny": "Deny",
+    "ready": "Ready",
+    "off": "Skill not installed",
+    "install": "Install “{{name}}” Skill",
+    "manage": "Manage “{{name}}” Skill",
+    "shortcuts": "You can open {{apps}} to choose and fill an item.",
+    "ask": "Try asking your agent",
+    "example": "Use curl to check my Stripe test balance. Prompt me for the key when needed.",
+    "limits": "Scope and privacy filtering",
+    "filter": "Works on macOS, Linux, Windows and WSL. WSL uses Windows interop to run curl.exe. Public HTTPS GET only, with Bearer, Basic, X-API-Key or custom headers. JSON responses up to 256 KiB are checked for echoed inputs and filtered by the current privacy policy.",
+    "recent": "Recent requests",
+    "waiting": "No requests yet",
+    "waitingHint": "Requests appear automatically. No service setup or task launch is needed.",
+    "errors": {
+      "failed": "Could not complete this action. Try again.",
+      "invalid_input": "Check the input and authentication method.",
+      "source_unavailable": "Source unavailable. You can enter the credential manually.",
+      "unavailable": "Could not reach the local prompt. Check that AstrLink is running and the Skill is installed.",
+      "stale_approval": "This request has expired."
+    },
+    "results": {
+      "auth_failed": "Authentication failed, grant revoked",
+      "source_unavailable": "Credential unavailable",
+      "forwarded": "Forwarded",
+      "redacted": "Redacted",
+      "denied": "Denied or timed out",
+      "response_blocked": "Response blocked",
+      "privacy_blocked": "Privacy check blocked",
+      "upstream_failed": "Service unreachable",
+      "invalid_response": "JSON up to 256 KiB required",
+      "reuse_unavailable": "Approval expired, revoked or out of scope"
+    },
+    "reason": "Reason given by the agent",
+    "customFields": "Custom fields",
+    "needsFields": "Local request for information",
+    "select": "Choose an option",
+    "switchAccount": "The agent requested an account switch. Approval clears previous grants for this host in this session.",
+    "exactScope": "The agent must select this approval. Only GET {{path}} on this site with exactly this path, query, authentication and fields. The reason can change."
+  },
   "batchTest": {
     "mode": "Test mode",
     "single": "Single",
@@ -1110,8 +1187,27 @@
     }
   },
   "agentDebug": {
+    "updates": {
+      "title": "Update “{{name}}” Skill",
+      "confirm": "Update for agents ({{count}})",
+      "updateBody": "Tools using this skill are selected. Open a new agent session after updating. Existing sessions may still use the previous version.",
+      "available": "Update available",
+      "updated": "Updated",
+      "modified": "Local edits kept",
+      "update": "Update skill",
+      "pendingNotice": "Skill updates to review ({{count}})",
+      "doneNotice": "Skills updated ({{count}}). Start a new agent session to use them.",
+      "details": "View skill updates",
+      "localEdits": "Your changes were preserved. Review them before reinstalling.",
+      "reopen": "Start a new agent session to use the update.",
+      "sessionSupport": "You can reuse access for 15 minutes in a recognized session. Switching agents or sessions requires fresh approval.",
+      "fieldSupport": "Approval prompts now explain why access is needed and where each field goes.",
+      "reuseScope": "A 15-minute grant now covers different reasons in the same session on the same host with matching authentication and fields. Switching accounts requires new approval.",
+      "explicitReuse": "Agents must select a specific approval on each reuse. New requests and account switches prompt you again.",
+      "urlScope": "Adds support for Windows and WSL. The agent must select an approval each time. A different path scope or query stops the request."
+    },
     "title": "Agent tools",
-    "description": "Let your agent inspect AstrLink records to diagnose failed requests, routing, and privacy blocks.",
+    "description": "Let agents troubleshoot requests, handle redacted content or ask you for temporary API access.",
     "panelTitle": "Tool setup",
     "failed": "Could not complete the action. Please try again.",
     "install": "Install tools",
@@ -1121,14 +1217,13 @@
     "installing": "Installing…",
     "remove": "Uninstall",
     "removing": "Uninstalling…",
-    "installTitle": "Install agent debugging tools",
-    "installBody": "Install the selected skills for the selected tools. The AstrLink debugging skill also adds the read-only AstrLink CLI, command permissions, and local file access limits; the privacy redaction skill adds only its skill files. Setup applies to your user account and keeps your other rules. Open a new session after installing.",
+    "installTitle": "Install or update skills",
     "selectSkills": "Skills",
-    "selectTools": "Install for",
-    "installSelected": "Install selected tools ({{count}})",
+    "selectTools": "Choose agents",
+    "installSelected": "Install for agents ({{count}})",
     "sharedTools": "{{names}} (shared skills)",
-    "sharedSkills": "{{names}} share ~/.agents/skills and are installed or updated together.",
-    "selectionHint": "Select at least one skill and one tool. Unchecking keeps the existing setup.",
+    "sharedSkills": "Grouped agents share ~/.agents/skills and install or update together.",
+    "selectionHint": "Unchecked skills stay installed. Start a new session to load changes.",
     "removeTitle": "Uninstall agent skills and tools?",
     "removeBody": "Remove the AstrLink-managed skills, command permissions, access-limit entries, and CLI from all tools. Your own rules are kept.",
     "notifyInstalled": "Installation complete. Open a new agent session to get started.",
@@ -1198,6 +1293,11 @@
         "short": "ACP delegation",
         "scope": "Install the skill and the ACP Link launcher to delegate tasks to enabled local agents."
       },
+      "api-authorization": {
+        "name": "Ask for passwords and API keys",
+        "short": "Passwords & keys",
+        "scope": "A separate window explains why the agent needs a password, key or company ID. Your entries go only to the site you approve."
+      },
       "astrlink-debug": {
         "name": "AstrLink debugging",
         "short": "Debug",
@@ -1206,9 +1306,13 @@
       "redaction-placeholders": {
         "name": "Privacy redaction",
         "short": "Redaction",
-        "scope": "Skill only, no CLI or command permissions. When privacy protection replaces sensitive values, it teaches agents to keep the replacements intact and never guess the originals."
+        "scope": "Preserve redaction placeholders. No CLI or command permissions."
       }
-    }
+    },
+    "singleInstall": "Install {{name}} Skill",
+    "selectAll": "Select all",
+    "selectNone": "Deselect all",
+    "overwriteWarning": "Reinstalling overwrites local edits in the selected skills."
   },
   "today": {
     "unattributed": "Unattributed",
@@ -4093,7 +4197,10 @@
       "rawAccessApproval": "AstrLink · Raw access requests",
       "pluginApproval": "AstrLink · Plugin confirmation"
     },
-    "notification": { "review": "Review", "deny": "Deny" },
+    "notification": {
+      "review": "Review",
+      "deny": "Deny"
+    },
     "pluginApproval": {
       "notificationTitle": "Plugin requires your confirmation",
       "notificationBody": "Review the plugin permissions or changes in AstrLink's confirmation window."

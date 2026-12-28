@@ -11,6 +11,78 @@ const rpc = {
 
 // ---- Types ----
 
+export interface BrokerApproval {
+  switch_account?: boolean;
+  agent?: string;
+  session: string;
+  id: string;
+  host: string;
+  resource: string;
+  reuse_path?: string;
+  reason: string;
+  fields?: {
+    label: string;
+    type: "text" | "secret" | "number" | "select";
+    header: string;
+    hint?: string;
+    options?: string[];
+  }[];
+  scheme: "bearer" | "basic" | "api-key" | "fields";
+  sources: string[];
+}
+export interface BrokerChoice {
+  id: string;
+  title: string;
+  vault: string;
+  matched: boolean;
+}
+export interface BrokerAnswer {
+  values?: string[];
+  remember: boolean;
+  source: "deny" | "manual" | "keychain" | "onepassword";
+  username: string;
+  secret: string;
+  choice: string;
+}
+export interface BrokerState {
+  grants: {
+    id: string;
+    session: string;
+    host: string;
+    scheme: BrokerApproval["scheme"];
+    expires: number;
+  }[];
+  enabled: boolean;
+  sources: string[];
+  receipts: {
+    reused: boolean;
+    time: number;
+    host: string;
+    status: number;
+    result: string;
+  }[];
+}
+export const CredentialBroker = {
+  revoke(id: string): Promise<void> {
+    return call("CredentialBroker.Revoke", id);
+  },
+  state(): Promise<BrokerState> {
+    return call("CredentialBroker.State");
+  },
+  pending(): Promise<BrokerApproval | null> {
+    return call("CredentialBroker.Pending");
+  },
+  choices(id: string): Promise<BrokerChoice[]> {
+    return call("CredentialBroker.Choices", id);
+  },
+  openManager(id: string, name: string): Promise<void> {
+    return call("CredentialBroker.OpenManager", id, name);
+  },
+  decide(id: string, answer: BrokerAnswer): Promise<void> {
+    return call("CredentialBroker.Decide", id, answer);
+  },
+};
+
 export interface ConnectionRequest {
   client: "lody" | "t3_code" | "paseo";
   action: "status" | "connect" | "undo";
@@ -76,11 +148,13 @@ export interface AgentInstallStatus {
 /** AgentSkillID names a skill AstrLink installs. */
 export type AgentSkillID =
   | "astrlink-debug"
+  | "api-authorization"
   | "redaction-placeholders"
   | "acp-delegate";
 
 /** AgentSkillStatus is one skill for one tool. */
 export interface AgentSkillStatus {
+  update?: { from: string; to: string; state: string };
   approval?: string;
   pi_extension?: boolean;
   pi_extension_path?: string;
@@ -2629,6 +2703,7 @@ export const Release = {
 
 /** Events sent by the Go side. Subscribe with `events.name.on(listener)`. */
 export const events = {
+  credentialBrokerChanged: event<unknown>("credential-broker-changed"),
   /** AppUpdateStatus carries the update snapshot to the main window. */
   appUpdateStatus: event<unknown>("app-update-status"),
   /** PrivacyModelUpdate tells the main window of a new privacy model release. */

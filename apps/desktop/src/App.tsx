@@ -1,4 +1,6 @@
 import { isWebEdition } from "./edition";
+import { CredentialBrokerPanel } from "./CredentialBroker";
+import { useSkillUpdates } from "./skill-updates";
 import { ConsoleLogout } from "./ConsoleEntry";
 import { WebSettings } from "./WebSettings";
 import { PluginManager } from "./PluginManager";
@@ -13,6 +15,7 @@ import {
   Bot,
   Home as House,
   Key as KeyRound,
+  LockKeyhole,
   PanelLeft,
   Route,
   Server,
@@ -70,6 +73,7 @@ import { RequestGate } from "./request-gate";
 import { RequestRecords } from "./RequestRecords";
 import { RouteManager } from "./RouteManager";
 import { SafetyPolicy } from "./SafetyPolicy";
+import { QuickSkillInstall } from "./AgentSkillInstallDialog";
 import { AgentDebugSettings } from "./AgentDebugSettings";
 import { WebAgentTools } from "./WebAgentTools";
 import { ACPRelayPanel, type ACPRelayView } from "./ACPRelayPanel";
@@ -128,7 +132,8 @@ type WorkspacePage =
   | { kind: "safety"; view?: "detection" | "models" | "overview" }
   | { kind: "records"; target?: RecordsTarget }
   | { kind: "routing" }
-  | { kind: "agentTools"; preselectSkill?: AgentSkillId }
+  | { kind: "credentialBroker" }
+  | { kind: "agentTools" }
   | { kind: "acpRelay"; view?: ACPRelayView }
   /** The plugins; `plugin` opens one, e.g. from the overview's star map. */
   | { kind: "plugins"; plugin?: string }
@@ -144,6 +149,7 @@ type IconName =
   | "activity"
   | "blocks"
   | "bot"
+  | "lock"
   | "home"
   | "key"
   | "route"
@@ -280,6 +286,7 @@ const icons: Record<IconName, AnimatedIcon> = {
   activity: Activity,
   blocks: Blocks,
   bot: Bot,
+  lock: LockKeyhole,
   home: House,
   key: KeyRound,
   route: Route,
@@ -426,6 +433,7 @@ export default function App() {
   const [usageRange, setUsageRange] = useState<UsageRange>(
     DEFAULT_USAGE_RANGE_PRESET,
   );
+  const [installSkill, setInstallSkill] = useState<AgentSkillId | null>(null);
   const [page, setPage] = useState<WorkspacePage>({ kind: "overview" });
   const [pendingPage, setPendingPage] = useState<WorkspacePage | null>(null);
   // Overview and the guide add providers through the same type picker as the list.
@@ -890,6 +898,30 @@ export default function App() {
     });
   }, [updateNoticeKind, updates.snapshot.release?.version, page.kind, t]);
 
+  const { notices: skillNotices, onStatus: onSkillStatus } = useSkillUpdates();
+  const skillCount = new Set(skillNotices.map((group) => group.id)).size;
+  const skillNotice = skillCount
+    ? t(
+        skillNotices.some((group) => group.state !== "updated")
+          ? "agentDebug.updates.pendingNotice"
+          : "agentDebug.updates.doneNotice",
+        { count: skillCount },
+      )
+    : undefined;
+  const notifiedSkills = useRef("");
+  useEffect(() => {
+    const key = skillNotices.map((group) => group.key).join(",");
+    if (!skillNotice || key === notifiedSkills.current) return;
+    notifiedSkills.current = key;
+    if (page.kind !== "agentTools")
+      toast.info(skillNotice, {
+        action: {
+          label: t("agentDebug.updates.details"),
+          onClick: () => navigateRef.current({ kind: "agentTools" }),
+        },
+      });
+  }, [skillNotice, skillNotices, page.kind, t]);
+
   const modelUpdateNotice =
     modelUpdate === null
       ? undefined
@@ -1168,8 +1200,18 @@ export default function App() {
                 active={page.kind === "agentTools"}
                 icon="bot"
                 label={t("nav.agentTools")}
+                badge={skillNotice}
+                count={skillCount}
                 onClick={() => navigate({ kind: "agentTools" })}
               />
+              {!isWebEdition && (
+                <NavButton
+                  active={page.kind === "credentialBroker"}
+                  icon="lock"
+                  label={t("broker.tab")}
+                  onClick={() => navigate({ kind: "credentialBroker" })}
+                />
+              )}
               <NavButton
                 active={page.kind === "acpRelay"}
                 icon="relay"
@@ -1295,6 +1337,7 @@ export default function App() {
                 "safety",
                 "routing",
                 "agentTools",
+                "credentialBroker",
                 "acpRelay",
                 "plugins",
                 "pluginPage",
@@ -1432,10 +1475,7 @@ export default function App() {
                 isReady={isReady}
                 onGuardLowConfidenceChange={lowConfidence.setWarning}
                 onInstallPlaceholderSkill={() =>
-                  navigate({
-                    kind: "agentTools",
-                    preselectSkill: "redaction-placeholders",
-                  })
+                  setInstallSkill("redaction-placeholders")
                 }
               />
             ) : page.kind === "records" ? (
@@ -1453,13 +1493,23 @@ export default function App() {
                 isReady={isReady}
                 onDirtyChange={handleEditorDirtyChange}
               />
+            ) : page.kind === "credentialBroker" ? (
+              <CredentialBrokerPanel
+                onInstall={() => setInstallSkill("api-authorization")}
+              />
             ) : page.kind === "agentTools" ? (
               isWebEdition ? (
                 <WebAgentTools
                   onACP={() => navigate({ kind: "acpRelay", view: "setup" })}
                 />
               ) : (
-                <AgentDebugSettings preselectSkill={page.preselectSkill} />
+                <AgentDebugSettings
+                  onStatus={onSkillStatus}
+                  onBroker={() => navigate({ kind: "credentialBroker" })}
+                  onDelegate={() =>
+                    navigate({ kind: "acpRelay", view: "setup" })
+                  }
+                />
               )
             ) : page.kind === "acpRelay" ? (
               <ACPRelayPanel
@@ -1558,6 +1608,13 @@ export default function App() {
         open={pendingPage !== null}
         title={t("common.discardUnsaved")}
       />
+      {installSkill && (
+        <QuickSkillInstall
+          skill={installSkill}
+          onClose={() => setInstallSkill(null)}
+          onStatus={onSkillStatus}
+        />
+      )}
       <RawKeyReplacedGate
         onStatus={rawSealing.setStatus}
         status={rawSealing.status}

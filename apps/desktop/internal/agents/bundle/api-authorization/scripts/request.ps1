@@ -1,0 +1,71 @@
+#Requires -Version 5.1
+# Windows PowerShell 5.1 or PowerShell 7. curl 7.84+ reads the approval reference.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory, Position=0)][string] $Path,
+    [Parameter(Position=1)][string] $Reason,
+    [Parameter(Position=2)][string] $Fields,
+    [string] $Reuse,
+    [switch] $SwitchAccount,
+    [switch] $Dev
+)
+$ErrorActionPreference = 'Stop'
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+
+if (($Path + $Reason + $Fields) -match '[\x00-\x1f\x7f]' -or
+    ($PSBoundParameters.ContainsKey('Reuse') -and ($SwitchAccount -or $Reuse -cnotmatch '\Aalr_[A-Z2-7]{26,64}\z'))) {
+    throw 'Invalid request arguments.'
+}
+$headers = @('X-AstrLink-Client: local-skill')
+if ($Path -ceq '/capabilities') {
+    if ($Reason -or $Fields -or $SwitchAccount -or $Reuse) { throw 'Unexpected discovery arguments.' }
+} else {
+    if ($Path -cnotmatch '^/(basic|bearer|api-key|fields)/' -or !$Reason) { throw 'Missing request target or reason.' }
+    $Path = '/v2' + $Path
+    $headers += "X-AstrLink-Reason: $Reason"
+    if ($Fields) { $headers += "X-AstrLink-Fields: $Fields" }
+    if ($SwitchAccount) { $headers += 'X-AstrLink-Switch-Account: true' }
+    if ($Reuse) { $headers += "X-AstrLink-Reuse: $Reuse" }
+    $sessions = @{
+        claude = $env:CLAUDE_CODE_SESSION_ID
+        codex = $env:CODEX_THREAD_ID
+        gemini = $env:GEMINI_SESSION_ID
+        pi = $env:PI_SESSION_ID
+        oi = $env:OI_SESSION_ID
+        opencode = $env:OPENCODE_SESSION_ID
+    }
+    foreach ($entry in $sessions.GetEnumerator()) {
+        if ($entry.Value -cmatch '\A[a-zA-Z0-9_.:-]{16,128}\z') {
+            $headers += "X-AstrLink-Session-$($entry.Key): $($entry.Value)"
+        }
+    }
+}
+
+$directory = if ($Dev) { 'requests-dev' } else { 'requests' }
+$file = Join-Path $env:USERPROFILE ".astrlink\$directory\api.json"
+$endpoint = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
+$port = [uint16]$endpoint.port
+$pin = [string]$endpoint.pin
+if (!$port -or $pin -cnotmatch '\Asha256//[A-Za-z0-9+/]{43}=\z') { throw 'Invalid local endpoint.' }
+
+# The desktop generates a new self-signed key on each start. Require that
+# exact public key on the local connection. The site uses normal HTTPS.
+$curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+# Windows PowerShell 5.1 can write the console encoding's BOM before
+# the first piped header, even when $OutputEncoding has no BOM. Keep
+# the UTF-8 code page and restore the original encoding on every exit.
+$previous = $null
+if ($PSVersionTable.PSEdition -eq 'Desktop') {
+    $encoding = [Console]::InputEncoding
+    if ($encoding.CodePage -eq 65001 -and $encoding.GetPreamble().Length -gt 0) {
+        $previous = $encoding
+    }
+}
+try {
+    if ($null -ne $previous) { [Console]::InputEncoding = $OutputEncoding }
+    $headers | & $curl -q -sS --globoff --noproxy '*' --proto '=https' --insecure --pinnedpubkey $pin `
+        --header '@-' --write-out '%{stderr}\n%header{x-astrlink-reuse-ref}\n' "https://127.0.0.1:$port$Path"
+    if ($LASTEXITCODE -ne 0) { throw "Local request failed ($LASTEXITCODE)." }
+} finally {
+    if ($null -ne $previous) { [Console]::InputEncoding = $previous }
+}

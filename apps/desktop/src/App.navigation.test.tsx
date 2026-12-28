@@ -2238,6 +2238,132 @@ describe("App workspace navigation", () => {
     expect(bridgeMocks.getLocalDataStatus).toHaveBeenCalledTimes(reads);
   });
 
+  it("installs only API authorization and stays on the broker when cancelling or confirming", async () => {
+    const native = await import("./native-host/core");
+    vi.spyOn(native, "invoke").mockResolvedValue({
+      enabled: false,
+      grants: [],
+      receipts: [],
+      sources: ["manual"],
+    });
+    await renderApp();
+    eventMocks.listen.mockResolvedValue(() => {});
+    await act(async () => button("凭据代理").click());
+    const open = async () => {
+      await act(async () => button("安装「向你申请密码和密钥」Skill").click());
+      const dialog = document.querySelector<HTMLElement>(
+        '[role="alertdialog"]',
+      )!;
+      expect(workspaceHeading().textContent).toBe("凭据代理");
+      expect(dialog.querySelector("[id^='agent-skill-']")).toBeNull();
+      expect(
+        dialog.querySelector("#agent-install-codex")?.closest("label")
+          ?.textContent,
+      ).toContain("未安装");
+      return dialog;
+    };
+    const action = (dialog: HTMLElement, label: string) =>
+      [...dialog.querySelectorAll("button")].find(
+        (b) => b.textContent === label,
+      )!;
+    const first = await open();
+    await act(async () => action(first, "取消").click());
+    await settleClosedLayer();
+    expect(bridgeMocks.installAgentDebug).not.toHaveBeenCalled();
+    const second = await open();
+    await act(async () =>
+      second.querySelector<HTMLButtonElement>("#agent-install-cursor")!.click(),
+    );
+    await act(async () => action(second, "安装到 1 个 Agent").click());
+    await settleClosedLayer();
+    expect(bridgeMocks.installAgentDebug).toHaveBeenCalledExactlyOnceWith(
+      ["api-authorization"],
+      [{ id: "codex", wsl: null }],
+    );
+    expect(workspaceHeading().textContent).toBe("凭据代理");
+  });
+
+  it("opens the credential broker directly from the sidebar and from agent tools", async () => {
+    await renderApp();
+    eventMocks.listen.mockResolvedValue(() => {});
+    const reads = bridgeMocks.getPrivacyPolicy.mock.calls.length;
+    const nav = container.querySelector('[data-slot="sidebar-navigation"]')!;
+    expect(nav.querySelector('button[aria-label="凭据代理"]')).not.toBeNull();
+    await act(async () => button("凭据代理").click());
+    expect(workspaceHeading().textContent).toBe("凭据代理");
+    expect(bridgeMocks.getPrivacyPolicy).toHaveBeenCalledTimes(reads);
+    await act(async () => button("Agent 工具").click());
+    const shortcut = [
+      ...container.querySelectorAll<HTMLButtonElement>(
+        '[data-slot="workspace"] button',
+      ),
+    ].find((b) => b.textContent === "凭据代理");
+    expect(shortcut).toBeDefined();
+    await act(async () => shortcut?.click());
+    expect(workspaceHeading().textContent).toBe("凭据代理");
+  });
+
+  it.each(["updated", "available", "modified"])(
+    "announces a %s skill update outside the tools page",
+    async (state) => {
+      const key = "astrlink.skill.seen.api-authorization";
+      localStorage.removeItem(key);
+      const tool = {
+        wsl: null,
+        detected: true,
+        skills: [
+          {
+            id: "api-authorization",
+            installed: true,
+            preview_paths: [],
+            update: { from: "0.6.0", to: "0.7.0", state },
+          },
+        ],
+        cli_access: "prompt",
+        guard: "skill_only",
+        guard_installed: false,
+        cli_access_installed: false,
+      };
+      bridgeMocks.getAgentDebugStatus.mockResolvedValue({
+        cli_binary: false,
+        tools: [
+          { ...tool, id: "claude" },
+          { ...tool, id: "codex" },
+        ],
+        shared_paths: [],
+        wsl_unchecked: [],
+      });
+      await renderApp();
+      const badge = () => button("Agent 工具").querySelector('[role="status"]');
+      expect(badge()?.textContent).toBe("1");
+      expect(updateMocks.info.mock.calls[0][0]).toContain("1 个 Skill");
+      await act(async () => updateMocks.info.mock.calls[0][1].action.onClick());
+      const panel = container.querySelector('[aria-label="查看 Skill 更新"]')!;
+      expect(panel.textContent).toContain("0.6.0 → 0.7.0");
+      if (state !== "modified")
+        expect(panel.textContent).toContain(
+          "路径超出批准范围或查询参数改变时会停止请求",
+        );
+      expect(panel.textContent).toContain("Claude Code、Codex");
+      if (state === "updated") {
+        expect(panel.textContent).toContain("新开 Agent 会话后生效");
+        expect(badge()).toBeNull();
+        expect(localStorage.getItem(key)).toBe("0.7.0");
+        await act(async () => root.unmount());
+        root = createRoot(container);
+        await renderApp();
+        expect(badge()).toBeNull();
+        expect(updateMocks.info).toHaveBeenCalledTimes(1);
+      } else {
+        expect(badge()).not.toBeNull();
+        expect(panel.textContent).toContain(
+          state === "modified" ? "保留了本地修改" : "更新 Skill",
+        );
+        expect(localStorage.getItem(key)).toBeNull();
+      }
+      localStorage.removeItem(key);
+    },
+  );
   it("opens the agent tools page from the system nav", async () => {
     await renderApp();
 

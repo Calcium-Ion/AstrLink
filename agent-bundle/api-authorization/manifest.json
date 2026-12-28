@@ -1,0 +1,15 @@
+{
+  "name": "api-authorization",
+  "version": "0.7.0",
+  "adapters": [
+    "cursor",
+    "claude",
+    "codex",
+    "grok",
+    "pi",
+    "dsh",
+    "oi",
+    "agy",
+    "gemini"
+  ]
+}

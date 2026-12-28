@@ -1,4 +1,81 @@
 {
+  "broker": {
+    "installBody": "新しいセッションから、別ウィンドウで目的を確認し、パスワードやキー、会社 ID などを入力できます。入力内容は許可したサイトにだけ送信されます。",
+    "tab": "API 認証",
+    "enabledIntro": "エージェントに API 照会を依頼してください。別のウィンドウで目的、送信先、入力項目を確認できます。入力は承認したサイトにのみ送信されます。",
+    "title": "エージェントの承認",
+    "intro": "よく使うエージェントに Skill を導入してください。会社 ID やパスワード、キーが必要なときは、別ウィンドウで用途を確認して入力できます。",
+    "agentRequest": "{{agent}} からの入力依頼",
+    "needsPassword": "ローカルリクエストにパスワードが必要です",
+    "needsKey": "ローカルリクエストに API キーが必要です",
+    "source": "入力方法",
+    "username": "ユーザー名",
+    "password": "パスワード",
+    "key": "API キー",
+    "enter": "入力するかパスワードマネージャーで入力",
+    "manual": "直接入力",
+    "keychain": "キーチェーン",
+    "keychainHint": "この HTTPS ホストとユーザー名に一致するインターネットパスワードのみ検索します。",
+    "passwords": "パスワード",
+    "open": "パスワードマネージャーを開く",
+    "opened": "{{name}} で項目を選び、上の欄に入力してください。クリップボードの自動読み取りは行いません。",
+    "onepassword": "1Password から選択",
+    "item": "1Password 内の API 認証情報",
+    "choose": "既存の項目を選択",
+    "match": "ホスト一致",
+    "unlinked": "サイト未指定、要確認",
+    "itemHint": "API 認証情報の名前のみを表示します。許可後に選択した credential フィールドを一度だけ取得します。",
+    "noItems": "該当する API 認証情報がありません。直接入力できます。",
+    "warning": "送信先と目的を確認してください。他のローカルプロセスも申請できます。入力は上記サイトにのみ送信され、エージェントには処理後の応答だけが返ります。",
+    "remember": "このセッションで指定時に限り 15 分間再利用",
+    "allow15": "15 分間許可",
+    "scope": "この許可を指定した場合のみ、同じサイトで同じ階層の GET {{path}} に再利用できます。クエリ、認証方式、項目は同一、理由は変更可能です。",
+    "rememberWarning": "エージェントには今回の承認番号を渡します。認証情報はメモリ内でのみ暗号化し、承認から 15 分で失効します。自動延長はなく、いつでも取り消せます。",
+    "active": "有効な一時許可",
+    "expires": "{{time}} に失効",
+    "revoke": "今すぐ取り消す",
+    "reused": "再利用",
+    "reuseHint": "通常は毎回確認します。再利用には同一セッションで許可番号の指定が必要です。表示したホストとパスの範囲内で、クエリ、認証方式、項目が同じ GET に限ります。範囲外のリクエストは停止し、アカウントの変更には再度許可が必要です。",
+    "allow": "今回のみ許可",
+    "deny": "拒否",
+    "ready": "準備完了",
+    "off": "未インストール",
+    "install": "「{{name}}」Skill をインストール",
+    "manage": "「{{name}}」Skill を管理",
+    "shortcuts": "{{apps}} を開き、項目を選んで入力できます。",
+    "ask": "エージェントへの依頼例",
+    "example": "curl で Stripe のテスト残高を確認して、必要なときにキーを要求してください。",
+    "limits": "対象範囲とプライバシー保護",
+    "filter": "macOS、Linux、Windows、WSL に対応します。WSL では Windows 相互運用機能で curl.exe を実行します。公開 API への HTTPS GET のみで、Bearer、Basic、X-API-Key とカスタムヘッダーが使えます。256 KiB 以内の JSON に入力の反映がないか確認し、現在のプライバシーポリシーを適用します。",
+    "recent": "最近のリクエスト",
+    "waiting": "リクエストなし",
+    "waitingHint": "リクエストは自動的に表示されます。サービス登録やタスク開始は不要です。",
+    "errors": {
+      "failed": "操作に失敗しました。もう一度お試しください。",
+      "invalid_input": "入力と認証方式を確認してください。",
+      "source_unavailable": "選択した方法を利用できません。直接入力できます。",
+      "unavailable": "ローカルの確認画面に接続できません。AstrLink が起動し、Skill がインストールされているか確認してください。",
+      "stale_approval": "リクエストは期限切れです。"
+    },
+    "results": {
+      "auth_failed": "認証に失敗したため許可を取り消しました",
+      "source_unavailable": "認証情報を取得できません",
+      "forwarded": "転送済み",
+      "redacted": "マスク済み",
+      "denied": "拒否またはタイムアウト",
+      "response_blocked": "応答をブロック",
+      "privacy_blocked": "プライバシー検査で拒否",
+      "upstream_failed": "接続失敗",
+      "invalid_response": "256 KiB 以下の JSON が必要",
+      "reuse_unavailable": "許可が無効か対象範囲外です"
+    },
+    "reason": "エージェントが申告した理由",
+    "customFields": "カスタム項目",
+    "needsFields": "ローカルリクエストの入力項目",
+    "select": "選択してください",
+    "switchAccount": "エージェントがアカウントの切り替えを要求しています。承認すると、このセッションで同じホストへの以前の許可が取り消されます。",
+    "exactScope": "この許可を指定した場合のみ、同じサイトの GET {{path}} に再利用できます。パス、クエリ、認証方式、項目は同一、理由は変更可能です。"
+  },
   "batchTest": {
     "mode": "テストモード",
     "single": "単体",
@@ -1110,8 +1187,27 @@
     }
   },
   "agentDebug": {
+    "updates": {
+      "title": "「{{name}}」Skill を更新",
+      "confirm": "{{count}} 件のエージェントで更新",
+      "updateBody": "このスキルを使用しているツールを選択しました。更新後は新しいセッションを開いてください。既存のセッションでは旧バージョンが使われることがあります。",
+      "available": "更新あり",
+      "updated": "更新済み",
+      "modified": "ローカルの変更を保持",
+      "update": "スキルを更新",
+      "pendingNotice": "確認が必要なスキルの更新が {{count}} 件あります",
+      "doneNotice": "スキルを {{count}} 件更新しました。新しいセッションで利用できます。",
+      "details": "スキルの更新を確認",
+      "localEdits": "ローカルの変更は保持されました。変更を確認してから再インストールしてください。",
+      "reopen": "新しいセッションで有効になります。",
+      "sessionSupport": "識別できたセッションで 15 分間の再利用を選べます。エージェントやセッションが変わると再承認が必要です。",
+      "fieldSupport": "申請理由と各項目の送信先を承認画面に表示します。",
+      "reuseScope": "15 分間の再利用を許可すると、同じセッション、ホスト、認証方式、項目で理由が異なっても再利用できます。アカウントを切り替える際は再承認が必要です。",
+      "explicitReuse": "再利用には毎回の承認番号の指定が必要です。指定がない場合やアカウント切り替え時は再度確認します。",
+      "urlScope": "Windows と WSL に対応しました。再利用には毎回許可番号が必要です。パスが範囲外の場合やクエリが変わった場合はリクエストを停止します。"
+    },
     "title": "Agent ツール",
-    "description": "Agent が AstrLink のリクエストを調べ、失敗したリクエスト、ルーティング、プライバシーのブロックを診断できるようにします。",
+    "description": "エージェントがリクエストの調査、マスク済みデータの処理、API への一時アクセスの申請を行えるようにします。",
     "panelTitle": "ツールのセットアップ",
     "failed": "操作を完了できませんでした。もう一度お試しください。",
     "install": "ツールをインストール",
@@ -1121,14 +1217,13 @@
     "installing": "インストールしています…",
     "remove": "アンインストール",
     "removing": "アンインストールしています…",
-    "installTitle": "Agent のデバッグツールをインストール",
-    "installBody": "選択したツールに、選択した Skill をインストールします。AstrLink デバッグ Skill は、読み取り専用の AstrLink CLI、コマンド権限、ローカルファイルのアクセス制限も追加します。プライバシーマスキングの Skill は、Skill ファイルだけを追加します。セットアップはお使いのユーザーアカウントに適用され、他のルールはそのまま残ります。インストール後は、新しいセッションを開いてください。",
+    "installTitle": "Skill をインストール・更新",
     "selectSkills": "Skill",
-    "selectTools": "インストール先",
-    "installSelected": "選択したツールをインストール（{{count}}）",
+    "selectTools": "エージェントを選択",
+    "installSelected": "{{count}} 件のエージェントにインストール",
     "sharedTools": "{{names}}（共有 Skill）",
-    "sharedSkills": "{{names}} は ~/.agents/skills を共有し、一緒にインストール・更新されます。",
-    "selectionHint": "Skill とツールを、少なくとも 1 つずつ選んでください。チェックを外しても、今のセットアップは残ります。",
+    "sharedSkills": "共有グループは ~/.agents/skills を使用し、一緒にインストール・更新されます。",
+    "selectionHint": "選択を外しても削除されません。新しいセッションから反映されます。",
     "removeTitle": "Agent の Skill とツールをアンインストールしますか？",
     "removeBody": "すべてのツールから、AstrLink が管理する Skill、コマンド権限、アクセス制限の項目、CLI を取り除きます。ご自身のルールはそのまま残ります。",
     "notifyInstalled": "インストールが完了しました。始めるには、新しい Agent のセッションを開いてください。",
@@ -1198,6 +1293,11 @@
         "short": "ACP 委任",
         "scope": "スキルと ACP Link のランチャーをインストールし、有効なローカルエージェントにタスクを委任します。"
       },
+      "api-authorization": {
+        "name": "パスワードや API キーの入力依頼",
+        "short": "パスワードとキー",
+        "scope": "別ウィンドウで目的を確認し、パスワードやキー、会社 ID などを入力します。入力内容は許可したサイトにだけ送信されます。"
+      },
       "astrlink-debug": {
         "name": "AstrLink デバッグ",
         "short": "デバッグ",
@@ -1206,9 +1306,13 @@
       "redaction-placeholders": {
         "name": "プライバシーマスキング",
         "short": "マスキング",
-        "scope": "Skill のみで、CLI もコマンド権限もありません。プライバシー保護が機密の値を置き換えたとき、Agent にマスク値をそのまま残し、元の値を推測しないよう教えます。"
+        "scope": "置換後の文字列を保持します。CLI やコマンド権限は不要です。"
       }
-    }
+    },
+    "singleInstall": "{{name}} Skill をインストール",
+    "selectAll": "すべて選択",
+    "selectNone": "すべて解除",
+    "overwriteWarning": "再インストールすると選択した Skill のローカル変更が上書きされます。"
   },
   "today": {
     "unattributed": "未帰属",
@@ -4093,7 +4197,10 @@
       "rawAccessApproval": "AstrLink · 原文アクセス申請",
       "pluginApproval": "AstrLink · プラグインの確認"
     },
-    "notification": { "review": "確認する", "deny": "拒否" },
+    "notification": {
+      "review": "確認する",
+      "deny": "拒否"
+    },
     "pluginApproval": {
       "notificationTitle": "プラグインの確認が必要です",
       "notificationBody": "AstrLink の確認ウィンドウでプラグインの権限や変更内容を確認してください。"
