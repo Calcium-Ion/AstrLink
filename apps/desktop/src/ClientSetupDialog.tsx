@@ -100,7 +100,6 @@ import {
   type ModelListChange,
 } from "./client-config-model";
 import {
-  builtinClientProtocols,
   checkedByDefault,
   clientMatches,
   defaultModel,
@@ -781,7 +780,13 @@ function DesktopClientSetupDialog({
   // the gateway serves the model with best (see `modelProtocol`).
   const protocolOf = (entry: ClientCatalogEntry, model: string) =>
     entry.protocols.length > 1
-      ? modelProtocol(catalog, model, entry.protocols, conversionEngine)
+      ? modelProtocol(
+          catalog,
+          model,
+          entry.protocols,
+          conversionEngine,
+          entry.id === "pi",
+        )
       : (entry.protocols[0] ?? "openai.chat");
   const protocolOfClient = (client: ClientConfigClient, model: string) => {
     const entry = entryOf(client);
@@ -907,15 +912,18 @@ function DesktopClientSetupDialog({
             )
           : status.models,
       },
-      status.client === "pi"
-        ? (piCandidates.get(
-            status.models.defaultProtocol ?? builtinClientProtocols.pi,
-          ) ?? [])
+      status.client === "pi" && status.models.defaultProtocol
+        ? (piCandidates.get(status.models.defaultProtocol) ?? [])
         : candidatesOf(status.client),
       catalog.services,
     );
-  const draftOf = (status: ClientConfigStatus) =>
-    drafts[placeKey(status)] ?? baseDraft(status);
+  // Derive the suggestion for display, preview and writing. Keep it out of
+  // edits so prefilling limits doesn't pin the protocol of the first model.
+  const draftOf = (status: ClientConfigStatus) => {
+    const draft = drafts[placeKey(status)] ?? baseDraft(status);
+    if (status.client !== "pi" || draft.defaultProtocol) return draft;
+    return { ...draft, defaultProtocol: protocolOfClient("pi", draft.model) };
+  };
   const listOf = (status: ClientConfigStatus) => {
     const draft = draftOf(status);
     if (
@@ -954,7 +962,7 @@ function DesktopClientSetupDialog({
     patch: Partial<ModelDraft>,
     quiet = false,
   ) => {
-    const base = draftOf(lead);
+    const base = baseDraft(lead);
     const list = entryOf(lead.client)?.list ? listOf(lead) : null;
     setDrafts((current) => {
       const fields = current[placeKey(lead)] ?? base;

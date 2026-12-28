@@ -171,6 +171,27 @@ func TestPiDisablesStrictToolsOnlyForRejectedGeminiRoutes(t *testing.T) {
 	}
 }
 
+func TestPiGeminiThinkingFormatFollowsTheRoutedModelAndEntry(t *testing.T) {
+	google := reasoning("low", "medium", "high", "xhigh")
+	google.OfficialProvider = "google"
+	google.GeminiValidatedRejected = true
+	entry := piEntry("my-alias", "google.generate_content", google)
+	if got := entry["compat"]; !reflect.DeepEqual(got, map[string]any{"thinkingConfig": "level", "supportsStrictMode": false}) {
+		t.Fatalf("alias lost Gemini compatibility settings: %v", got)
+	}
+	if got := piEntry("my-alias", "openai.chat", google)["compat"]; got != nil {
+		t.Fatalf("Chat inherited Gemini settings: %v", got)
+	}
+	for _, details := range []cc.ModelDetails{
+		{OfficialProvider: "google", HasReasoning: true}, // Token budget only.
+		{OfficialProvider: "openai", HasReasoning: true, Reasoning: []string{"high"}},
+	} {
+		if got := piEntry("my-alias", "google.generate_content", details)["compat"]; got != nil {
+			t.Fatalf("unexpected Gemini compatibility settings: %v", got)
+		}
+	}
+}
+
 func TestPiFilesKeepCommentsOtherProvidersAndPreferences(t *testing.T) {
 	models := "{\n  // local servers\n  \"providers\": {\n    \"ollama\": {\"baseUrl\": \"http://localhost:11434/v1\", \"apiKey\": \"sk-other\"},\n  },\n}\n"
 	settings := "{\n  \"theme\": \"dark\",\n  \"defaultProvider\": \"ollama\",\n  \"defaultModel\": \"qwen\"\n}\n"
@@ -616,10 +637,28 @@ func TestPiEntriesWriteImageInputFromModelMetadata(t *testing.T) {
 	}
 }
 
-func TestPiResolvesGeminiMetadataIntoImageInput(t *testing.T) {
+func TestPiResolvesGeminiMetadataIntoImageInputAndThinkingLevels(t *testing.T) {
 	caller := &metadataControlCaller{
 		t: t,
 		responses: map[string]control.Response{
+			"/control/v1/model-metadata?model=gemini-4-argon": {
+				Status: http.StatusOK,
+				Body: json.RawMessage(`{
+					"provider":"google",
+					"model":"gemini-4-argon",
+					"reasoning":true,
+					"reasoning_levels":["low","medium","high"]
+				}`),
+			},
+			"/control/v1/model-metadata?model=gemini-helium": {
+				Status: http.StatusOK,
+				Body: json.RawMessage(`{
+					"provider":"google",
+					"model":"gemini-helium",
+					"reasoning":true,
+					"reasoning_levels":["minimal","low","medium","high","xhigh"]
+				}`),
+			},
 			"/control/v1/model-metadata?model=gemini-4-neon": {
 				Status: http.StatusOK,
 				Body: json.RawMessage(`{
@@ -652,7 +691,7 @@ func TestPiResolvesGeminiMetadataIntoImageInput(t *testing.T) {
 	}
 	selection := &cc.Models{
 		Model:           cc.Some("gemini-4-neon"),
-		Models:          []string{"gemini-4-neon", "deepseek-chat"},
+		Models:          []string{"gemini-4-neon", "gemini-4-argon", "gemini-helium", "deepseek-chat"},
 		DefaultProtocol: "google.generate_content",
 		ModelProtocols:  map[string]string{"deepseek-chat": "openai.chat"},
 	}
@@ -674,5 +713,17 @@ func TestPiResolvesGeminiMetadataIntoImageInput(t *testing.T) {
 	}
 	if _, hasInput := byID["deepseek-chat"]["input"]; hasInput {
 		t.Fatalf("deepseek-chat unexpectedly set input: %v", byID["deepseek-chat"]["input"])
+	}
+	for id, want := range map[string]string{
+		"gemini-4-argon": `{"off":null,"minimal":null,"low":"low","medium":"medium","high":"high","xhigh":null,"max":null}`,
+		"gemini-4-neon":  `{"off":null,"minimal":null,"low":"low","medium":"medium","high":"high","xhigh":"xhigh","max":null}`,
+		"gemini-helium":  `{"off":null,"minimal":"minimal","low":"low","medium":"medium","high":"high","xhigh":"xhigh","max":null}`,
+	} {
+		if got := byID[id]["thinkingLevelMap"]; !reflect.DeepEqual(got, decode(t, want)) {
+			t.Errorf("%s thinking levels = %v, want %s", id, got, want)
+		}
+		if got := byID[id]["compat"]; !reflect.DeepEqual(got, map[string]any{"thinkingConfig": "level"}) {
+			t.Errorf("%s compat = %v, want thinking levels", id, got)
+		}
 	}
 }

@@ -613,7 +613,7 @@ describe("ClientSetupDialog", () => {
         target: null,
         action: "write",
         models: {
-          defaultProtocol: "openai.responses",
+          defaultProtocol: "anthropic.messages",
           model: "claude-sonnet-5",
           models: [
             "claude-sonnet-5",
@@ -1639,14 +1639,74 @@ describe("ClientSetupDialog", () => {
     expect(lastItems()[0].models?.models).toEqual(models.slice(0, 500));
   });
 
-  it("starts a new Pi config with the models its chosen entry can serve", async () => {
+  it("follows Pi's default model on New API until the user chooses a protocol", async () => {
+    const models = ["gemini-4-argon", "claude-sonnet-5", "gpt-5.6"];
+    bridgeMocks.listServices.mockResolvedValue({
+      items: [{ ...gateway, kind: "newapi", models }],
+    });
+    pricingMocks.getOfficialModelLimits.mockResolvedValue({
+      contextTokens: 1048576,
+      outputTokens: 65536,
+    });
+    await renderDialog({ conversionEngine: engine });
+    await open("pi");
+    await click(box("Pi"));
+    const protocol = () =>
+      pane().querySelector<HTMLElement>("#client-setup-pi-protocol")!;
+    expect(
+      pane().querySelector<HTMLInputElement>("#client-setup-model")!.value,
+    ).toBe("gemini-4-argon");
+    expect(protocol().textContent).toBe("Gemini Generate Content");
+    await click(button("改动"));
+    expect(
+      bridgeMocks.previewClientConfigChanges.mock.lastCall?.[0].models,
+    ).toMatchObject({
+      model: "gemini-4-argon",
+      defaultProtocol: "google.generate_content",
+    });
+    await click(button("设置"));
+    await setInput("#client-setup-model", "claude-sonnet-5");
+    expect(protocol().textContent).toBe("Anthropic Messages");
+    await setInput("#client-setup-model", "gpt-5.6");
+    expect(protocol().textContent).toBe("OpenAI Responses");
+    await chooseOption(protocol(), "OpenAI Chat Completions");
+    await setInput("#client-setup-model", "gemini-4-argon");
+    expect(protocol().textContent).toBe("OpenAI Chat Completions");
+    await click(button("写入 1 个客户端"));
+    expect(lastItems()[0].models).toMatchObject({
+      model: "gemini-4-argon",
+      defaultProtocol: "openai.chat",
+    });
+    expect(bridgeMocks.updateService).not.toHaveBeenCalled();
+  });
+
+  it("keeps Pi's saved protocol when another model has a different native entry", async () => {
+    bridgeMocks.getClientConfigStatus.mockResolvedValue(
+      overview({
+        pi: ours("configured", {
+          model: "claude-sonnet-5",
+          defaultProtocol: "openai.chat",
+          modelProtocols: { "vendor/glm-5": "openai.responses" },
+        }),
+      }),
+    );
+    await renderDialog();
+    await open("pi");
+    await setInput("#client-setup-model", "gpt-5.6");
+    await click(button("写入 1 个客户端"));
+    expect(lastItems()[0].models).toMatchObject({
+      model: "gpt-5.6",
+      defaultProtocol: "openai.chat",
+      modelProtocols: { "vendor/glm-5": "openai.responses" },
+    });
+  });
+
+  it("starts Pi on a Chat-only provider without first requiring Responses", async () => {
     bridgeMocks.listServices.mockResolvedValue({ items: [chatOnly] });
     await renderDialog();
     await open("pi");
     await click(box("Pi"));
-    expect(button("0 个模型", pane())).toBeTruthy();
-    await chooseOption(
-      pane().querySelector("#client-setup-pi-protocol")!,
+    expect(pane().querySelector("#client-setup-pi-protocol")?.textContent).toBe(
       "OpenAI Chat Completions",
     );
     expect(button("2 个模型", pane())).toBeTruthy();

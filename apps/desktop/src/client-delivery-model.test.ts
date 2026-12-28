@@ -548,6 +548,86 @@ describe("protocols per model", () => {
     ).toBe("openai.chat");
   });
 
+  it("uses the routed model and its upstream format for Pi on a multi-protocol gateway", () => {
+    const protocols = [...all, "google.generate_content"];
+    const gateway = service({
+      kind: "newapi",
+      models: ["gemini-4-argon", "gpt-custom", "vendor/gemini-4-argon"],
+      capabilities: protocols.map((protocol) => ({
+        protocol,
+        mode: "native",
+        streaming: true,
+      })),
+      model_redirects: [
+        { from: "local-name", to: "gemini-4-argon", enabled: true },
+      ],
+      model_protocols: [{ model: "gpt-custom", protocol: "openai.chat" }],
+    });
+    const routes = {
+      services: [gateway],
+      redirects: [{ from: "claude-alias", to: "local-name", enabled: true }],
+    };
+    const suggest = (model: string) =>
+      modelProtocol(routes, model, protocols, engine, true);
+    expect(suggest("claude-alias")).toBe("google.generate_content");
+    expect(suggest("gpt-custom")).toBe("openai.chat");
+    expect(suggest("vendor/gemini-4-argon")).toBe("openai.chat");
+  });
+
+  it("prefers a native streaming entry for Pi over a conversion or a name match", () => {
+    const protocols = [...all, "google.generate_content"];
+    const provider = service({
+      kind: "gemini",
+      models: ["custom"],
+      capabilities: [
+        { protocol: "openai.chat", mode: "native", streaming: true },
+        {
+          protocol: "google.generate_content",
+          mode: "native",
+          streaming: true,
+        },
+      ],
+    });
+    const withGoogle = {
+      ...engine,
+      edges: [
+        ...engine.edges,
+        { ...engine.edges[0], from: "google.generate_content" },
+      ],
+    };
+    const suggest = (item: Service) =>
+      modelProtocol(
+        { services: [item], redirects: [] },
+        item.models[0],
+        protocols,
+        withGoogle,
+        true,
+      );
+    expect(suggest(provider)).toBe("google.generate_content");
+    expect(
+      suggest({
+        ...provider,
+        kind: "copilot_subscription",
+        models: ["gemini-4-argon"],
+      }),
+    ).toBe("openai.chat");
+    for (const capability of [
+      { streaming: false },
+      { streaming: true, convert_to: "openai.chat" },
+    ]) {
+      expect(
+        suggest({
+          ...provider,
+          models: ["gemini-4-argon"],
+          capabilities: [
+            provider.capabilities[0],
+            { ...provider.capabilities[1], ...capability },
+          ],
+        }),
+      ).toBe("openai.chat");
+    }
+  });
+
   it("prefers a native entry over one that converts or one to enable", () => {
     expect(modelProtocol(catalog, "chat-only", all, engine)).toBe(
       "openai.chat",

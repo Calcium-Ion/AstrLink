@@ -327,6 +327,8 @@ func Some[T any](value T) *T { return &value }
 // ModelDetails is what AstrLink writes into a client's entry for a model
 // besides its id.
 type ModelDetails struct {
+	// OfficialProvider names the catalog provider of the routed model, even for aliases.
+	OfficialProvider string
 	// GeminiValidatedRejected is scoped to the selected token's routes.
 	GeminiValidatedRejected bool
 	// CodexCatalog is the upstream declaration for this routed model, when available.
@@ -375,6 +377,7 @@ func detailsOf(metadata json.RawMessage) ModelDetails {
 		return &n
 	}
 	var details ModelDetails
+	_ = json.Unmarshal(fields["provider"], &details.OfficialProvider)
 	_ = json.Unmarshal(fields["input"], &details.Input)
 	var reasoning *bool
 	if json.Unmarshal(fields["reasoning"], &reasoning) == nil && reasoning != nil {
