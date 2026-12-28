@@ -1,7 +1,6 @@
 import {
   AgentTools,
   CredentialBroker,
-  type BrokerAnswer,
   LocalClients,
   LocalImport,
   ProviderImport,
@@ -22,13 +21,6 @@ export const agentsCommands = {
   credential_broker_revoke: (a: { id: string }) =>
     CredentialBroker.revoke(a.id),
   credential_broker_state: () => CredentialBroker.state(),
-  credential_broker_pending: () => CredentialBroker.pending(),
-  credential_broker_choices: (a: { id: string }) =>
-    CredentialBroker.choices(a.id),
-  credential_broker_open_manager: (a: { id: string; name: string }) =>
-    CredentialBroker.openManager(a.id, a.name),
-  credential_broker_decide: (a: { id: string; answer: BrokerAnswer }) =>
-    CredentialBroker.decide(a.id, a.answer),
 
   agent_debug_status: () => AgentTools.agentDebugStatus(),
   pick_relay_executable: () => AgentTools.pickRelayExecutable(),

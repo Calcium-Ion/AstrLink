@@ -361,6 +361,14 @@
     "autostartHint": "登录电脑后自动打开 AstrLink。",
     "autostartHidden": "自动启动时不显示主窗口",
     "autostartHiddenHint": "开机自动启动时只在托盘里运行。手动打开 AstrLink 时照常显示窗口。",
+    "quotaPanelShortcut": "额度面板快捷键",
+    "quotaPanelShortcutHint": "在任意应用中显示或隐藏订阅额度面板。点击按钮录制全局快捷键。",
+    "shortcutRecording": "请按下组合键…",
+    "shortcutHelp": "按住 Ctrl、Alt 或系统键，再按字母、数字、空格或 F1–F12。按 Esc 取消，按退格键或 Delete 清除。",
+    "shortcutClear": "清除",
+    "shortcutPending": "正在等待系统确认。如出现授权提示，请允许使用此快捷键。",
+    "shortcutTaken": "快捷键已保存，但被占用或未获授权。请换一个组合键，或在系统设置中允许使用。",
+    "shortcutUnsupported": "快捷键已保存，但当前桌面环境或组合键不支持全局快捷键。请换一个组合键或清除设置。",
     "trayKicker": "托盘面板",
     "trayPanelHint": "点击托盘图标（左键或右键）展开这个面板。打开窗口、启停网关和退出都在面板里。",
     "trayMenubarText": "菜单栏常驻文字",
@@ -4205,12 +4213,17 @@
     "window": {
       "trajectoryInspector": "AstrLink · 轨迹链路",
       "trajectoryInspectorPinned": "AstrLink · 轨迹链路（已置顶）",
+      "credentialApproval": "AstrLink · API 访问申请",
       "rawAccessApproval": "AstrLink · 原文申请",
       "pluginApproval": "AstrLink · 插件确认"
     },
     "notification": {
       "review": "查看并审批",
       "deny": "拒绝"
+    },
+    "credentialApproval": {
+      "notificationTitle": "有一项本地请求需要你确认",
+      "notificationBody": "请在 AstrLink 中核对目标网站和需要填写的信息。"
     },
     "pluginApproval": {
       "notificationTitle": "插件需要你的确认",
@@ -4252,6 +4265,7 @@
     },
     "preferences": {
       "trayPagesDuplicate": "托盘快捷页面不能重复。",
+      "invalidHotkey": "按住 Ctrl、Alt（Option）、Command、Windows 或 Super 中的至少一个，再按字母、数字、空格或 F1–F12。也可以同时按住 Shift。",
       "portRange": "推理端口必须在 1024–65535 之间。",
       "concurrencyRange": "检查并发必须在 4–128 之间。",
       "currencyUnknown": "不支持这个货币。",

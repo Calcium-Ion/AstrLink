@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/QuantumNous/astrlink/desktop/internal/shell/accelerator"
 )
 
 const (
@@ -263,6 +265,11 @@ func (u *UpdatePreferences) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// HotkeyPreferences uses an empty string for an unassigned global shortcut.
+type HotkeyPreferences struct {
+	QuotaPanel string `json:"quota_panel"`
+}
+
 // Preferences are the desktop's saved settings.
 type Preferences struct {
 	CloseBehavior   CloseBehavior `json:"close_behavior"`
@@ -288,6 +295,7 @@ type Preferences struct {
 	// shown in: auto for the system region's currency, or a currency code.
 	DisplayCurrency string            `json:"display_currency"`
 	Tray            TrayPreferences   `json:"tray"`
+	Hotkeys         HotkeyPreferences `json:"hotkeys"`
 	Updates         UpdatePreferences `json:"updates"`
 	// DesktopToys is saved on its own, like Updates, so the settings page
 	// and the toys never overwrite each other's changes.
@@ -332,7 +340,7 @@ func decodePreferences(data []byte, port uint16) (Preferences, error) {
 
 // optionalInputFields are the fields the settings page may leave out; they
 // take their defaults.
-var optionalInputFields = []string{"autostart_hidden", "inference_listen", "tray", "updates", "desktop_toys"}
+var optionalInputFields = []string{"autostart_hidden", "inference_listen", "tray", "hotkeys", "updates", "desktop_toys"}
 
 // ParseInput reads the preferences the settings page saves. Every field
 // but optionalInputFields is required and unknown fields are refused.
@@ -373,12 +381,21 @@ func preferenceFields() []string {
 }
 
 // Validate checks the values the settings page can set.
-func (p Preferences) Validate() error {
+func (p Preferences) Validate() error { return p.validateAndNormalize() }
+
+func (p *Preferences) validateAndNormalize() error {
 	if p.InferencePort < 1024 {
 		return errors.New(T(p.Locale, "host.preferences.portRange"))
 	}
 	if err := p.Tray.Validate(p.Locale); err != nil {
 		return err
+	}
+	if p.Hotkeys.QuotaPanel != "" {
+		key, err := accelerator.Parse(p.Hotkeys.QuotaPanel)
+		if err != nil {
+			return errors.New(T(p.Locale, "host.preferences.invalidHotkey"))
+		}
+		p.Hotkeys.QuotaPanel = key
 	}
 	if !IsCurrencyChoice(p.DisplayCurrency) {
 		return errors.New(T(p.Locale, "host.preferences.currencyUnknown"))
@@ -460,7 +477,7 @@ func LoadWithFallbackLocale(configDirectory, dataDirectory string, port uint16, 
 			s.loadWarning = T(fallbackLocale, "host.preferences.unparseable", "error", err.Error())
 			break
 		}
-		if err := values.Validate(); err != nil {
+		if err := values.validateAndNormalize(); err != nil {
 			s.values = fallback(values.Locale)
 			s.loadWarning = T(values.Locale, "host.preferences.invalidSettings", "error", err.Error())
 			break
@@ -510,7 +527,7 @@ func (s *Store) Replace(values Preferences) (Snapshot, error) {
 	defer s.mu.Unlock()
 	values.Updates = s.values.Updates
 	values.DesktopToys = s.values.DesktopToys
-	if err := values.Validate(); err != nil {
+	if err := values.validateAndNormalize(); err != nil {
 		return Snapshot{}, err
 	}
 	if err := persist(s.path, values); err != nil {

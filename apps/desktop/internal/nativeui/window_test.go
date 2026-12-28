@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
@@ -199,5 +200,58 @@ func TestBlockEnterKey(t *testing.T) {
 	app.Key("Enter")
 	if presses != "approveapproveoutside" {
 		t.Fatalf("unexpected button presses %q", presses)
+	}
+}
+
+func TestWindowScaffoldSelectAllowsEnterWhileBlockingDecisions(t *testing.T) {
+	var approved, checked bool
+	var chosen, secret string
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		p := Theme(false)
+		value := core.NewSignal(cx, "")
+		remember := core.NewSignal(cx, false)
+		password := core.NewSignal(cx, "")
+		return WindowScaffold(cx, WindowScaffoldProps{
+			TestID: "review.root", Label: "Review", Palette: p, Locale: prefs.LocaleEn,
+			Body: core.Group{
+				Select(cx, p, SelectProps{
+					TestID: "region", Label: "Region", Placeholder: "Select",
+					Items: []base.SelectItem{{Value: "eu", Title: "eu"}, {Value: "us", Title: "us"}},
+					Value: value.Get, OnChange: func(v string) { chosen = v; value.Set(v) },
+				}),
+				PasswordInput(cx, p, PasswordInputProps{
+					TestID: "secret", Label: "Secret", Value: password.Get,
+					OnChange: func(v string) { secret = v; password.Set(v) },
+				}),
+				CheckboxRow(cx, p, CheckboxRowProps{
+					TestID: "remember", Title: "Remember",
+					Checked: remember.Get, OnChange: func(v bool) { checked = v; remember.Set(v) },
+				}),
+			},
+			Footer: ActionButton(cx, p, ActionButtonProps{
+				TestID: "approve", Label: "Approve", OnPress: func() { approved = true },
+			}),
+		})
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+
+	app.Focus("id:region")
+	app.Key("Enter")
+	if !app.Exists("role:option eu") {
+		t.Fatal("Enter did not open Select inside WindowScaffold")
+	}
+	app.Key("Down")
+	app.Key("Enter")
+	if app.Exists("role:option eu") || chosen != "us" {
+		t.Fatalf("Enter did not confirm Select option: open=%v chosen=%q", app.Exists("role:option eu"), chosen)
+	}
+
+	app.Type("id:secret", "token")
+	app.Key("Enter")
+	app.Focus("id:remember")
+	app.Key("Enter")
+	app.Focus("id:approve")
+	app.Key("Enter")
+	if approved || checked || secret != "token" {
+		t.Fatalf("Enter activated a guarded control: approved=%v checked=%v secret=%q", approved, checked, secret)
 	}
 }

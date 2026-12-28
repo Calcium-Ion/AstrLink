@@ -14,6 +14,7 @@ export const eventTable = {
   "acp-permissions": events.acpPermissions,
   "display-currency-changed": events.displayCurrencyChanged,
   "quota-display-mode-changed": events.quotaDisplayModeChanged,
+  "quota-panel-hotkey-changed": events.quotaPanelHotkeyChanged,
   "theme-preference-changed": events.themePreferenceChanged,
   "plugin-approval-finished": events.pluginApprovalFinished,
 } satisfies Record<string, HostEvent<unknown>>;

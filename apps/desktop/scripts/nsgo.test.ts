@@ -220,7 +220,7 @@ it.each([
   [
     "windows-amd64",
     "./internal/platform/windows",
-    "TestWebFocusRespectsNoActivate",
+    "TestWebWithoutRuntimeReportsPermanentFailure",
   ],
 ])(
   "tests the checkout and only headless NSGo cases on %s",

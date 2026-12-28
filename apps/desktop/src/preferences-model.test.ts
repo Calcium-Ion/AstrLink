@@ -27,6 +27,7 @@ const valid = {
     display_currency: "auto" as const,
     locale: "zh-CN",
     tray: defaultTrayPreferences(),
+    hotkeys: { quota_panel: "" },
     updates: defaultUpdatePreferences(),
     desktop_toys: defaultDesktopToys(),
   },
@@ -40,6 +41,77 @@ const valid = {
 describe("preferences IPC contract", () => {
   it("strictly parses the complete settings snapshot", () => {
     expect(parseSettingsSnapshot(valid)).toEqual(valid);
+  });
+
+  it("defaults old snapshots to unbound and checks the saved shortcut and live status separately", () => {
+    const { hotkeys: _, ...legacy } = valid.values;
+    expect(
+      parseSettingsSnapshot({ ...valid, values: legacy }).values.hotkeys,
+    ).toEqual({ quota_panel: "" });
+    const shortcut = "ctrl+shift+q";
+    const values = { ...valid.values, hotkeys: { quota_panel: shortcut } };
+    for (const state of ["pending", "registered", "taken", "unsupported"]) {
+      const snapshot = {
+        ...valid,
+        values,
+        quota_panel_hotkey: { shortcut, state },
+      };
+      expect(parseSettingsSnapshot(snapshot)).toEqual(snapshot);
+    }
+    for (const quota_panel_hotkey of [
+      null,
+      {},
+      { shortcut, state: "ok" },
+      { shortcut, state: "registered", extra: true },
+      { shortcut: "alt+q", state: "taken" },
+    ]) {
+      expect(() =>
+        parseSettingsSnapshot({ ...valid, values, quota_panel_hotkey }),
+      ).toThrow("$.quota_panel_hotkey");
+    }
+    for (const hotkeys of [
+      null,
+      [],
+      {},
+      { quota_panel: 1 },
+      { quota_panel: "", unknown: "" },
+    ]) {
+      expect(() =>
+        parseSettingsSnapshot({ ...valid, values: { ...values, hotkeys } }),
+      ).toThrow("$.values.hotkeys");
+    }
+  });
+
+  it("accepts only canonical global shortcuts", () => {
+    const parse = (quota_panel: string) =>
+      parseSettingsSnapshot({
+        ...valid,
+        values: { ...valid.values, hotkeys: { quota_panel } },
+      }).values.hotkeys.quota_panel;
+    for (const key of [
+      "",
+      "mod+shift+6",
+      "alt+space",
+      "ctrl+alt+shift+meta+f12",
+      "meta+q",
+    ]) {
+      expect(parse(key)).toBe(key);
+    }
+    for (const key of [
+      "q",
+      "shift+q",
+      "ctrl++q",
+      "ctrl+ctrl+q",
+      "meta+ctrl+q",
+      "cmd+q",
+      "mod+meta+x",
+      "ctrl+shift",
+      "alt+f13",
+      "Ctrl+Q",
+      "ctrl+q ctrl+s",
+    ]) {
+      expect(() => parse(key)).toThrow("$.values.hotkeys.quota_panel");
+    }
   });
 
   it("requires a boolean preference for hiding on autostart", () => {

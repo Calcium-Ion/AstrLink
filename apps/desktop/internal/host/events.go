@@ -37,6 +37,7 @@ var (
 	// QuotaDisplayModeChanged carries whether quotas show what is used or
 	// what remains.
 	QuotaDisplayModeChanged = newEvent[string]("quota-display-mode-changed")
+	QuotaPanelHotkeyChanged = newEvent[HotkeyStatus]("quota-panel-hotkey-changed")
 	// ThemePreferenceChanged carries the theme the user chose.
 	ThemePreferenceChanged = newEvent[string]("theme-preference-changed")
 	// PluginApprovalFinished tells every window that the user decided the

@@ -2,12 +2,14 @@ package credentialbroker
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/astrlink/desktop/internal/wsl"
 )
@@ -50,6 +52,8 @@ func TestWSLShellToDesktop(t *testing.T) {
 	ctx, api, prompts, _, b := testLocalBroker(t, home, support)
 	run := func(name, path, thread, ref, want string, approve bool) string {
 		t.Helper()
+		cmdCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+		defer cancel()
 		script := filepath.Join(home, "request.sh")
 		setup := fmt.Sprintf("wsl_name='%s'\nwsl_home='%s/.astrlink'\nwsl_curl='%s'", name, home, curl)
 		if err := os.WriteFile(script, bytes.Replace(src, []byte("# WSL desktop paths"), []byte(setup), 1), 0600); err != nil {
@@ -60,7 +64,8 @@ func TestWSLShellToDesktop(t *testing.T) {
 			args = append(args, "--reuse", ref)
 		}
 		args = append(args, "/bearer/api.example.com/"+path, "核对付款记录", `[{"label":"公司编号","type":"text","header":"X-Company-ID"}]`)
-		cmd := exec.CommandContext(ctx, "/bin/sh", args...)
+		cmd := exec.CommandContext(cmdCtx, "/bin/sh", args...)
+		cmd.WaitDelay = 2 * time.Second
 		cmd.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "CODEX_THREAD_ID=" + thread, "WSL_DISTRO_NAME=" + name}
 		var out, meta bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &meta
@@ -77,12 +82,16 @@ func TestWSLShellToDesktop(t *testing.T) {
 					t.Fatal(err)
 				}
 			case err := <-result:
+				if cmdCtx.Err() != nil {
+					t.Fatalf("request timed out on %s %s: %v (stderr: %q)", name, path, cmdCtx.Err(), strings.TrimSpace(meta.String()))
+				}
 				if err != nil || approve || strings.TrimSpace(out.String()) != want {
-					t.Fatalf("unexpected response on %s %s: %v", name, path, err)
+					t.Fatalf("unexpected response on %s %s: %v (stdout=%q, stderr=%q)", name, path, err, strings.TrimSpace(out.String()), strings.TrimSpace(meta.String()))
 				}
 				return strings.TrimSpace(meta.String())
-			case <-ctx.Done():
-				t.Fatal("request stalled")
+			case <-cmdCtx.Done():
+				<-result
+				t.Fatalf("request stalled on %s %s: %v (stderr: %q)", name, path, cmdCtx.Err(), strings.TrimSpace(meta.String()))
 			}
 		}
 	}

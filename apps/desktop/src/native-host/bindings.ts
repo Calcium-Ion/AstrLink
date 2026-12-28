@@ -11,45 +11,12 @@ const rpc = {
 
 // ---- Types ----
 
-export interface BrokerApproval {
-  switch_account?: boolean;
-  agent?: string;
-  session: string;
-  id: string;
-  host: string;
-  resource: string;
-  reuse_path?: string;
-  reason: string;
-  fields?: {
-    label: string;
-    type: "text" | "secret" | "number" | "select";
-    header: string;
-    hint?: string;
-    options?: string[];
-  }[];
-  scheme: "bearer" | "basic" | "api-key" | "fields";
-  sources: string[];
-}
-export interface BrokerChoice {
-  id: string;
-  title: string;
-  vault: string;
-  matched: boolean;
-}
-export interface BrokerAnswer {
-  values?: string[];
-  remember: boolean;
-  source: "deny" | "manual" | "keychain" | "onepassword";
-  username: string;
-  secret: string;
-  choice: string;
-}
 export interface BrokerState {
   grants: {
     id: string;
     session: string;
     host: string;
-    scheme: BrokerApproval["scheme"];
+    scheme: "bearer" | "basic" | "api-key" | "fields";
     expires: number;
   }[];
   enabled: boolean;
@@ -68,18 +35,6 @@ export const CredentialBroker = {
   },
   state(): Promise<BrokerState> {
     return call("CredentialBroker.State");
-  },
-  pending(): Promise<BrokerApproval | null> {
-    return call("CredentialBroker.Pending");
-  },
-  choices(id: string): Promise<BrokerChoice[]> {
-    return call("CredentialBroker.Choices", id);
-  },
-  openManager(id: string, name: string): Promise<void> {
-    return call("CredentialBroker.OpenManager", id, name);
-  },
-  decide(id: string, answer: BrokerAnswer): Promise<void> {
-    return call("CredentialBroker.Decide", id, answer);
   },
 };
 
@@ -637,6 +592,15 @@ export interface HealthResponse {
   status: string;
 }
 
+export interface HotkeyPreferences {
+  quota_panel: string;
+}
+
+export interface HotkeyStatus {
+  shortcut: string;
+  state: "pending" | "registered" | "taken" | "unsupported";
+}
+
 /** InferenceListen is which network interfaces the inference port answers. */
 export type InferenceListen = "loopback" | "all_interfaces";
 
@@ -814,6 +778,7 @@ export interface Preferences {
    */
   display_currency: string;
   tray: TrayPreferences;
+  hotkeys: HotkeyPreferences;
   updates: UpdatePreferences;
   /**
    * DesktopToys is saved on its own, like Updates, so the settings page
@@ -1056,6 +1021,7 @@ export interface ServiceTerminalRequest {
  */
 export interface SettingsSnapshot {
   values: Preferences;
+  quota_panel_hotkey?: HotkeyStatus;
   load_warning: string | null;
   autostart_actual: boolean | null;
   autostart_error: string | null;
@@ -2735,6 +2701,7 @@ export const events = {
    * what remains.
    */
   quotaDisplayModeChanged: event<string>("quota-display-mode-changed"),
+  quotaPanelHotkeyChanged: event<HotkeyStatus>("quota-panel-hotkey-changed"),
   /** ThemePreferenceChanged carries the theme the user chose. */
   themePreferenceChanged: event<string>("theme-preference-changed"),
   /**

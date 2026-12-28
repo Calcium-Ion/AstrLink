@@ -361,6 +361,14 @@
     "autostartHint": "Opens AstrLink when you sign in to your computer.",
     "autostartHidden": "Don't show the main window at login",
     "autostartHiddenHint": "When launched at login, AstrLink runs in the tray. Opening AstrLink yourself shows the window as usual.",
+    "quotaPanelShortcut": "Quota panel shortcut",
+    "quotaPanelShortcutHint": "Show or hide subscription quotas from any app. Select the button to record a shortcut.",
+    "shortcutRecording": "Press a shortcut…",
+    "shortcutHelp": "Use Ctrl, Alt, or the system key with a letter, digit, Space, or F1–F12. Esc cancels. Backspace or Delete clears.",
+    "shortcutClear": "Clear",
+    "shortcutPending": "Waiting for the system. Approve the shortcut if prompted.",
+    "shortcutTaken": "Saved but inactive. The shortcut is in use or wasn’t approved. Choose another or allow it in system settings.",
+    "shortcutUnsupported": "Saved but inactive. This desktop session or key combination doesn’t support global shortcuts. Try another or clear it.",
     "trayKicker": "Tray panel",
     "trayPanelHint": "Click the tray icon (left or right click) to open this panel. Opening the window, starting or stopping the gateway, and quitting are all in the panel.",
     "trayMenubarText": "Menu bar text",
@@ -4205,12 +4213,17 @@
     "window": {
       "trajectoryInspector": "AstrLink · Trajectory call",
       "trajectoryInspectorPinned": "AstrLink · Trajectory call (Pinned)",
+      "credentialApproval": "AstrLink · API access request",
       "rawAccessApproval": "AstrLink · Raw access requests",
       "pluginApproval": "AstrLink · Plugin confirmation"
     },
     "notification": {
       "review": "Review",
       "deny": "Deny"
+    },
+    "credentialApproval": {
+      "notificationTitle": "A local request needs your approval",
+      "notificationBody": "Review the destination and requested information in AstrLink."
     },
     "pluginApproval": {
       "notificationTitle": "Plugin requires your confirmation",
@@ -4252,6 +4265,7 @@
     },
     "preferences": {
       "trayPagesDuplicate": "Tray quick pages must not repeat.",
+      "invalidHotkey": "Hold at least one of Ctrl, Alt (Option), Cmd, Win, or Super and press a letter, digit, Space, or F1–F12. Shift is optional.",
       "portRange": "The inference port must be between 1024 and 65535.",
       "concurrencyRange": "Inspection concurrency must be between 4 and 128.",
       "currencyUnknown": "This currency is not supported.",

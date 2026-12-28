@@ -61,14 +61,21 @@ func (c Core) RestartCore(ctx context.Context) (AppSnapshot, error) {
 // Preferences are the desktop's own settings.
 type Preferences struct{ h *Host }
 
+// HotkeyStatus is a live platform answer, separate from the saved shortcut.
+type HotkeyStatus struct {
+	Shortcut string `json:"shortcut"`
+	State    string `json:"state"`
+}
+
 // SettingsSnapshot is what the settings page shows: the preferences, the
 // login item as the system reports it, the data backups and where Core's
 // local key lives.
 type SettingsSnapshot struct {
 	prefs.Snapshot
-	AutostartActual *bool                 `json:"autostart_actual"`
-	AutostartError  *string               `json:"autostart_error"`
-	DataBackups     []core.DataBackupFile `json:"data_backups"`
+	QuotaPanelHotkey *HotkeyStatus         `json:"quota_panel_hotkey,omitempty"`
+	AutostartActual  *bool                 `json:"autostart_actual"`
+	AutostartError   *string               `json:"autostart_error"`
+	DataBackups      []core.DataBackupFile `json:"data_backups"`
 	// LocalKeyStorage is nil before the first Core start.
 	LocalKeyStorage *keystore.LocalKeyStorage `json:"local_key_storage"`
 }

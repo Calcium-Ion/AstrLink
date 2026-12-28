@@ -62,10 +62,19 @@ type Receipt struct {
 
 type Inspect func(context.Context, []byte) ([]byte, error)
 
+// Review binds native actions to one request and its lifetime. A window
+// cannot select another request or supply a vault reference.
+type Review struct {
+	Dismiss     context.CancelFunc
+	Decide      func(BrokerAnswer) error
+	Choices     func() ([]BrokerChoice, error)
+	OpenManager func(string) error
+}
+
 // Present opens a separate approval window. The review context ends as
 // soon as a decision is made or the requesting tool leaves. Closing the
 // window cancels this review only, never a later request.
-type Present func(ctx context.Context, request BrokerApproval, dismiss context.CancelFunc)
+type Present func(ctx context.Context, request BrokerApproval, review Review)
 
 type Broker struct {
 	mu        sync.Mutex
@@ -167,8 +176,41 @@ func (b *Broker) current(id string) bool {
 	return !b.closed && b.pending != nil && b.pending.view.ID == id && b.pending.ctx.Err() == nil
 }
 
-// Decide is reachable only over the desktop bridge. Selection handles are
-// scoped to the current prompt. Never accept a vault path from the caller.
+// ValidInput lets the prompt flag invalid entries before clearing the form.
+// Decide checks again and resolves opaque choices against the current review.
+func (v BrokerApproval) ValidInput(a BrokerAnswer) bool {
+	if a.Source == "deny" {
+		return !a.Remember
+	}
+	if !slices.Contains(v.Sources, a.Source) || len(a.Values) != len(v.Fields) || a.Remember && v.Session == "" {
+		return false
+	}
+	for i, field := range v.Fields {
+		if !field.accepts(a.Values[i]) {
+			return false
+		}
+	}
+	if v.Scheme == "basic" {
+		if a.Username == "" || len(a.Username) > 512 || strings.ContainsAny(a.Username, ":\r\n\x00") {
+			return false
+		}
+	} else if a.Username != "" {
+		return false
+	}
+	switch a.Source {
+	case "manual":
+		if v.Scheme == "fields" {
+			return len(a.Values) > 0 && a.Secret == ""
+		}
+		return validSecret(v.Scheme, []byte(a.Secret))
+	case "keychain":
+		return v.Scheme == "basic" && a.Secret == ""
+	case "onepassword":
+		return (v.Scheme == "bearer" || v.Scheme == "api-key") && a.Choice != "" && a.Secret == ""
+	}
+	return false
+}
+
 func (b *Broker) Decide(id string, a BrokerAnswer) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -176,47 +218,21 @@ func (b *Broker) Decide(id string, a BrokerAnswer) error {
 		return errStale
 	}
 	p := b.pending
-	if a.Source != "deny" {
-		if !slices.Contains(p.view.Sources, a.Source) || len(a.Values) != len(p.view.Fields) || p.view.Scheme != "basic" && a.Username != "" {
-			return errors.New("invalid_input")
-		}
-		for i, field := range p.view.Fields {
-			if !field.accepts(a.Values[i]) {
-				return errors.New("invalid_input")
-			}
-		}
-		if p.view.Scheme == "fields" && (len(a.Values) == 0 || a.Secret != "") {
-			return errors.New("invalid_input")
-		}
-		if p.view.Scheme == "basic" && (a.Username == "" || len(a.Username) > 512 || strings.ContainsAny(a.Username, ":\r\n\x00")) {
-			return errors.New("invalid_input")
-		}
+	if !p.view.ValidInput(a) {
+		return errors.New("invalid_input")
 	}
 	d := decision{source: a.Source, username: a.Username}
 	if a.Remember {
-		if p.view.Session == "" || a.Source == "deny" {
-			return errors.New("invalid_input")
-		}
 		d.until = time.Now().Add(credentialLifetime)
 	}
 	switch a.Source {
-	case "deny":
 	case "manual":
-		if p.view.Scheme != "fields" && !validSecret(p.view.Scheme, []byte(a.Secret)) {
-			return errors.New("invalid_input")
-		}
 		d.secret = []byte(a.Secret)
-	case "keychain":
-		if p.view.Scheme != "basic" {
-			return errors.New("invalid_input")
-		}
 	case "onepassword":
 		d.reference = p.choices[a.Choice]
 		if d.reference == "" {
 			return errors.New("invalid_input")
 		}
-	default:
-		return errors.New("invalid_input")
 	}
 	if a.Source != "deny" {
 		for _, value := range a.Values {
@@ -251,7 +267,13 @@ func (b *Broker) authorize(ctx context.Context, host, resource, scheme string, s
 	}
 	b.pending = p
 	b.mu.Unlock()
-	b.present(ctx, p.view, cancel)
+	id := p.view.ID
+	b.present(ctx, p.view, Review{
+		Dismiss:     cancel,
+		Decide:      func(a BrokerAnswer) error { return b.Decide(id, a) },
+		Choices:     func() ([]BrokerChoice, error) { return b.Choices(ctx, id) },
+		OpenManager: func(name string) error { return b.OpenManager(ctx, id, name) },
+	})
 	var d decision
 	select {
 	case <-ctx.Done():

@@ -26,7 +26,7 @@ type Surface struct {
 	fitted                bool
 	fittedSize            core.Size
 	pendingUnanchoredShow bool
-	options               WindowOptions
+	options               surfaceOptions
 	closing               atomic.Bool
 	closeScheduled        atomic.Bool
 	closed                atomic.Bool
@@ -39,7 +39,6 @@ type Surface struct {
 	foreground            bool   // presentation requested and not since hidden
 	presentGen            uint64 // Hide invalidates queued failures for this presentation
 	stopDeadline          func() bool
-	webCreated            bool
 	loadFailed            bool
 	fatalInit             bool
 	failureQueued         bool

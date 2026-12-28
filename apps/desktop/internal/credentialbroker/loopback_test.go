@@ -189,11 +189,14 @@ func testPowerShellRequests(t *testing.T, shell string) {
 	ctx, api, prompts, l, b := testLocalBroker(t, home, nil)
 	run := func(path, reason, ref string, approve bool, want string) string {
 		t.Helper()
+		cmdCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+		defer cancel()
 		args := []string{"-NoProfile", "-NonInteractive", "-File", "../agents/bundle/api-authorization/scripts/request.ps1", path, reason, `[{"label":"公司编号","type":"text","header":"X-Company-ID"}]`}
 		if ref != "" {
 			args = append(args, "-Reuse", ref)
 		}
-		cmd := exec.CommandContext(ctx, shell, args...)
+		cmd := exec.CommandContext(cmdCtx, shell, args...)
+		cmd.WaitDelay = 2 * time.Second
 		var out, meta bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &meta
 		result := make(chan error, 1)
@@ -209,12 +212,16 @@ func testPowerShellRequests(t *testing.T, shell string) {
 					t.Fatal(err)
 				}
 			case err := <-result:
+				if cmdCtx.Err() != nil {
+					t.Fatalf("PowerShell request timed out for %s: %v (stderr: %q)", path, cmdCtx.Err(), strings.TrimSpace(meta.String()))
+				}
 				if err != nil || approve || strings.TrimSpace(out.String()) != want {
-					t.Fatalf("unexpected PowerShell result %v for %s", err, path)
+					t.Fatalf("unexpected PowerShell result %v for %s (stdout=%q, stderr=%q)", err, path, strings.TrimSpace(out.String()), strings.TrimSpace(meta.String()))
 				}
 				return strings.TrimSpace(meta.String())
-			case <-ctx.Done():
-				t.Fatal("PowerShell request stalled")
+			case <-cmdCtx.Done():
+				<-result
+				t.Fatalf("PowerShell request stalled for %s: %v (stderr: %q)", path, cmdCtx.Err(), strings.TrimSpace(meta.String()))
 			}
 		}
 	}
@@ -234,9 +241,18 @@ func testPowerShellRequests(t *testing.T, shell string) {
 	if err := os.WriteFile(filepath.Join(dev, "api.json"), wrong, 0600); err != nil {
 		t.Fatal(err)
 	}
-	check := exec.CommandContext(ctx, shell, "-NoProfile", "-NonInteractive", "-File", "../agents/bundle/api-authorization/scripts/request.ps1", "/capabilities", "-Dev")
-	if out, err := check.Output(); err == nil || len(out) != 0 || ctx.Err() != nil {
-		t.Fatal("PowerShell accepted a mismatched endpoint")
+	checkCtx, cancelCheck := context.WithTimeout(ctx, 25*time.Second)
+	defer cancelCheck()
+	check := exec.CommandContext(checkCtx, shell, "-NoProfile", "-NonInteractive", "-File", "../agents/bundle/api-authorization/scripts/request.ps1", "/capabilities", "-Dev")
+	check.WaitDelay = 2 * time.Second
+	var checkOut, checkErr bytes.Buffer
+	check.Stdout, check.Stderr = &checkOut, &checkErr
+	err := check.Run()
+	if checkCtx.Err() != nil {
+		t.Fatalf("PowerShell mismatched endpoint check timed out: %v (stderr: %q)", checkCtx.Err(), strings.TrimSpace(checkErr.String()))
+	}
+	if err == nil || checkOut.Len() != 0 {
+		t.Fatalf("PowerShell accepted a mismatched endpoint (err=%v, stdout=%q, stderr=%q)", err, strings.TrimSpace(checkOut.String()), strings.TrimSpace(checkErr.String()))
 	}
 	if api.calls.Load() != 2 {
 		t.Fatal("wrong number of forwarded requests")
@@ -245,12 +261,12 @@ func testPowerShellRequests(t *testing.T, shell string) {
 
 func testLocalBroker(t *testing.T, home string, support *wslSupport) (context.Context, *localDemoAPI, <-chan BrokerApproval, net.Listener, *Broker) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	prompts := make(chan BrokerApproval, 1)
 	api := &localDemoAPI{}
 	b := &Broker{changed: func() {}, transport: api, inspect: func(_ context.Context, body []byte) ([]byte, error) { return body, nil },
-		present: func(_ context.Context, p BrokerApproval, _ context.CancelFunc) { prompts <- p },
+		present: func(_ context.Context, p BrokerApproval, _ Review) { prompts <- p },
 		cancel:  cancel, done: make(chan struct{})}
 	b.server = &http.Server{Handler: http.HandlerFunc(b.serveHTTP), BaseContext: func(net.Listener) context.Context { return ctx }}
 	l, err := listenLoopback(filepath.Join(home, ".astrlink", "requests"), b.server, func(netip.AddrPort, netip.AddrPort) (processIdentity, bool) {

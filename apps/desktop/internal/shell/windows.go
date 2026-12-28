@@ -12,16 +12,18 @@ import (
 	"github.com/QuantumNous/astrlink/desktop/internal/bridge"
 )
 
-// All windows open hidden. A panel is either an anchored popover or a
-// nonactivating overlay. WebView windows draw their own title bar.
 type WindowOptions struct {
 	Title, Preload                           string
 	X, Y, Width, Height, MinWidth, MinHeight int
 	Positioned, Main, AlwaysOnTop            bool
-	Panel, NoActivate, Transparent           bool
-	Tray                                     *Tray
-	Gap                                      int
 	ReadyTimeout                             time.Duration
+}
+
+type surfaceOptions struct {
+	WindowOptions
+	Panel, NoActivate, Transparent bool
+	Tray                           *Tray
+	Gap                            int
 }
 
 type windowState struct {
@@ -30,10 +32,10 @@ type windowState struct {
 }
 
 func NewWindow(label string, o WindowOptions) *Surface {
-	return newSurface(label, o, nil)
+	return newSurface(label, surfaceOptions{WindowOptions: o}, nil)
 }
 
-func newSurface(label string, o WindowOptions, native *nativeSurface) *Surface {
+func newSurface(label string, o surfaceOptions, native *nativeSurface) *Surface {
 	a := Current()
 	if a == nil {
 		return nil
@@ -42,7 +44,7 @@ func newSurface(label string, o WindowOptions, native *nativeSurface) *Surface {
 	err := a.Do(a.ctx, func() error {
 		if existing := a.windows[label]; existing != nil {
 			if existing.native == (native != nil) && existing.options.Panel == o.Panel &&
-				(existing.options.NoActivate == o.NoActivate || native == nil) {
+				existing.options.NoActivate == o.NoActivate {
 				s = existing
 			}
 			return nil
@@ -51,9 +53,6 @@ func newSurface(label string, o WindowOptions, native *nativeSurface) *Surface {
 			return errors.New("missing native surface mount")
 		}
 		a.nextID++
-		if native == nil && o.Tray != nil && o.Transparent {
-			o.Transparent = supportsTransparency() && desktop.Capabilities(a.scope).Transparent
-		}
 		s = &Surface{
 			ID: a.nextID, Label: label, app: a, options: o, native: native != nil,
 			frame: Rectangle{o.X, o.Y, o.Width, o.Height},
@@ -62,16 +61,6 @@ func newSurface(label string, o WindowOptions, native *nativeSurface) *Surface {
 		if native != nil {
 			s.fitContent = native.fitContent
 			s.window = native.open(a.scope, s)
-		} else if o.Panel {
-			opts := desktop.PanelOptions{
-				Width: frame.Width, Height: frame.Height, Frame: frame,
-				Transparent: o.Transparent, NoActivate: o.NoActivate,
-				NoAnimation: o.NoActivate, HideOnBlur: o.Tray != nil,
-			}
-			if o.NoActivate {
-				opts.PointerEvents = desktop.WindowPointerNone
-			}
-			s.window = desktop.OpenPanel(a.scope, opts, nil)
 		} else {
 			s.window = desktop.OpenWindow(a.scope, desktop.WindowOptions{
 				Title: o.Title, Width: frame.Width, Height: frame.Height, Frame: frame,
@@ -116,7 +105,7 @@ func newSurface(label string, o WindowOptions, native *nativeSurface) *Surface {
 			}
 		})
 		s.window.Mount(func(cx *core.Scope) core.Node {
-			if !s.native && !o.Panel {
+			if !s.native {
 				desktop.SetWindowControls(cx, desktop.WindowControls{Hidden: runtime.GOOS != "darwin"})
 			}
 			if o.AlwaysOnTop {
@@ -145,9 +134,6 @@ func newSurface(label string, o WindowOptions, native *nativeSurface) *Surface {
 		})
 		if o.Main && a.badgeCount > 0 {
 			a.setBadge(s.window.Scope(), a.badgeCount)
-		}
-		if s.view != nil && o.Transparent {
-			transparent(s.view)
 		}
 		return nil
 	})
@@ -245,7 +231,7 @@ func (s *Surface) present(fn func()) {
 			return
 		}
 		s.foreground = !s.options.NoActivate
-		if !s.native && (s.closeFailedOverlay() || s.failIfUnavailable()) {
+		if !s.native && s.failIfUnavailable() {
 			return
 		}
 		fn()
@@ -259,7 +245,7 @@ func (s *Surface) Show() {
 			return
 		}
 		s.window.Show()
-		if !s.native && !s.options.NoActivate {
+		if !s.native {
 			s.window.Focus()
 		}
 	})
@@ -352,8 +338,7 @@ func capabilities() (c desktop.WindowCapabilities) {
 	return
 }
 
-// CanNativeOverlay checks desktop placement and compositing independently
-// of the optional WebView transparency extension.
+// CanNativeOverlay checks desktop placement and compositing.
 func CanNativeOverlay() bool {
 	c := capabilities()
 	return c.Place && c.Transparent

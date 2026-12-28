@@ -46,6 +46,7 @@ type App struct {
 
 	// Graph only.
 	windows         map[string]*Surface
+	hotkeys         map[*core.Scope]struct{}
 	nextID          uint64
 	badgeCount      int
 	setBadge        func(*core.Scope, int)
@@ -79,6 +80,7 @@ func New(scope *core.Scope, p buildinfo.Profile, assets fs.FS, router bridge.Rou
 		stopped:         make(chan struct{}),
 		shutdownTimeout: shutdownTimeout,
 		windows:         make(map[string]*Surface),
+		hotkeys:         make(map[*core.Scope]struct{}),
 		setBadge:        (*core.Scope).SetBadge,
 		shutdownNotices: make(map[string]bool),
 	}
@@ -128,6 +130,11 @@ func (a *App) WatchTermination(signals <-chan os.Signal) {
 
 func (a *App) beginShutdown() {
 	a.shutdown.Do(func() {
+		// Dispose bindings on the graph before cancellation blocks Do.
+		for owner := range a.hotkeys {
+			owner.Dispose()
+		}
+		clear(a.hotkeys)
 		// Dispatcher.Post drops work after cancellation. Retract outstanding
 		// approval notices here while the graph is still available.
 		for id := range a.shutdownNotices {

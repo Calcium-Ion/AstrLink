@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
-	"strings"
 	"sync"
 
 	"github.com/QuantumNous/astrlink/core/contract"
@@ -13,18 +12,17 @@ import (
 	"github.com/QuantumNous/astrlink/desktop/internal/control"
 	"github.com/QuantumNous/astrlink/desktop/internal/credentialbroker"
 	"github.com/QuantumNous/astrlink/desktop/internal/host"
-	"github.com/QuantumNous/astrlink/desktop/internal/shell"
-	"github.com/QuantumNous/astrlink/desktop/internal/ui"
 )
 
-// CredentialBroker is bound only to native UI commands. Neither the local
-// agent socket nor the observer control API can change a binding or approve.
+// CredentialBroker exposes only management commands to the main window.
+// Approval callbacks stay on the host, scoped to one broker request.
 type CredentialBroker struct {
-	host   *host.Host
-	mu     sync.Mutex
-	broker *credentialbroker.Broker
-	failed error
-	closed bool
+	present credentialbroker.Present
+	host    *host.Host
+	mu      sync.Mutex
+	broker  *credentialbroker.Broker
+	failed  error
+	closed  bool
 }
 
 func (c *CredentialBroker) closeOnExit(ctx context.Context) {
@@ -73,19 +71,15 @@ func (c *CredentialBroker) refresh() {
 		name = "requests-dev"
 	}
 	c.broker, c.failed = credentialbroker.Open(filepath.Join(agents.AstrlinkHome(home), name),
-		inspectBrokerResponse(control.Privacy{API: &control.API{Caller: c.host}}), ui.CredentialApprovalPresenter(c.host), c.notify)
+		inspectBrokerResponse(control.Privacy{API: &control.API{Caller: c.host}}), c.present, c.notify)
 	if c.broker != nil {
 		c.broker.SetWSL(distributions)
 	}
 }
 
-func (c *CredentialBroker) current(ctx context.Context, label string) (*credentialbroker.Broker, error) {
-	if label == host.MainLabel {
-		if host.CallerLabel(ctx) != label {
-			return nil, errors.New("main_window_required")
-		}
-	} else if label == ui.CredentialApprovalPrefix || host.CallerLabel(ctx) != label || shell.CallerWindow(ctx).IsClosing() {
-		return nil, errors.New("approval_window_required")
+func (c *CredentialBroker) current(ctx context.Context) (*credentialbroker.Broker, error) {
+	if host.CallerLabel(ctx) != host.MainLabel {
+		return nil, errors.New("main_window_required")
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -99,39 +93,15 @@ func (c *CredentialBroker) current(ctx context.Context, label string) (*credenti
 }
 
 func (c *CredentialBroker) State(ctx context.Context) (credentialbroker.BrokerState, error) {
-	b, err := c.current(ctx, host.MainLabel)
+	b, err := c.current(ctx)
 	if err != nil || b == nil {
 		return credentialbroker.IdleState(), err
 	}
 	return b.State(), nil
 }
 
-func (c *CredentialBroker) Pending(ctx context.Context) (*credentialbroker.BrokerApproval, error) {
-	id := strings.TrimPrefix(host.CallerLabel(ctx), ui.CredentialApprovalPrefix)
-	b, err := c.current(ctx, ui.CredentialApprovalPrefix+id)
-	if err != nil || b == nil {
-		return nil, err
-	}
-	pending := b.Pending()
-	if pending == nil || pending.ID != id {
-		return nil, nil
-	}
-	return pending, nil
-}
-
-func (c *CredentialBroker) Decide(ctx context.Context, id string, answer credentialbroker.BrokerAnswer) error {
-	b, err := c.current(ctx, ui.CredentialApprovalPrefix+id)
-	if err != nil {
-		return err
-	}
-	if b == nil {
-		return errors.New("stale_approval")
-	}
-	return b.Decide(id, answer)
-}
-
 func (c *CredentialBroker) Revoke(ctx context.Context, id string) error {
-	b, err := c.current(ctx, host.MainLabel)
+	b, err := c.current(ctx)
 	if err != nil {
 		return err
 	}
@@ -139,28 +109,6 @@ func (c *CredentialBroker) Revoke(ctx context.Context, id string) error {
 		b.Revoke(id)
 	}
 	return nil
-}
-
-func (c *CredentialBroker) Choices(ctx context.Context, id string) ([]credentialbroker.BrokerChoice, error) {
-	b, err := c.current(ctx, ui.CredentialApprovalPrefix+id)
-	if err != nil {
-		return nil, err
-	}
-	if b == nil {
-		return nil, errors.New("stale_approval")
-	}
-	return b.Choices(ctx, id)
-}
-
-func (c *CredentialBroker) OpenManager(ctx context.Context, id, name string) error {
-	b, err := c.current(ctx, ui.CredentialApprovalPrefix+id)
-	if err != nil {
-		return err
-	}
-	if b == nil {
-		return errors.New("stale_approval")
-	}
-	return b.OpenManager(ctx, id, name)
 }
 
 // Use Core's local, non-persisting policy evaluation with the saved policy.

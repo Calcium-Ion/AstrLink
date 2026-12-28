@@ -84,7 +84,6 @@ export function moduleSource(root = desktop, execute = execFileSync) {
 }
 
 const expectedPatches = [
-  "nsgo-v0.7.0-1-webview-transparency.patch",
   "nsgo-v0.7.0-2-webview-drag-regions.patch",
   "nsgo-v0.7.0-3-secondary-tray-click.patch",
   "nsgo-v0.7.0-4-linux-inactive-show.patch",
@@ -117,9 +116,7 @@ import (
   "${moduleName}/desktop"
 )
 
-var _ interface{ SetWebTransparent(bool) } = (*core.Ref)(nil)
 var _ interface{ SetWebDragRegions([]core.Bounds) } = (*core.Ref)(nil)
-var _ interface{ OnWebCreated(*core.Scope, func()) } = (*core.Ref)(nil)
 var _ interface{ OnSecondaryClick(func()) } = (*desktop.Tray)(nil)
 var _ interface{ ShowInactive() } = (*desktop.Window)(nil)
 var _ interface{ Focused() bool; OnFocus(*core.Scope, func(bool)) } = (*desktop.Window)(nil)

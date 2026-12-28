@@ -24,12 +24,12 @@ func windowModel(t *testing.T, env core.Environment) (*nsgotest.App, *App, func(
 	return windowModelWithRouter(t, env, bridge.NewRouter())
 }
 
-func windowModelWithRouter(t *testing.T, env core.Environment, router bridge.Router) (*nsgotest.App, *App, func(func())) {
+func windowModelWithRouter(t *testing.T, env core.Environment, router bridge.Router, options ...nsgotest.Option) (*nsgotest.App, *App, func(func())) {
 	t.Helper()
 	var native *shell.App
 	m := nsgotest.StartApp(t, func(cx *core.Scope) {
 		native = shell.New(cx, buildinfo.Current(), nil, router)
-	}, nsgotest.Environment(env))
+	}, append(options, nsgotest.Environment(env))...)
 	if err := native.RegisterWindowMethods(); err != nil {
 		t.Fatal(err)
 	}

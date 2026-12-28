@@ -29,16 +29,21 @@ func response(status int, body string) *http.Response {
 
 func pass(_ context.Context, body []byte) ([]byte, error) { return body, nil }
 
-func setup(t *testing.T, inspect Inspect, sources providers, transport roundTrip) (*Broker, string, <-chan struct{}) {
+type testPrompt struct {
+	BrokerApproval
+	Review
+}
+
+func setup(t *testing.T, inspect Inspect, sources providers, transport roundTrip) (*Broker, string, <-chan testPrompt) {
 	t.Helper()
 	dir, err := os.MkdirTemp("/tmp", "agent-api-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
-	prompts := make(chan struct{}, 4)
-	b, err := openWith(dir, inspect, sources, transport, func(context.Context, BrokerApproval, context.CancelFunc) {
-		prompts <- struct{}{}
+	prompts := make(chan testPrompt, 4)
+	b, err := openWith(dir, inspect, sources, transport, func(_ context.Context, p BrokerApproval, review Review) {
+		prompts <- testPrompt{p, review}
 	}, func() {})
 	if err != nil {
 		t.Fatal(err)
@@ -55,7 +60,7 @@ func curl(ctx context.Context, socket, path string) string {
 	}
 	return string(out)
 }
-func ask(t *testing.T, b *Broker, socket string, prompts <-chan struct{}, path string) (*BrokerApproval, <-chan string, context.CancelFunc) {
+func ask(t *testing.T, b *Broker, socket string, prompts <-chan testPrompt, path string) (testPrompt, <-chan string, context.CancelFunc) {
 	t.Helper()
 	if _, err := exec.LookPath("curl"); err != nil {
 		t.Skip("curl unavailable")
@@ -64,18 +69,19 @@ func ask(t *testing.T, b *Broker, socket string, prompts <-chan struct{}, path s
 	t.Cleanup(cancel)
 	done := make(chan string, 1)
 	go func() { done <- curl(ctx, socket, path) }()
+	var prompt testPrompt
 	select {
-	case <-prompts:
+	case prompt = <-prompts:
 	case got := <-done:
 		t.Fatal("request finished before approval", got)
 	case <-ctx.Done():
 		t.Fatal("missing approval")
 	}
 	view := b.Pending()
-	if view == nil {
+	if view == nil || view.ID != prompt.ID {
 		t.Fatal("missing prompt")
 	}
-	return view, done, cancel
+	return prompt, done, cancel
 }
 
 func TestCurlAsksForManualOrManagedCredential(t *testing.T) {
@@ -119,6 +125,7 @@ func TestCurlAsksForManualOrManagedCredential(t *testing.T) {
 		t.Fatal("unsafe discovery")
 	}
 	t.Log("curl /capabilities", listing)
+	var previous Review
 	for _, tc := range []struct {
 		scheme string
 		answer BrokerAnswer
@@ -136,14 +143,24 @@ func TestCurlAsksForManualOrManagedCredential(t *testing.T) {
 		if p.Scheme != tc.scheme || p.Host != "api.example.com" || p.Resource != "/v1/list?limit=2" {
 			t.Fatal("wrong destination displayed")
 		}
+		if previous.Dismiss != nil {
+			previous.Dismiss()
+			if !errors.Is(previous.Decide(BrokerAnswer{Source: "deny"}), errStale) {
+				t.Fatal("old decision reached a replacement")
+			}
+			if _, err := previous.Choices(); !errors.Is(err, errStale) {
+				t.Fatal("old prompt listed new choices")
+			}
+		}
+		previous = p.Review
 		if b.Decide("wrong", tc.answer) == nil {
 			t.Fatal("wrong prompt accepted")
 		}
 		if tc.answer.Source == "onepassword" {
-			if b.Decide(p.ID, BrokerAnswer{Source: "onepassword", Choice: "op://vault/item/key"}) == nil {
+			if p.Decide(BrokerAnswer{Source: "onepassword", Choice: "op://vault/item/key"}) == nil {
 				t.Fatal("arbitrary reference accepted")
 			}
-			choices, err := b.Choices(t.Context(), p.ID)
+			choices, err := p.Choices()
 			if err != nil || len(choices) != 1 || !choices[0].Matched || choices[0].Title != "Demo" {
 				t.Fatal("wrong choices", err)
 			}
@@ -152,10 +169,10 @@ func TestCurlAsksForManualOrManagedCredential(t *testing.T) {
 		if reads.Load() != before {
 			t.Fatal("premature read")
 		}
-		if err := b.Decide(p.ID, tc.answer); err != nil {
+		if err := p.Decide(tc.answer); err != nil {
 			t.Fatal(err)
 		}
-		if b.Decide(p.ID, tc.answer) == nil {
+		if p.Decide(tc.answer) == nil {
 			t.Fatal("replayed decision")
 		}
 		if out := <-done; out != `{"email":"[EMAIL]","id":7} 200` {
