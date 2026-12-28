@@ -44,12 +44,16 @@ func newForm(cx *core.Scope, request credentialbroker.BrokerApproval, review cre
 	return f
 }
 
-func (f *form) clear() {
+func (f *form) clearInputs() {
 	f.secret.Set("")
 	f.username.Set("")
 	for _, value := range f.values {
 		value.Set("")
 	}
+}
+
+func (f *form) clear() {
+	f.clearInputs()
 	f.choice.Set("")
 	f.choices.Set(nil)
 }
@@ -87,7 +91,13 @@ func (f *form) submit(allow bool) {
 	}
 	f.busy.Set(true)
 	f.errorKey.Set("")
-	f.clear()
+	if allow {
+		// Clear typed inputs immediately; keep non-secret vault choices so a
+		// failed decision stays recoverable until the window closes.
+		f.clearInputs()
+	} else {
+		f.clear()
+	}
 	go func() {
 		// Success ends the review context and closes this surface.
 		if err := f.review.Decide(a); err != nil {

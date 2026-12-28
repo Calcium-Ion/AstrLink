@@ -29,8 +29,12 @@ func WindowScaffold(cx *core.Scope, props WindowScaffoldProps) core.Node {
 		}
 		return prefix + "." + part
 	}
+	// Block default Enter activation across the window without FocusWithin:
+	// FocusWithin outranks descendant controls (such as base.Select) that
+	// bind their own Enter without FocusWithin.
+	cx.OnKeyWith("enter", core.KeyOptions{When: core.KeyAlways, Repeat: true}, func() {})
 	root := core.View{
-		TestID: props.TestID, Role: core.RoleRegion, Label: props.Label, Ref: BlockEnterKey(cx),
+		TestID: props.TestID, Role: core.RoleRegion, Label: props.Label,
 		Style: core.Style{
 			Width: core.Pct(100), Height: core.Pct(100), Overflow: core.Hidden,
 			Background: p.Background, Color: p.Foreground, Language: string(props.Locale),

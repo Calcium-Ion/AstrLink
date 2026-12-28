@@ -285,3 +285,141 @@ func TestApprovalFailureAllowsCorrection(t *testing.T) {
 		t.Fatal("input correction did not clear feedback")
 	}
 }
+
+func TestSelectKeyboardEnterAndEscape(t *testing.T) {
+	r := request("bearer", "onepassword")
+	r.Session = "Claude Code · b0a826fb"
+	r.Fields = []credentialbroker.InputField{
+		{Label: "Region", Header: "X-Region", Type: "select", Options: []string{"eu", "us"}},
+	}
+	var dismissed atomic.Bool
+	var update func(prefs.Preferences)
+	answers := make(chan credentialbroker.BrokerAnswer, 2)
+	review := credentialbroker.Review{
+		Dismiss: func() { dismissed.Store(true) },
+		Choices: func() ([]credentialbroker.BrokerChoice, error) {
+			return []credentialbroker.BrokerChoice{
+				{ID: "first", Title: "Alpha", Vault: "Work"},
+				{ID: "second", Title: "Beta", Vault: "Work"},
+			}, nil
+		},
+		Decide: func(a credentialbroker.BrokerAnswer) error { answers <- a; return nil },
+	}
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return Mount(cx, r, review, prefs.Default(0), func(apply func(prefs.Preferences)) {
+			update = apply
+		})
+	}, nsgotest.Size(496, 720), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+
+	// Custom select field: Enter opens and confirms, Escape closes only the popup.
+	app.Focus("id:credential.field.0")
+	app.Key("Enter")
+	if !app.Exists("role:option eu") {
+		t.Fatal("Enter did not open custom select field")
+	}
+	app.Key("Escape")
+	if app.Exists("role:option eu") || dismissed.Load() {
+		t.Fatal("Escape did not close select popup without dismissing review")
+	}
+	app.Key("Enter")
+	app.Key("Down")
+	app.Key("Enter")
+	if app.Exists("role:option eu") || !app.Exists("text:us") {
+		t.Fatal("Enter did not confirm custom select field option")
+	}
+
+	// Vault item select keeps Enter after a theme/locale update too.
+	app.Press("id:credential.source.onepassword")
+	app.WaitUntil(time.Second, func() bool { return app.Exists("id:credential.choice") })
+	app.Post(func() { update(prefs.Preferences{Locale: prefs.LocaleEn, Theme: prefs.ThemeDark}) })
+	app.Settle()
+	app.Focus("id:credential.choice")
+	app.Key("Enter")
+	if !app.Exists("role:option Alpha · Work · No website, verify first") {
+		t.Fatal("Enter did not open 1Password choice selector")
+	}
+	app.Key("Down")
+	app.Key("Enter")
+	if app.Exists("role:option Alpha · Work · No website, verify first") ||
+		!app.Exists("text:Beta · Work · No website, verify first") {
+		t.Fatal("Enter did not confirm 1Password choice")
+	}
+
+	// Guarded controls still refuse Enter.
+	app.Focus("id:credential.remember")
+	app.Key("Enter")
+	app.Focus("id:credential.allow")
+	app.Key("Enter")
+	if app.Find("id:credential.remember").Props.Checked || len(answers) != 0 || dismissed.Load() {
+		t.Fatal("Enter toggled remember or submitted decision")
+	}
+
+	app.Press("id:credential.allow")
+	got := decision(t, app, answers)
+	if got.Source != "onepassword" || got.Choice != "second" || !slices.Equal(got.Values, []string{"us"}) {
+		t.Fatalf("unexpected approval answer: %+v", got)
+	}
+}
+
+func TestVaultDecisionFailureRemainsRecoverable(t *testing.T) {
+	r := request("bearer", "onepassword")
+	r.Fields = []credentialbroker.InputField{
+		{Label: "Company", Header: "X-Company", Type: "text"},
+	}
+	var attempts atomic.Int32
+	answers := make(chan credentialbroker.BrokerAnswer, 2)
+	review := credentialbroker.Review{
+		Choices: func() ([]credentialbroker.BrokerChoice, error) {
+			return []credentialbroker.BrokerChoice{
+				{ID: "first", Title: "Primary", Vault: "Work", Matched: true},
+				{ID: "second", Title: "Backup", Vault: "Work"},
+			}, nil
+		},
+		Decide: func(a credentialbroker.BrokerAnswer) error {
+			switch attempts.Add(1) {
+			case 1:
+				return errors.New("source_unavailable")
+			case 2:
+				return errors.New("invalid_input")
+			default:
+				answers <- a
+				return nil
+			}
+		},
+	}
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return Mount(cx, r, review, prefs.Default(0), nil)
+	}, nsgotest.Size(496, 620), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+
+	app.Press("id:credential.source.onepassword")
+	app.WaitUntil(time.Second, func() bool { return app.Exists("id:credential.choice") })
+	app.Type("id:credential.field.0", "acme")
+	app.Press("id:credential.allow")
+	app.WaitUntil(time.Second, func() bool { return app.Exists("id:credential.error") })
+
+	if app.Find("id:credential.field.0").Text != "" {
+		t.Fatal("failed submission retained typed custom field")
+	}
+	if !app.Exists("id:credential.choice") || app.Find("id:credential.allow").Props.Disabled {
+		t.Fatal("failed 1Password submission hid choices or disabled approval")
+	}
+
+	// Trigger invalid_input, then verify changing the choice clears the error.
+	app.Type("id:credential.field.0", "acme")
+	app.Press("id:credential.allow")
+	app.WaitUntil(time.Second, func() bool {
+		return app.Exists("text:" + prefs.T(prefs.LocaleEn, "broker.errors.invalid_input"))
+	})
+	app.Press("id:credential.choice")
+	app.Press("role:option Backup · Work · No website, verify first")
+	if app.Exists("id:credential.error") {
+		t.Fatal("changing 1Password choice did not clear invalid_input feedback")
+	}
+
+	app.Type("id:credential.field.0", "acme-2")
+	app.Press("id:credential.allow")
+	got := decision(t, app, answers)
+	if got.Source != "onepassword" || got.Choice != "second" || !slices.Equal(got.Values, []string{"acme-2"}) {
+		t.Fatalf("unexpected retried 1Password answer: %+v", got)
+	}
+}

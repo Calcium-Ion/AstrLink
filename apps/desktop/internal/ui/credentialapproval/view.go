@@ -290,7 +290,15 @@ func (v view) vault(cx *core.Scope) core.Node {
 		nativeui.SectionHeader(cx, v.p, v.t("item"), nil),
 		nativeui.Select(cx, v.p, nativeui.SelectProps{
 			TestID: "credential.choice", Label: v.t("item"), Placeholder: v.t("choose"),
-			Items: items, Value: v.choice.Get, OnChange: v.choice.Set, Disabled: v.busy.Get,
+			Items: items, Value: v.choice.Get, Disabled: v.busy.Get,
+			OnChange: func(s string) {
+				if !v.busy.Get() {
+					v.choice.Set(s)
+					if v.errorKey.Get() == "errors.invalid_input" {
+						v.errorKey.Set("")
+					}
+				}
+			},
 		}),
 		v.hint(v.t("itemHint")),
 	}
