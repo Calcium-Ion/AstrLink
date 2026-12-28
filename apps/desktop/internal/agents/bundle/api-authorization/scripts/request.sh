@@ -73,39 +73,59 @@ headers() {
   session oi "${OI_SESSION_ID:-}"
   session opencode "${OPENCODE_SESSION_ID:-}"
 }
-format='%{stderr}\n%header{x-astrlink-reuse-ref}\n'
+# --include works on curl versions before 7.84. Read the single local HTTP
+# response into memory. A final marker preserves trailing newlines through
+# shell command substitution. Never send a header to the JSON output stream.
 if [ -z "$wsl_name" ]; then
   socket="$HOME/.astrlink/$directory/api.sock"
-  headers "$@" | curl -q -sS --globoff --noproxy '*' --header @- \
-    --write-out "$format" --unix-socket "$socket" "http://localhost$route"
-  exit $?
+  reply=$(headers "$@" | curl -q -sS --globoff --noproxy '*' --header @- \
+    --include --write-out . --unix-socket "$socket" "http://localhost$route")
+else
+  # WSL interop keeps the destination on Windows loopback in both NAT and
+  # mirrored mode. The discovery file contains only a port and public key pin.
+  [ "${WSL_DISTRO_NAME:-$wsl_name}" = "$wsl_name" ] || exit 2
+  case "$wsl_name" in *[[:cntrl:]]*) exit 2 ;; esac
+  endpoint=$(cat "$wsl_home/$directory/api.json") || exit 1
+  port=${endpoint#*'"port":'}
+  port=${port%%,*}
+  pin=${endpoint#*'"pin":"sha256//'}
+  pin=${pin%%\"*}
+  case "$port" in ''|*[!0-9]*) exit 2 ;; esac
+  [ "${#port}" -le 5 ] && [ "$port" -gt 0 ] && [ "$port" -le 65535 ] || exit 2
+  case "$pin" in *[!A-Za-z0-9+/=]*) exit 2 ;; esac
+  [ "${#pin}" = 44 ] && [ "$endpoint" = "{\"port\":$port,\"pin\":\"sha256//$pin\"}" ] || exit 2
+
+  # Keep the shell and its anonymous input pipe alive while the desktop
+  # checks the caller's lineage in the installed distribution. Never send a
+  # caller-selected executable or put an approval reference in curl's argv.
+  reply=$(headers "$@" | /bin/sh -ec '
+    pipe=$(readlink "/proc/$$/fd/0" 2>/dev/null || :)
+    {
+      printf "X-AstrLink-WSL-Peer: %s:%s\n" "$$" "$pipe"
+      cat
+    } | "$@"
+    exit $?
+  ' request "$wsl_curl" -q -sS --globoff --noproxy '*' --proto '=https' \
+    --insecure --pinnedpubkey "sha256//$pin" --header 'X-AstrLink-Client: local-skill' \
+    --header "X-AstrLink-WSL: $wsl_name" --header @- --include --write-out . \
+    "https://127.0.0.1:$port$route")
 fi
 
-# WSL interop keeps the destination on Windows loopback in both NAT and
-# mirrored mode. The discovery file contains only a port and public key pin.
-[ "${WSL_DISTRO_NAME:-$wsl_name}" = "$wsl_name" ] || exit 2
-case "$wsl_name" in *[[:cntrl:]]*) exit 2 ;; esac
-endpoint=$(cat "$wsl_home/$directory/api.json") || exit 1
-port=${endpoint#*'"port":'}
-port=${port%%,*}
-pin=${endpoint#*'"pin":"sha256//'}
-pin=${pin%%\"*}
-case "$port" in ''|*[!0-9]*) exit 2 ;; esac
-[ "${#port}" -le 5 ] && [ "$port" -gt 0 ] && [ "$port" -le 65535 ] || exit 2
-case "$pin" in *[!A-Za-z0-9+/=]*) exit 2 ;; esac
-[ "${#pin}" = 44 ] && [ "$endpoint" = "{\"port\":$port,\"pin\":\"sha256//$pin\"}" ] || exit 2
-
-# Keep the shell and its anonymous input pipe alive while the desktop
-# checks the caller's lineage in the installed distribution. Never send a
-# caller-selected executable or put an approval reference in curl's argv.
-headers "$@" | /bin/sh -ec '
-  pipe=$(readlink "/proc/$$/fd/0" 2>/dev/null || :)
-  {
-    printf "X-AstrLink-WSL-Peer: %s:%s\n" "$$" "$pipe"
-    cat
-  } | "$@"
-  exit $?
-' request "$wsl_curl" -q -sS --globoff --noproxy '*' --proto '=https' \
-  --insecure --pinnedpubkey "sha256//$pin" --header 'X-AstrLink-Client: local-skill' \
-  --header "X-AstrLink-WSL: $wsl_name" --header @- --write-out "$format" \
-  "https://127.0.0.1:$port$route"
+# This connection has no proxy or redirects. Only trust the header block
+# before the first empty line, even if the JSON contains a header-like string.
+separator=$(printf '\r\n\r\n.')
+separator=${separator%.}
+case "$reply" in
+  HTTP/*"$separator"*.) ;;
+  *) exit 1 ;;
+esac
+response_headers=${reply%%"$separator"*}
+body=${reply#*"$separator"}
+selector=$(printf '%s\n' "$response_headers" | awk '
+  tolower($1) == "x-astrlink-reuse-ref:" {
+    sub(/\r$/, "", $2)
+    if (++count > 1 || NF != 2 || $2 !~ /^alr_[A-Z2-7]+$/ || length($2) < 30 || length($2) > 68) exit 1
+    print $2
+  }')
+if [ -n "$selector" ]; then printf '%s\n' "$selector" >&2; fi
+printf '%s' "${body%.}"

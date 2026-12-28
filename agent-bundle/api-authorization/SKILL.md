@@ -18,10 +18,9 @@ Linux use [request.sh](scripts/request.sh) as shown below. Only for an
 explicitly isolated development instance, add `--dev` before the path.
 
 On native Windows use [request.ps1](scripts/request.ps1) in Windows PowerShell
-5.1 or PowerShell 7. Reading the approval reference requires curl 7.84 or later.
-The same path, reason and optional fields are positional arguments. Replace
-`--reuse`, `--switch-account` and `--dev` with `-Reuse`, `-SwitchAccount` and
-`-Dev` respectively. Do not change execution policy.
+5.1 or PowerShell 7. The same path, reason and optional fields are positional
+arguments. Replace `--reuse`, `--switch-account` and `--dev` with `-Reuse`,
+`-SwitchAccount` and `-Dev` respectively. Do not change execution policy.
 
 ```powershell
 $request = "<skill-dir>/scripts/request.ps1"

@@ -1,5 +1,5 @@
 #Requires -Version 5.1
-# Windows PowerShell 5.1 or PowerShell 7. curl 7.84+ reads the approval reference.
+# Windows PowerShell 5.1 or PowerShell 7.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory, Position=0)][string] $Path,
@@ -63,9 +63,28 @@ if ($PSVersionTable.PSEdition -eq 'Desktop') {
 }
 try {
     if ($null -ne $previous) { [Console]::InputEncoding = $OutputEncoding }
-    $headers | & $curl -q -sS --globoff --noproxy '*' --proto '=https' --insecure --pinnedpubkey $pin `
-        --header '@-' --write-out '%{stderr}\n%header{x-astrlink-reuse-ref}\n' "https://127.0.0.1:$port$Path"
+    $reply = @($headers | & $curl -q -sS --globoff --noproxy '*' --proto '=https' --insecure --pinnedpubkey $pin `
+        --header '@-' --include "https://127.0.0.1:$port$Path")
     if ($LASTEXITCODE -ne 0) { throw "Local request failed ($LASTEXITCODE)." }
 } finally {
     if ($null -ne $previous) { [Console]::InputEncoding = $previous }
 }
+
+# Read only the local response headers. curl 7.81 cannot extract an
+# individual header with --write-out. Never scan the JSON for a reference.
+$end = [Array]::IndexOf($reply, '')
+if ($end -lt 1 -or $end + 1 -ge $reply.Length -or $reply[0] -notmatch '^HTTP/') {
+    throw 'Invalid local response.'
+}
+$selector = $null
+for ($i = 1; $i -lt $end; $i++) {
+    if ($reply[$i] -match '^X-AstrLink-Reuse-Ref:\s*(.*)$') {
+        $value = $Matches[1]
+        if ($selector -or $value -cnotmatch '\Aalr_[A-Z2-7]{26,64}\z') {
+            throw 'Invalid approval reference.'
+        }
+        $selector = $value
+    }
+}
+if ($selector) { [Console]::Error.WriteLine($selector) }
+$reply[($end + 1)..($reply.Length - 1)] -join "`n"

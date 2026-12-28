@@ -86,7 +86,7 @@ func TestWSLShellToDesktop(t *testing.T) {
 			}
 		}
 	}
-	const ok = `{"ok":true}`
+	const ok = helperBody
 	const blocked = `{"error":"reuse_unavailable"}`
 	ref := run("Ubuntu", "v1/balance", testThread, "", ok, true)
 	if !refPattern.MatchString(ref) {

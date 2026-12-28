@@ -139,6 +139,9 @@ func TestLoopbackDiscovery(t *testing.T) {
 	}
 }
 
+// A header-like string in upstream JSON must never become local metadata.
+const helperBody = `{"notice":"X-AstrLink-Reuse-Ref: alr_ABCDEFGHIJKLMNOPQRSTUVWXYZ","ok":true}`
+
 type localDemoAPI struct{ calls atomic.Int32 }
 
 func (a *localDemoAPI) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -146,7 +149,7 @@ func (a *localDemoAPI) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, errors.New("invalid test request")
 	}
 	a.calls.Add(1)
-	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"ok":true}`))}, nil
+	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(helperBody))}, nil
 }
 
 func TestPowerShellRequests(t *testing.T) {
@@ -215,11 +218,13 @@ func testPowerShellRequests(t *testing.T, shell string) {
 			}
 		}
 	}
-	ref := run("/bearer/api.example.com/v1/balance", "查询公司余额", "", true, `{"ok":true}`)
+	ref := run("/bearer/api.example.com/v1/balance", "查询公司余额", "", true, helperBody)
 	if !refPattern.MatchString(ref) {
 		t.Fatal("missing approval reference")
 	}
-	run("/bearer/api.example.com/v1/payments", "查询付款记录", ref, false, `{"ok":true}`)
+	if extra := run("/bearer/api.example.com/v1/payments", "查询付款记录", ref, false, helperBody); extra != "" {
+		t.Fatal("unexpected reference in reused response")
+	}
 	run("/bearer/api.example.com/v2/payments", "查询另一版本", ref, false, `{"error":"reuse_unavailable"}`)
 	dev := filepath.Join(home, ".astrlink", "requests-dev")
 	if err := os.Mkdir(dev, 0700); err != nil {

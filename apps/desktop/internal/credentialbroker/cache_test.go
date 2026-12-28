@@ -3,9 +3,11 @@
 package credentialbroker
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -375,7 +377,7 @@ func testAgentCurl(t *testing.T, agent, env string) {
 		if len(r.Header) != 3 || r.Header.Get("X-Company-ID") != account || r.Header.Get("Authorization") != "Bearer synthetic-"+account {
 			t.Error("unexpected account or upstream headers")
 		}
-		reply := response(200, `{"ok":true}`)
+		reply := response(200, helperBody)
 		// An API response cannot choose the reference emitted by the helper.
 		reply.Header.Set(refHeader, "upstream-value")
 		return reply, nil
@@ -439,7 +441,7 @@ func testAgentCurl(t *testing.T, agent, env string) {
 		case <-ctx.Done():
 			t.Fatal("request stalled")
 		}
-		want := `{"ok":true}`
+		want := helperBody
 		if !allow {
 			if prompt {
 				want = `{"error":"denied"}`
@@ -511,20 +513,29 @@ func TestCodexCurlSession(t *testing.T) {
 	send := func(thread, path, ref string) <-chan string {
 		done := make(chan string, 1)
 		go func() {
-			cmd := exec.CommandContext(ctx, "curl", "-q", "-sS", "--noproxy", "*", "--header", "@-", "--write-out", "%{stderr}%header{x-astrlink-reuse-ref}", "--unix-socket", socket, "http://localhost/bearer/api.example.com/v1/"+path)
+			cmd := exec.CommandContext(ctx, "curl", "-q", "-sS", "--noproxy", "*", "--header", "@-", "--include", "--unix-socket", socket, "http://localhost/bearer/api.example.com/v1/"+path)
 			headers := "X-AstrLink-Reason: Check " + path + "\n" + threadHeader + ": " + thread + "\n"
 			if ref != "" {
 				headers += reuseHeader + ": " + ref + "\n"
 			}
 			cmd.Stdin = strings.NewReader(headers)
-			var selector bytes.Buffer
-			cmd.Stderr = &selector
 			data, err := cmd.Output()
 			if err != nil {
 				done <- "disconnected"
 				return
 			}
-			done <- string(data) + selector.String()
+			res, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(data)), nil)
+			if err != nil {
+				done <- "invalid local response"
+				return
+			}
+			defer res.Body.Close()
+			body, err := io.ReadAll(res.Body)
+			if err != nil {
+				done <- "incomplete local response"
+				return
+			}
+			done <- string(body) + res.Header.Get(refHeader)
 		}()
 		return done
 	}
