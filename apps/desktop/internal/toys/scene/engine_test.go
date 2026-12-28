@@ -37,19 +37,36 @@ func hasEffect(f Frame, kind EffectKind) bool {
 	return slices.ContainsFunc(f.Effects, func(x Effect) bool { return x.Kind == kind })
 }
 
+func TestPetSizesAtDisplayScales(t *testing.T) {
+	e := setup()
+	for _, dpr := range []float64{1, 1.25, 1.5, 1.75, 2, 3} {
+		g := e.geometry
+		g.DPR = dpr
+		e.Apply(Input{Geometry: &g})
+		var previous Frame
+		for _, tc := range []struct {
+			size prefs.ToySize
+			cell float64
+		}{{prefs.ToySmall, 1}, {prefs.ToySizeNormal, 1.5}, {prefs.ToyLarge, 2}} {
+			cfg := e.cfg
+			cfg.Pet.Size = tc.size
+			e.Apply(Input{Prefs: &cfg})
+			f := advance(e, 0)
+			if f.Pose.CellSize != tc.cell || f.Pose.SpriteBounds().H <= previous.Pose.SpriteBounds().H ||
+				f.HitRects.Body.H <= previous.HitRects.Body.H || f.RenderKey == previous.RenderKey {
+				t.Errorf("%gx %s: cell %g, sprite height %g, hit height %g", dpr, tc.size, f.Pose.CellSize, f.Pose.SpriteBounds().H, f.HitRects.Body.H)
+			}
+			previous = f
+		}
+	}
+}
+
 func TestPose(t *testing.T) {
 	e := setup()
 	f := advance(e, 0)
 	if f.Pose.KitID != prefs.PetDeepseekHarness || f.Pose.Anchor != (Point{1080, 610}) || f.Pose.Hand != (Point{1057.5, 532}) || f.Pose.Body.H != 141 || f.HitRects.Body.Y != 463 || f.HitRects.Body.H != 151 {
 		t.Fatal(f)
 	}
-	for _, tc := range []struct{ dpr, cell float64 }{{1, 1}, {1.5, 2 / 1.5}, {2, 1.5}, {3, 4.0 / 3}} {
-		e.geometry.DPR = tc.dpr
-		if e.cell() != tc.cell {
-			t.Fatal(tc)
-		}
-	}
-	e.geometry.DPR = 2
 	for id, k := range kits {
 		e.client = id
 		for act, clip := range map[string]string{"": "idle", "bash": "type", "write": "type", "edit": "sketch", "read": "read", "search": "lens", "think": "think", "wait": "idle"} {

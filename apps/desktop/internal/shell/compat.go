@@ -11,6 +11,7 @@ import (
 // The packaging coordinator applies the patches in patches/ for releases.
 type dragView interface{ SetWebDragRegions([]core.Bounds) }
 type secondaryTray interface{ OnSecondaryClick(func()) }
+type doubleClickTray interface{ OnDoubleClick(func()) }
 type inactiveWindow interface{ ShowInactive() }
 type closeRequester interface{ RequestClose() }
 type focusWindow interface {

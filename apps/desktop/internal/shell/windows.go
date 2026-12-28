@@ -178,7 +178,7 @@ func (s *Surface) observe(cx *core.Scope) {
 	}
 	previous := s.frame
 	frame := s.window.Frame()
-	if frame.Width > 0 && frame.Height > 0 {
+	if !s.pendingBounds && frame.Width > 0 && frame.Height > 0 {
 		s.frame.X, s.frame.Y = points(frame.X), points(frame.Y)
 		if !s.fitContent {
 			s.frame.Width, s.frame.Height = points(frame.Width), points(frame.Height)
@@ -233,6 +233,10 @@ func (s *Surface) present(fn func()) {
 		s.foreground = !s.options.NoActivate
 		if !s.native && s.failIfUnavailable() {
 			return
+		}
+		if s.pendingBounds {
+			s.pendingBounds = false
+			s.window.SetFrame(s.frame.frame(true))
 		}
 		fn()
 	})
@@ -326,6 +330,14 @@ func (s *Surface) SetMinimumSize(w, h int) {
 func (s *Surface) SetBounds(r Rectangle) {
 	s.do(func() {
 		s.frame = r
+		// NSGo on Windows may process the first batch during title bar
+		// setup, then re-center at the creation size. Send the main frame
+		// in the same batch as its first Show or Focus instead.
+		if s.options.Main && !s.shown && !s.window.Visible() && s.app.scope.Env().OS() == core.OSWindows {
+			s.pendingBounds = true
+			return
+		}
+		s.pendingBounds = false
 		s.window.SetFrame(r.frame(true))
 	})
 }

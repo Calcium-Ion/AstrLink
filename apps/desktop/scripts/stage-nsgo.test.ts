@@ -31,6 +31,7 @@ import "github.com/nsgo-dev/nsgo/core"
 type Window struct{}
 type Tray struct{}
 func (*Tray) OnSecondaryClick(func()) {}
+func (*Tray) OnDoubleClick(func()) {}
 func (*Window) ShowInactive() {}
 func (*Window) Focused() bool { return false }
 func (*Window) OnFocus(*core.Scope, func(bool)) {}
@@ -129,6 +130,7 @@ it("compiles the patch interfaces on a fresh copy and every cache hit", () => {
   for (const signature of [
     "SetWebDragRegions([]core.Bounds)",
     "OnSecondaryClick(func())",
+    "OnDoubleClick(func())",
     "ShowInactive()",
     "Focused() bool",
     "OnFocus(*core.Scope, func(bool))",

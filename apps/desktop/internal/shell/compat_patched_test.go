@@ -31,6 +31,7 @@ func requirePatchedNSGo(t *testing.T) {
 	}
 	check((*core.Ref)(nil), reflect.TypeFor[dragView]())
 	check((*desktop.Tray)(nil), reflect.TypeFor[secondaryTray]())
+	check((*desktop.Tray)(nil), reflect.TypeFor[doubleClickTray]())
 	check((*desktop.Window)(nil), reflect.TypeFor[inactiveWindow]())
 	check((*desktop.Window)(nil), reflect.TypeFor[focusWindow]())
 	check((*desktop.Window)(nil), reflect.TypeFor[closeRequester]())

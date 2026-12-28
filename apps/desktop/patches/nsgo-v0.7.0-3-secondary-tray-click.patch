@@ -1,8 +1,8 @@
 diff --git a/core/window.go b/core/window.go
-index e0b848b..3eb1cda 100644
+index e0b848b..74278e8 100644
 --- a/core/window.go
 +++ b/core/window.go
-@@ -943,14 +943,15 @@ type TrayOptions struct {
+@@ -943,14 +943,16 @@ type TrayOptions struct {
  // Its methods do nothing on a nil Tray, which NewTray returns where the
  // platform has no tray support.
  type Tray struct {
@@ -14,19 +14,20 @@ index e0b848b..3eb1cda 100644
 -	bounds  Bounds // the rectangle reported by the latest native click
 -	visible *Signal[bool]
 -	removed bool
-+	secondary func()
-+	rt        *runtime
-+	owner     *Scope
-+	opts      TrayOptions
-+	cfg       driver.TrayConfig
-+	view      *Window
-+	bounds    Bounds // the rectangle reported by the latest native click
-+	visible   *Signal[bool]
-+	removed   bool
++	secondary   func()
++	doubleClick func()
++	rt          *runtime
++	owner       *Scope
++	opts        TrayOptions
++	cfg         driver.TrayConfig
++	view        *Window
++	bounds      Bounds // the rectangle reported by the latest native click
++	visible     *Signal[bool]
++	removed     bool
  	// click is clicked, which NewTray sets, so an app without a tray icon links none of its menus' and panels' handling.
  	click func(*Tray, driver.Event)
  }
-@@ -1053,6 +1054,14 @@ func (tr *Tray) Remove() {
+@@ -1053,6 +1055,22 @@ func (tr *Tray) Remove() {
  	tr.view.Close()
  }
  
@@ -38,15 +39,177 @@ index e0b848b..3eb1cda 100644
 +	}
 +}
 +
++// OnDoubleClick handles a native Windows primary double-click. The first
++// click still runs OnClick. The second click only runs this callback.
++func (tr *Tray) OnDoubleClick(fn func()) {
++	if tr != nil && !tr.removed {
++		tr.doubleClick = fn
++	}
++}
++
  // clicked handles a click on the icon: button 0 is the primary.
  func (tr *Tray) clicked(ev driver.Event) {
  	tr.bounds, _ = ev.Data.(Bounds)
-@@ -1067,6 +1076,8 @@ func (tr *Tray) clicked(ev driver.Event) {
+@@ -1067,6 +1085,12 @@ func (tr *Tray) clicked(ev driver.Event) {
  		}
  	case button == 0 && o.OnClick != nil:
  		tr.rt.tree.within(tr.owner, o.OnClick)
 +	case button == 1 && tr.secondary != nil:
 +		tr.rt.tree.within(tr.owner, tr.secondary)
++	case button == 2:
++		if tr.doubleClick != nil {
++			tr.rt.tree.within(tr.owner, tr.doubleClick)
++		}
  	case o.Menu != nil:
  		tr.showMenu()
  	}
+diff --git a/internal/driver/events.go b/internal/driver/events.go
+index f3e2d33..550038a 100644
+--- a/internal/driver/events.go
++++ b/internal/driver/events.go
+@@ -250,7 +250,8 @@ const (
+ 	// a []string of paths): from the Finder, or named when it launched.
+ 	EventOpenFiles
+ 	// EventTray reports a click on tray icon Count: Index 0 for the
+-	// primary button, 1 for the secondary. Data is the icon's Bounds in
++	// primary button, 1 for the secondary, 2 for a Windows primary
++	// double-click. Data is the icon's Bounds in
+ 	// desktop screen points when the system supplies them, nil otherwise.
+ 	EventTray
+ 	// EventHotKey reports the global shortcut whose ID is Count.
+diff --git a/internal/platform/windows/logic_test.go b/internal/platform/windows/logic_test.go
+index a20c5a8..34228e5 100644
+--- a/internal/platform/windows/logic_test.go
++++ b/internal/platform/windows/logic_test.go
+@@ -1562,6 +1562,7 @@ func TestTrayEventsDecodeVersion4(t *testing.T) {
+ 		{ninSelect, 0, true},
+ 		{ninKeySelect, 0, true},
+ 		{wmContextMenu, 1, true},
++		{wmLButtonDblClk, 2, true},
+ 		{wmMButtonUp, 0, true},
+ 		{wmLButtonUp, 0, false},
+ 		{wmRButtonUp, 0, false},
+@@ -1574,6 +1575,37 @@ func TestTrayEventsDecodeVersion4(t *testing.T) {
+ 	}
+ }
+ 
++func TestTrayDoubleClick(t *testing.T) {
++	for _, trailing := range []bool{false, true} {
++		var tr trayIcon
++		var got []int
++		send := func(msg uint32) {
++			id, index, click := trayEvent(uintptr(7<<16 | msg))
++			if id == 7 && tr.acceptClick(msg, index, click) {
++				got = append(got, index)
++			}
++		}
++		send(wmLButtonDown)
++		send(wmLButtonUp)
++		send(ninSelect)
++		// The first click's panel can lose focus on the second press.
++		tr.blurred = time.Now()
++		send(wmLButtonDblClk)
++		send(wmLButtonUp)
++		if trailing {
++			send(ninSelect)
++		}
++		send(wmLButtonDown)
++		send(wmLButtonUp)
++		send(ninSelect)
++		send(wmContextMenu)
++		send(ninKeySelect)
++		if !slices.Equal(got, []int{0, 2, 0, 1, 0}) {
++			t.Fatalf("trailing selection %v: %v", trailing, got)
++		}
++	}
++}
++
+ // TestRecycleBinKeeps checks trashFile's size check: Windows 11 deletes a file over its volume's Recycle Bin size for good, even with FOFX_RECYCLEONDELETE and nothing in the bin, so trashFile refuses a file the bin may not keep. A 1 MB bin kept a file of 1 MiB and deleted one a byte larger; the check refuses the first too, and a bin it cannot size.
+ func TestRecycleBinKeeps(t *testing.T) {
+ 	const mb = 1 << 20
+diff --git a/internal/platform/windows/tray.go b/internal/platform/windows/tray.go
+index 5df6e15..474cef9 100644
+--- a/internal/platform/windows/tray.go
++++ b/internal/platform/windows/tray.go
+@@ -87,6 +87,8 @@ type trayIcon struct {
+ 	drawn bool
+ 	// blurred is when a panel shown from it hid as it lost the focus to a press on the icon: the click that press ends does not show it again.
+ 	blurred time.Time
++	// Ignore the selection ending a double-click, if Explorer sends one.
++	skipSelect bool
+ }
+ 
+ // blurClick is how long after a panel hid on blur the icon's next click is the one that hid it.
+@@ -260,27 +262,45 @@ func trayEvent(lParam uintptr) (id uint32, index int, ok bool) {
+ 		return id, 0, true
+ 	case wmContextMenu:
+ 		return id, 1, true
++	case wmLButtonDblClk:
++		return id, 2, true
+ 	}
+-	return 0, 0, false
++	return id, 0, false
+ }
+ 
+-func (w *window) trayMessage(lParam uintptr) {
+-	id, index, ok := trayEvent(lParam)
+-	if !ok || w.engine == nil {
+-		return
++func (tr *trayIcon) acceptClick(message uint32, index int, click bool) bool {
++	switch message {
++	case wmLButtonDown:
++		tr.skipSelect = false
++	case wmLButtonDblClk:
++		tr.skipSelect = true
++	case ninSelect:
++		if tr.skipSelect {
++			tr.skipSelect = false
++			tr.blurred = time.Time{}
++			return false
++		}
+ 	}
+-	tr := w.trays[id]
+-	if tr == nil {
+-		return
++	if !click {
++		return false
+ 	}
+ 	if !tr.blurred.IsZero() {
+ 		// The next click is the one the press that hid the panel ends, whatever its button: it spends the mark, and only a primary one is dropped, so a right-click that hid the panel does not swallow the primary click after it.
+ 		blurred := time.Since(tr.blurred) < blurClick
+ 		tr.blurred = time.Time{}
+ 		if blurred && index == 0 {
+-			return
++			return false
+ 		}
+ 	}
++	return true
++}
++
++func (w *window) trayMessage(lParam uintptr) {
++	id, index, click := trayEvent(lParam)
++	tr := w.trays[id]
++	if tr == nil || w.engine == nil || !tr.acceptClick(uint32(lParam)&0xffff, index, click) {
++		return
++	}
+ 	var bounds any
+ 	if r, ok := w.trayRect(id); ok {
+ 		monitor, _, _ := monitorFromRect.Call(uintptr(unsafe.Pointer(&r)), monitorDefaultNear)
+diff --git a/nsgotest/reports.go b/nsgotest/reports.go
+index 874222d..fa04788 100644
+--- a/nsgotest/reports.go
++++ b/nsgotest/reports.go
+@@ -415,6 +415,13 @@ func (a *App) ClickTray(selector string, button core.MouseButton, bounds ...core
+ 	a.dispatch(driver.Event{Kind: driver.EventTray, Count: id, Index: index, Data: data})
+ }
+ 
++// DoubleClickTray reports the second press of a Windows double-click after ClickTray.
++func (a *App) DoubleClickTray(selector string) {
++	a.t.Helper()
++	a.Settle()
++	a.dispatch(driver.Event{Kind: driver.EventTray, Count: a.trayID(selector), Index: 2})
++}
++
+ // SetTrayVisible reports that a tray icon can or cannot be seen, as macOS reports an icon its menu bar has no room for, such as one behind a MacBook's notch, so a test can check what the app shows in its place: Tray.Visible follows. selector picks the icon as ClickTray's does. Icons are visible until a test says otherwise.
+ func (a *App) SetTrayVisible(selector string, visible bool) {
+ 	a.t.Helper()

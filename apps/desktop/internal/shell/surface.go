@@ -33,6 +33,7 @@ type Surface struct {
 	epoch                 uint64
 	page                  *endpoint
 	frame                 Rectangle
+	pendingBounds         bool // frame is reserved for the first presentation
 	state                 windowState
 	ready                 func()
 	shown                 bool   // initial OnReadyToShow callback already queued

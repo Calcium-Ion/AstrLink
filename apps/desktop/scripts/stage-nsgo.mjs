@@ -118,6 +118,7 @@ import (
 
 var _ interface{ SetWebDragRegions([]core.Bounds) } = (*core.Ref)(nil)
 var _ interface{ OnSecondaryClick(func()) } = (*desktop.Tray)(nil)
+var _ interface{ OnDoubleClick(func()) } = (*desktop.Tray)(nil)
 var _ interface{ ShowInactive() } = (*desktop.Window)(nil)
 var _ interface{ Focused() bool; OnFocus(*core.Scope, func(bool)) } = (*desktop.Window)(nil)
 var _ interface{ RequestClose() } = (*desktop.Window)(nil)

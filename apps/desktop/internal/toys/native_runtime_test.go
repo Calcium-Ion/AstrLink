@@ -200,13 +200,14 @@ func TestNativePlayAndPersistence(t *testing.T) {
 	f.apply()
 	p := f.p
 	s := f.Surface("id:toy-root")
-	for _, x := range []core.Points{20, 30, 20, 30, 20} {
-		s.HoverAt(body, core.Point{X: x, Y: 20})
+	size := s.Find(body).Bounds().Size
+	for _, dx := range []core.Points{-5, 5, -5, 5, -5} {
+		s.HoverAt(body, core.Point{X: size.Width/2 + dx, Y: size.Height / 4})
 	}
 	if p.latest.Load().Pats != 1 {
 		t.Fatal("pat missing", p.latest.Load())
 	}
-	at := core.Point{X: 30, Y: 55}
+	at := core.Point{X: size.Width / 2, Y: size.Height / 2}
 	s.MouseDownAt(body, at, core.MouseButtonLeft)
 	if mode(s) != desktop.WindowPointerAuto || !p.frame.HoldActive {
 		t.Fatal("no hold", s.Window())
@@ -500,7 +501,9 @@ func TestNativeGlobalDragTracksEveryMove(t *testing.T) {
 		sample(now, x, true)
 		screenX := p.frame.Geometry.Bounds.X
 		got := screenX + p.frame.Pose.Anchor.X
-		if !p.frame.CarryActive || (x >= 1400) != (screenX == 1400) || got < x-6 || got > x+6 {
+		// At the left edge the whole body and its six-point margin must fit.
+		want := max(x, screenX+p.frame.Pose.Body.W/2+6)
+		if !p.frame.CarryActive || (x >= 1400) != (screenX == 1400) || got < want-6 || got > want+6 {
 			t.Fatalf("cursor %v pet %v screen %v held %v", x, got, screenX, p.frame.CarryActive)
 		}
 		sample(prev, 1080, true)
