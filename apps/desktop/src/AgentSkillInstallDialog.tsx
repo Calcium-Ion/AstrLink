@@ -29,6 +29,7 @@ import {
 } from "./client-catalog";
 import { i18n, useT } from "./i18n";
 import { notify } from "./notify";
+import type { UpdateGroup } from "./skill-updates";
 
 export interface InstallSelection {
   skills: AgentSkillId[];
@@ -118,9 +119,9 @@ export function QuickSkillInstall({
 
 type Group = AgentToolTarget[];
 const rowKey = ([first]: Group) => toolKey(first);
-function groupTools(status: AgentInstallStatus) {
+function groupTools(status: AgentInstallStatus, rows = toolRows(status)) {
   const groups = new Map<string, Group>();
-  for (const row of toolRows(status)) {
+  for (const row of rows) {
     const detected = status.tools.some(
       (tool) => toolKey(tool) === toolKey(row) && tool.detected,
     );
@@ -137,14 +138,14 @@ function groupTools(status: AgentInstallStatus) {
 
 export function AgentSkillInstallDialog({
   status,
-  skill,
-  targets,
+  update,
+  skill = update?.id,
   onInstall,
   onCancel,
 }: {
   status: AgentInstallStatus;
   skill?: AgentSkillId;
-  targets?: AgentToolTarget[];
+  update?: UpdateGroup;
   onInstall: (selection: InstallSelection) => void;
   onCancel: () => void;
 }) {
@@ -154,7 +155,9 @@ export function AgentSkillInstallDialog({
   );
   const toolAt = (row: AgentToolTarget) =>
     status.tools.find((tool) => toolKey(tool) === toolKey(row));
-  const groups = groupTools(status);
+  // A version-specific update must never turn into a first install, even
+  // when the user clicks Select all. Keep shared tools in the same group.
+  const groups = groupTools(status, update?.tools);
   const detected = groups.filter(([row]) => toolAt(row)?.detected);
   const absent = groups.filter(([row]) => !toolAt(row)?.detected);
   const groupStatus = (group: Group) => {
@@ -185,22 +188,17 @@ export function AgentSkillInstallDialog({
   };
   const [selected, setSelected] = useState(() =>
     detected
-      .filter((group) =>
-        targets
-          ? group.some((row) =>
-              targets.some((target) => toolKey(target) === toolKey(row)),
-            )
-          : groupStatus(group) !== "updates.modified",
-      )
+      .filter((group) => groupStatus(group) !== "updates.modified")
       .map(rowKey),
   );
   const picked = detected.filter((group) => selected.includes(rowKey(group)));
   const keys = new Set(picked.flat().map(toolKey));
   const tools = toolRows(status).filter((row) => keys.has(toolKey(row)));
   const updating =
-    skills.length === 1 &&
-    picked.length > 0 &&
-    picked.every((group) => groupStatus(group) === "updates.available");
+    !!update ||
+    (skills.length === 1 &&
+      picked.length > 0 &&
+      picked.every((group) => groupStatus(group) === "updates.available"));
   const paths =
     skills.length && tools.length
       ? [
@@ -311,8 +309,15 @@ export function AgentSkillInstallDialog({
         <div className="grid min-w-0 gap-2.5">
           {skill ? (
             <p className="text-xs leading-relaxed text-text-secondary">
+              {update && (
+                <strong className="mr-2 text-foreground tabular-nums">
+                  {update.from} → {update.to}
+                </strong>
+              )}
               {updating
-                ? t("agentDebug.updates.updateBody")
+                ? skill === "acp-delegate"
+                  ? t("agentDebug.updates.delegateBody")
+                  : t("agentDebug.updates.updateBody")
                 : skill === "api-authorization"
                   ? t("broker.installBody")
                   : t(`agentDebug.skills.${skill}.scope`)}

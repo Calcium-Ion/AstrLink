@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { toolKey } from "./agent-install-model";
 import type {
   AgentInstallStatus,
   AgentSkillId,
@@ -8,7 +9,7 @@ import type {
 import { getAgentDebugStatus } from "./bridge";
 import { isWebEdition } from "./edition";
 
-type UpdateGroup = SkillUpdate & {
+export type UpdateGroup = SkillUpdate & {
   id: AgentSkillId;
   key: string;
   tools: AgentToolTarget[];
@@ -28,6 +29,21 @@ export function skillUpdates(status: AgentInstallStatus | null): UpdateGroup[] {
   return [...groups.values()];
 }
 
+// The installer preserves files edited since the preview, even on success.
+export function skillUpdateApplied(
+  status: AgentInstallStatus,
+  id: AgentSkillId,
+  targets: AgentToolTarget[],
+) {
+  return targets.every((target) => {
+    const tool = status.tools.find((item) => toolKey(item) === toolKey(target));
+    const skill = tool?.skills.find((item) => item.id === id);
+    return (
+      skill?.installed && (!skill.update || skill.update.state === "updated")
+    );
+  });
+}
+
 // Keep only a version per skill locally. Never persist paths or tool/WSL names.
 function unread(group: UpdateGroup, seen: boolean) {
   if (group.state !== "updated") return true;
@@ -43,10 +59,18 @@ function unread(group: UpdateGroup, seen: boolean) {
 export function useSkillUpdates() {
   const [notices, setNotices] = useState<UpdateGroup[]>([]);
   const refreshed = useRef(false);
-  const onStatus = useCallback((status: AgentInstallStatus, seen = true) => {
-    refreshed.current = true;
-    setNotices(skillUpdates(status).filter((group) => unread(group, seen)));
-  }, []);
+  const onStatus = useCallback(
+    (status: AgentInstallStatus, seen: boolean | AgentSkillId = true) => {
+      refreshed.current = true;
+      // Updating one skill in its own settings must leave unrelated notices unread.
+      setNotices(
+        skillUpdates(status).filter((group) =>
+          unread(group, seen === true || seen === group.id),
+        ),
+      );
+    },
+    [],
+  );
   useEffect(() => {
     if (isWebEdition) return;
     let active = true;

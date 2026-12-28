@@ -39,26 +39,31 @@ import {
   toolKey,
   toolRows,
   type AgentInstallStatus,
-  type AgentSkillId,
   type AgentToolStatus,
   type AgentToolTarget,
 } from "./agent-install-model";
 import { i18n, useT } from "./i18n";
 import { notify } from "./notify";
 import { PageHeader } from "./PageHeader";
-import { skillUpdates } from "./skill-updates";
+import {
+  skillUpdateApplied,
+  skillUpdates,
+  type UpdateGroup,
+} from "./skill-updates";
 import {
   catalogClientName,
   skillClientId,
   supportedSkillNames,
 } from "./client-catalog";
 
-const authorizationUpdates: Record<string, string> = {
-  "0.3.0": "agentDebug.updates.sessionSupport",
-  "0.4.0": "agentDebug.updates.fieldSupport",
-  "0.5.0": "agentDebug.updates.reuseScope",
-  "0.6.0": "agentDebug.updates.explicitReuse",
-  "0.7.0": "agentDebug.updates.urlScope",
+const updateOrder = { available: 0, modified: 1, updated: 2 };
+const updateNotes: Record<string, string> = {
+  "acp-delegate/0.3.1": "agentDebug.updates.roleGroups",
+  "api-authorization/0.3.0": "agentDebug.updates.sessionSupport",
+  "api-authorization/0.4.0": "agentDebug.updates.fieldSupport",
+  "api-authorization/0.5.0": "agentDebug.updates.reuseScope",
+  "api-authorization/0.6.0": "agentDebug.updates.explicitReuse",
+  "api-authorization/0.7.0": "agentDebug.updates.urlScope",
 };
 
 function messageOf(error: unknown): string {
@@ -129,13 +134,11 @@ function AgentSetupCell({
 
 export interface AgentDebugSettingsProps {
   onBroker?: () => void;
-  onDelegate?: () => void;
   onStatus?: (status: AgentInstallStatus) => void;
 }
 
 export function AgentDebugSettings({
   onBroker,
-  onDelegate,
   onStatus,
 }: AgentDebugSettingsProps) {
   const t = useT();
@@ -146,12 +149,9 @@ export function AgentDebugSettings({
   );
   const [error, setError] = useState<string | null>(null);
   const [checking, setChecking] = useState(status === null);
-  const [busy, setBusy] = useState<"install" | "uninstall" | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
   const [removing, setRemoving] = useState(false);
-  const [install, setInstall] = useState<{
-    skill?: AgentSkillId;
-    targets?: AgentToolTarget[];
-  } | null>(null);
+  const [install, setInstall] = useState<{ update?: UpdateGroup } | null>(null);
   const [fresh, setFresh] = useState(false);
   const [showFolded, setShowFolded] = useState(false);
   const foldedId = useId();
@@ -160,22 +160,22 @@ export function AgentDebugSettings({
   const refresh = async (
     background = false,
     isCurrent = () => true,
-  ): Promise<boolean> => {
+  ): Promise<AgentInstallStatus | null> => {
     const generation = ++refreshGeneration.current;
     const current = () =>
       isCurrent() && refreshGeneration.current === generation;
     if (!background || status === null) setChecking(true);
     try {
       const next = await getAgentDebugStatus();
-      if (!current()) return false;
+      if (!current()) return null;
       setStatus(next);
       onStatus?.(next);
       setFresh(true);
       setError(null);
-      return true;
+      return next;
     } catch (next) {
       if (current()) setError(messageOf(next));
-      return false;
+      return null;
     } finally {
       if (current()) setChecking(false);
     }
@@ -190,19 +190,32 @@ export function AgentDebugSettings({
   }, []);
 
   const run = async (selection?: InstallSelection): Promise<void> => {
-    const operation = selection ? "install" : "uninstall";
+    const update = install?.update;
     refreshGeneration.current += 1;
-    setBusy(operation);
+    setBusy(update?.key ?? (selection ? "install" : "uninstall"));
     setInstall(null);
     setRemoving(false);
     setError(null);
     try {
       if (selection) await installAgentDebug(selection.skills, selection.tools);
       else await uninstallAgentDebug();
-      if (await refresh()) {
+      const next = await refresh();
+      if (!next) return;
+      if (update && selection) {
+        if (!skillUpdateApplied(next, update.id, selection.tools)) {
+          setError(t("agentDebug.updates.notApplied"));
+          return;
+        }
         notify.success(
-          i18n.t(
-            operation === "install"
+          t("agentDebug.updates.updatedNotice", {
+            name: t(`agentDebug.skills.${update.id}.name`),
+            version: update.to,
+          }),
+        );
+      } else {
+        notify.success(
+          t(
+            selection
               ? "agentDebug.notifyInstalled"
               : "agentDebug.notifyRemoved",
           ),
@@ -289,7 +302,9 @@ export function AgentDebugSettings({
       </TableRow>
     );
   };
-  const updates = skillUpdates(status);
+  const updates = skillUpdates(status).sort(
+    (a, b) => updateOrder[a.state] - updateOrder[b.state],
+  );
   return (
     <>
       <ScrollWorkspace
@@ -326,57 +341,67 @@ export function AgentDebugSettings({
             aria-label={t("agentDebug.updates.details")}
             role="region"
           >
-            {updates.map(({ id, key, state, from, to, tools }) => (
-              <DataRow key={key} className="flex-wrap gap-x-3 gap-y-2">
-                <div className="min-w-0 flex-1 basis-64 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2 text-sm">
-                    <StatusBadge
-                      tone={state === "updated" ? "positive" : "pending"}
-                    >
-                      {t(`agentDebug.updates.${state}`)}
-                    </StatusBadge>
-                    <strong>{t(`agentDebug.skills.${id}.name`)} Skill</strong>
-                    <span className="text-xs text-text-secondary tabular-nums">
-                      {from} → {to}
-                    </span>
-                  </div>
-                  <p className="text-xs leading-relaxed text-text-secondary [overflow-wrap:anywhere]">
-                    {tools
-                      .map((tool) =>
-                        [catalogClientName(skillClientId(tool.id)), tool.wsl]
-                          .filter(Boolean)
-                          .join(" · "),
-                      )
-                      .join(t("agentDebug.partsSeparator"))}
-                    {" · "}
-                    {state === "modified"
-                      ? t("agentDebug.updates.localEdits")
-                      : id === "api-authorization" && authorizationUpdates[to]
-                        ? t(authorizationUpdates[to])
-                        : t(`agentDebug.skills.${id}.scope`)}
-                    {state === "updated" &&
-                      " " + t("agentDebug.updates.reopen")}
-                  </p>
-                </div>
-                {state === "available" && (
-                  <Button
-                    size="sm"
-                    disabled={locked || !fresh}
-                    onClick={() =>
-                      id === "acp-delegate"
-                        ? onDelegate?.()
-                        : setInstall({ skill: id, targets: tools })
-                    }
-                  >
-                    {t(
-                      id === "acp-delegate"
-                        ? "acpRelay.title"
-                        : "agentDebug.updates.update",
+            {updates.map((update) => {
+              const { id, key, state, from, to, tools } = update;
+              const note =
+                updateNotes[`${id}/${to}`] ?? `agentDebug.skills.${id}.scope`;
+              const names = tools
+                .map((tool) =>
+                  [catalogClientName(skillClientId(tool.id)), tool.wsl]
+                    .filter(Boolean)
+                    .join(" · "),
+                )
+                .join(t("agentDebug.partsSeparator"));
+              return (
+                <DataRow key={key} className="flex-wrap gap-x-3 gap-y-2">
+                  <div className="min-w-0 flex-1 basis-64 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2 text-sm">
+                      <StatusBadge
+                        tone={state === "updated" ? "positive" : "pending"}
+                      >
+                        {t(`agentDebug.updates.${state}`)}
+                      </StatusBadge>
+                      <strong>{t(`agentDebug.skills.${id}.name`)} Skill</strong>
+                      <span className="text-xs text-text-secondary tabular-nums">
+                        {from} → {to}
+                      </span>
+                    </div>
+                    <p className="text-xs leading-relaxed text-text-secondary [overflow-wrap:anywhere]">
+                      {tools.length <= 3 && names + " · "}
+                      {state === "modified"
+                        ? t("agentDebug.updates.localEdits")
+                        : t(note)}
+                      {state === "updated" &&
+                        " " + t("agentDebug.updates.reopen")}
+                    </p>
+                    {tools.length > 3 && (
+                      <HelpDisclosure
+                        title={t("agentDebug.updates.tools", {
+                          count: tools.length,
+                        })}
+                      >
+                        <p className="max-h-32 overflow-y-auto [overflow-wrap:anywhere]">
+                          {names}
+                        </p>
+                      </HelpDisclosure>
                     )}
-                  </Button>
-                )}
-              </DataRow>
-            ))}
+                  </div>
+                  {state === "available" && (
+                    <Button
+                      size="sm"
+                      disabled={locked || !fresh}
+                      onClick={() => setInstall({ update })}
+                    >
+                      {t(
+                        busy === key
+                          ? "agentDebug.updates.updating"
+                          : "agentDebug.updates.update",
+                      )}
+                    </Button>
+                  )}
+                </DataRow>
+              );
+            })}
           </Panel>
         ) : (
           <p className="mb-4 text-sm text-text-secondary">
@@ -596,7 +621,7 @@ export function AgentDebugSettings({
       {install && status && (
         <AgentSkillInstallDialog
           status={status}
-          {...install}
+          update={install.update}
           onCancel={() => setInstall(null)}
           onInstall={(selection) => void run(selection)}
         />

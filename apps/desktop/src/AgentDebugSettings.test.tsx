@@ -19,6 +19,7 @@ const notifyMocks = vi.hoisted(() => ({
 vi.mock("./notify", () => ({ notify: notifyMocks }));
 
 import { applyLocale } from "./i18n";
+import { settleClosedLayer } from "./lib/test-layer-settle";
 import { QuickSkillInstall } from "./AgentSkillInstallDialog";
 import { AgentDebugSettings } from "./AgentDebugSettings";
 
@@ -244,6 +245,83 @@ describe("AgentDebugSettings", () => {
       ["api-authorization"],
       local("cursor"),
     );
+    // The mock still reports an available update after the install.
+    expect(notifyMocks.success).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("未能更新");
+  });
+
+  it("updates delegation in place, limited to the listed version and locations", async () => {
+    const fixture = detectedOnly("claude", "codex", "pi", "gemini", "cursor");
+    const withDelegation = (state: "available" | "updated") => ({
+      ...fixture,
+      tools: [
+        ...fixture.tools,
+        {
+          ...fixture.tools.find((tool) => tool.id === "claude")!,
+          wsl: "Ubuntu",
+        },
+      ].map((tool) => ({
+        ...tool,
+        skills: [
+          ...tool.skills,
+          {
+            id: "acp-delegate",
+            installed: tool.detected && tool.id !== "gemini",
+            preview_paths: ["/skills/acp-delegate"],
+            approval: tool.id === "claude" ? "manual" : "ask",
+            pi_extension: tool.id === "pi",
+            update: {
+              state:
+                tool.id === "cursor"
+                  ? "modified"
+                  : tool.wsl
+                    ? "available"
+                    : state,
+              from: tool.wsl ? "0.3.0" : "0.2.0",
+              to: "0.3.1",
+            },
+          },
+        ],
+      })),
+    });
+    bridge.getAgentDebugStatus
+      .mockResolvedValueOnce(withDelegation("available"))
+      .mockResolvedValue(withDelegation("updated"));
+    const onStatus = vi.fn();
+    await act(async () =>
+      root.render(<AgentDebugSettings onStatus={onStatus} />),
+    );
+    const row = () =>
+      [...container.querySelectorAll('[data-slot="data-row"]')].find((item) =>
+        item.textContent?.includes("Claude Code、Codex、Pi"),
+      )!;
+    expect(row().textContent).toContain("多个角色并行评审");
+    await act(async () => button("更新 Skill", row()).click());
+    const dialog = document.querySelector('[role="alertdialog"]')!;
+    expect(dialog.textContent).toContain("更新「ACP 任务委派」Skill");
+    expect(dialog.textContent).toContain("0.2.0 → 0.3.1");
+    expect(dialog.textContent).toContain("保留现有委派设置");
+    expect(dialog.textContent).toContain("Codex / Pi（共享 Skill）");
+    expect(dialog.textContent).not.toMatch(/Cursor|Gemini CLI|Ubuntu/);
+    expect(dialog.querySelectorAll('[role="checkbox"]')).toHaveLength(2);
+    await act(async () => button("取消全选", dialog).click());
+    expect(button("为 0 个 Agent 更新", dialog).disabled).toBe(true);
+    await act(async () => button("全选", dialog).click());
+    expect(bridge.installAgentDebug).not.toHaveBeenCalled();
+    await act(async () => button("为 3 个 Agent 更新", dialog).click());
+    await settleClosedLayer();
+    // No approval or Pi extension override: the host retains both settings.
+    expect(bridge.installAgentDebug).toHaveBeenCalledExactlyOnceWith(
+      ["acp-delegate"],
+      local("claude", "codex", "pi"),
+    );
+    expect(onStatus).toHaveBeenLastCalledWith(withDelegation("updated"));
+    expect(notifyMocks.success).toHaveBeenCalledWith(
+      expect.stringContaining("「ACP 任务委派」Skill 已更新至 0.3.1"),
+    );
+    expect(row().textContent).toContain("已更新");
+    expect(row().textContent).toContain("新开 Agent 会话后生效");
+    expect(row().querySelector("button")).toBeNull();
   });
 
   it("shows detected tools and confirms install", async () => {

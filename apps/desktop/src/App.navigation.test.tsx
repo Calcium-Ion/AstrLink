@@ -116,6 +116,8 @@ const bridgeMocks = vi.hoisted(() => ({
   getRawSealingStatus: vi.fn(),
   listenRawSealingChanged: vi.fn(async () => () => {}),
   listenACPPermissions: vi.fn(async () => () => {}),
+  getRelayEditors: vi.fn(async () => []),
+  relayClient: vi.fn(async () => ({ state: "ready" })),
   getRelayStatus: vi.fn().mockResolvedValue({
     instance: "default",
     agents: [],
@@ -2336,7 +2338,9 @@ describe("App workspace navigation", () => {
       await renderApp();
       const badge = () => button("Agent 工具").querySelector('[role="status"]');
       expect(badge()?.textContent).toBe("1");
-      expect(updateMocks.info.mock.calls[0][0]).toContain("1 个 Skill");
+      const notice = updateMocks.info.mock.calls[0][0];
+      expect(notice).toContain("「向你申请密码和密钥」Skill");
+      expect(notice).toContain(state === "modified" ? "已跳过更新" : "0.7.0");
       await act(async () => updateMocks.info.mock.calls[0][1].action.onClick());
       const panel = container.querySelector('[aria-label="查看 Skill 更新"]')!;
       expect(panel.textContent).toContain("0.6.0 → 0.7.0");
@@ -2364,6 +2368,70 @@ describe("App workspace navigation", () => {
       localStorage.removeItem(key);
     },
   );
+  it("offers a delegation update in ACP Link and refreshes only its own notice", async () => {
+    const delegateKey = "astrlink.skill.seen.acp-delegate";
+    const otherKey = "astrlink.skill.seen.astrlink-debug";
+    localStorage.removeItem(delegateKey);
+    localStorage.removeItem(otherKey);
+    const status = (state: "available" | "updated") => ({
+      cli_binary: true,
+      shared_paths: [],
+      wsl_unchecked: [],
+      tools: [
+        {
+          id: "pi",
+          wsl: null,
+          detected: true,
+          cli_access: "unrestricted",
+          cli_access_installed: false,
+          guard: "skill_only",
+          guard_installed: false,
+          skills: [
+            {
+              id: "acp-delegate",
+              installed: true,
+              approval: "manual",
+              pi_extension: true,
+              preview_paths: [],
+              update: { state, from: "0.2.0", to: "0.3.1" },
+            },
+            {
+              id: "astrlink-debug",
+              installed: true,
+              preview_paths: [],
+              update: { state: "updated", from: "0.1.0", to: "0.2.0" },
+            },
+          ],
+        },
+      ],
+    });
+    bridgeMocks.getAgentDebugStatus.mockResolvedValue(status("available"));
+    await renderApp();
+    const badge = () => button("Agent 工具").querySelector('[role="status"]');
+    expect(badge()?.textContent).toBe("2");
+    await act(async () => button("ACP Link").click());
+    const update = button("更新 Pi 的委派 Skill");
+    expect(update.closest("li")?.textContent).toContain("0.2.0 → 0.3.1");
+    expect(update.closest("li")?.querySelector("[aria-expanded]")).toBeNull();
+    await act(async () => update.click());
+    const dialog = document.querySelector('[role="alertdialog"]')!;
+    expect(dialog.textContent).toContain("更新 Pi 的委派 Skill");
+    expect(button("我来确认").getAttribute("aria-checked")).toBe("true");
+    expect(
+      dialog.querySelector('[role="checkbox"]')?.getAttribute("aria-checked"),
+    ).toBe("true");
+    bridgeMocks.getAgentDebugStatus.mockResolvedValue(status("updated"));
+    await act(async () => button("更新 Skill").click());
+    await settleClosedLayer();
+    expect(bridgeMocks.installAgentDebug).toHaveBeenCalledExactlyOnceWith(
+      ["acp-delegate"],
+      [{ id: "pi", wsl: null, approval: "manual" }],
+    );
+    expect(badge()?.textContent).toBe("1");
+    expect(localStorage.getItem(delegateKey)).toBe("0.3.1");
+    expect(localStorage.getItem(otherKey)).toBeNull();
+    localStorage.removeItem(delegateKey);
+  });
   it("opens the agent tools page from the system nav", async () => {
     await renderApp();
 

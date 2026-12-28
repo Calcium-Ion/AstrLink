@@ -900,14 +900,20 @@ export default function App() {
 
   const { notices: skillNotices, onStatus: onSkillStatus } = useSkillUpdates();
   const skillCount = new Set(skillNotices.map((group) => group.id)).size;
-  const skillNotice = skillCount
-    ? t(
-        skillNotices.some((group) => group.state !== "updated")
-          ? "agentDebug.updates.pendingNotice"
-          : "agentDebug.updates.doneNotice",
-        { count: skillCount },
-      )
-    : undefined;
+  const singleUpdate = skillNotices.length === 1 ? skillNotices[0] : undefined;
+  const skillNotice = singleUpdate
+    ? t(`agentDebug.updates.${singleUpdate.state}Notice`, {
+        name: t(`agentDebug.skills.${singleUpdate.id}.name`),
+        version: singleUpdate.to,
+      })
+    : skillCount
+      ? t(
+          skillNotices.some((group) => group.state !== "updated")
+            ? "agentDebug.updates.pendingNotice"
+            : "agentDebug.updates.doneNotice",
+          { count: skillCount },
+        )
+      : undefined;
   const notifiedSkills = useRef("");
   useEffect(() => {
     const key = skillNotices.map((group) => group.key).join(",");
@@ -1506,9 +1512,6 @@ export default function App() {
                 <AgentDebugSettings
                   onStatus={onSkillStatus}
                   onBroker={() => navigate({ kind: "credentialBroker" })}
-                  onDelegate={() =>
-                    navigate({ kind: "acpRelay", view: "setup" })
-                  }
                 />
               )
             ) : page.kind === "acpRelay" ? (
@@ -1516,6 +1519,9 @@ export default function App() {
                 isReady={isReady}
                 request={page}
                 onPendingChange={setACPPending}
+                onDelegateInstalled={(status) =>
+                  onSkillStatus(status, "acp-delegate")
+                }
               />
             ) : page.kind === "plugins" ? (
               <PluginManager
