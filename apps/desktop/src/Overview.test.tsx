@@ -2681,6 +2681,50 @@ describe("Overview", () => {
     });
   });
 
+  it("opens the selected hour and outcome even after the status bar highlights", async () => {
+    const summary = emptyUsageSummary(oneDayWindow);
+    const hour = summary.by_hour.find((bucket) => bucket.hour === 17)!;
+    hour.requests = summary.status_counts.succeeded = 48;
+    hour.failed_requests = summary.status_counts.failed = 2;
+    const { onOpenRecords } = await renderOverview({
+      usageRange: "1d",
+      usage: { status: "ready", summary, error: null },
+    });
+    const bar = (status: string) =>
+      container.querySelector<SVGRectElement>(
+        `[data-testid="status-day"][data-hour="17"][data-status="${status}"]`,
+      )!;
+    const segment = bar("succeeded");
+    await act(async () => {
+      segment.dispatchEvent(
+        new MouseEvent("mousemove", {
+          bubbles: true,
+          clientX:
+            Number(segment.getAttribute("x")) +
+            Number(segment.getAttribute("width")) / 2,
+          clientY:
+            Number(segment.getAttribute("y")) +
+            Number(segment.getAttribute("height")) / 2,
+        }),
+      );
+    });
+    expect(
+      document.querySelector('[data-slot="status-day-tooltip"]')?.textContent,
+    ).toContain("17:00");
+
+    // Re-read each segment after hover, as Recharts moves active bars to a new layer.
+    for (const status of ["succeeded", "failed"]) {
+      await act(async () => {
+        bar(status).dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+      expect(onOpenRecords).toHaveBeenLastCalledWith({
+        status,
+        range: { date: hour.date, hour: 17 },
+      });
+    }
+    expect(onOpenRecords).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps request status off the page until the gateway can count it", async () => {
     await renderOverview({
       usage: { status: "blocked", summary: readySummary(), error: null },
@@ -2732,7 +2776,7 @@ describe("Overview", () => {
     expect(tooltipTexts()).toEqual(["Primary gateway已配置 1 个模型gpt-5"]);
   });
 
-  it("opens a model's requests and names the providers that list it", async () => {
+  it("opens the selected model's statistics and names the providers that list it", async () => {
     const backup: Service = {
       ...gateway,
       id: "service_backup_01",
@@ -2740,7 +2784,7 @@ describe("Overview", () => {
       enabled: false,
       models: ["gpt-5", "gpt-5-mini"],
     };
-    const { onOpenRecords } = await renderOverview({
+    const { onOpenModelStats, onOpenRecords } = await renderOverview({
       catalog: { ...readyCatalog, items: [gateway, backup] },
       usage: {
         status: "ready",
@@ -2756,7 +2800,7 @@ describe("Overview", () => {
     });
     const label = (row: Element) =>
       row.querySelector<HTMLElement>("[data-slot='breakdown-label']")!;
-    // A call with no model has nothing to narrow the list to.
+    // An unknown model has no statistics page of its own.
     const rows = [
       ...container.querySelectorAll<HTMLButtonElement>(
         "[aria-labelledby='usage-by-model-heading'] [data-slot='paginated-list-items'] button",
@@ -2767,9 +2811,12 @@ describe("Overview", () => {
       "claude-opus-5-5",
     ]);
 
-    await act(async () => rows[0].click());
-    expect(onOpenRecords).toHaveBeenCalledWith({ models: ["gpt-5"] });
+    await act(async () => rows[1].click());
+    expect(onOpenModelStats).toHaveBeenCalledWith("claude-opus-5-5");
+    expect(onOpenRecords).not.toHaveBeenCalled();
 
+    await act(async () => rows[0].focus());
+    expect(tooltipTexts()).toEqual(["查看「gpt-5」的模型统计"]);
     await hover(label(rows[0]));
     expect(tooltipTexts()).toEqual([
       "gpt-52 个 API 提供商提供Primary gatewayBackup（已停用）",
@@ -2926,16 +2973,7 @@ describe("Overview", () => {
     await act(async () => footerLink.click());
     expect(onOpenModelStats).toHaveBeenLastCalledWith();
 
-    // Clicking the model row itself still opens filtered request records.
-    const modelRowButton = [
-      ...modelCard.querySelectorAll<HTMLButtonElement>(
-        '[data-slot="paginated-list-items"] button',
-      ),
-    ].find((btn) => btn.querySelector('[data-slot="breakdown-label"]'))!;
-    await act(async () => modelRowButton.click());
-    expect(onOpenRecords).toHaveBeenCalledWith({
-      models: ["claude-sonnet-4"],
-    });
+    expect(onOpenRecords).not.toHaveBeenCalled();
   });
 
   it("opens model statistics when clicking a model in the star trail legend", async () => {

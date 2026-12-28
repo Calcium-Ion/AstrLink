@@ -212,12 +212,11 @@ import {
 } from "./session-live-model";
 import { protocolEntryPath } from "./service-presets";
 import {
-  isCustomUsageRange,
   localDayKey,
-  resolveUsageWindow,
+  resolveUsageTimeFilter,
   usageRangeKey,
   USAGE_RANGE_PRESETS,
-  type UsageRange,
+  type UsageTimeFilter,
 } from "./usage-range";
 import type { ConversationContentCache } from "./use-conversation-content";
 
@@ -487,7 +486,7 @@ export function RequestRecords({
     targetFilters(target),
   );
   const [models, setModels] = useState<string[]>(() => target?.models ?? []);
-  const [dateRange, setDateRange] = useState<UsageRange | null>(
+  const [dateRange, setDateRange] = useState<UsageTimeFilter | null>(
     () => target?.range ?? null,
   );
   // Core matches the status of each call, not a conversation's outcome, so a
@@ -510,7 +509,7 @@ export function RequestRecords({
   // A preset range moves with the clock, so every read resolves it again.
   const sessionQuery = (cursor?: string): RequestSessionListQuery => {
     const window =
-      dateRange === null ? null : resolveUsageWindow(dateRange, new Date());
+      dateRange === null ? null : resolveUsageTimeFilter(dateRange, new Date());
     return {
       limit: PAGE_LIMIT,
       kind: kind === "all" ? undefined : kind,
@@ -1935,7 +1934,7 @@ export function RequestRecords({
     addChip(
       "time",
       t("records.time"),
-      isCustomUsageRange(dateRange)
+      typeof dateRange === "object"
         ? customRangeLabel(dateRange, t("usageRange.today"))
         : t(`overview.range.${dateRange}`),
       () => setDateRange(null),

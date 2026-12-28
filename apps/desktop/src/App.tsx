@@ -1419,8 +1419,7 @@ export default function App() {
                   navigate({ kind: "modelStats", model })
                 }
                 onOpenRecords={(target) =>
-                  // The list covers the days the overview counted, unless
-                  // the target names a day of its own.
+                  // A chart bar can narrow the overview range to a day or hour.
                   navigate({
                     kind: "records",
                     target: { range: usageRange, ...target },

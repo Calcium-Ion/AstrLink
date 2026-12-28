@@ -6,15 +6,15 @@ import type {
   RequestStatus,
   SessionStatus,
 } from "./request-record-model";
-import type { UsageRange } from "./usage-range";
+import type { UsageTimeFilter } from "./usage-range";
 
 /** What another page opens the request records on. */
 export interface RecordsTarget {
   tokenId?: string;
   serviceId?: string;
   models?: string[];
-  /** The days to list; all of history when absent. */
-  range?: UsageRange;
+  /** The time span to list; all of history when absent. */
+  range?: UsageTimeFilter;
   /**
    * Only conversations with a call that ended this way within the range,
    * whatever the conversation's own outcome.

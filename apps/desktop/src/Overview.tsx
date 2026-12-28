@@ -104,7 +104,7 @@ import {
 import type { CopyState } from "./copy-feedback";
 import { useClientConfigs } from "./use-client-configs";
 import type { RecordsTarget } from "./request-live-model";
-import { statusLabel, type RequestStatus } from "./request-record-model";
+import { statusLabel } from "./request-record-model";
 import { currentLocale, i18n, useT } from "./i18n";
 import { PageHeader } from "./PageHeader";
 import { ScrollWorkspace } from "@/components/ScrollWorkspace";
@@ -659,7 +659,6 @@ export function Overview({
                 costs={costs.byModel}
                 isReady={isReady}
                 onOpenModelStats={onOpenModelStats}
-                onOpenRecords={onOpenRecords}
                 periodLabel={usagePeriodLabel}
                 rows={modelRows}
                 services={catalog.items}
@@ -1924,8 +1923,8 @@ type StatusPoint = UsageTotals & { date: string; hour?: number };
 
 /**
  * Completed and failed calls per day, or per hour over the last day, in the
- * look of the token chart. A bar opens the request records for its day and
- * outcome; the legend opens them for the whole range.
+ * look of the token chart. A bar opens the request records for its hour or
+ * day and outcome; the legend opens them for the whole range.
  */
 const RequestStatusChart = memo(function RequestStatusChart({
   counts,
@@ -1950,22 +1949,6 @@ const RequestStatusChart = memo(function RequestStatusChart({
   const empty =
     status === "ready" &&
     !points.some((point) => point.requests + point.failed_requests > 0);
-  const shapes = useMemo(() => {
-    const open = (requestStatus: RequestStatus, point: StatusPoint) =>
-      // An hour is no day of its own, so it opens the range on screen.
-      onOpenRecords(
-        point.hour == null
-          ? {
-              status: requestStatus,
-              range: { from: point.date, to: point.date },
-            }
-          : { status: requestStatus },
-      );
-    return {
-      succeeded: statusBarShape("succeeded", open),
-      failed: statusBarShape("failed", open),
-    };
-  }, [onOpenRecords]);
   const data = points.map((point) => ({ ...point, slot: chartSlot(point) }));
   const others = counts ? STATUS_OTHERS.filter((key) => counts[key] > 0) : [];
 
@@ -2085,13 +2068,14 @@ const RequestStatusChart = memo(function RequestStatusChart({
                 />
                 {STATUS_SERIES.map((series) => (
                   <Bar
-                    activeBar={{ fill: series.active }}
+                    // Reuse the clickable shape on hover. A fill object replaces it.
+                    activeBar
                     dataKey={series.dataKey}
                     fill={series.fill}
                     isAnimationActive={false}
                     key={series.status}
                     maxBarSize={28}
-                    shape={shapes[series.status]}
+                    shape={statusBarShape(series, onOpenRecords)}
                     stackId="requests"
                   />
                 ))}
@@ -2124,25 +2108,31 @@ const RequestStatusChart = memo(function RequestStatusChart({
 });
 
 function statusBarShape(
-  requestStatus: (typeof STATUS_SERIES)[number]["status"],
-  open: (requestStatus: RequestStatus, point: StatusPoint) => void,
+  series: (typeof STATUS_SERIES)[number],
+  onOpenRecords: (target: RecordsTarget) => void,
 ) {
   return function StatusBarShape(props: BarShapeProps) {
-    const { fill, height, payload, width, x, y } = props;
+    const { height, isActive, payload, width, x, y } = props;
     if (x == null || y == null || width == null || height == null) return null;
     const point = payload as StatusPoint;
+    const { date, hour } = point;
     // Failures sit on top, so completed calls round only without them.
-    const top = requestStatus === "failed" || !(point.failed_requests > 0);
+    const top = series.status === "failed" || !(point.failed_requests > 0);
     return (
       <rect
         className="cursor-pointer"
-        data-date={point.date}
-        data-hour={point.hour}
-        data-status={requestStatus}
+        data-date={date}
+        data-hour={hour}
+        data-status={series.status}
         data-testid="status-day"
-        fill={fill}
+        fill={isActive ? series.active : series.fill}
         height={Math.max(0, height)}
-        onClick={() => open(requestStatus, point)}
+        onClick={() =>
+          onOpenRecords({
+            status: series.status,
+            range: hour == null ? { from: date, to: date } : { date, hour },
+          })
+        }
         rx={top ? 2 : 0}
         width={width}
         x={x}
@@ -2392,7 +2382,6 @@ function ModelUsageBody({
   costs,
   isReady,
   onOpenModelStats,
-  onOpenRecords,
   periodLabel,
   rows,
   services,
@@ -2403,7 +2392,6 @@ function ModelUsageBody({
   costs: ReadonlyMap<string, BillingAmounts>;
   isReady: boolean;
   onOpenModelStats?: (model?: string) => void;
-  onOpenRecords: (target: RecordsTarget) => void;
   periodLabel: string;
   rows: UsageGroup[];
   services: Service[];
@@ -2448,8 +2436,10 @@ function ModelUsageBody({
   return (
     <TooltipProvider delayDuration={ROW_HINT_DELAY_MS}>
       {visibleRows.map((row) => {
-        const label = modelUsageLabel(row.id);
         const model = row.id;
+        const label = modelUsageLabel(model);
+        const openStats =
+          model && onOpenModelStats ? () => onOpenModelStats(model) : undefined;
         // Usage groups by the model sent upstream, which is what a provider's
         // model list names.
         const providers = model
@@ -2462,11 +2452,7 @@ function ModelUsageBody({
                 <span className="flex size-7 items-center justify-center">
                   <UsagePerformanceMeter
                     layout="icon"
-                    onOpenDetails={
-                      onOpenModelStats
-                        ? () => onOpenModelStats(model)
-                        : undefined
-                    }
+                    onOpenDetails={openStats}
                     performance={row.performance}
                     periodLabel={periodLabel}
                     ready={isReady}
@@ -2484,7 +2470,9 @@ function ModelUsageBody({
             barPercent={breakdownShare(row.total_tokens, tokenTotals(rows))}
             cost={model ? costs.get(model) : undefined}
             hint={
-              model ? t("overview.openRecords", { name: label }) : undefined
+              openStats
+                ? t("overview.openModelStats", { name: label })
+                : undefined
             }
             key={row.id ?? "unknown-model"}
             label={label}
@@ -2513,9 +2501,7 @@ function ModelUsageBody({
                 <span aria-hidden="true" className="block size-3.5" />
               )
             }
-            onClick={
-              model ? () => onOpenRecords({ models: [model] }) : undefined
-            }
+            onClick={openStats}
             performance={row.performance}
             requests={row.requests}
             showBar={showBar}

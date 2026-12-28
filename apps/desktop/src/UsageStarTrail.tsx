@@ -42,6 +42,7 @@ import {
 } from "./star-trail-model";
 import {
   hourlyUsageWindow,
+  hourRange,
   localDayKey,
   resolveUsageWindow,
   modelUsageLabel,
@@ -136,11 +137,6 @@ function trailDayLabel(date: string, locale: string = currentLocale()): string {
     dayFormats.set(locale, format);
   }
   return format.format(new Date(year, month - 1, day));
-}
-
-function hourRange(hour: number): string {
-  const pad = (value: number) => `${String(value).padStart(2, "0")}:00`;
-  return `${pad(hour)}–${pad(hour + 1)}`;
 }
 
 /** The fraction of today that has passed, if the window's last day is today. */
