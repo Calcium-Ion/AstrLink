@@ -342,8 +342,9 @@ jobs:
         run: go test ./...
       - name: Time Windows input requests during desktop tests
         if: runner.os == 'Windows'
+        shell: powershell
         env:
-          INPUT_TIMING_MODE: baseline
+          INPUT_TIMING_MODE: desktop
         run: |
           go test -v ./... | Select-String 'INPUT_PROBE|^ok\s|^FAIL|--- FAIL|stalled|panic:'
       - name: Vet and test desktop host with patched NSGo
@@ -531,7 +532,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [alone, loaded, system]
+        mode: [loaded, shell, preflight]
     defaults:
       run:
         working-directory: apps/desktop
@@ -553,13 +554,18 @@ jobs:
             convo/go.mod
             contracts/go.mod
             contracts/go.sum
-      - name: Time the first and subsequent launches under the same image
+      - name: Check native PowerShell prerequisites before parallel testing
+        if: matrix.mode == 'preflight'
+        shell: powershell
         run: |
-          if ($env:INPUT_TIMING_MODE -eq 'alone') {
-            go test -v -count=1 -run '^TestInputSkill$' ./internal/credentialbroker
-          } else {
-            go test -v -count=1 ./internal/agents ./internal/clientconfig/clients ./internal/credentialbroker ./internal/ui | Select-String 'INPUT_PROBE|^ok\s|^FAIL|--- FAIL|stalled|panic:'
-          }
+          $manifest = Get-Content -LiteralPath internal/agents/bundle/astrlink-private-input/manifest.json -Raw | ConvertFrom-Json
+          if ($manifest.name -ne 'astrlink-private-input') { throw 'Wrong input helper' }
+          $manifest.name | ConvertTo-Json -Compress
+          & "$env:SystemRoot\System32\curl.exe" -q --version
+      - name: Time the first and subsequent launches under the same image
+        shell: ${{ matrix.mode == 'shell' && 'powershell' || 'pwsh' }}
+        run: |
+          go test -v -count=1 ./internal/agents ./internal/clientconfig/clients ./internal/credentialbroker ./internal/ui | Select-String 'INPUT_PROBE|^ok\s|^FAIL|--- FAIL|stalled|panic:'
       - name: Repeat on the warm machine
         if: always()
         run: go test -v -count=2 -run '^TestInputSkill$' ./internal/credentialbroker
