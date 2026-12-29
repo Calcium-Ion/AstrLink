@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/QuantumNous/astrlink/core/contract"
@@ -105,29 +106,33 @@ func (f timingTransport) RoundTrip(request *http.Request) (*http.Response, error
 func TestTimingsSeparateHeadersFirstTextAndCompletion(t *testing.T) {
 	for _, interrupted := range []bool{false, true} {
 		t.Run(map[bool]string{false: "completed", true: "interrupted"}[interrupted], func(t *testing.T) {
-			reader := &eventReader{chunks: []string{
-				": heartbeat\n\n",
-				"data: {\"choices\":[{\"delta\":{\"content\":\"OK\"}}]}\n\n",
-				"data: [DONE]\n\n",
-			}, before: func(int) { time.Sleep(20 * time.Millisecond) }}
-			if interrupted {
-				reader.err = io.ErrUnexpectedEOF
-			}
-			forwarder := transport.New(timingTransport(func(*http.Request) (*http.Response, error) {
-				time.Sleep(20 * time.Millisecond)
-				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(reader)}, nil
-			}))
-			service := timingService()
-			result := New(endpoint.NewServiceAuthorizer(nil, nil), forwarder, nil).Test(context.Background(), service, contract.ServiceTestRequest{Protocol: contract.ProtocolOpenAIChat, Model: "test", Stream: true})
-			if result.OK == interrupted || result.ResponseHeadersMS == nil || result.FirstTokenMS == nil || result.Output != "OK" {
-				t.Fatalf("result=%+v", result)
-			}
-			if *result.ResponseHeadersMS < 20 || *result.FirstTokenMS-*result.ResponseHeadersMS < 40 || result.DurationMS-*result.FirstTokenMS < 20 {
-				t.Fatalf("headers=%d first=%d total=%d", *result.ResponseHeadersMS, *result.FirstTokenMS, result.DurationMS)
-			}
-			if interrupted && result.ErrorCode != "interrupted" {
-				t.Fatalf("result=%+v", result)
-			}
+			// Advance the simulated upstream only once the gateway and
+			// decoder have both finished processing the previous chunk.
+			synctest.Test(t, func(t *testing.T) {
+				reader := &eventReader{chunks: []string{
+					": heartbeat\n\n",
+					"data: {\"choices\":[{\"delta\":{\"content\":\"OK\"}}]}\n\n",
+					"data: [DONE]\n\n",
+				}, before: func(int) { time.Sleep(20 * time.Millisecond) }}
+				if interrupted {
+					reader.err = io.ErrUnexpectedEOF
+				}
+				forwarder := transport.New(timingTransport(func(*http.Request) (*http.Response, error) {
+					time.Sleep(20 * time.Millisecond)
+					return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(reader)}, nil
+				}))
+				service := timingService()
+				result := New(endpoint.NewServiceAuthorizer(nil, nil), forwarder, nil).Test(context.Background(), service, contract.ServiceTestRequest{Protocol: contract.ProtocolOpenAIChat, Model: "test", Stream: true})
+				if result.OK == interrupted || result.ResponseHeadersMS == nil || result.FirstTokenMS == nil || result.Output != "OK" {
+					t.Fatalf("result=%+v", result)
+				}
+				if *result.ResponseHeadersMS != 20 || *result.FirstTokenMS != 60 || result.DurationMS != 80 {
+					t.Fatalf("headers=%d first=%d total=%d", *result.ResponseHeadersMS, *result.FirstTokenMS, result.DurationMS)
+				}
+				if interrupted && result.ErrorCode != "interrupted" {
+					t.Fatalf("result=%+v", result)
+				}
+			})
 		})
 	}
 }
