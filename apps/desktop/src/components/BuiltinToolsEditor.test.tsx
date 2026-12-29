@@ -2,6 +2,7 @@
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
+import keenableLogo from "@/assets/keenable-logo.svg";
 import {
   defaultBuiltinTools,
   type BuiltinTools,
@@ -211,6 +212,24 @@ it("offers five direct provider choices and keeps the region, custom address and
   await close("取消");
   expect(changed).not.toHaveBeenCalled();
   expect(action).not.toHaveBeenCalled();
+});
+it("uses the bundled Keenable mark in the service row, picker and search lens", async () => {
+  await renderTools({
+    ...defaultBuiltinTools(),
+    web_search: {
+      enabled: true,
+      backend: "external",
+      base_url: "https://api.keenable.ai",
+    },
+  });
+  const marks = (scope: ParentNode) =>
+    [...scope.querySelectorAll("img")].filter(
+      (img) => img.getAttribute("src") === keenableLogo,
+    );
+  expect(marks(container)).toHaveLength(1);
+  await click("编辑 Keenable");
+  expect(marks(document.querySelector('[role="dialog"]')!)).toHaveLength(2);
+  await close("取消");
 });
 it("suggests distinct names without renaming an existing service", async () => {
   await renderTools({

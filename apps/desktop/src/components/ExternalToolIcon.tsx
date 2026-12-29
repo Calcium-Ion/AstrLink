@@ -1,3 +1,5 @@
+// Official mark from https://app.keenable.ai/favicon.svg
+import keenableLogo from "@/assets/keenable-logo.svg";
 import { searchPreset, type BuiltinToolKind } from "@/builtin-tools-model";
 import {
   DeepSeekColor,
@@ -32,13 +34,13 @@ export function ExternalToolIcon({
       return <TavilyColor size={size} />;
     case "keenable":
       return (
-        <span
+        <img
+          src={keenableLogo}
+          alt=""
           aria-hidden="true"
-          style={{ width: size, height: size, fontSize: size * 0.72 }}
-          className="inline-grid place-items-center rounded-md bg-success-foreground font-bold leading-none text-card"
-        >
-          K
-        </span>
+          width={size}
+          height={size}
+        />
       );
     default:
       return (
