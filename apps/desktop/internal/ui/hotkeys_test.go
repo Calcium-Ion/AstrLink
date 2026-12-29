@@ -146,3 +146,12 @@ func testQuotaHotkeyFailures(t *testing.T, platform core.OS) {
 	f.waitHotkey(t, available, "registered")
 	f.toggleQuotaWithKey(t, available)
 }
+
+func TestApplyQuotaHotkeyAfterShellFinishDoesNotPanic(t *testing.T) {
+	f := silentLoginFixture(t, core.OSWindows, false, "")
+	shell.Current().Finish()
+	f.saveHotkey(t, "alt+f8")
+	if f.a.quotaHotkey.stop != nil || f.a.h.SettingsSnapshot().QuotaPanelHotkey != nil {
+		t.Fatalf("hotkey registered after shell finish: stop=%v status=%+v", f.a.quotaHotkey.stop != nil, f.a.h.SettingsSnapshot().QuotaPanelHotkey)
+	}
+}

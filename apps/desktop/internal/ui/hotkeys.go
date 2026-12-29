@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"context"
+	"errors"
 	"log"
 	"sync"
 
@@ -35,14 +37,18 @@ func (a *App) applyQuotaHotkey() {
 	if key == "" {
 		return
 	}
-	stop, err := shell.Current().RegisterHotKey(key, a.tray.toggleQuotaPanel, func(state desktop.HotKeyState) {
+	app := shell.Current()
+	if app == nil {
+		return
+	}
+	stop, err := app.RegisterHotKey(key, a.tray.toggleQuotaPanel, func(state desktop.HotKeyState) {
 		if state == desktop.HotKeyTaken || state == desktop.HotKeyUnsupported {
 			log.Printf("astrlink: quota panel shortcut %q is %s", key, state)
 		}
 		a.h.SetQuotaPanelHotkeyStatus(host.HotkeyStatus{Shortcut: key, State: state.String()})
 	})
 	if err != nil {
-		if shell.Context().Err() == nil {
+		if !errors.Is(err, context.Canceled) && shell.Context().Err() == nil {
 			log.Printf("astrlink: unable to register quota panel shortcut %q: %v", key, err)
 			a.h.SetQuotaPanelHotkeyStatus(host.HotkeyStatus{Shortcut: key, State: desktop.HotKeyUnsupported.String()})
 		}

@@ -79,6 +79,10 @@ func TestHotKeyCallbackOrderAndShutdown(t *testing.T) {
 			if err := bind(); !errors.Is(err, context.Canceled) {
 				t.Fatalf("registration after shutdown: %v", err)
 			}
+			var stopped *App
+			if stop, err := stopped.RegisterHotKey(key, func() {}, nil); stop != nil || !errors.Is(err, context.Canceled) {
+				t.Fatalf("registration on nil app: %v, %v", stop != nil, err)
+			}
 		})
 	}
 }

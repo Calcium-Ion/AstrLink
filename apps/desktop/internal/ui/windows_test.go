@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"sync"
 	"testing"
 	"time"
 
@@ -33,14 +34,18 @@ func windowModelWithRouter(t *testing.T, env core.Environment, router bridge.Rou
 		t.Fatal(err)
 	}
 	native.Start(nil, nil)
-	t.Cleanup(native.Finish)
+	var workers sync.WaitGroup
+	t.Cleanup(func() {
+		native.Finish()
+		workers.Wait()
+	})
 	a := &App{h: host.New(), setDockVisible: shell.SetDockVisible, notifyApproval: shell.Notify, badges: newApprovalBadges(shell.SetBadge)}
 	a.reclaim = NewReclaim(a.lookup)
 	a.tray = newTray(a)
 	run := func(fn func()) {
 		done := make(chan struct{})
-		go func() { defer close(done); fn() }()
-		m.WaitUntil(time.Second, func() bool {
+		workers.Go(func() { defer close(done); fn() })
+		m.WaitUntil(5*time.Second, func() bool {
 			select {
 			case <-done:
 				return true

@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"context"
 	"errors"
 	"sync"
 
@@ -15,6 +16,9 @@ import (
 // Both callbacks run in order with tray clicks. Call the returned stop from a
 // worker to release the binding before shutdown.
 func (a *App) RegisterHotKey(shortcut string, pressed func(), changed func(desktop.HotKeyState)) (func(), error) {
+	if a == nil {
+		return nil, context.Canceled
+	}
 	if pressed == nil {
 		return nil, errors.New("missing global shortcut handler")
 	}
