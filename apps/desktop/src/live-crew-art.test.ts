@@ -245,6 +245,70 @@ function hashes() {
 
 describe("baked girl art", () => {
   it.each(CLIENTS)(
+    "keeps the %s portrait and tools inside the cache crop",
+    (client) => {
+      const hat = hardHat({
+        color: palette.yellow,
+        light: palette.yellowLight,
+        shade: palette.shade,
+      });
+      const samples: [Pose, boolean?][] = [
+        [standPose(0, 0, true)],
+        [walkPose(1, 0, 0).pose],
+        [crewTypePose(0, 0, true)],
+        [{ ...hammerPose(0, 0, palette, false, true).pose, onHead: [hat] }],
+        [lyingPose(0, false), true],
+      ];
+      for (const face of [1, -1])
+        for (const [pose, lie] of samples) {
+          const shapes: string[] = [];
+          const pen: Pick<
+            Pen,
+            "palette" | "m" | "stamp" | "trace" | "rectsOf"
+          > = {
+            palette,
+            m: 2,
+            stamp: (_key, _x, _y, box, paint) => {
+              const crop = paint(pen as Pen)!;
+              const ink = new Resvg(
+                `<svg xmlns="http://www.w3.org/2000/svg">${shapes.join("")}</svg>`,
+                { font: { loadSystemFonts: false } },
+              ).getBBox()!;
+              expect(crop[0]).toBeLessThanOrEqual(ink.x + 0.001);
+              expect(crop[1]).toBeLessThanOrEqual(ink.y + 0.001);
+              expect(crop[2]).toBeGreaterThanOrEqual(ink.x + ink.width - 0.001);
+              expect(crop[3]).toBeGreaterThanOrEqual(
+                ink.y + ink.height - 0.001,
+              );
+              expect(crop[2] - crop[0]).toBeLessThan(box[2] - box[0]);
+            },
+            trace: (part, _inks, matrix) => {
+              shapes.push(`<g transform="matrix(${matrix.join(" ")})">`);
+              for (const { d } of part) shapes.push(`<path d="${d}"/>`);
+              shapes.push("</g>");
+            },
+            rectsOf: (_color, rects) => {
+              for (const [x, y, w, h] of rects)
+                shapes.push(
+                  `<rect x="${x}" y="${y}" width="${w}" height="${h}"/>`,
+                );
+            },
+          };
+          drawGirl(
+            pen as Pen,
+            client,
+            0,
+            0,
+            spriteOf(client).u,
+            face,
+            pose,
+            lie,
+          );
+        }
+    },
+  );
+
+  it.each(CLIENTS)(
     "keeps both %s hands above the keys and alternates presses",
     (client) => {
       const pen = { m: 1, palette, stamp: () => {} } as unknown as Pen;

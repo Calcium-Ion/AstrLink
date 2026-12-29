@@ -269,6 +269,15 @@ interface Stamp {
 /** Bitmaps a pen has drawn once and blits since, least recently used first. */
 class Stamps {
   private readonly map = new Map<string, Stamp>();
+  private bytes = 0;
+
+  constructor(readonly byteLimit = Infinity) {}
+
+  private cost({ canvas }: Stamp) {
+    return canvas && this.byteLimit < Infinity
+      ? canvas.width * canvas.height * 4
+      : 0;
+  }
 
   get(key: string): Stamp | undefined {
     const stamp = this.map.get(key);
@@ -279,23 +288,47 @@ class Stamps {
     return stamp;
   }
 
+  take(key: string) {
+    const stamp = this.map.get(key);
+    if (stamp) {
+      this.map.delete(key);
+      this.bytes -= this.cost(stamp);
+    }
+    return stamp;
+  }
+
   set(key: string, stamp: Stamp) {
+    const bytes = this.cost(stamp);
+    // An oversized bitmap can still be drawn once without evicting the cache.
+    if (bytes > this.byteLimit) return;
+    this.take(key);
     this.map.set(key, stamp);
-    if (this.map.size <= STAMP_LIMIT) return;
-    for (const old of this.map.keys()) {
+    this.bytes += bytes;
+    if (this.map.size <= STAMP_LIMIT && this.bytes <= this.byteLimit) return;
+    const count =
+      this.map.size > STAMP_LIMIT ? STAMP_LIMIT * 0.75 : STAMP_LIMIT;
+    for (const [old, entry] of this.map) {
+      this.bytes -= this.cost(entry);
       this.map.delete(old);
-      if (this.map.size <= STAMP_LIMIT * 0.75) break;
+      if (this.map.size <= count && this.bytes <= this.byteLimit) break;
     }
   }
 }
 
 const STAMP_LIMIT = 480;
 
-function bitmap(width: number, height: number) {
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, width);
-  canvas.height = Math.max(1, height);
+function bitmap(
+  width: number,
+  height: number,
+  reuse?: HTMLCanvasElement | null,
+) {
+  const canvas = reuse ?? document.createElement("canvas");
+  if (!reuse) {
+    canvas.width = Math.max(1, width);
+    canvas.height = Math.max(1, height);
+  }
   const g = canvas.getContext("2d");
+  if (reuse) g?.clearRect(0, 0, width, height);
   return g ? { canvas, g } : null;
 }
 
@@ -341,6 +374,8 @@ export class Pen {
       ox?: number;
       oy?: number;
       host?: Element | null;
+      /** Opt in to trimming and budgeting cached bitmaps in the live crew. */
+      stampBytes?: number;
     },
   ) {
     this.g = g;
@@ -353,7 +388,7 @@ export class Pen {
     this.ox = options.ox ?? 0;
     this.oy = options.oy ?? 0;
     this.host = options.host ?? null;
-    this.stamps = new Stamps();
+    this.stamps = new Stamps(options.stampBytes);
     this.widths = new Map();
   }
 
@@ -490,14 +525,15 @@ export class Pen {
   /**
    * Draws what `paint` draws around the origin, within `box`, with the
    * origin at logical (x, y) rounded. `key` names the drawing; the first
-   * call draws it into a bitmap that later calls blit.
+   * call draws it into a bitmap that later calls blit. A painter can
+   * return the occupied bounds to trim its cached bitmap after painting.
    */
   stamp(
     key: string,
     x: number,
     y: number,
     box: Box,
-    paint: (pen: Pen) => void,
+    paint: (pen: Pen) => Box | void,
   ) {
     const dx = Math.round(x) * this.m + this.ox;
     const dy = Math.round(y) * this.m + this.oy;
@@ -517,30 +553,53 @@ export class Pen {
     }
   }
 
-  private draw(box: Box, fx: number, fy: number, paint: (pen: Pen) => void) {
+  private draw(
+    box: Box,
+    fx: number,
+    fy: number,
+    paint: (pen: Pen) => Box | void,
+  ) {
     const m = this.m;
     const x = Math.ceil(-box[0] * m) + 1;
     const y = Math.ceil(-box[1] * m) + 1;
-    const made = bitmap(
-      x + Math.ceil(box[2] * m) + 2,
-      y + Math.ceil(box[3] * m) + 2,
+    const width = x + Math.ceil(box[2] * m) + 2;
+    const height = y + Math.ceil(box[3] * m) + 2;
+    // WebKit antialiasing depends on both the origin and the size of the
+    // surface. Paint at the original size and trim only whole device pixels.
+    const workKey =
+      this.stamps.byteLimit < Infinity ? `work|${width}|${height}` : null;
+    const reused = workKey ? this.stamps.take(workKey)?.canvas : null;
+    const made = bitmap(width, height, reused);
+    if (!made) return { canvas: null, x, y };
+    const { canvas, g } = made;
+    const bounds = paint(
+      new Pen(g, {
+        m,
+        dpr: this.dpr,
+        W: this.W,
+        H: this.H,
+        font: this.font,
+        palette: this.palette,
+        ox: x + fx,
+        oy: y + fy,
+        host: this.host,
+      }),
     );
-    if (made) {
-      paint(
-        new Pen(made.g, {
-          m,
-          dpr: this.dpr,
-          W: this.W,
-          H: this.H,
-          font: this.font,
-          palette: this.palette,
-          ox: x + fx,
-          oy: y + fy,
-          host: this.host,
-        }),
-      );
-    }
-    return { canvas: made?.canvas ?? null, x, y };
+    const full = { canvas, x, y };
+    if (!bounds || !workKey) return full;
+    // Keep the stamp's original one-pixel bleed and fractional placement.
+    const [l, t, r, b] = bounds;
+    const left = Math.max(0, x + Math.floor(l * m) - 1);
+    const top = Math.max(0, y + Math.floor(t * m) - 1);
+    const w = Math.min(width, x + Math.ceil(r * m) + 2) - left;
+    const h = Math.min(height, y + Math.ceil(b * m) + 2) - top;
+    if (w <= 0 || h <= 0 || (w === width && h === height)) return full;
+    const trimmed = bitmap(w, h);
+    if (!trimmed) return full;
+    trimmed.g.drawImage(canvas, left, top, w, h, 0, 0, w, h);
+    // Temporary surfaces share the same LRU and memory budget as the results.
+    this.stamps.set(workKey, full);
+    return { canvas: trimmed.canvas, x: x - left, y: y - top };
   }
 
   /** A vertical fade of `color` from alpha `top` down to `bottom`. */

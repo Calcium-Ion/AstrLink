@@ -1425,6 +1425,25 @@ function drawMini(
     };
     // Coordinates in the drawing are relative to her center and soles.
     const k = (FOOT / art.height) * scale;
+    const headTop = headY * scale - art.bottom * k;
+    // The source drawings fit between 0 and twice their center column.
+    // Add the tail's swing, the seated drop and the rotated sleeping pose.
+    const sway = (pose.sway ?? 0) / FINE.k;
+    const half = art.cx * k;
+    const tail = parts.tail ? f * sway * scale : 0;
+    let left = -half + Math.min(0, tail);
+    let right = half + Math.max(0, tail);
+    let top = headTop;
+    // Seated feet stay at the baseline, but the Codex tail hangs one unit lower.
+    let bottom = (perch ? drop : pose.sit ? 1 : 0) * scale;
+    if (lie) {
+      const x0 = -f * (top + (scale * FOOT) / 2);
+      const x1 = -f * (bottom + (scale * FOOT) / 2);
+      top = (left - 14 * scale) * 0.62;
+      bottom = (right - 14 * scale) * 0.62;
+      left = Math.min(x0, x1);
+      right = Math.max(x0, x1);
+    }
     const put = (name: string, x = 0, y = drop, clip?: TraceClip) => {
       const part = parts[name];
       if (part)
@@ -1432,7 +1451,7 @@ function drawMini(
           part,
           art.paint,
           k,
-          x * scale - art.cx * k,
+          x * scale - half,
           y * scale - art.bottom * k,
           clip,
         );
@@ -1447,16 +1466,20 @@ function drawMini(
         const py = grid.rOf(i) * u + y * scale;
         let list = colors.get(ink);
         if (!list) colors.set(ink, (list = []));
-        list.push(
-          lie
-            ? [
-                -f * (py + (scale * FOOT) / 2 + u),
-                (px - 14 * scale) * 0.62,
-                u,
-                u * 0.62,
-              ]
-            : [px, py, u, u],
-        );
+        const rect = lie
+          ? [
+              -f * (py + (scale * FOOT) / 2 + u),
+              (px - 14 * scale) * 0.62,
+              u,
+              u * 0.62,
+            ]
+          : [px, py, u, u];
+        // Include actual sampled sleeves, hands, tools and their outlines.
+        left = Math.min(left, rect[0]);
+        top = Math.min(top, rect[1]);
+        right = Math.max(right, rect[0] + rect[2]);
+        bottom = Math.max(bottom, rect[1] + rect[3]);
+        list.push(rect);
       };
       for (const i of layer.keys())
         for (const j of [i - 1, i + 1, i - grid.w, i + grid.w])
@@ -1481,7 +1504,7 @@ function drawMini(
       cells(sleeve);
     };
 
-    put("tail", (pose.sway ?? 0) / FINE.k, drop - (pose.tail ?? 0) / FINE.k);
+    put("tail", sway, drop - (pose.tail ?? 0) / FINE.k);
     for (const a of arms) if (a.hand.back) drawArm(a);
     if (!pose.sit || perch) {
       const [far, near] = pose.legs ?? [0, 0];
@@ -1509,9 +1532,8 @@ function drawMini(
     const head = (name: string) => put(name, 0, headY);
     const hat =
       !lie && pose.onHead?.[0]?.kind === "hardHat" ? art.hardHat : undefined;
-    const top = headY * scale - art.bottom * k;
     // Tuck the curl above row 85 under the shell. Both masks travel with the head.
-    put("head", 0, headY, hat ? { top: top + 85 * k } : undefined);
+    put("head", 0, headY, hat ? { top: headTop + 85 * k } : undefined);
     for (const side of ["far", "near"]) {
       const eyes = side === "far" && look.wink ? "closed" : look.eyes;
       const shape =
@@ -1538,7 +1560,7 @@ function drawMini(
       p.trace(
         hatArt.paths,
         { ...hatArt.paint, ink: pal.K },
-        [f * k * hat.scaleX, 0, 0, k, 0, top + hat.y * k],
+        [f * k * hat.scaleX, 0, 0, k, 0, headTop + hat.y * k],
         hat.halfWidth ? { halfWidth: hat.halfWidth * k } : undefined,
       );
       put("head", 0, headY, hat.front);
@@ -1547,6 +1569,7 @@ function drawMini(
     if (atRest) put("arms");
     for (const a of arms) if (!a.hand.back && inFront(a.hand)) drawArm(a);
     props(pose.over);
+    return [left, top, right, bottom];
   });
   const point = ({ x, y }: P) => unitPx(cx, fy, scale, f, x, y);
   if (typing)
