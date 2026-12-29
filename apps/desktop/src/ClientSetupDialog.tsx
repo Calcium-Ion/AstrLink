@@ -55,6 +55,11 @@ import {
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -84,6 +89,7 @@ import {
   availableModels,
   configAttention,
   configModels,
+  gatewayModelId,
   writesConfig,
   type ClientCatalog,
   type ClientCatalogEntry,
@@ -101,7 +107,9 @@ import {
 } from "./client-config-model";
 import {
   checkedByDefault,
+  clientCandidates,
   clientMatches,
+  clientNeedsStreaming,
   defaultModel,
   draftModels,
   draftProblem,
@@ -752,12 +760,7 @@ function DesktopClientSetupDialog({
       Object.fromEntries(
         entries.map((entry) => [
           entry.id,
-          modelCandidates(
-            catalog,
-            entry.protocols,
-            conversionEngine,
-            entry.id === "pi",
-          ),
+          clientCandidates(catalog, entry, conversionEngine),
         ]),
       ) as Record<ClientConfigClient, string[]>,
     [catalog, conversionEngine, entries],
@@ -785,7 +788,7 @@ function DesktopClientSetupDialog({
           model,
           entry.protocols,
           conversionEngine,
-          entry.id === "pi",
+          clientNeedsStreaming(entry.id),
         )
       : (entry.protocols[0] ?? "openai.chat");
   const protocolOfClient = (client: ClientConfigClient, model: string) => {
@@ -900,6 +903,7 @@ function DesktopClientSetupDialog({
     initialDraft(
       {
         client: status.client,
+        token_id: status.token_id,
         models: available
           ? Object.fromEntries(
               Object.entries(status.models).filter(
@@ -907,7 +911,7 @@ function DesktopClientSetupDialog({
                   typeof value !== "string" ||
                   key === "reasoningEffort" ||
                   key === "defaultProtocol" ||
-                  available.has(value),
+                  available.has(gatewayModelId(status.client, value)),
               ),
             )
           : status.models,
@@ -1149,11 +1153,14 @@ function DesktopClientSetupDialog({
     selectedHome !== null &&
     (addresses.size > 0 ||
       selectedHome.places.some((s) => s.network_ip || ipOf(s)));
-  // In a stacked layout keep the list available for initial selection.
-  // Let the user expand it again while editing an address or reviewing a diff.
+  // In a stacked layout keep the list available for initial selection,
+  // then give the Claude model editors the full pane once checked.
   const canFoldClients =
     selectedHome !== null &&
     (tab === "changes" ||
+      ((selectedHome.entry.id === "claude" ||
+        selectedHome.entry.id === "claude_desktop") &&
+        selectedHome.places.some(isChecked)) ||
       (hasAddressChoices &&
         selectedHome.places.some((s) => isChecked(s) || ipOf(s))));
   const foldClients = canFoldClients && !clientsOpen;
@@ -1329,27 +1336,27 @@ function DesktopClientSetupDialog({
   // survive; each provider gets one patch for every entry it needs.
   const enableEntries = async (items: Planned[]): Promise<boolean> => {
     // Recheck each model against the fresh provider, including its aliases.
-    // Pi also needs the selected entry to stream.
+    // Clients that stream every turn also need a streaming entry.
     const needed = new Map<
       string,
       { service: Service; entries: Map<string, Map<string, boolean>> }
     >();
     for (const item of items) {
       const models = item.models ?? {};
-      for (const model of configModels(models)) {
+      for (const model of configModels(item.status.client, models)) {
         const protocol =
           (models.modelProtocols && Object.hasOwn(models.modelProtocols, model)
             ? models.modelProtocols[model]
             : undefined) ??
           models.defaultProtocol ??
           protocolOfClient(item.status.client, model);
-        const pi = item.status.client === "pi";
+        const needsStreaming = clientNeedsStreaming(item.status.client);
         const entry = requiredEntry(
           catalog,
           model,
           protocol,
           conversionEngine,
-          pi,
+          needsStreaming,
         );
         if (!entry) continue;
         const current = needed.get(entry.service.id) ?? {
@@ -1360,7 +1367,7 @@ function DesktopClientSetupDialog({
           current.entries.get(protocol) ?? new Map<string, boolean>();
         modelRequirements.set(
           model,
-          pi || modelRequirements.get(model) === true,
+          needsStreaming || modelRequirements.get(model) === true,
         );
         current.entries.set(protocol, modelRequirements);
         needed.set(entry.service.id, current);
@@ -2263,6 +2270,7 @@ function DesktopClientSetupDialog({
     const writable = places.filter(placeWritable);
     const addressPlaces = writable.filter(
       (status) =>
+        status.client !== "claude_desktop" &&
         inferenceURL &&
         (addresses.size || status.network_ip || ipOf(status)) &&
         (writable.length === 1 || isChecked(status) || ipOf(status)),
@@ -2494,6 +2502,53 @@ function DesktopClientSetupDialog({
     </div>
   );
 
+  const configPaths = (lead: ClientConfigStatus) => {
+    const many = lead.paths.length > 2;
+    const files = lead.paths.map((path, index) => (
+      <span key={path} className="inline-flex min-w-0 items-center gap-1">
+        <code
+          className={cn(
+            "min-w-0 font-mono text-foreground",
+            many ? "break-all" : "truncate",
+          )}
+        >
+          {homePath(path, lead.home)}
+        </code>
+        {lead.exists[index] === false ? (
+          <span className="shrink-0">{t("clientSetup.newFile")}</span>
+        ) : null}
+      </span>
+    ));
+    const icon = <FileText aria-hidden="true" className="size-3.5 shrink-0" />;
+    return (
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3.5 gap-y-1.5 text-xs text-muted-foreground">
+        {many ? (
+          <Popover>
+            <PopoverTrigger asChild>
+              <Button size="xs" variant="ghost" type="button">
+                {icon}
+                {t("clientSetup.configFiles", { count: lead.paths.length })}
+                <ChevronDown aria-hidden="true" />
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent
+              align="start"
+              className="z-110 grid w-[min(30rem,calc(100vw-2rem))] gap-2 text-xs text-muted-foreground"
+            >
+              {files}
+            </PopoverContent>
+          </Popover>
+        ) : (
+          <>
+            {icon}
+            {files}
+          </>
+        )}
+        {helpFor(lead.client)}
+      </div>
+    );
+  };
+
   const homePane = (home: Extract<Selected, { kind: "home" }>) => {
     const { lead, places } = home;
     const title = placeLabel(lead.client, lead.wsl);
@@ -2549,25 +2604,9 @@ function DesktopClientSetupDialog({
         )}
         <div className="min-h-0 flex-1 overflow-y-auto px-5 pt-0.5 pb-4">
           <div className="@container/pane grid content-start gap-3.5">
-            {tab === "settings" && places.length === 1 ? (
-              <div className="flex min-w-0 flex-wrap items-center gap-x-3.5 gap-y-1.5 text-xs text-muted-foreground">
-                <FileText aria-hidden="true" className="size-3.5 shrink-0" />
-                {lead.paths.map((path, index) => (
-                  <span
-                    key={path}
-                    className="inline-flex min-w-0 items-center gap-1"
-                  >
-                    <code className="min-w-0 truncate font-mono text-foreground">
-                      {homePath(path, lead.home)}
-                    </code>
-                    {lead.exists[index] === false ? (
-                      <span>{t("clientSetup.newFile")}</span>
-                    ) : null}
-                  </span>
-                ))}
-                {helpFor(lead.client)}
-              </div>
-            ) : null}
+            {tab === "settings" && places.length === 1
+              ? configPaths(lead)
+              : null}
             {error ? (
               <FormMessage tone="error">
                 {error.message}

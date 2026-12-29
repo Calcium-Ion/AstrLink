@@ -2,6 +2,7 @@ package clients
 
 import (
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/QuantumNous/astrlink/desktop/internal/agents"
@@ -13,6 +14,15 @@ import (
 // `settings.json`, strict JSON.
 
 var Claude = cc.Register(claude{})
+
+const (
+	claudeCompactWindow = "env.CLAUDE_CODE_AUTO_COMPACT_WINDOW"
+	claudeDisable1M     = "env.CLAUDE_CODE_DISABLE_1M_CONTEXT"
+)
+
+// Only Sonnet and Opus 4.6 need the opt-in variant. Newer models have
+// native 1M windows but may compact early unless the window is set too.
+var claudeOptIn1M = regexp.MustCompile(`(?i)(?:^(?:opus|sonnet)$|(?:^|[^a-z0-9])(?:opus|sonnet)[-.]4[-.]6(?:$|[^a-z0-9]))`)
 
 // ClaudeModelKeys are Claude Code's model settings, by the Models field
 // each comes from.
@@ -73,10 +83,19 @@ func (claude) ConnectionKeys() []string {
 
 func (claude) CurrentModels(config *cc.Config) cc.CurrentModels {
 	var models cc.CurrentModels
+	window, _ := config.String(claudeCompactWindow)
+	models.Claude1M = window == "1000000" || strings.EqualFold(window, "1m")
 	for _, key := range ClaudeModelKeys {
 		if model, ok := config.Model(key[1]); ok {
+			if strings.HasSuffix(strings.ToLower(model), "[1m]") {
+				models.Claude1M = true
+			}
 			models.Set(key[0], model)
 		}
+	}
+	disabled, _ := config.String(claudeDisable1M)
+	if disabled == "1" || strings.EqualFold(disabled, "true") {
+		models.Claude1M = false
 	}
 	return models
 }
@@ -90,8 +109,19 @@ func (c claude) DesiredKeys(connection *cc.Connection, _ cc.Catalog) []cc.Settin
 	}
 	for _, key := range ClaudeModelKeys {
 		if model, ok := connection.Model(key[0]); ok {
+			if connection.Claude1M && claudeOptIn1M.MatchString(model) && !strings.HasSuffix(strings.ToLower(model), "[1m]") {
+				model += "[1m]"
+			}
 			keys = append(keys, cc.Setting{Key: key[1], Value: model})
 		}
+	}
+	// Keep these outside the takeover group so turning the switch off
+	// restores previous user settings, including a custom compact window.
+	if connection.Claude1M {
+		keys = append(keys,
+			cc.Setting{Key: claudeCompactWindow, Value: "1000000"},
+			cc.Setting{Key: claudeDisable1M, Value: "0"},
+		)
 	}
 	return keys
 }

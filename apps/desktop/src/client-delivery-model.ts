@@ -1,5 +1,6 @@
 import {
   availableModels,
+  gatewayModelId,
   maxPiLimit,
   maxListModels,
   type BuiltinClient,
@@ -23,7 +24,7 @@ import {
 } from "./service-model";
 
 /**
- * The protocol each of the first six clients sends, for their manual
+ * The protocol each of the six built-in clients sends, for their manual
  * snippets. The dialog reads every client's protocols from the catalog.
  */
 export const builtinClientProtocols: Record<BuiltinClient, string> = {
@@ -99,7 +100,7 @@ function upstreamProtocol(service: Service, model: string) {
   );
 }
 
-/** Pi streams every request, including when the gateway converts it. */
+/** A streaming client needs a compatible route even during conversion. */
 function supportsStreamingModel(
   service: Service,
   model: string,
@@ -224,6 +225,33 @@ export function modelCandidates(
   ];
 }
 
+export function clientNeedsStreaming(client: ClientConfigClient) {
+  return client === "pi" || client === "claude_desktop";
+}
+
+/** Desktop discovers Claude IDs. Aliases can still be entered explicitly. */
+export function clientCandidates(
+  catalog: ModelCatalog,
+  entry: Pick<ClientCatalogEntry, "id" | "protocols">,
+  engine: ConversionEngineCapability | null | undefined,
+) {
+  const ids = modelCandidates(
+    catalog,
+    entry.protocols,
+    engine,
+    clientNeedsStreaming(entry.id),
+  );
+  // Claude Code strips [1m] before routing. A suffixed catalog entry
+  // alone cannot serve the base ID, or opt the user in during auto-fill.
+  if (entry.id !== "claude" && entry.id !== "claude_desktop") return ids;
+  return ids.filter(
+    (id) =>
+      !/\[1m\]$/i.test(id) &&
+      (entry.id === "claude" ||
+        /\bclaude[-.](sonnet|opus|haiku|fable)\b/i.test(id)),
+  );
+}
+
 /** On a multi-protocol gateway such as New API, use the model's family. */
 function familyProtocol(
   model: string,
@@ -336,15 +364,20 @@ export function newestModel(
 /** Claude Code's tiers filled with each family's newest model. */
 export function autoFillClaude(
   candidates: readonly string[],
-): Pick<ModelDraft, "model" | "haikuModel" | "sonnetModel" | "opusModel"> {
+): Pick<
+  ModelDraft,
+  "model" | "haikuModel" | "sonnetModel" | "opusModel" | "fableModel"
+> {
   const haiku = newestModel(candidates, "haiku") ?? "";
   const sonnet = newestModel(candidates, "sonnet") ?? "";
   const opus = newestModel(candidates, "opus") ?? "";
+  const fable = newestModel(candidates, "fable") ?? "";
   return {
-    model: sonnet || opus || haiku,
+    model: sonnet || opus || haiku || fable,
     haikuModel: haiku,
     sonnetModel: sonnet,
     opusModel: opus,
+    fableModel: fable,
   };
 }
 
@@ -406,11 +439,7 @@ export function defaultModel(
   const name = first.toLowerCase().split("/").pop() ?? "";
   const kind = services.find((service) => service.models.includes(first))?.kind;
   if (/^claude\b/.test(name) || kind === "anthropic") {
-    return (
-      autoFillClaude(candidates).model ||
-      newestModel(candidates, "fable") ||
-      first
-    );
+    return autoFillClaude(candidates).model || first;
   }
   if (name.startsWith("gemini-") || kind === "gemini") {
     return newestGemini(candidates) ?? first;
@@ -428,6 +457,7 @@ export interface ModelDraft {
   opusModel: string;
   fableModel: string;
   subagentModel: string;
+  claude1m: boolean;
   /** Blank leaves Codex's default. */
   reasoningEffort: string;
   /** Null follows the default list; see `listSelection`. */
@@ -447,13 +477,27 @@ export const claudeTiers = [
   "subagentModel",
 ] as const;
 
+/** Turning the switch off also removes legacy, manually typed suffixes. */
+export function claudeWindowEdit(
+  draft: ModelDraft,
+  checked: boolean,
+): Partial<ModelDraft> {
+  const patch: Partial<ModelDraft> = { claude1m: checked };
+  if (!checked) {
+    for (const key of ["model", ...claudeTiers] as const)
+      patch[key] = gatewayModelId("claude", draft[key].trim());
+  }
+  return patch;
+}
+
 /**
  * The form a place starts from: the models its config holds now; else
  * `defaultModel` of the candidates `services` offer, and for Claude Code
  * each family's newest model.
  */
 export function initialDraft(
-  status: Pick<ClientConfigStatus, "client" | "models">,
+  status: Pick<ClientConfigStatus, "client" | "models"> &
+    Partial<Pick<ClientConfigStatus, "token_id">>,
   candidates: readonly string[],
   services: readonly Pick<Service, "kind" | "models">[] = [],
 ): ModelDraft {
@@ -467,6 +511,7 @@ export function initialDraft(
     opusModel: current.opusModel ?? "",
     fableModel: current.fableModel ?? "",
     subagentModel: current.subagentModel ?? "",
+    claude1m: current.claude1m ?? false,
     reasoningEffort: current.reasoningEffort ?? "",
     models: null,
     defaultProtocol: current.defaultProtocol ?? "",
@@ -480,8 +525,19 @@ export function initialDraft(
     );
     return holds ? draft : { ...draft, ...autoFillClaude(candidates) };
   }
+  if (status.client === "claude_desktop" && !draft.model) {
+    // An existing profile with no pinned models uses /v1/models discovery.
+    if (status.token_id && !current.models?.length)
+      return { ...draft, models: [] };
+    draft.model = autoFillClaude(candidates).model;
+  }
   if (!draft.model) draft.model = defaultModel(candidates, services);
   return draft;
+}
+
+/** Clients whose switchable list also counts the default model. */
+function listsDefault(client: ClientConfigClient) {
+  return client === "codex" || client === "pi" || client === "claude_desktop";
 }
 
 /**
@@ -497,7 +553,7 @@ export function listSelection(
 ): string[] {
   if (draft.models) return draft.models;
   const current = status.models.models;
-  if (!current && (status.client === "codex" || status.client === "pi")) {
+  if (!current && listsDefault(status.client)) {
     // Reserve places for explicit Pi overrides even when their models cannot
     // use the new default entry. The remaining places follow its candidates.
     const selected = new Set(
@@ -554,11 +610,12 @@ export function draftProblem(
   list: readonly string[] = draft.models ?? [],
 ): "model" | "limits" | "list" | null {
   if (
-    (client === "codex" || client === "pi") &&
+    listsDefault(client) &&
     new Set([draft.model.trim(), ...list].filter(Boolean)).size > maxListModels
   )
     return "list";
-  if (client !== "claude" && !draft.model.trim()) return "model";
+  if (client !== "claude" && client !== "claude_desktop" && !draft.model.trim())
+    return "model";
   if (
     client === "pi" &&
     (piLimit(draft.contextWindow) === null || piLimit(draft.maxTokens) === null)
@@ -578,21 +635,22 @@ export function draftModels(
   const client = entry.id;
   const model = draft.model.trim();
   if (client === "claude") {
-    return Object.fromEntries(
+    const models: ClientConfigModels = Object.fromEntries(
       (["model", ...claudeTiers] as const)
         .map((key) => [key, draft[key].trim()])
         .filter(([, value]) => value),
     );
+    if (draft.claude1m) models.claude1m = true;
+    return models;
   }
   const models: ClientConfigModels = { model };
   if (client === "codex" && draft.reasoningEffort) {
     models.reasoningEffort = draft.reasoningEffort;
   }
   if (entry.list)
-    models.models =
-      client === "codex" || client === "pi"
-        ? [...new Set([model, ...list].filter(Boolean))]
-        : [...list];
+    models.models = listsDefault(client)
+      ? [...new Set([model, ...list].filter(Boolean))]
+      : [...list];
   if (client === "pi") {
     for (const key of ["contextWindow", "maxTokens"] as const) {
       const tokens = piLimit(draft[key]);

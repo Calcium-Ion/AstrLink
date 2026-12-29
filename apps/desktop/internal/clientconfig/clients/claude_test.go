@@ -9,6 +9,74 @@ import (
 	cc "github.com/QuantumNous/astrlink/desktop/internal/clientconfig"
 )
 
+func TestClaude1MSelectsOnlyOptInVariantsAndRestoresCompaction(t *testing.T) {
+	const original = `{"env":{"EDITOR":"vim","CLAUDE_CODE_AUTO_COMPACT_WINDOW":"180000","CLAUDE_CODE_DISABLE_1M_CONTEXT":"1"}}`
+	input := cc.Models{
+		Model: some("claude-sonnet-4-6"), SonnetModel: some("claude-sonnet-4-6[1m]"),
+		OpusModel: some("claude-opus-5-5"), FableModel: some("claude-fable-5-2"),
+		HaikuModel: some("claude-haiku-4-5"), SubagentModel: some("provider/claude-opus-4.6-20260101"),
+		Claude1M: true,
+	}
+	if _, err := cc.Select(&input, ClaudeDesktop); err == nil {
+		t.Fatal("accepted a CLI-only option for Desktop")
+	}
+	selected, err := cc.Select(&input, Claude)
+	if err != nil {
+		t.Fatal(err)
+	}
+	on := selected.Connection("", "token_01", token, origin)
+	plan := planWrite(t, Claude, texts(original), on, nil)
+	sameStrings(t, plan.Conflicts, claudeCompactWindow, claudeDisable1M)
+	sameJSON(t, plan.Contents[0], `{"env":{
+		"EDITOR":"vim", "ANTHROPIC_BASE_URL":"`+origin+`", "ANTHROPIC_AUTH_TOKEN":"`+token+`",
+		"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"1000000", "CLAUDE_CODE_DISABLE_1M_CONTEXT":"0",
+		"ANTHROPIC_MODEL":"claude-sonnet-4-6[1m]", "ANTHROPIC_DEFAULT_SONNET_MODEL":"claude-sonnet-4-6[1m]",
+		"ANTHROPIC_DEFAULT_OPUS_MODEL":"claude-opus-5-5", "ANTHROPIC_DEFAULT_FABLE_MODEL":"claude-fable-5-2",
+		"ANTHROPIC_DEFAULT_HAIKU_MODEL":"claude-haiku-4-5", "CLAUDE_CODE_SUBAGENT_MODEL":"provider/claude-opus-4.6-20260101[1m]"
+	}}`)
+	current := cc.CurrentModelsOf(Claude, texts(plan.Contents[0]))
+	if !current.Claude1M || *current.Model != "claude-sonnet-4-6[1m]" {
+		t.Fatalf("reopened: %+v", current)
+	}
+	rewrite := planWrite(t, Claude, texts(plan.Contents[0]), on, plan.Record)
+	sameStrings(t, rewrite.Conflicts)
+	sameJSON(t, rewrite.Contents[0], plan.Contents[0])
+	off := planWrite(t, Claude, texts(plan.Contents[0]), connection(models("model", "claude-sonnet-4-6")), plan.Record)
+	sameStrings(t, off.Conflicts)
+	sameJSON(t, off.Contents[0], `{"env":{
+		"EDITOR":"vim", "ANTHROPIC_BASE_URL":"`+origin+`", "ANTHROPIC_AUTH_TOKEN":"`+token+`",
+		"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"180000", "CLAUDE_CODE_DISABLE_1M_CONTEXT":"1", "ANTHROPIC_MODEL":"claude-sonnet-4-6"
+	}}`)
+	if cc.CurrentModelsOf(Claude, texts(off.Contents[0])).Claude1M {
+		t.Fatal("1M still enabled")
+	}
+	sameJSON(t, planRemove(t, Claude, texts(off.Contents[0]), off.Record)[0].Contents, original)
+}
+
+func TestClaude1MCurrentAndLegacySettings(t *testing.T) {
+	for _, model := range []string{"claude-opus-4-6", "us.anthropic.claude-sonnet-4-6-v1:0", "sonnet", "opus"} {
+		choice := connection(models("model", model))
+		choice.Claude1M = true
+		plan := planWrite(t, Claude, texts(missing), choice, nil)
+		if value := at(decode(t, plan.Contents[0]), "env", "ANTHROPIC_MODEL"); value != model+"[1m]" {
+			t.Fatalf("%s: %v", model, value)
+		}
+	}
+	for _, model := range []string{"claude-opus-4-7", "claude-sonnet-5-6", "claude-sonnet-4-60", "claude-haiku-5-5", "custom", "other[1m]"} {
+		choice := connection(models("model", model))
+		choice.Claude1M = true
+		plan := planWrite(t, Claude, texts(missing), choice, nil)
+		current := cc.CurrentModelsOf(Claude, texts(plan.Contents[0]))
+		if !current.Claude1M || *current.Model != model {
+			t.Fatalf("%s: %+v", model, current)
+		}
+		sameRemovals(t, planRemove(t, Claude, texts(plan.Contents[0]), plan.Record), deleted)
+	}
+	if !cc.CurrentModelsOf(Claude, texts(`{"env":{"ANTHROPIC_DEFAULT_OPUS_MODEL":"claude-opus-4-6[1M]"}}`)).Claude1M {
+		t.Fatal("legacy variant was ignored")
+	}
+}
+
 func TestClaudeSettingsKeepOtherKeysOrderAndIndent(t *testing.T) {
 	existing := "{\n    \"theme\": \"dark\",\n    \"env\": {\n        \"EDITOR\": \"vim\"\n    },\n    \"permissions\": {\"allow\": []}\n}\n"
 	plan := planWrite(t, Claude, texts(existing), connection(models("model", "main-route", "fableModel", "fable-route")), nil)

@@ -109,7 +109,7 @@ export function parseCodexModelReasoning(
 }
 
 export interface ClientConfigModels {
-  /** Required for every client but Claude Code. */
+  /** Claude Code and Claude Desktop can use their own defaults. */
   model?: string;
   haikuModel?: string;
   sonnetModel?: string;
@@ -117,6 +117,8 @@ export interface ClientConfigModels {
   fableModel?: string;
   /** Claude Code's `CLAUDE_CODE_SUBAGENT_MODEL`. */
   subagentModel?: string;
+  /** Use the full window on Claude Code models with 1M context. */
+  claude1m?: boolean;
   /** Codex's `model_reasoning_effort`; absent leaves Codex's default. */
   reasoningEffort?: string;
   /** The models a list client switches between. */
@@ -155,7 +157,7 @@ const claudeFields = [
 ] as const satisfies readonly (keyof ClientConfigModels)[];
 
 const builtinModelFields = {
-  claude: claudeFields,
+  claude: [...claudeFields, "claude1m"],
   codex: ["model", "models", "reasoningEffort"],
   gemini: ["model"],
   opencode: ["model", "models"],
@@ -568,7 +570,9 @@ function parseModels(
   for (const [key, item] of Object.entries(objectAt(value, path))) {
     const at = `${path}.${key}`;
     if (!fields.includes(key)) invalid(at, "unexpected field");
-    if (key === "contextWindow" || key === "maxTokens") {
+    if (key === "claude1m") {
+      models.claude1m = booleanAt(item, at);
+    } else if (key === "contextWindow" || key === "maxTokens") {
       models[key] = countAt(item, at, 1, maxPiLimit);
     } else if (key === "models") {
       const list = arrayAt(item, at);
@@ -1174,15 +1178,22 @@ export function availableModels<S extends CatalogService>(
   return available;
 }
 
-/** Every model a config names, the default first. */
-export function configModels(models: CurrentModels): string[] {
+/** Claude Code consumes the context suffix before sending the model ID. */
+export function gatewayModelId(client: string, id: string): string {
+  return client === "claude" ? id.replace(/\[1m\]$/i, "") : id;
+}
+
+/** Every gateway model a config names, the default first. */
+export function configModels(client: string, models: CurrentModels): string[] {
   return [
     ...new Set(
       [
         models.model,
         ...claudeFields.slice(1).map((field) => models[field]),
         ...(models.models ?? []),
-      ].filter((model): model is string => Boolean(model)),
+      ]
+        .filter((model): model is string => Boolean(model))
+        .map((model) => gatewayModelId(client, model.trim())),
     ),
   ];
 }
@@ -1192,10 +1203,12 @@ export function configModels(models: CurrentModels): string[] {
  * local catalog only; nothing is asked upstream.
  */
 export function missingModels(
-  status: Pick<ClientConfigStatus, "models">,
+  status: Pick<ClientConfigStatus, "client" | "models">,
   available: ReadonlySet<string>,
 ): string[] {
-  return configModels(status.models).filter((model) => !available.has(model));
+  return configModels(status.client, status.models).filter(
+    (model) => !available.has(model),
+  );
 }
 
 /** Why a config this token holds needs the user, most pressing first. */

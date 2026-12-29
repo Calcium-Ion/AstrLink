@@ -31,6 +31,13 @@
     "editorAliases": ["claude"]
   },
   {
+    "id": "claude_desktop",
+    "name": "Claude Desktop",
+    "token": {
+      "kind": "file"
+    }
+  },
+  {
     "id": "codex",
     "name": "Codex",
     "command": "codex",

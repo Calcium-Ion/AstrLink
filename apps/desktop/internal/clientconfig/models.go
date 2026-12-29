@@ -33,6 +33,8 @@ type Models struct {
 	FableModel  *string `json:"fableModel,omitempty"`
 	// SubagentModel is Claude Code's only: the model its subagents use.
 	SubagentModel *string `json:"subagentModel,omitempty"`
+	// Claude1M requests the full context window on supporting Claude Code models.
+	Claude1M bool `json:"claude1m,omitempty"`
 	// ReasoningEffort is Codex's only: one of its reasoning efforts.
 	ReasoningEffort *string `json:"reasoningEffort,omitempty"`
 	// Models are, for clients that switch models, the models the client
@@ -172,7 +174,7 @@ func (m *Models) list(client Client, model string) ([]string, error) {
 	if model != "" && !seen[model] {
 		list = append([]string{model}, list...)
 	}
-	if (client.ID() == "codex" || client.ID() == "pi") && len(list) > MaxListedModels {
+	if (client.ID() == "codex" || client.ID() == "pi" || client.ID() == "claude_desktop") && len(list) > MaxListedModels {
 		return nil, errors.New("too many models")
 	}
 	return list, nil
@@ -202,6 +204,7 @@ func (m *Models) protocols(client Client) (map[string]string, error) {
 // Selection is what one client is written with, checked.
 type Selection struct {
 	Fields          []Field
+	Claude1M        bool
 	List            []string
 	DefaultProtocol string
 	// Limits are Pi's limits for the default model.
@@ -224,7 +227,10 @@ func Select(models *Models, client Client) (*Selection, error) {
 	if models.DefaultProtocol != "" && (client.ID() != "pi" || !slices.Contains(client.Protocols(), models.DefaultProtocol)) {
 		return nil, errors.New("invalid defaultProtocol")
 	}
-	selection := &Selection{Fields: fields, Limits: limits, DefaultProtocol: models.DefaultProtocol}
+	if models.Claude1M && client.ID() != "claude" {
+		return nil, errors.New("claude1m applies to Claude Code only")
+	}
+	selection := &Selection{Fields: fields, Limits: limits, DefaultProtocol: models.DefaultProtocol, Claude1M: models.Claude1M}
 	model, _ := selection.Model()
 	if model != "" {
 		if err := client.CheckModel(model); err != nil {
@@ -265,6 +271,7 @@ func (s *Selection) Connection(target, tokenID, token, origin string) *Connectio
 		Token:           token,
 		Origin:          origin,
 		Models:          s.Fields,
+		Claude1M:        s.Claude1M,
 		List:            s.List,
 		DefaultProtocol: s.DefaultProtocol,
 		Protocols:       s.Protocols,
@@ -294,6 +301,7 @@ type CurrentModels struct {
 	OpusModel       *string           `json:"opusModel,omitempty"`
 	FableModel      *string           `json:"fableModel,omitempty"`
 	SubagentModel   *string           `json:"subagentModel,omitempty"`
+	Claude1M        bool              `json:"claude1m,omitempty"`
 	ReasoningEffort *string           `json:"reasoningEffort,omitempty"`
 	Models          []string          `json:"models,omitempty"`
 	ContextWindow   *uint64           `json:"contextWindow,omitempty"`

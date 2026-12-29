@@ -172,6 +172,16 @@ func (c Client) DesiredKeys(connection *Connection, details Catalog) []Setting {
 	return c.spec.DesiredKeys(connection, details)
 }
 
+// SwitchedProfile returns the selector keys to leave alone when the user
+// switched away from a dedicated profile. The profile itself may still be
+// ours to remove, but should no longer receive automatic updates.
+func (c Client) SwitchedProfile(config *Config) []string {
+	if s, ok := c.spec.(interface{ SwitchedProfile(*Config) []string }); ok {
+		return s.SwitchedProfile(config)
+	}
+	return nil
+}
+
 // Kind is how AstrLink reaches the client: KindFile by default.
 func (c Client) Kind() Kind {
 	if def, ok := clientcatalog.Find(c.ID()); ok && def.Token != nil {
@@ -257,6 +267,17 @@ func (c Client) TakesLimits() bool {
 func (c Client) CheckModel(model string) error {
 	if s, ok := c.spec.(interface{ CheckModel(string) error }); ok {
 		return s.CheckModel(model)
+	}
+	return nil
+}
+
+// Check the gateway AstrLink is about to set, leaving previously backed
+// up endpoints free to be restored unchanged.
+func (c Client) checkOrigin(origin string) *FileError {
+	if s, ok := c.spec.(interface{ CheckOrigin(string) error }); ok {
+		if err := s.CheckOrigin(origin); err != nil {
+			return &FileError{Message: err.Error()}
+		}
 	}
 	return nil
 }

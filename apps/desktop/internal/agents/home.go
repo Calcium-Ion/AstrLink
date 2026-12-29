@@ -213,6 +213,24 @@ func (h Home) ClaudeJSON() string {
 
 func (h Home) ClaudeDetected() bool { return isDir(h.ClaudeDir()) || isFile(h.ClaudeJSON()) }
 
+// ClaudeDesktopDir is independent of Claude Code's CLAUDE_CONFIG_DIR.
+// Never inherit the host's app data directory for another home.
+func (h Home) ClaudeDesktopDir() string {
+	if h.Windows() {
+		if dir := os.Getenv("LOCALAPPDATA"); h.currentUser() && filepath.IsAbs(dir) {
+			return filepath.Join(dir, "Claude-3p")
+		}
+		return h.Join("AppData", "Local", "Claude-3p")
+	}
+	if runtime.GOOS == "darwin" {
+		return h.Join("Library", "Application Support", "Claude-3p")
+	}
+	if dir := os.Getenv("XDG_CONFIG_HOME"); h.currentUser() && filepath.IsAbs(dir) {
+		return filepath.Join(dir, "Claude-3p")
+	}
+	return h.Join(".config", "Claude-3p")
+}
+
 func (h Home) CodexDir() string { return h.dir(h.Dirs.Codex, ".codex") }
 
 func (h Home) GrokDir() string { return h.dir(h.Dirs.Grok, ".grok") }

@@ -440,6 +440,7 @@ export interface CurrentModels {
   opusModel?: string;
   fableModel?: string;
   subagentModel?: string;
+  claude1m?: boolean;
   reasoningEffort?: string;
   models?: string[];
   contextWindow?: number;
@@ -688,6 +689,7 @@ export interface Models {
   fableModel?: string;
   /** SubagentModel is Claude Code's only: the model its subagents use. */
   subagentModel?: string;
+  claude1m?: boolean;
   /** ReasoningEffort is Codex's only: one of its reasoning efforts. */
   reasoningEffort?: string;
   /**
