@@ -562,8 +562,14 @@ jobs:
           if ($manifest.name -ne 'astrlink-private-input') { throw 'Wrong input helper' }
           $manifest.name | ConvertTo-Json -Compress
           & "$env:SystemRoot\System32\curl.exe" -q --version
-      - name: Time the first and subsequent launches under the same image
-        shell: ${{ matrix.mode == 'shell' && 'powershell' || 'pwsh' }}
+      - name: Launch parallel tests in Windows PowerShell
+        if: matrix.mode == 'shell'
+        shell: powershell
+        run: |
+          go test -v -count=1 ./internal/agents ./internal/clientconfig/clients ./internal/credentialbroker ./internal/ui | Select-String 'INPUT_PROBE|^ok\s|^FAIL|--- FAIL|stalled|panic:'
+      - name: Launch parallel tests in PowerShell 7
+        if: matrix.mode != 'shell'
+        shell: pwsh
         run: |
           go test -v -count=1 ./internal/agents ./internal/clientconfig/clients ./internal/credentialbroker ./internal/ui | Select-String 'INPUT_PROBE|^ok\s|^FAIL|--- FAIL|stalled|panic:'
       - name: Repeat on the warm machine
