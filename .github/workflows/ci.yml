@@ -337,6 +337,17 @@ jobs:
         run: bun scripts/nsgo.mjs prepare
       - name: Vet desktop host
         run: go vet ./...
+      # Under parallel Go tests, loading Windows PowerShell 5.1 and its JSON
+      # cmdlets can consume nearly all of the first input request's 25s limit.
+      - name: Check Windows input helper prerequisites
+        if: runner.os == 'Windows'
+        shell: powershell
+        timeout-minutes: 1
+        run: |
+          $manifest = Get-Content -LiteralPath internal/agents/bundle/astrlink-private-input/manifest.json -Raw | ConvertFrom-Json
+          if ($manifest.name -cne 'astrlink-private-input') { throw 'Unexpected input helper manifest' }
+          $manifest | Select-Object name, version | ConvertTo-Json -Compress
+          & "$env:SystemRoot\System32\curl.exe" -q --version
       - name: Test desktop host
         run: go test ./...
       - name: Vet and test desktop host with patched NSGo
