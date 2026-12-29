@@ -5,6 +5,7 @@ import {
   BaiduColor,
   CherryStudioColor,
   ClaudeCodeColor,
+  ClaudeColor,
   ClineMono,
   CodeBuddyColor,
   CodexColor,
@@ -54,6 +55,7 @@ export type ClientBrandMark = typeof CursorMono;
 const brandMarks: Record<string, ClientBrandMark> = {
   astrlink: AstrLinkColor,
   claude: ClaudeCodeColor,
+  claude_desktop: ClaudeColor,
   codex: CodexColor,
   gemini: GeminiColor,
   opencode: OpenCodeMono,

@@ -41,11 +41,12 @@ type Connection struct {
 	Paths []string
 	// Target is the place's write target, for a client that names what it
 	// writes after it; "" for a client without.
-	Target  string
-	TokenID string
-	Token   string
-	Origin  string
-	Models  []Field
+	Target   string
+	TokenID  string
+	Token    string
+	Origin   string
+	Models   []Field
+	Claude1M bool
 	// List holds the models a client that switches models lists; the
 	// default model alone when empty.
 	List []string
@@ -117,7 +118,7 @@ func connectionKept(client Client, config *Config, record *Record) bool {
 	}
 	for _, path := range keys {
 		value, ok, _ := config.Get(path)
-		if !WrittenByUs(record, path, value, ok) {
+		if !config.writtenByUs(record, path, value, ok) {
 			return false
 		}
 	}
@@ -132,6 +133,20 @@ func WrittenByUs(record *Record, path, value string, ok bool) bool {
 	}
 	fingerprint, written := record.Keys[path]
 	return written && fingerprint == SHA256Hex(value)
+}
+
+// A client can seal its own credential on startup. Recognize this only at
+// a recorded token key in a dedicated profile. Never try to open the seal.
+func (c *Config) sealedToken(record *Record, path, value string) bool {
+	if record == nil || record.TokenSHA256 == "" || record.Keys[path] != record.TokenSHA256 {
+		return false
+	}
+	file, ok := c.Files[c.Index(path)].(interface{ SealedToken(string, string) bool })
+	return ok && file.SealedToken(path, value)
+}
+
+func (c *Config) writtenByUs(record *Record, path, value string, ok bool) bool {
+	return WrittenByUs(record, path, value, ok) || ok && c.sealedToken(record, path, value)
 }
 
 // WritePlan is a write's result.
@@ -151,6 +166,9 @@ type WritePlan struct {
 // files, in Files order, nil for a missing one. details is what a list
 // entry for each model says besides its id.
 func PlanWrite(client Client, existing []*string, connection *Connection, details Catalog, previous *Record) (*WritePlan, *FileError) {
+	if err := client.checkOrigin(connection.Origin); err != nil {
+		return nil, err
+	}
 	config, err := ParseConfig(client, existing, previous)
 	if err != nil {
 		return nil, err
@@ -176,7 +194,7 @@ func PlanWrite(client Client, existing []*string, connection *Connection, detail
 	// that differs from what AstrLink writes is a conflict; one that does
 	// not, like an allowlisted model, stays once AstrLink's config goes.
 	found := func(path, value string, ok bool, want string, wants bool) {
-		if WrittenByUs(previous, path, value, ok) {
+		if config.writtenByUs(previous, path, value, ok) {
 			return
 		}
 		switch {
@@ -228,7 +246,7 @@ func PlanWrite(client Client, existing []*string, connection *Connection, detail
 				continue
 			}
 			value, ok, _ := config.Get(path)
-			if !WrittenByUs(previous, path, value, ok) {
+			if !config.writtenByUs(previous, path, value, ok) {
 				continue
 			}
 			if original, kept := backup[path]; kept {
@@ -242,6 +260,11 @@ func PlanWrite(client Client, existing []*string, connection *Connection, detail
 		}
 	}
 	for _, setting := range desired {
+		if previous != nil && setting.Value == connection.Token && previous.TokenSHA256 == SHA256Hex(connection.Token) {
+			if value, ok := config.String(setting.Key); ok && config.sealedToken(previous, setting.Key, value) {
+				continue
+			}
+		}
 		if err := config.Set(setting.Key, setting.Value); err != nil {
 			return nil, err
 		}
@@ -314,10 +337,14 @@ func PlanRestore(client Client, existing []*string, record *Record) ([]Removal, 
 	if !connectionKept(client, config, record) {
 		return make([]Removal, len(existing)), 0, nil
 	}
+	keep := client.SwitchedProfile(config)
 	restored := 0
 	for _, path := range slices.Sorted(maps.Keys(record.Keys)) {
+		if slices.Contains(keep, path) {
+			continue
+		}
 		value, ok, _ := config.Get(path)
-		if !WrittenByUs(record, path, value, ok) {
+		if !config.writtenByUs(record, path, value, ok) {
 			continue
 		}
 		original, kept := record.Backup[path]
@@ -370,7 +397,7 @@ func Inspect(client Client, existing []*string, record *Record, origin string) S
 	if record == nil {
 		return NotConfigured
 	}
-	if !connectionKept(client, config, record) {
+	if !connectionKept(client, config, record) || len(client.SwitchedProfile(config)) > 0 {
 		return Modified
 	}
 	if origin != "" && record.BaseURL != client.BaseURL(origin) {
@@ -448,6 +475,9 @@ func PlanSync(client Client, existing []*string, record *Record, origin string) 
 	next := record.Clone()
 	changed := false
 	if state == Outdated {
+		if err := client.checkOrigin(origin); err != nil {
+			return nil, nil, err
+		}
 		settings := client.SyncedKeys(config, record, origin)
 		if len(settings) == 0 {
 			return nil, nil, nil

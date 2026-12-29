@@ -3,8 +3,10 @@ import { describe, expect, it } from "vitest";
 import type { ClientConfigStatus } from "./client-config-model";
 import {
   autoFillClaude,
+  claudeWindowEdit,
   defaultModel,
   checkedByDefault,
+  clientCandidates,
   clientMatches,
   draftModels,
   draftProblem,
@@ -93,12 +95,14 @@ describe("Claude Code model names", () => {
       haikuModel: "claude-haiku-4-5",
       sonnetModel: "claude-sonnet-5",
       opusModel: "claude-opus-5-5",
+      fableModel: "",
     });
     expect(autoFillClaude(["gpt-5.6"])).toEqual({
       model: "",
       haikuModel: "",
       sonnetModel: "",
       opusModel: "",
+      fableModel: "",
     });
   });
 
@@ -121,6 +125,7 @@ describe("Claude Code model names", () => {
       haikuModel: "claude-haiku-5-5",
       sonnetModel: "claude-sonnet-5-5",
       opusModel: "claude-opus-5-5",
+      fableModel: "claude-fable-5-2",
     });
     expect(newestModel(anthropic, "fable")).toBe("claude-fable-5-2");
     const copilot = [
@@ -131,6 +136,104 @@ describe("Claude Code model names", () => {
     expect(newestModel(copilot, "fable")).toBe("claude-fable-5.2");
     expect(newestModel(copilot, "haiku")).toBe("claude-haiku-4.5");
   });
+
+  it("keeps 1M independent of the model suggestions and clears old suffixes when disabled", () => {
+    const entry = {
+      id: "claude",
+      list: false,
+      protocols: ["anthropic.messages"],
+    };
+    const current = initialDraft(
+      status({
+        models: {
+          model: "claude-opus-4-6[1m]",
+          opusModel: "claude-opus-4-6[1M]",
+          subagentModel: "my-alias[1m]",
+          claude1m: true,
+        },
+      }),
+      [],
+    );
+    const filled = {
+      ...current,
+      ...autoFillClaude([
+        "claude-sonnet-4-6[1m]",
+        "claude-sonnet-5",
+        "claude-opus-4-6",
+        "claude-fable-5-1",
+      ]),
+    };
+    const send = (draft: typeof current) =>
+      draftModels(entry, draft, [], () => "anthropic.messages");
+    expect(send(filled)).toEqual({
+      model: "claude-sonnet-5",
+      sonnetModel: "claude-sonnet-5",
+      opusModel: "claude-opus-4-6",
+      fableModel: "claude-fable-5-1",
+      subagentModel: "my-alias[1m]",
+      claude1m: true,
+    });
+    expect(send({ ...current, ...claudeWindowEdit(current, false) })).toEqual({
+      model: "claude-opus-4-6",
+      opusModel: "claude-opus-4-6",
+      subagentModel: "my-alias",
+    });
+  });
+});
+
+it("offers Desktop streaming Claude routes without unrelated IDs or CLI context variants", () => {
+  const entry = {
+    id: "claude_desktop",
+    list: true,
+    protocols: ["anthropic.messages"],
+  };
+  const catalog = {
+    services: [
+      service({
+        models: [
+          "gpt-5.6",
+          "claude-opus-4-6[1m]",
+          "region/claude-haiku-4-5",
+          "claude-fable-5-2",
+        ],
+        capabilities: [
+          { protocol: "anthropic.messages", mode: "native", streaming: true },
+        ],
+      }),
+      service({
+        id: "nonstreaming",
+        models: ["claude-opus-5"],
+        capabilities: [
+          { protocol: "anthropic.messages", mode: "native", streaming: false },
+        ],
+      }),
+    ],
+    redirects: [{ from: "claude-sonnet-5", to: "gpt-5.6", enabled: true }],
+  };
+  const ids = clientCandidates(catalog, entry, engine);
+  expect(ids).toEqual([
+    "region/claude-haiku-4-5",
+    "claude-fable-5-2",
+    "claude-sonnet-5",
+  ]);
+  const empty = { client: entry.id, models: {} };
+  const draft = initialDraft(empty, ids);
+  expect(draft.model).toBe("claude-sonnet-5");
+  const selected = listSelection(draft, empty, ids, true);
+  expect(
+    draftModels(entry, draft, selected, () => "anthropic.messages").models,
+  ).toEqual(["claude-sonnet-5", "region/claude-haiku-4-5", "claude-fable-5-2"]);
+  expect(draftProblem(entry.id, initialDraft(empty, []))).toBeNull();
+
+  const discovery = status({
+    client: entry.id,
+    state: "configured",
+    token_id: "token_01",
+    models: {},
+  });
+  const reopened = initialDraft(discovery, ids);
+  expect(reopened.model).toBe("");
+  expect(listSelection(reopened, discovery, ids, true)).toEqual([]);
 });
 
 describe("default model", () => {

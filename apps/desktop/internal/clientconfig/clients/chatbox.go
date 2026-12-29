@@ -73,10 +73,10 @@ func sameID(a, b any) bool {
 	return reflect.DeepEqual(x["id"], y["id"])
 }
 
-// chatboxLocked reports Chromium's lock in the data folder while Chatbox
+// electronLocked reports Chromium's lock in the data folder while a client
 // runs: a link to `<host>-<pid>` on macOS and Linux, a file gone on exit on
 // Windows.
-func chatboxLocked(dir string, windows bool) bool {
+func electronLocked(dir string, windows bool) bool {
 	if windows {
 		_, err := os.Stat(filepath.Join(dir, "lockfile"))
 		return err == nil
@@ -241,7 +241,7 @@ func (c chatbox) SyncedKeys(config *cc.Config, record *cc.Record, origin string)
 }
 
 func (c chatbox) Running(home agents.Home, target string) bool {
-	return chatboxLocked(c.Dir(home, target), home.Windows())
+	return electronLocked(c.Dir(home, target), home.Windows())
 }
 
 func (chatboxConfig) Format() format.Format {

@@ -501,6 +501,131 @@ describe("ClientSetupDialog", () => {
     await settle();
   };
 
+  it("keeps Claude Code's 1M switch through autofill, preview and writing", async () => {
+    bridgeMocks.listServices.mockResolvedValue({
+      items: [
+        {
+          ...gateway,
+          models: [
+            "claude-sonnet-4-6",
+            "claude-sonnet-5[1M]",
+            "claude-opus-5-5",
+            "claude-haiku-4-5",
+            "claude-fable-5-2",
+          ],
+        },
+      ],
+    });
+    bridgeMocks.getClientConfigStatus.mockResolvedValue(
+      overview({
+        claude: ours("configured", {
+          model: "claude-sonnet-4-6[1m]",
+          claude1m: true,
+          subagentModel: "claude-opus-5-5",
+        }),
+      }),
+    );
+    await renderDialog();
+    await open("claude");
+    expect(row("claude").textContent).not.toContain("已停用");
+    const toggle = () =>
+      pane().querySelector<HTMLButtonElement>("#client-setup-claude-1m")!;
+    const model = () =>
+      pane().querySelector<HTMLInputElement>("#client-setup-model")!.value;
+    expect(toggle().getAttribute("aria-checked")).toBe("true");
+    expect(model()).toBe("claude-sonnet-4-6[1m]");
+    await click(toggle());
+    expect(model()).toBe("claude-sonnet-4-6");
+    await click(button("改动"));
+    expect(
+      bridgeMocks.previewClientConfigChanges.mock.lastCall?.[0].models,
+    ).not.toHaveProperty("claude1m");
+    await click(button("设置"));
+    await click(toggle());
+    await click(button("按名称自动填写"));
+    await open("codex");
+    expect(pane().querySelector("#client-setup-claude-1m")).toBeNull();
+    await open("claude");
+    expect(toggle().getAttribute("aria-checked")).toBe("true");
+    const expected = {
+      claude1m: true,
+      model: "claude-sonnet-4-6",
+      sonnetModel: "claude-sonnet-4-6",
+      opusModel: "claude-opus-5-5",
+      haikuModel: "claude-haiku-4-5",
+      fableModel: "claude-fable-5-2",
+      subagentModel: "claude-opus-5-5",
+    };
+    await click(button("改动"));
+    expect(
+      bridgeMocks.previewClientConfigChanges.mock.lastCall?.[0].models,
+    ).toEqual(expected);
+    await click(button("写入 1 个客户端"));
+    expect(lastItems()[0].models).toEqual(expected);
+  });
+
+  it("sets up Claude Desktop separately with Claude models, a local URL and no CLI options", async () => {
+    const entry: ClientCatalogEntry = {
+      id: "claude_desktop",
+      name: "Claude Desktop",
+      kind: "file",
+      targets: [],
+      protocols: ["anthropic.messages"],
+      list: true,
+    };
+    bridgeMocks.getClientCatalog.mockResolvedValue({
+      clients: [...builtinEntries, entry],
+    });
+    const state = overview();
+    const dir = "/Users/me/.config/Claude-3p";
+    state.clients.push({
+      ...place("claude"),
+      client: entry.id,
+      dir,
+      paths: [
+        `${dir}/configLibrary/profile.json`,
+        `${dir}/configLibrary/_meta.json`,
+        `${dir}/claude_desktop_config.json`,
+        "/Users/me/.config/Claude/claude_desktop_config.json",
+      ],
+      exists: [false, false, false, true],
+    });
+    state.network_addresses = [{ interface: "en0", ip: "192.168.0.1" }];
+    bridgeMocks.getClientConfigStatus.mockResolvedValue(state);
+    await renderDialog();
+    await open(entry.id);
+    await click(box("Claude Desktop"));
+    expect(checked("Claude Code")).toBe("false");
+    expect(pane().textContent).toContain("独立的会话列表");
+    expect(pane().querySelector("#client-setup-claude-1m")).toBeNull();
+    expect(pane().querySelector("#client-setup-address")).toBeNull();
+    expect(pane().textContent).not.toContain("gpt-5.6");
+    const paths = button("4 个配置文件");
+    expect(pane().textContent).not.toContain("_meta.json");
+    await click(paths);
+    expect(document.body.textContent).toContain("configLibrary/_meta.json");
+    await click(paths);
+    await settleClosedLayer();
+    const expected = {
+      model: "claude-sonnet-5",
+      models: ["claude-sonnet-5", "claude-opus-5-5"],
+    };
+    await click(button("改动"));
+    expect(
+      bridgeMocks.previewClientConfigChanges.mock.lastCall?.[0].models,
+    ).toEqual(expected);
+    await click(button("写入 1 个客户端"));
+    expect(lastItems()).toEqual([
+      {
+        client: entry.id,
+        wsl: null,
+        target: null,
+        action: "write",
+        models: expected,
+      },
+    ]);
+  });
+
   it("lists every client and checks only what this token configures", async () => {
     bridgeMocks.getClientConfigStatus.mockResolvedValue(
       overview({
@@ -1225,6 +1350,30 @@ describe("ClientSetupDialog", () => {
     expect(pane().textContent).toContain(
       "retired-model 已停用，写入时不再使用。",
     );
+  });
+
+  it("enables the Claude Code route using the base ID while keeping the 1M variant in the config", async () => {
+    const service = { ...chatOnly, models: ["claude-opus-4-6"] };
+    bridgeMocks.listServices.mockResolvedValue({ items: [service] });
+    bridgeMocks.getService.mockResolvedValue({ service, etag: '"latest"' });
+    bridgeMocks.updateService.mockImplementation(async (_id, _etag, patch) => ({
+      service: { ...service, ...patch },
+      etag: '"updated"',
+    }));
+    await renderDialog({ conversionEngine: engine });
+    await open("claude");
+    await click(box("Claude Code"));
+    await setInput("#client-setup-model", "claude-opus-4-6[1m]");
+    await setInput("#client-setup-opusModel", "");
+    expect(pane().textContent).toContain(
+      "Chat provider 尚未开启 Anthropic Messages 入口",
+    );
+    await click(button("写入 1 个客户端"));
+    expect(bridgeMocks.updateService).toHaveBeenCalledOnce();
+    expect(lastItems()[0].models).toEqual({
+      model: "claude-opus-4-6[1m]",
+      claude1m: true,
+    });
   });
 
   it("enables a missing entry once per provider before writing", async () => {

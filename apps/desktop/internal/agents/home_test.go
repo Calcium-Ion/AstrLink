@@ -24,6 +24,29 @@ func TestClaudeJSONSitsBesideTheDefaultDirAndInsideAMovedOne(t *testing.T) {
 	}
 }
 
+func TestClaudeDesktopPathsAreScopedToTheSelectedHome(t *testing.T) {
+	home, other := Local(t.TempDir()), Local(t.TempDir())
+	shared := t.TempDir()
+	for _, key := range []string{"HOME", "USERPROFILE"} {
+		t.Setenv(key, home.Host)
+	}
+	t.Setenv("LOCALAPPDATA", shared)
+	t.Setenv("XDG_CONFIG_HOME", shared)
+	home.Dirs.Claude = home.Join("moved-cli")
+	want := filepath.Join(shared, "Claude-3p")
+	otherDir := other.Join(".config", "Claude-3p")
+	switch runtime.GOOS {
+	case "darwin":
+		want = home.Join("Library", "Application Support", "Claude-3p")
+		otherDir = other.Join("Library", "Application Support", "Claude-3p")
+	case "windows":
+		otherDir = other.Join("AppData", "Local", "Claude-3p")
+	}
+	if home.ClaudeDesktopDir() != want || other.ClaudeDesktopDir() != otherDir {
+		t.Fatalf("current: %s, other: %s", home.ClaudeDesktopDir(), other.ClaudeDesktopDir())
+	}
+}
+
 func TestToolDetectionUsesGrokBuildIdentity(t *testing.T) {
 	home := Local(t.TempDir())
 	mustWrite(t, filepath.Join(home.GrokDir(), "install.json"), `{"source":"superagent-ai/grok-cli"}`)

@@ -898,6 +898,32 @@ describe("missing models", () => {
     expect(configAttention(config, "token_02", available)).toBeNull();
   });
 
+  it("matches Claude Code context variants against gateway IDs only for Claude Code", () => {
+    const [config] = parseStatuses(
+      statuses({
+        claude: {
+          state: "configured",
+          token_id: "token_01",
+          models: {
+            model: "a[1m]",
+            sonnetModel: "a[1M]",
+            subagentModel: "alias[1m]",
+            claude1m: true,
+          },
+        },
+      }),
+    );
+    const available = availableModels(services, redirects);
+    expect(config.models.claude1m).toBe(true);
+    expect(configAttention(config, "token_01", available)).toBeNull();
+    expect(
+      missingModels({ client: "codex", models: { model: "a[1m]" } }, available),
+    ).toEqual(["a[1m]"]);
+    expect(() =>
+      parseStatuses(statuses({ codex: { models: { claude1m: true } } })),
+    ).toThrow();
+  });
+
   it("reads a config set up by hand with its token, which needs nothing", () => {
     const [claude] = parseStatuses(
       statuses({
