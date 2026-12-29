@@ -89,7 +89,6 @@ func serveSSHFixture(ctx context.Context, l net.Listener, config *ssh.ServerConf
 	if err != nil {
 		return err
 	}
-	defer session.Close()
 	for req := range reqs {
 		var payload struct{ Command string }
 		if req.Type != "exec" || ssh.Unmarshal(req.Payload, &payload) != nil || payload.Command != "fixture-status" {
@@ -105,8 +104,19 @@ func serveSSHFixture(ctx context.Context, l net.Listener, config *ssh.ServerConf
 		if _, err := session.Stderr().Write([]byte("fixture-private-ssh\n")); err != nil {
 			return err
 		}
-		_, err = session.SendRequest("exit-status", false, ssh.Marshal(struct{ Exit uint32 }{0}))
-		return err
+		if _, err := session.SendRequest("exit-status", false, ssh.Marshal(struct{ Exit uint32 }{0})); err != nil {
+			return err
+		}
+		if err := session.Close(); err != nil {
+			return err
+		}
+		// OpenSSH still needs the transport to acknowledge the channel close
+		// and send its disconnect. Closing TCP here can turn exit 0 into 255.
+		// Wait returns the peer's disconnect reason even on a clean exit.
+		if err := server.Wait(); errors.Is(err, os.ErrDeadlineExceeded) {
+			return err
+		}
+		return nil
 	}
 	return errors.New("missing fixture operation")
 }
