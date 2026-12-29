@@ -17,6 +17,7 @@ require (
 	github.com/nsgo-dev/nsgo v0.7.0
 	github.com/pelletier/go-toml/v2 v2.4.3
 	github.com/tailscale/hujson v0.0.0-20260727124030-b80ff77dac4f
+	golang.org/x/crypto v0.61.0
 	golang.org/x/mod v0.44.0
 	golang.org/x/sys v0.51.0
 	modernc.org/sqlite v1.62.0
@@ -46,7 +47,6 @@ require (
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
 	github.com/yuin/goldmark v1.8.7 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
-	golang.org/x/crypto v0.61.0 // indirect
 	golang.org/x/image v0.49.0 // indirect
 	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/oauth2 v0.38.0 // indirect

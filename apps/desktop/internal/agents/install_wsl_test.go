@@ -44,11 +44,18 @@ func TestWSLToolsInstallIntoTheirHomeAndRunTheDesktopCLI(t *testing.T) {
 	if !slices.Equal(receipt.WSL, []string{"Ubuntu"}) || !slices.Equal(RecordedWSL(host), []string{"Ubuntu"}) {
 		t.Fatalf("wsl = %v", receipt.WSL)
 	}
+	if !APIAuthorizationInstalled(host) || !slices.Equal(RecordedAuthorizationWSL(host), []string{"Ubuntu"}) {
+		t.Fatal("a WSL-only install did not enable Windows approval")
+	}
 	// The CLI stays in the desktop user's home; WSL runs it from there.
 	if !isFile(cliBinaryDest(host)) || pathExists(cliBinaryDest(share)) || pathExists(toolSkillDir(Local(host), debugBundle, ToolClaude)) {
 		t.Fatal("the CLI or a skill landed in the wrong home")
 	}
 	for _, id := range []AgentToolID{ToolClaude, ToolCodex} {
+		helper := mustRead(t, filepath.Join(toolSkillDir(target, privateInputBundle, id), "scripts", "request.sh"))
+		if !strings.Contains(helper, "wsl_name=Ubuntu") || !strings.Contains(helper, "/System32/curl.exe") || strings.Contains(helper, "# WSL desktop paths") {
+			t.Fatal("WSL desktop paths missing")
+		}
 		dir := toolSkillDir(target, debugBundle, id)
 		if !strings.HasPrefix(dir, share) ||
 			mustRead(t, filepath.Join(dir, "SKILL.md")) != strings.ReplaceAll(bundleFile(debugBundle, "SKILL.md"), cliPlaceholder, cliCommand(target)) {
@@ -74,6 +81,9 @@ func TestWSLToolsInstallIntoTheirHomeAndRunTheDesktopCLI(t *testing.T) {
 		}
 	}
 
+	if _, err := Install(context, debugOnly, selected[:1]); err != nil || !APIAuthorizationInstalled(host) {
+		t.Fatal("unrelated install lost WSL opt-in", err)
+	}
 	// A distribution that went away fails the install instead of being
 	// skipped.
 	gone := &InstallContext{Home: host, CLISource: context.CLISource}
@@ -83,6 +93,9 @@ func TestWSLToolsInstallIntoTheirHomeAndRunTheDesktopCLI(t *testing.T) {
 
 	if err := Uninstall(context); err != nil {
 		t.Fatal(err)
+	}
+	if APIAuthorizationInstalled(host) {
+		t.Fatal("WSL still enabled after uninstall")
 	}
 	for _, path := range []string{
 		toolSkillDir(target, debugBundle, ToolClaude), canonicalSkillDir(share, debugBundle), codexRulesPath(target),

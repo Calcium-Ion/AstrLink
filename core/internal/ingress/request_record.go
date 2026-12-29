@@ -303,6 +303,8 @@ type recordSession struct {
 	// parentSessionID names the conversation that started this one as a
 	// subagent.
 	parentSessionID *contract.SessionID
+	// Only the first non-helper call can establish a branch.
+	branchFromSessionID *contract.SessionID
 	// linkCursors are keyed fingerprints that let a subagent or a title
 	// request find this conversation later.
 	linkCursors []contract.SessionCursor
@@ -708,6 +710,7 @@ func (session *recordSession) recordSnapshot(
 		link := *session.sessionLink
 		record.SessionLink = &link
 	}
+	record.BranchFromSessionID = session.branchFromSessionID
 	if session.parentSessionID != nil && *session.parentSessionID != session.sessionID {
 		parent := *session.parentSessionID
 		record.ParentSessionID = &parent
@@ -1917,8 +1920,8 @@ func (session *recordSession) requestID() contract.RequestID {
 	return session.id
 }
 
-// inboundClientType is the client recognized from the request headers; empty
-// when unknown or when the request is not recorded.
+// inboundClientType identifies the caller, including in-process service tests.
+// It is empty when the request is not recorded.
 func (session *recordSession) inboundClientType() contract.ClientType {
 	if session == nil {
 		return ""
@@ -2067,7 +2070,7 @@ func (session *recordSession) resolveSession(ctx context.Context, store RequestR
 	learned := make(map[string]matchFacts)
 	policy := conversationPolicyFor(session.clientType)
 	decision, err := policy.Resolve(
-		lookupCtx, summary, session.fingerprinter, sessionLookup(store, session.accessTokenID, learned), time.Now(),
+		lookupCtx, summary, session.fingerprinter, session.sessionLookup(store, learned), time.Now(),
 	)
 	if err != nil {
 		logRequestRecordFailure(logf, "session_lookup", err)
@@ -2114,8 +2117,57 @@ func (session *recordSession) resolveSession(ctx context.Context, store RequestR
 	if session.parentSessionID == nil {
 		session.findParent(lookupCtx, store, logf, thread.parent, spawn)
 	}
+	// A title request sometimes opens the thread before the first real
+	// call arrives with the history. It has no user turn to continue.
+	previous := decision.Match.Turn
+	opening := !decision.Matched || previous != nil && previous.UserMessages == 0 && previous.LastUserFingerprint == ""
+	if err == nil && opening && !session.sideCall && session.parentSessionID == nil &&
+		thread.parent == "" && thread.spawnOpener == "" && thread.delegatedTask == "" && thread.quotedOpener == "" {
+		session.findBranchSource(lookupCtx, store, logf, summary, thread.forkedFrom)
+	}
 	session.inputPreview = session.classified.InputPreview
 	session.addEvent(contract.RequestEventAccepted, contract.RequestStatusPending, session.acceptedSummary())
+}
+
+// findBranchSource runs only when the client's own identity opened a new
+// session. A fork can name the source directly (Codex), carry a response
+// from it, or replay its tool calls (Claude Code). Shared text and cache
+// keys alone cannot establish a branch. Never assign the source's turn,
+// ownership or routing state to the new conversation.
+func (session *recordSession) findBranchSource(ctx context.Context, store RequestRecordStore, logf func(string, ...any), summary convo.RequestSummary, forkedFrom string) {
+	cursor := summary.SessionCursor
+	if cursor == "" && !summary.Stateful && len(summary.ExplicitCursors) > 0 {
+		cursor = summary.ExplicitCursors[0]
+	}
+	if store == nil || cursor == "" || cursor == forkedFrom {
+		return
+	}
+	scope := session.threadScope()
+	kind := contract.SessionCursorExplicit
+	var keys []string
+	switch {
+	case forkedFrom != "":
+		keys = []string{forkedFrom}
+	case summary.Stateful && len(summary.ExplicitCursors) > 0:
+		scope.ProducerOnly = true
+		keys = summary.ExplicitCursors[:1]
+	case len(summary.EchoIDs) > 0:
+		kind = contract.SessionCursorEchoID
+		keys = summary.EchoIDs
+		scope.NotBefore = time.Now().Add(-conversationPolicy.Window)
+	default:
+		return
+	}
+	match, ok, err := store.FindSessionLink(ctx, kind, keys, scope)
+	if err != nil {
+		logRequestRecordFailure(logf, "session_branch_lookup", err)
+		return
+	}
+	if !ok || match.SessionID == "" || match.SessionID == session.sessionID || match.ParentSessionID != nil ||
+		(match.ClientHost != "" && session.clientHost != "" && match.ClientHost != session.clientHost) {
+		return
+	}
+	session.branchFromSessionID = &match.SessionID
 }
 
 // sessionTurnFinder is a store that can read a conversation's newest turn.
@@ -2198,7 +2250,7 @@ func (session *recordSession) findParent(ctx context.Context, store RequestRecor
 	)
 	switch {
 	case parent != "":
-		match, ok, err = store.FindSessionLink(ctx, contract.SessionCursorExplicit, []string{parent}, storage.SessionCursorScope{})
+		match, ok, err = store.FindSessionLink(ctx, contract.SessionCursorExplicit, []string{parent}, session.threadScope())
 	case spawn != "":
 		match, ok, err = store.FindSessionLink(ctx, contract.SessionCursorFingerprint, []string{spawn}, storage.SessionCursorScope{
 			SamePrincipal: true, LocalAccessTokenID: session.accessTokenID, NotBefore: time.Now().Add(-spawnLinkWindow),

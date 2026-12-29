@@ -18,21 +18,16 @@ func (v panel) header(cx *core.Scope) core.Node {
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		a := v.look.Get()
 		p := a.Palette
-		title := line("AstrLink", p.Font.Base, p.Foreground)
-		title.Style = title.Style.Merge(flexible())
-		title.Style.FontWeight = core.FontWeightSemibold
-		title.MaxLines = 1
+		open := nativeui.ActionButton(cx, p, nativeui.ActionButtonProps{
+			TestID: "tray.open", Label: a.t("tray.open"), Variant: nativeui.Primary,
+			Icon: lucide.AppWindow, OnPress: v.actions.OpenMain,
+		})
 		refresh := nativeui.IconButton(cx, p, nativeui.IconButtonProps{
 			TestID: "tray.refresh", Label: a.t("tray.refresh"),
 			Icon: lucide.RefreshCw, OnPress: v.actions.Refresh,
 		})
 		refresh.Disabled = refreshing.Get
-		toolbar := row(2, title,
-			nativeui.IconButton(cx, p, nativeui.IconButtonProps{
-				TestID: "tray.open", Label: a.t("tray.open"),
-				Icon:    lucide.ArrowUpRight,
-				OnPress: v.actions.OpenMain,
-			}),
+		toolbar := row(2, open, core.View{Style: flexible()},
 			nativeui.IconButton(cx, p, nativeui.IconButtonProps{
 				TestID: "tray.settings", Label: a.t("tray.settings"),
 				Icon:    lucide.Settings,

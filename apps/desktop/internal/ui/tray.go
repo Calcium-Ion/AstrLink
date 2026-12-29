@@ -212,6 +212,7 @@ func (t *trayController) start(ctx context.Context) {
 		options.Menu, menuKey = t.menu(model)
 	} else {
 		options.Click = t.toggle
+		options.DoubleClick = t.openMain
 	}
 	tray, err := shell.NewTray(options)
 	if err != nil {
@@ -527,12 +528,16 @@ func (t *trayController) closing() {
 
 // ---- Actions ----
 
+func (t *trayController) openMain() {
+	t.hide()
+	t.a.ShowMain()
+}
+
 // perform runs an action the popover asks for.
 func (t *trayController) perform(action TrayAction) error {
 	switch action.Kind {
 	case TrayOpen:
-		t.hide()
-		t.a.ShowMain()
+		t.openMain()
 	case TrayNavigate:
 		t.hide()
 		t.navigate(action.Page)

@@ -256,7 +256,87 @@ func listRequestSessions(
 	if err := loadSubagentCounts(ctx, reader, page.Items); err != nil {
 		return storagecontract.RequestSessionPage{}, err
 	}
+	if err := loadBranchLinks(ctx, reader, page.Items); err != nil {
+		return storagecontract.RequestSessionPage{}, err
+	}
 	return page, nil
+}
+
+// loadBranchLinks looks up both ends even if the other session is on a
+// different page. Each session keeps its own position in the list.
+func loadBranchLinks(ctx context.Context, reader historyReader, sessions []contract.RequestSession) error {
+	if len(sessions) == 0 {
+		return nil
+	}
+	byID := make(map[contract.SessionID]*contract.RequestSession, len(sessions))
+	ids := make([]any, len(sessions))
+	for i := range sessions {
+		ids[i] = sessions[i].ID
+		byID[sessions[i].ID] = &sessions[i]
+	}
+	keys := sessionPlaceholders(len(ids))
+	rows, err := reader.QueryContext(ctx, `SELECT session_id, source_session_id, 0 FROM request_session_branches
+WHERE session_id IN (`+keys+`)
+UNION ALL
+SELECT source_session_id, NULL, COUNT(*) FROM request_session_branches
+WHERE source_session_id IN (`+keys+`) GROUP BY source_session_id`, append(ids, ids...)...)
+	if err != nil {
+		return fmt.Errorf("list session branches: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id contract.SessionID
+		var source sql.NullString
+		var count int
+		if err := rows.Scan(&id, &source, &count); err != nil {
+			return fmt.Errorf("scan session branch: %w", err)
+		}
+		if source.Valid {
+			from := contract.SessionID(source.String)
+			if err := from.Validate(); err != nil || from == id || byID[id].ParentSessionID != nil {
+				return fmt.Errorf("%w: invalid branch source", storagecontract.ErrInvalidRecord)
+			}
+			byID[id].BranchFromSessionID = &from
+		} else {
+			byID[id].BranchCount = count
+		}
+	}
+	return rows.Err()
+}
+
+// listSessionBranches reads only the first call and first available preview
+// of each direct fork. A long branch need not be replayed to build the menu.
+func listSessionBranches(ctx context.Context, reader historyReader, source contract.SessionID) ([]contract.SessionBranch, error) {
+	rows, err := reader.QueryContext(ctx, `SELECT b.session_id, first.started_at,
+    COALESCE((SELECT input_preview FROM request_records INDEXED BY request_records_session_turns_idx
+              WHERE parent_request_id IS NULL AND COALESCE(session_id, id) = b.session_id
+                AND input_preview <> '' ORDER BY started_at, id LIMIT 1), first.requested_model, '')
+FROM request_session_branches b
+JOIN request_records first ON first.id = (
+    SELECT id FROM request_records INDEXED BY request_records_session_turns_idx
+    WHERE parent_request_id IS NULL AND COALESCE(session_id, id) = b.session_id
+    ORDER BY started_at, id LIMIT 1)
+WHERE b.source_session_id = ?
+ORDER BY first.started_at DESC, b.session_id DESC`, source)
+	if err != nil {
+		return nil, fmt.Errorf("list direct session branches: %w", err)
+	}
+	defer rows.Close()
+	var branches []contract.SessionBranch
+	for rows.Next() {
+		var branch contract.SessionBranch
+		var started string
+		if err := rows.Scan(&branch.ID, &started, &branch.Title); err != nil {
+			return nil, fmt.Errorf("scan direct session branch: %w", err)
+		}
+		branch.StartedAt, err = time.Parse(time.RFC3339Nano, started)
+		if err != nil {
+			return nil, fmt.Errorf("%w: invalid branch timestamp", storagecontract.ErrInvalidRecord)
+		}
+		branch.Title = contract.ClampRunes(branch.Title, contract.MaxSessionTitleRunes)
+		branches = append(branches, branch)
+	}
+	return branches, rows.Err()
 }
 
 // maxSubagentDepth bounds how many levels of subagents a walk follows.
@@ -524,7 +604,17 @@ func (store *Store) GetRequestSession(
 		return contract.RequestSessionDetail{}, err
 	}
 	sessions[0].SubagentCount = len(subagents)
+	if err := loadBranchLinks(ctx, store.db, sessions); err != nil {
+		return contract.RequestSessionDetail{}, err
+	}
 	detail := contract.RequestSessionDetail{RequestSession: sessions[0], Turns: turns, Subagents: subagents}
+	if detail.BranchCount > 0 {
+		detail.Branches, err = listSessionBranches(ctx, store.db, session.ID)
+		if err != nil {
+			return contract.RequestSessionDetail{}, err
+		}
+		detail.BranchCount = len(detail.Branches)
+	}
 	if len(subagents) > 0 {
 		totals := &contract.SessionTotals{CallCount: session.CallCount}
 		tree := []contract.SessionID{session.ID}

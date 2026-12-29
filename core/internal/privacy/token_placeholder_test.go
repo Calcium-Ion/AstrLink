@@ -154,3 +154,12 @@ func TestTokenPlaceholderGuardKeepsOtherFindings(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalInputTokenIsRecognized(t *testing.T) {
+	suffix := strings.Repeat("a", contract.PrivacyTokenHexLength)
+	marker := contract.PrivacyToken("<PRIVATE_CUSTOM_INPUT>", suffix)
+	if marker != contract.PrivacyToken(replacementFor(Kind("custom_input")), suffix) ||
+		!isTokenPlaceholderSpan(marker, 1, len(marker)-1) {
+		t.Fatal("desktop input marker must survive gateway filtering")
+	}
+}

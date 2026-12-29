@@ -91,8 +91,15 @@ export function supportsEntry(
   );
 }
 
-/** Pi streams every request. A model's upstream format takes precedence over
- * the entry's conversion, just as it does in the gateway resolver. */
+/** The model's upstream format takes precedence over the entry's conversion. */
+function upstreamProtocol(service: Service, model: string) {
+  return (
+    service.model_protocols?.find((row) => row.model === model)?.protocol ??
+    serviceBuiltinModelProtocol(service.kind, model)
+  );
+}
+
+/** Pi streams every request, including when the gateway converts it. */
 function supportsStreamingModel(
   service: Service,
   model: string,
@@ -100,9 +107,7 @@ function supportsStreamingModel(
   engine: ConversionEngineCapability | null | undefined,
 ): boolean {
   if (!serviceUsable(service)) return false;
-  const pinned =
-    service.model_protocols?.find((row) => row.model === model)?.protocol ??
-    serviceBuiltinModelProtocol(service.kind, model);
+  const pinned = upstreamProtocol(service, model);
   const reaches = (target: string) =>
     target === protocol ||
     Boolean(
@@ -134,9 +139,31 @@ function routedModel(catalog: ModelCatalog, model: string): string {
 }
 
 /**
- * The service a model reaches through this entry, preferring one that takes
- * the entry already so the existing route is kept.
+ * The service and upstream ID a model reaches through this entry, preferring
+ * one that takes the entry already so the existing route is kept.
  */
+function modelRoute(
+  catalog: ModelCatalog,
+  modelID: string,
+  protocol: string,
+  engine: ConversionEngineCapability | null | undefined,
+  streaming: boolean,
+) {
+  const model = routedModel(catalog, modelID);
+  let fallback: { service: Service; upstream: string } | undefined;
+  for (const service of catalog.services) {
+    const upstream = providerModel(service, model);
+    if (upstream === undefined) continue;
+    const supported = streaming
+      ? supportsStreamingModel(service, upstream, protocol, engine)
+      : supportsEntry(service, protocol, engine);
+    if (!supported) continue;
+    if (hasEntry(service, protocol)) return { service, upstream };
+    fallback ??= { service, upstream };
+  }
+  return fallback;
+}
+
 export function modelService(
   catalog: ModelCatalog,
   modelID: string,
@@ -144,19 +171,7 @@ export function modelService(
   engine: ConversionEngineCapability | null | undefined,
   streaming = false,
 ): Service | undefined {
-  const model = routedModel(catalog, modelID);
-  const candidates = catalog.services.filter((service) => {
-    const upstream = providerModel(service, model);
-    return (
-      upstream !== undefined &&
-      (streaming
-        ? supportsStreamingModel(service, upstream, protocol, engine)
-        : supportsEntry(service, protocol, engine))
-    );
-  });
-  return (
-    candidates.find((service) => hasEntry(service, protocol)) ?? candidates[0]
-  );
+  return modelRoute(catalog, modelID, protocol, engine, streaming)?.service;
 }
 
 /** The entry a model needs enabled before a client can use it. */
@@ -209,9 +224,16 @@ export function modelCandidates(
   ];
 }
 
-/** The protocol a model family speaks natively, if it has one. */
-function familyProtocol(model: string): string | undefined {
+/** On a multi-protocol gateway such as New API, use the model's family. */
+function familyProtocol(
+  model: string,
+  kind?: Service["kind"],
+): string | undefined {
+  if (kind === "gemini") return "google.generate_content";
+  if (kind === "anthropic") return "anthropic.messages";
+  if (kind === "openai") return "openai.responses";
   const name = model.toLowerCase().split("/").pop() ?? "";
+  if (/^gemini\b/.test(name)) return "google.generate_content";
   if (/^claude\b/.test(name)) return "anthropic.messages";
   if (/^(gpt|o\d)\b/.test(name) || name.startsWith("codex")) {
     return "openai.responses";
@@ -222,35 +244,45 @@ function familyProtocol(model: string): string | undefined {
 /**
  * The protocol to write a model with, for a client that takes several: one
  * the gateway serves the model with natively, else one it takes already,
- * else one it can enable. Ties go to the model family's own protocol
- * (Anthropic for Claude, Responses for GPT), then OpenAI Chat, then the
- * client's order.
+ * else one it can enable. Ties go to the model family's own protocol, then
+ * OpenAI Chat, then the client's order.
  */
 export function modelProtocol(
   catalog: ModelCatalog,
   model: string,
   protocols: readonly string[],
   engine: ConversionEngineCapability | null | undefined,
+  streaming = false,
 ): string {
   const id = model.trim();
-  const preferred = [familyProtocol(id), "openai.chat", ...protocols].filter(
-    (protocol, index, all): protocol is string =>
-      protocol !== undefined &&
-      protocols.includes(protocol) &&
-      all.indexOf(protocol) === index,
-  );
-  const rank = (protocol: string) => {
-    if (!protocolCarries(protocol, id)) return 4;
-    const service = modelService(catalog, id, protocol, engine);
-    if (!service) return 3;
-    const row = service.capabilities.find((item) => item.protocol === protocol);
-    return !row ? 2 : row.convert_to ? 1 : 0;
-  };
-  let best = preferred[0] ?? protocols[0] ?? "openai.chat";
-  for (const protocol of preferred) {
-    if (rank(protocol) < rank(best)) best = protocol;
-  }
-  return best;
+  if (!id) return protocols[0] ?? "openai.chat";
+  const choices = protocols
+    .filter((protocol) => protocolCarries(protocol, id))
+    .map((protocol) => {
+      const route = modelRoute(catalog, id, protocol, engine, streaming);
+      const row = route?.service.capabilities.find(
+        (item) => item.protocol === protocol,
+      );
+      const pinned =
+        route && streaming
+          ? upstreamProtocol(route.service, route.upstream)
+          : undefined;
+      const target = pinned ?? row?.convert_to ?? protocol;
+      const preferred =
+        route && streaming
+          ? (pinned ??
+            familyProtocol(route.upstream, route.service.kind) ??
+            familyProtocol(id))
+          : familyProtocol(id);
+      return {
+        protocol,
+        rank: !route ? 3 : !row ? 2 : target !== protocol ? 1 : 0,
+        preference:
+          protocol === preferred ? 0 : protocol === "openai.chat" ? 1 : 2,
+      };
+    });
+  choices.sort((a, b) => a.rank - b.rank || a.preference - b.preference);
+  return choices[0]?.protocol ?? protocols[0] ?? "openai.chat";
 }
 
 type ClaudeFamily = "haiku" | "sonnet" | "opus" | "fable";
@@ -400,6 +432,7 @@ export interface ModelDraft {
   reasoningEffort: string;
   /** Null follows the default list; see `listSelection`. */
   models: string[] | null;
+  /** Blank until Pi has a saved or explicitly chosen default. */
   defaultProtocol: string;
   modelProtocols: ReadonlyMap<string, string>;
   contextWindow: string;
@@ -436,9 +469,7 @@ export function initialDraft(
     subagentModel: current.subagentModel ?? "",
     reasoningEffort: current.reasoningEffort ?? "",
     models: null,
-    defaultProtocol:
-      current.defaultProtocol ??
-      (status.client === "pi" ? builtinClientProtocols.pi : ""),
+    defaultProtocol: current.defaultProtocol ?? "",
     modelProtocols: new Map(Object.entries(current.modelProtocols ?? {})),
     contextWindow: text(current.contextWindow),
     maxTokens: text(current.maxTokens),

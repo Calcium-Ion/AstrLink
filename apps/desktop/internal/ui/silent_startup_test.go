@@ -61,6 +61,49 @@ func readyAndFocused(t *testing.T, m *nsgotest.App, index string) {
 	})
 }
 
+func TestWindowsMainWindowPlacementSurvivesTitleBarSetup(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		scale         float32
+		width, height core.Points
+		want          core.WindowFrame
+	}{
+		{"1080p", 1, 1920, 1032, core.WindowFrame{Move: true, X: 360, Y: 107, Width: 1200, Height: 818}},
+		{"1080p at 125%", 1.25, 1536, 824, core.WindowFrame{Move: true, X: 233, Y: 47, Width: 1069, Height: 729}},
+		{"1080p at 150%", 1.5, 1280, 680, core.WindowFrame{Move: true, X: 128, Y: 39, Width: 1024, Height: 601}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop, PixelRatio: tc.scale,
+				Displays: []core.DisplayInfo{{Main: true, Scale: tc.scale,
+					Frame:        core.Bounds{Size: core.Size{Width: tc.width, Height: 1080 / core.Points(tc.scale)}},
+					VisibleFrame: core.Bounds{Size: core.Size{Width: tc.width, Height: tc.height}}}}}
+			m, a, run := windowModel(t, env)
+			a.registerMainWindow()
+			run(func() { a.h.OpenMainWindow() })
+			page := m.Surface("index:0")
+			// NSGo can process early frame requests while removing the native
+			// title bar, then put the window back at its creation size.
+			cfg := page.Config()
+			m.SetWindowEnvironment(cfg.Title, func(e *core.Environment) {
+				e.WindowFrame = core.WindowFrame{Move: true, Width: cfg.Width, Height: cfg.Height}
+			})
+			start := len(page.Window())
+			readyAndFocused(t, m, "index:0")
+			var applied core.WindowFrame
+			for _, cmd := range page.Window()[start:] {
+				switch cmd.Action {
+				case nsgotest.WindowSetFrame:
+					applied = cmd.Frame
+				case nsgotest.WindowShow, nsgotest.WindowOrderFront:
+					if applied != tc.want {
+						t.Fatalf("frame on first show = %+v, want %+v", applied, tc.want)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestSilentStartupDefersUntilFirstShow(t *testing.T) {
 	m, a, run, dock := startupModel(t, true, true)
 	if len(m.Opened) != 0 || a.h.MainWindow() != nil || a.mainFocused() || a.lookup(host.MainLabel) != nil {
@@ -148,7 +191,7 @@ func configureStartup(t *testing.T, h *host.Host, hidden bool) {
 	configureStartupToys(t, h, hidden, false)
 }
 
-func configureStartupToys(t *testing.T, h *host.Host, hidden, enabled bool) {
+func configureStartupToys(t *testing.T, h *host.Host, hidden, enabled bool) *prefs.Store {
 	t.Helper()
 	home := t.TempDir()
 	for _, key := range []string{"HOME", "USERPROFILE", "APPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME"} {
@@ -177,6 +220,7 @@ func configureStartupToys(t *testing.T, h *host.Host, hidden, enabled bool) {
 	if _, err := store.ReplaceDesktopToys(values.DesktopToys); err != nil {
 		t.Fatal(err)
 	}
+	return store
 }
 
 func TestSilentStartupWithBackgroundServicesAndToysDisabled(t *testing.T) {
@@ -187,16 +231,24 @@ func TestSilentStartupWithNativePet(t *testing.T) {
 	testSilentLogin(t, true)
 }
 
-func testSilentLogin(t *testing.T, enabled bool) {
+func silentLoginFixture(t *testing.T, platform core.OS, enabled bool, shortcut string, options ...nsgotest.Option) *nativeTrayFixture {
+	t.Helper()
 	t.Setenv("DISPLAY", ":999")
 	t.Setenv("WAYLAND_DISPLAY", "")
 	t.Setenv("XDG_SESSION_TYPE", "x11")
 	router := &trayRouter{Router: bridge.NewRouter()}
-	m, base, run := windowModelWithRouter(t, core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, LaunchedAtLogin: true,
+	m, base, run := windowModelWithRouter(t, core.Environment{OS: platform, Idiom: core.IdiomDesktop, LaunchedAtLogin: true,
 		WindowCapabilities: desktop.WindowCapabilities{Place: true, Transparent: true},
-		Displays:           []core.DisplayInfo{{Main: true, Scale: 1, Frame: core.Bounds{Size: core.Size{Width: 1280, Height: 720}}}}}, router)
+		Displays:           []core.DisplayInfo{{Main: true, Scale: 1, Frame: core.Bounds{Size: core.Size{Width: 1280, Height: 720}}}}}, router, options...)
 	h := base.h
-	configureStartupToys(t, h, true, enabled)
+	store := configureStartupToys(t, h, true, enabled)
+	if shortcut != "" {
+		values := store.Values()
+		values.Hotkeys.QuotaPanel = shortcut
+		if _, err := store.Replace(values); err != nil {
+			t.Fatal(err)
+		}
+	}
 	old := current.Load()
 	t.Cleanup(func() { current.Store(old) })
 	a := New(h)
@@ -219,6 +271,12 @@ func testSilentLogin(t *testing.T, enabled bool) {
 	})
 	run(func() { a.toys.Load().Apply() })
 	m.Settle()
+	return &nativeTrayFixture{m: m, a: a, run: run, router: router}
+}
+
+func testSilentLogin(t *testing.T, enabled bool) {
+	f := silentLoginFixture(t, core.OSMacOS, enabled, "")
+	m, a, router, h := f.m, f.a, f.router, f.a.h
 	want := 0
 	if enabled {
 		want = 1

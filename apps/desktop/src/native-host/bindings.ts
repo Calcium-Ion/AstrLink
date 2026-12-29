@@ -11,6 +11,33 @@ const rpc = {
 
 // ---- Types ----
 
+export interface BrokerState {
+  grants: {
+    id: string;
+    session: string;
+    host: string;
+    scheme: "bearer" | "basic" | "api-key" | "fields" | "placeholder";
+    expires: number;
+  }[];
+  enabled: boolean;
+  sources: string[];
+  receipts: {
+    reused: boolean;
+    time: number;
+    host: string;
+    status: number;
+    result: string;
+  }[];
+}
+export const CredentialBroker = {
+  revoke(id: string): Promise<void> {
+    return call("CredentialBroker.Revoke", id);
+  },
+  state(): Promise<BrokerState> {
+    return call("CredentialBroker.State");
+  },
+};
+
 export interface ConnectionRequest {
   client: "lody" | "t3_code" | "paseo";
   action: "status" | "connect" | "undo";
@@ -76,11 +103,13 @@ export interface AgentInstallStatus {
 /** AgentSkillID names a skill AstrLink installs. */
 export type AgentSkillID =
   | "astrlink-debug"
+  | "astrlink-private-input"
   | "redaction-placeholders"
   | "acp-delegate";
 
 /** AgentSkillStatus is one skill for one tool. */
 export interface AgentSkillStatus {
+  update?: { from: string; to: string; state: string };
   approval?: string;
   pi_extension?: boolean;
   pi_extension_path?: string;
@@ -172,6 +201,7 @@ export interface ApplyItem {
   target: string | null;
   action: Action;
   models: Models | null;
+  network_ip?: string;
 }
 
 /** AuthorizationStart is a started authorization session. */
@@ -242,6 +272,7 @@ export type ClientID = "codex" | "claude" | "cursor" | "pi";
  */
 export interface ClientOverview {
   clients: ClientStatus[];
+  network_addresses?: { interface: string; ip: string }[];
   /** WSLUnchecked are WSL distributions whose clients were not checked. */
   wsl_unchecked: string[];
   /**
@@ -289,6 +320,7 @@ export interface ClientStatus {
   exists: boolean[];
   state: State;
   token_id: string | null;
+  network_ip?: string;
   /** Models are the models a config AstrLink wrote holds now. */
   models: CurrentModels;
   /** Notes are situations the dialog explains for this place, by id. */
@@ -560,6 +592,15 @@ export interface HealthResponse {
   status: string;
 }
 
+export interface HotkeyPreferences {
+  quota_panel: string;
+}
+
+export interface HotkeyStatus {
+  shortcut: string;
+  state: "pending" | "registered" | "taken" | "unsupported";
+}
+
 /** InferenceListen is which network interfaces the inference port answers. */
 export type InferenceListen = "loopback" | "all_interfaces";
 
@@ -737,6 +778,7 @@ export interface Preferences {
    */
   display_currency: string;
   tray: TrayPreferences;
+  hotkeys: HotkeyPreferences;
   updates: UpdatePreferences;
   /**
    * DesktopToys is saved on its own, like Updates, so the settings page
@@ -979,6 +1021,7 @@ export interface ServiceTerminalRequest {
  */
 export interface SettingsSnapshot {
   values: Preferences;
+  quota_panel_hotkey?: HotkeyStatus;
   load_warning: string | null;
   autostart_actual: boolean | null;
   autostart_error: string | null;
@@ -2351,6 +2394,7 @@ export const Clients = {
     action: Action,
     models: Models | null,
     inferenceURL: string,
+    networkIP: string,
   ): Promise<Preview | null> {
     return call(
       "Clients.PreviewClientConfigChanges",
@@ -2361,6 +2405,7 @@ export const Clients = {
       action,
       models,
       inferenceURL,
+      networkIP,
     );
   },
   /**
@@ -2629,6 +2674,7 @@ export const Release = {
 
 /** Events sent by the Go side. Subscribe with `events.name.on(listener)`. */
 export const events = {
+  credentialBrokerChanged: event<unknown>("credential-broker-changed"),
   /** AppUpdateStatus carries the update snapshot to the main window. */
   appUpdateStatus: event<unknown>("app-update-status"),
   /** PrivacyModelUpdate tells the main window of a new privacy model release. */
@@ -2655,6 +2701,7 @@ export const events = {
    * what remains.
    */
   quotaDisplayModeChanged: event<string>("quota-display-mode-changed"),
+  quotaPanelHotkeyChanged: event<HotkeyStatus>("quota-panel-hotkey-changed"),
   /** ThemePreferenceChanged carries the theme the user chose. */
   themePreferenceChanged: event<string>("theme-preference-changed"),
   /**

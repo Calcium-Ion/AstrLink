@@ -13,14 +13,16 @@ import { currentLocale, useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import {
   customRangeProblem,
-  isCustomUsageRange,
+  hourRange,
   localDayKey,
   parseDayKey,
   resolveUsageWindow,
   usageRangeKey,
   type CustomUsageRange,
+  type UsageHour,
   type UsageRange,
   type UsageRangePreset,
+  type UsageTimeFilter,
 } from "@/usage-range";
 
 /**
@@ -50,7 +52,8 @@ export function UsageRangePicker({
   label?: string;
   onChange: (value: UsageRange | null) => void;
   presets: readonly UsageRangePreset[];
-  value: UsageRange | null;
+  /** A chart may supply a single hour. Picking a range replaces it. */
+  value: UsageTimeFilter | null;
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
@@ -63,12 +66,16 @@ export function UsageRangePicker({
   const today = localDayKey(new Date());
   const problem = customRangeProblem(draft, new Date());
   const selectedKey = value === null ? null : usageRangeKey(value);
-  const triggerText =
+  const valueLabel =
     value === null
       ? (allLabel ?? "")
-      : isCustomUsageRange(value)
+      : typeof value === "object"
         ? customRangeLabel(value, t("usageRange.today"))
         : t(`overview.range.${value}`);
+  // The filter chip and tooltip include the date. Keep the hour readable
+  // in the narrower toolbar control.
+  const hour =
+    value && typeof value === "object" && "hour" in value ? value.hour : null;
 
   const choose = (next: UsageRange | null) => {
     setOpen(false);
@@ -112,17 +119,24 @@ export function UsageRangePicker({
         {/* Drawn as a select trigger so it lines up with the selects beside it. */}
         <button
           aria-label={ariaLabel}
-          className={cn(selectTriggerClassName, "min-w-0 text-xs", className)}
+          className={cn(
+            selectTriggerClassName,
+            "min-w-0 text-xs",
+            hour !== null && "gap-1 px-1.5",
+            className,
+          )}
           data-size="sm"
           disabled={disabled}
-          title={triggerText}
+          title={valueLabel}
           type="button"
         >
           <span className="flex min-w-0 items-center gap-2">
             {label ? (
               <span className="shrink-0 text-muted-foreground">{label}</span>
             ) : null}
-            <span className="min-w-0 truncate">{triggerText}</span>
+            <span className="min-w-0 truncate">
+              {hour === null ? valueLabel : hourRange(hour)}
+            </span>
           </span>
           <ChevronDown aria-hidden="true" className="size-4 opacity-50" />
         </button>
@@ -208,8 +222,12 @@ export function UsageRangePicker({
 }
 
 /** Opens the custom fields on the days the current range covers. */
-function customDraft(value: UsageRange | null): CustomUsageRange {
-  if (value !== null && isCustomUsageRange(value)) return { ...value };
+function customDraft(value: UsageTimeFilter | null): CustomUsageRange {
+  if (value !== null && typeof value === "object") {
+    return "hour" in value
+      ? { from: value.date, to: value.date }
+      : { ...value };
+  }
   const window = resolveUsageWindow(value ?? "30d", new Date());
   return {
     from: localDayKey(new Date(window.from)),
@@ -222,9 +240,16 @@ const rangeFormats = new Map<string, Intl.DateTimeFormat>();
 
 /** `10月1日 – 10月16日`; the year shows once the range leaves this year. */
 export function customRangeLabel(
-  range: CustomUsageRange,
+  range: CustomUsageRange | UsageHour,
   todayLabel: string,
 ): string {
+  if ("hour" in range) {
+    const day = customRangeLabel(
+      { from: range.date, to: range.date },
+      todayLabel,
+    );
+    return `${day} ${hourRange(range.hour)}`;
+  }
   const from = parseDayKey(range.from);
   const to = parseDayKey(range.to);
   if (!from || !to) return `${range.from} ~ ${range.to}`;

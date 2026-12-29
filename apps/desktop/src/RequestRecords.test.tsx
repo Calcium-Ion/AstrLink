@@ -587,6 +587,7 @@ describe("RequestRecords", () => {
     ["deepseek_harness", "DeepSeek Harness", ""],
     ["dimagent", "DimAgent", ""],
     ["oi", "oi", ""],
+    ["astrlink", "AstrLink", ""],
     // Clients without a published mark get a monogram, not the unknown robot.
     ["droid", "Droid", "D"],
   ] as const)(
@@ -4553,6 +4554,63 @@ describe("RequestRecords", () => {
     expect(
       container.querySelector('button[aria-label="时间筛选"]')?.textContent,
     ).toBe("时间近 7 天");
+  });
+
+  it("keeps a status bar's local hour until the time filter changes", async () => {
+    vi.setSystemTime(new Date(2026, 6, 25, 23, 30));
+    const openHour = async (hour: number) => {
+      await act(async () => {
+        reactRoot.render(
+          <RequestRecords
+            accessTokens={[]}
+            accessTokensReady
+            coreSessionKey="session-1"
+            services={[service]}
+            isReady
+            target={{
+              status: "succeeded",
+              range: { date: "2026-07-25", hour },
+            }}
+          />,
+        );
+      });
+    };
+    const time = () =>
+      container.querySelector<HTMLButtonElement>(
+        'button[aria-label="时间筛选"]',
+      )!;
+    const query = { kind: "inference", limit: 50, status: "succeeded" };
+    await openHour(17);
+    expect(bridgeMocks.listRequestSessions).toHaveBeenLastCalledWith({
+      ...query,
+      from: new Date(2026, 6, 25, 17).toISOString(),
+      to: new Date(2026, 6, 25, 18).toISOString(),
+    });
+    expect(time().textContent).toBe("时间17:00–18:00");
+    expect(time().title).toBe("今天 17:00–18:00");
+    expect(
+      container.querySelector('[data-slot="filter-chips"]')?.textContent,
+    ).toContain("今天 17:00–18:00");
+
+    // Another hour of the same day needs its own query and cached list.
+    await openHour(23);
+    expect(time().title).toBe("今天 23:00–24:00");
+    expect(bridgeMocks.listRequestSessions).toHaveBeenLastCalledWith({
+      ...query,
+      from: new Date(2026, 6, 25, 23).toISOString(),
+      to: new Date(2026, 6, 26).toISOString(),
+    });
+    await act(async () => time().click());
+    const picker = document.querySelector<HTMLElement>(
+      '[data-slot="usage-range-picker"]',
+    )!;
+    expect(
+      [...picker.querySelectorAll("input")].map((input) => input.value),
+    ).toEqual(["2026-07-25", "2026-07-25"]);
+    await act(async () => exactButton("全部", picker).click());
+    await settleFilterLayer();
+    expect(bridgeMocks.listRequestSessions).toHaveBeenLastCalledWith(query);
+    expect(time().textContent).toBe("时间全部");
   });
 
   it("opens on a target's provider, token, model and days and narrows by each", async () => {

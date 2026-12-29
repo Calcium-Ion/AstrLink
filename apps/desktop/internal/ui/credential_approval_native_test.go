@@ -1,0 +1,386 @@
+package ui
+
+import (
+	"context"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
+	"github.com/nsgo-dev/nsgo/nsgotest"
+
+	"github.com/QuantumNous/astrlink/desktop/internal/bridge"
+	"github.com/QuantumNous/astrlink/desktop/internal/credentialbroker"
+	"github.com/QuantumNous/astrlink/desktop/internal/nativeui"
+	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
+	"github.com/QuantumNous/astrlink/desktop/internal/shell"
+)
+
+type credentialFixture struct {
+	m      *nsgotest.App
+	a      *App
+	run    func(func())
+	router *trayRouter
+}
+
+func newCredentialFixture(t *testing.T) *credentialFixture {
+	t.Helper()
+	router := &trayRouter{Router: bridge.NewRouter()}
+	m, a, run := windowModelWithRouter(t, core.Environment{OS: core.OSLinux, Idiom: core.IdiomDesktop}, router)
+	shell.Current().OnLaunch(a.ShowMain, a.secondInstance, a.openURL, a.notificationPressed)
+	shell.Current().OnNotificationAction(func(e shell.NotificationActionEvent) { a.notificationAction(a.h, e) })
+	return &credentialFixture{m, a, run, router}
+}
+
+func credentialRequest(id string) credentialbroker.BrokerApproval {
+	return credentialbroker.BrokerApproval{
+		ID: id, Host: "api.example.org", Resource: "/v1/list?limit=3", Reason: "Check invoices",
+		Agent: "Claude Code", Session: "Claude Code · b0a826fb", ReusePath: "/v1/*",
+		Scheme: "bearer", Sources: []string{"manual"},
+	}
+}
+
+func (f *credentialFixture) present(t *testing.T, id string, inactive bool) (context.Context, context.CancelFunc, <-chan credentialbroker.BrokerAnswer) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	answers := make(chan credentialbroker.BrokerAnswer, 2)
+	review := credentialbroker.Review{Dismiss: cancel, Decide: func(answer credentialbroker.BrokerAnswer) error {
+		answers <- answer
+		cancel()
+		return nil
+	}}
+	shell.Enqueue(func() { f.a.presentCredentialApproval(ctx, credentialRequest(id), review, inactive) })
+	f.m.WaitUntil(time.Second, func() bool {
+		return f.m.Badge == 1 && len(f.m.Notifications) == 1 && f.m.Notifications[0].ID == CredentialApprovalPrefix+id
+	})
+	return ctx, cancel, answers
+}
+
+func (f *credentialFixture) cleared(t *testing.T) {
+	t.Helper()
+	f.m.WaitUntil(time.Second, func() bool {
+		return f.m.Badge == 0 && len(f.m.Notifications) == 0 && len(f.m.Surfaces()) == 0
+	})
+	if f.router.attached.Load() != 0 || f.a.h.MainWindow() != nil || f.m.Quits != 0 ||
+		len(f.a.approvalSubscribers()) != 0 || f.a.badges.total() != 0 {
+		t.Fatal("review leaked a subscription, used a WebView or affected main window lifetime")
+	}
+}
+
+func TestCredentialApprovalNativeWindow(t *testing.T) {
+	f := newCredentialFixture(t)
+	m, a := f.m, f.a
+	_, _, answers := f.present(t, "first", true)
+	w := m.Surface("id:credential.root")
+	cfg := w.Config()
+	if cfg.Kind != nsgotest.SurfaceWindow || cfg.TitleBar != desktop.TitleBarDefault || cfg.Main || cfg.NoActivate ||
+		cfg.HideOnBlur || ordered(w) || len(w.QueryMounted("id:desktop-page")) != 0 || f.router.attached.Load() != 0 ||
+		cfg.Width != 496 || cfg.Height != 540 || cfg.Constraints != (desktop.WindowConstraints{MinWidth: 380, MinHeight: 360}) ||
+		!slices.ContainsFunc(w.Window(), func(r nsgotest.WindowRequest) bool {
+			return r.Action == nsgotest.WindowSetLevel && r.Level == desktop.WindowLevelFloating
+		}) {
+		t.Fatal("expected an independent, floating native window without automatic focus")
+	}
+	if _, patched := any((*desktop.Window)(nil)).(interface{ ShowInactive() }); patched &&
+		!slices.ContainsFunc(w.Window(), func(r nsgotest.WindowRequest) bool { return r.Action == nsgotest.WindowShow }) {
+		t.Fatal("no inactive show requested")
+	}
+	n := m.Notifications[0]
+	if m.Surface("title:"+prefs.T(a.locale(), "host.window.credentialApproval")) != w ||
+		n.Title != prefs.T(a.locale(), "host.credentialApproval.notificationTitle") ||
+		n.Body != prefs.T(a.locale(), "host.credentialApproval.notificationBody") ||
+		len(n.Actions) != 1 || n.Actions[0].ID != "open" || n.Actions[0].Title != reviewAction(a.locale()).Title {
+		t.Fatal("missing localized window title or review action")
+	}
+	for _, sensitive := range []string{"example.org", "/v1/", "Claude", "b0a826fb", "invoices"} {
+		if strings.Contains(n.Title+n.Body+n.ID, sensitive) {
+			t.Fatal("sensitive metadata in notification")
+		}
+	}
+	r := credentialRequest("first")
+	scope := r.Session + "\n" + prefs.T(a.locale(), "broker.scope", "path", r.ReusePath)
+	if !w.Exists("text:"+scope) || !w.Exists("text:"+prefs.T(a.locale(), "broker.agentRequest", "agent", r.Agent)) ||
+		w.Find("id:credential.remember").Props.Checked || w.Find("id:credential.secret").Focused ||
+		!w.Find("id:credential.secret").Input.Masked || !w.Exists("text:GET /v1/list?limit=3") || !w.Exists("text:https://api.example.org") {
+		t.Fatal("unsafe defaults or missing destination")
+	}
+	m.PressNotification(n.ID)
+	m.WaitUntil(time.Second, func() bool { return ordered(w) })
+	assertNativeApproval(t, m, f.router, "id:credential.root")
+	f.run(func() {
+		s := windowByLabel(n.ID)
+		if !s.IsNative() || !s.IsFocused() {
+			t.Error("explicit press failed to focus the original request")
+		}
+	})
+	w.Type("id:credential.secret", "test-key")
+	w.KeyPress("id:credential.secret", "Enter")
+	w.Focus("id:credential.allow")
+	w.Key("Enter")
+	if len(answers) != 0 || m.Badge != 1 || w.Find("id:credential.allow").Props.Disabled {
+		t.Fatal("Enter activated a decision")
+	}
+	w.Press("id:credential.remember")
+	for _, sub := range a.approvalSubscribers() {
+		sub.preferences(prefs.Preferences{Locale: prefs.LocaleJa, Theme: prefs.ThemeDark})
+	}
+	m.Settle()
+	if w.Find("id:credential.root").Style.Background != nativeui.Theme(true).Background ||
+		m.Surface("title:"+prefs.T(prefs.LocaleJa, "host.window.credentialApproval")) != w ||
+		w.Find("id:credential.allow").Props.Label != prefs.T(prefs.LocaleJa, "broker.allow15") ||
+		w.FindMounted("id:credential.secret").Text != "test-key" || !w.FindMounted("id:credential.remember").Props.Checked ||
+		len(w.QueryMounted("id:credential.rememberWarning")) != 1 {
+		t.Fatal("locale or theme update lost the review state")
+	}
+	w.Press("id:credential.allow")
+	f.cleared(t)
+	if len(answers) != 1 {
+		t.Fatal("missing or duplicate decision")
+	}
+	if got := <-answers; got.Source != "manual" || !got.Remember || got.Secret != "test-key" {
+		t.Fatal("incorrect approval")
+	}
+}
+
+func TestCredentialApprovalReturnsForeground(t *testing.T) {
+	for _, action := range []string{"allow", "deny", "close", "escape", "timeout"} {
+		t.Run(action, func(t *testing.T) {
+			f := newCredentialFixture(t)
+			m := f.m
+			f.a.h.OnMainWindowOpened(func(w *shell.Surface) { w.Show() })
+			f.run(func() { f.a.h.OpenMainWindow() })
+			main := f.a.h.MainWindow()
+			page := m.Surface("index:0")
+			before := len(page.Window())
+
+			// The main window remains open behind the operator's app.
+			other := os.Getpid() + 1
+			env := core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, CanReadFrontmostApp: true, Lifecycle: core.LifecycleInactive}
+			env.FrontmostApp.PID = other
+			m.SetEnvironment(env)
+			attempts := make(chan int, 2)
+			f.a.returnForeground = func(w *shell.Surface, pid int) bool {
+				if w.Label != CredentialApprovalPrefix+"focus" || w.IsDestroyed() {
+					t.Error("foreground handoff must precede closing this review")
+				}
+				attempts <- pid
+				return true
+			}
+			ctx, _, answers := f.present(t, "focus", true)
+			w := m.Surface("id:credential.root")
+			if ordered(w) {
+				t.Fatal("automatic presentation took focus")
+			}
+
+			// Simulate a click making the review key or an explicit notification press.
+			env.Lifecycle, env.FrontmostApp.PID = core.LifecycleActive, os.Getpid()
+			m.SetEnvironment(env)
+			if action == "allow" {
+				f.run(func() { windowByLabel(CredentialApprovalPrefix + "focus").Focus() })
+			} else {
+				m.PressNotification(CredentialApprovalPrefix + "focus")
+				m.WaitUntil(time.Second, func() bool { return ordered(w) })
+			}
+			switch action {
+			case "deny":
+				w.Press("id:credential.deny")
+			case "escape":
+				w.Key("Escape")
+			case "close":
+				if w.Close() || ctx.Err() == nil {
+					t.Fatal("the title bar should cancel immediately and defer window disposal")
+				}
+			default:
+				w.Type("id:credential.secret", "test-key")
+				w.Press("id:credential.allow")
+			}
+
+			m.WaitUntil(time.Second, func() bool { return len(attempts) != 0 || len(m.Surfaces()) != 2 })
+			// Wait until the ordered worker has armed the blur listener.
+			done := make(chan struct{})
+			shell.Enqueue(func() { close(done) })
+			f.run(func() { <-done })
+			if len(attempts) != 1 || <-attempts != other || len(m.Surfaces()) != 2 {
+				t.Fatal("closed the key window before returning the foreground to the previous app")
+			}
+			if action == "timeout" {
+				m.Advance(popoverHandoffTimeout)
+			} else {
+				env.Lifecycle, env.FrontmostApp.PID = core.LifecycleInactive, other
+				m.SetEnvironment(env)
+			}
+			if len(m.Surfaces()) != 1 || main != f.a.h.MainWindow() || m.Badge != 0 || len(m.Notifications) != 0 {
+				t.Fatal("review did not close independently")
+			}
+			if slices.ContainsFunc(page.Window()[before:], func(r nsgotest.WindowRequest) bool {
+				return r.Action == nsgotest.WindowShow || r.Action == nsgotest.WindowOrderFront || r.Action == nsgotest.WindowHide
+			}) {
+				t.Fatal("review changed main window visibility or ordering")
+			}
+			if action == "close" || action == "escape" {
+				if len(answers) != 0 {
+					t.Fatal("dismissal submitted an answer")
+				}
+			} else if len(answers) != 1 {
+				t.Fatal("expected one decision")
+			}
+		})
+	}
+}
+
+func TestCredentialApprovalClosesWithoutHandoff(t *testing.T) {
+	for _, scenario := range []string{"already-active", "background", "unavailable"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newCredentialFixture(t)
+			env := core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, CanReadFrontmostApp: true}
+			env.FrontmostApp.PID = os.Getpid() + 1
+			if scenario == "already-active" {
+				env.FrontmostApp.PID = os.Getpid()
+			}
+			f.m.SetEnvironment(env)
+			attempts := make(chan int, 2)
+			f.a.returnForeground = func(_ *shell.Surface, pid int) bool { attempts <- pid; return false }
+			_, cancel, _ := f.present(t, "focus", true)
+			f.run(func() { windowByLabel(CredentialApprovalPrefix + "focus").Focus() })
+			if scenario == "background" {
+				env.Lifecycle = core.LifecycleInactive
+				f.m.SetEnvironment(env)
+			}
+			cancel()
+			f.cleared(t)
+			want := 0
+			if scenario == "unavailable" {
+				want = 1
+			}
+			if len(attempts) != want {
+				t.Fatalf("foreground requests = %d, want %d", len(attempts), want)
+			}
+		})
+	}
+}
+
+func TestCredentialApprovalDoesNotReturnAfterSwitch(t *testing.T) {
+	for _, scenario := range []string{"before-focus", "after-focus", "back-to-origin", "lost-tracking"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newCredentialFixture(t)
+			const id = "switch"
+			origin := os.Getpid() + 1
+			env := core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, CanReadFrontmostApp: true, Lifecycle: core.LifecycleInactive}
+			env.FrontmostApp.PID = origin
+			f.m.SetEnvironment(env)
+			attempts := make(chan int, 2)
+			f.a.returnForeground = func(_ *shell.Surface, pid int) bool { attempts <- pid; return false }
+			_, _, answers := f.present(t, id, true)
+			focus := func() {
+				env.CanReadFrontmostApp = true
+				env.Lifecycle, env.FrontmostApp.PID = core.LifecycleActive, os.Getpid()
+				f.m.SetEnvironment(env)
+				f.run(func() { windowByLabel(CredentialApprovalPrefix + id).Focus() })
+			}
+			if scenario != "before-focus" {
+				focus()
+			}
+			env.Lifecycle, env.FrontmostApp.PID = core.LifecycleInactive, origin+1
+			if scenario == "back-to-origin" {
+				env.FrontmostApp.PID = origin
+			}
+			if scenario == "lost-tracking" {
+				env.CanReadFrontmostApp = false
+			}
+			f.m.SetEnvironment(env)
+			focus()
+			w := f.m.Surface("id:credential.root")
+			w.Press("id:credential.deny")
+			f.cleared(t)
+			if len(answers) != 1 || len(attempts) != 0 {
+				t.Fatal("closing the refocused prompt reactivated the earlier app")
+			}
+		})
+	}
+}
+
+func TestCredentialApprovalNotificationOnly(t *testing.T) {
+	f := newCredentialFixture(t)
+	_, _, answers := f.present(t, "wayland", false)
+	if len(f.m.Opened) != 0 || len(f.a.approvalSubscribers()) != 0 {
+		t.Fatal("automatic presentation on a compositor without inactive show")
+	}
+	f.m.ChooseNotificationAction(CredentialApprovalPrefix+"wayland", "open", "")
+	f.m.WaitUntil(time.Second, func() bool { return len(f.m.Opened) == 1 && ordered(f.m.Surface("id:credential.root")) })
+	assertNativeApproval(t, f.m, f.router, "id:credential.root")
+	w := f.m.Surface("id:credential.root")
+	w.Type("id:credential.secret", "unused")
+	w.Press("id:credential.deny")
+	f.cleared(t)
+	if len(answers) != 1 {
+		t.Fatal("expected one refusal")
+	}
+	if got := <-answers; got.Source != "deny" || got.Secret != "" || got.Username != "" || got.Choice != "" || got.Remember || len(got.Values) != 0 {
+		t.Fatal("refusal submitted an input")
+	}
+}
+
+func TestCredentialApprovalDismissal(t *testing.T) {
+	for _, action := range []string{"close", "escape", "cancel", "cancel-before-open"} {
+		t.Run(action, func(t *testing.T) {
+			f := newCredentialFixture(t)
+			ctx, cancel, answers := f.present(t, "pending", action != "cancel-before-open")
+			switch action {
+			case "close":
+				if !f.m.Surface("id:credential.root").Close() {
+					t.Fatal("system close was blocked")
+				}
+			case "escape":
+				w := f.m.Surface("id:credential.root")
+				w.Type("id:credential.secret", "unused")
+				w.Key("Escape")
+			default:
+				cancel()
+			}
+			f.cleared(t)
+			if ctx.Err() == nil || len(answers) != 0 {
+				t.Fatal("dismissal failed to cancel or submitted an answer")
+			}
+		})
+	}
+}
+
+func TestCredentialApprovalReplacementIsolation(t *testing.T) {
+	f := newCredentialFixture(t)
+	_, cancel, oldAnswers := f.present(t, "old", true)
+	f.m.Surface("id:credential.root").Type("id:credential.secret", "previous")
+	ctx, stop := context.WithCancel(t.Context())
+	t.Cleanup(stop)
+	// End the first review and publish the second before the ordered worker
+	// can process the old context's cleanup or a delayed press.
+	shell.Enqueue(func() {
+		cancel()
+		f.a.presentCredentialApproval(ctx, credentialRequest("next"), credentialbroker.Review{Dismiss: stop}, false)
+		f.a.notificationPressed(CredentialApprovalPrefix + "old")
+	})
+	f.m.WaitUntil(time.Second, func() bool {
+		return len(f.m.Surfaces()) == 0 && len(f.m.Notifications) == 1 && f.m.Notifications[0].ID == CredentialApprovalPrefix+"next"
+	})
+	if f.m.Badge != 1 || len(f.m.Opened) != 1 || ctx.Err() != nil || len(oldAnswers) != 0 {
+		t.Fatal("old close or notification reached replacement")
+	}
+	f.m.PressNotification(CredentialApprovalPrefix + "next")
+	f.m.WaitUntil(time.Second, func() bool { return len(f.m.Opened) == 2 })
+	w := f.m.Surface("id:credential.root")
+	if w.Find("id:credential.secret").Text != "" || w.Find("id:credential.remember").Props.Checked {
+		t.Fatal("inputs crossed request boundaries")
+	}
+	stop()
+	f.cleared(t)
+}
+
+func TestCredentialApprovalShutdownRetractsNotice(t *testing.T) {
+	f := newCredentialFixture(t)
+	f.present(t, "shutdown", false)
+	f.m.RequestQuit(false)
+	f.m.WaitUntil(time.Second, func() bool { return len(f.m.Notifications) == 0 })
+}

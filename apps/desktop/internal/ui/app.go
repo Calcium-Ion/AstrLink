@@ -31,12 +31,13 @@ const mac = runtime.GOOS == "darwin"
 // approval window, and answers a second launch, links and the session
 // lock.
 type App struct {
-	h          *host.Host
-	startup    Startup
-	reclaim    *Reclaim
-	tray       *trayController
-	inspectors inspectorRegistry
-	rates      atomic.Pointer[currency.Rates]
+	h           *host.Host
+	startup     Startup
+	reclaim     *Reclaim
+	tray        *trayController
+	quotaHotkey quotaHotkey
+	inspectors  inspectorRegistry
+	rates       atomic.Pointer[currency.Rates]
 	// toys is the desktop pet, once the host started.
 	toys atomic.Pointer[toys.Runtime]
 
@@ -46,11 +47,13 @@ type App struct {
 	badges             approvalBadges
 	acpNotices         acpNotices
 	pluginPresentation pluginPresentation
+	credentialApproval *credentialSession // ordered shell callback worker only
 	rawNotice          rawNotice
 	rawApproval        rawApprovalState
 	approvalMu         sync.Mutex
 	approvalUpdates    []*approvalUpdate
 	notifyApproval     func(context.Context, shell.NotificationOptions) error
+	returnForeground   func(*shell.Surface, int) bool
 	// notices are the notices shown once.
 	notices notices
 	// legacyStorage is the main window's script handing the pages what
@@ -66,7 +69,8 @@ func New(h *host.Host) *App {
 	a := &App{
 		h: h, badges: newApprovalBadges(shell.SetBadge),
 		setDockVisible: shell.SetDockVisible, notifyApproval: shell.Notify,
-		legacyRun: systemLegacyRunEntries(),
+		returnForeground: returnApprovalForeground,
+		legacyRun:        systemLegacyRunEntries(),
 	}
 	current.Store(a)
 	a.reclaim = NewReclaim(a.lookup)
@@ -106,6 +110,8 @@ func (a *App) notificationPressed(id string) {
 	case id == control.PluginApprovalLabel || strings.HasPrefix(id, control.PluginApprovalLabel+":"):
 		shell.CloseNotification(id)
 		_ = a.PluginApprovalWindow().Open(true)
+	case strings.HasPrefix(id, CredentialApprovalPrefix):
+		a.openCredentialApproval(id)
 	case strings.HasPrefix(id, resetCreditNotificationPrefix):
 		a.tray.navigate("list")
 	case strings.HasPrefix(id, acpPermissionPrefix+"config-"):
@@ -122,12 +128,7 @@ func (a *App) Services() []any {
 	return []any{MainWindow{a}, Files{a}, Currency{a}, Tray{a}, TrajectoryInspector{a}, Toys{a}}
 }
 
-func (a *App) prefs() prefs.Preferences {
-	if store := a.h.PreferencesStore(); store != nil {
-		return store.Values()
-	}
-	return prefs.Preferences{Locale: prefs.SystemLocale()}
-}
+func (a *App) prefs() prefs.Preferences { return a.h.NativePreferences() }
 
 func (a *App) locale() prefs.Locale { return a.prefs().Locale }
 
@@ -137,6 +138,7 @@ func (a *App) startBackground() {
 	shell.Current().Observe(func(context.Context) { a.removeLegacyAutostart() })
 	a.startCurrency(ctx)
 	a.tray.start(ctx)
+	a.applyQuotaHotkey()
 	shell.Current().Observe(a.watchResetCredits)
 	shell.Current().Observe(a.watchACPPermissions)
 	// The native pet can run at silent login without creating any WebView.
@@ -476,6 +478,7 @@ func (a *App) NotifyRawSealingChanged() {
 }
 
 func (a *App) preferencesChanged(previous, current prefs.Preferences) {
+	a.applyQuotaHotkey()
 	if previous.DisplayCurrency != current.DisplayCurrency || previous.UseSystemProxy != current.UseSystemProxy {
 		if rates := a.rates.Load(); rates != nil {
 			rates.Wake()

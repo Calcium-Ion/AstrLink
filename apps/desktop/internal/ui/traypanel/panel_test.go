@@ -93,6 +93,32 @@ func TestSmallViewport(t *testing.T) {
 	f.check(t, "quit")
 }
 
+func TestOpenMainLabelFitsCompactToolbar(t *testing.T) {
+	for _, locale := range []prefs.Locale{prefs.LocaleZhCN, prefs.LocaleEn, prefs.LocaleJa} {
+		t.Run(string(locale), func(t *testing.T) {
+			m := ready()
+			m.Locale, m.MaxWidth, m.MaxHeight = locale, 300, 320
+			f := start(t, &m)
+			label := prefs.T(locale, "tray.open")
+			button := f.Find("id:tray.open")
+			text := f.Find("text:" + label)
+			if button.Props.Label != label || text.Parent != button || text.Frame.Size.Width <= 0 {
+				t.Fatal(f.Dump())
+			}
+			right := core.Points(0)
+			for _, id := range []string{"open", "settings", "quotas", "refresh", "close"} {
+				b := f.Find("id:tray." + id).Bounds()
+				if b.Origin.X < right || b.Origin.X+b.Size.Width > 300 || b.Size.Height != 28 {
+					t.Fatal(f.Dump())
+				}
+				right = b.Origin.X + b.Size.Width
+			}
+			f.Press("id:tray.open")
+			f.check(t, "open")
+		})
+	}
+}
+
 func TestPhases(t *testing.T) {
 	for _, l := range []prefs.Locale{prefs.LocaleZhCN, prefs.LocaleEn, prefs.LocaleJa} {
 		for _, dark := range []bool{true, false} {

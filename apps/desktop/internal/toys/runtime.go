@@ -312,7 +312,7 @@ type panel struct {
 
 func (p *panel) mount(cx *core.Scope, enqueue func(func()), prefs Prefs, memo scene.Memo) core.Node {
 	p.cx, p.enqueue = cx, enqueue
-	p.engine = scene.NewEngine()
+	p.engine = scene.NewEngine(scene.WithWardrobeEditing(p.r.deps.Debug))
 	p.signal = core.NewSignalFunc(cx, scene.Frame{}, func(a, b scene.Frame) bool { return a.RenderKey == b.RenderKey })
 	cx.Cleanup(p.cancel)
 	g := p.geometry()

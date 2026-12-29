@@ -171,11 +171,13 @@ export function ACPRelayPanel({
   isReady,
   request,
   onPendingChange,
+  onDelegateInstalled,
 }: {
   isReady: boolean;
   /** The navigation that opened the page; a new one picks its view again. */
   request?: { view?: ACPRelayView };
   onPendingChange?: (count: number) => void;
+  onDelegateInstalled?: (status: AgentInstallStatus) => void;
 }) {
   const t = useT();
   const [status, setStatus] = useState<RelayStatus | null>(null);
@@ -270,11 +272,17 @@ export function ACPRelayPanel({
       setError(String(cause));
     }
   }
-  async function refreshTools() {
+  async function refreshTools(
+    onRefresh?: (status: AgentInstallStatus) => void,
+  ) {
     try {
-      setTools(await getAgentDebugStatus());
+      const next = await getAgentDebugStatus();
+      setTools(next);
+      onRefresh?.(next);
+      return next;
     } catch (cause) {
       setError(String(cause));
+      return null;
     }
   }
   useEffect(() => {
@@ -537,7 +545,7 @@ export function ACPRelayPanel({
               onSave={save}
               onChange={change}
               onEditorsChanged={() => void refreshEditors()}
-              onToolsChanged={() => void refreshTools()}
+              onToolsChanged={() => refreshTools(onDelegateInstalled)}
               onOpenActivity={openActivity}
               onOpenRoles={() => setView("roles")}
             />

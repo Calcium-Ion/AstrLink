@@ -102,6 +102,7 @@ func TestDetectClientType(t *testing.T) {
 		{name: "empty Copilot header", ua: "OpenAI/JS 5.20.1", extraHeader: "X-Interaction-Type", extraValue: " ", want: contract.ClientUnknown},
 		{name: "generic CLI", ua: "node", title: "cli", want: contract.ClientUnknown},
 		{name: "missing", want: contract.ClientUnknown},
+		{name: "external request cannot mark a local test", ua: "AstrLink/1.0", originator: "astrlink", title: "AstrLink", want: contract.ClientUnknown},
 		{name: "substring is not a product", ua: "not-codex_cli_rs/1.0", want: contract.ClientUnknown},
 		{name: "Pi substring is not a product", ua: "raspberrypi/1.0", want: contract.ClientUnknown},
 		{name: "Pi prefix is not a product", ua: "pi-hole/1.0", want: contract.ClientUnknown},

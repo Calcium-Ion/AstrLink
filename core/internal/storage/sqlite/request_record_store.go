@@ -98,7 +98,7 @@ func (store *Store) InsertRequestRecord(ctx context.Context, record contract.Req
 	); err != nil {
 		return fmt.Errorf("insert request record: %w", err)
 	}
-	if err = replaceRequestRecordCursors(ctx, transaction, record); err != nil {
+	if err = storeRequestLinks(ctx, transaction, record); err != nil {
 		return err
 	}
 	if err = recordBilling(ctx, transaction, record, false); err != nil {
@@ -196,7 +196,7 @@ WHERE request_records.status = 'pending' OR excluded.status <> 'pending'`,
 		return fmt.Errorf("read request upsert result: %w", err)
 	}
 	if applied > 0 {
-		if err = replaceRequestRecordCursors(ctx, transaction, record); err != nil {
+		if err = storeRequestLinks(ctx, transaction, record); err != nil {
 			return err
 		}
 	}
@@ -216,9 +216,25 @@ WHERE request_records.status = 'pending' OR excluded.status <> 'pending'`,
 	return nil
 }
 
-// replaceRequestRecordCursors makes the cursor table reflect record.Cursors
-// exactly. Duplicate cursors in the record collapse onto the primary key.
-func replaceRequestRecordCursors(ctx context.Context, transaction *sql.Tx, record contract.RequestRecord) error {
+// A snapshot replaces its cursors. A session's first branch link stays
+// fixed even when later snapshots no longer carry the opening request.
+func storeRequestLinks(ctx context.Context, transaction *sql.Tx, record contract.RequestRecord) error {
+	if record.ParentSessionID != nil && record.SessionID != nil && record.ParentRequestID == nil {
+		// A later call can identify a subagent whose opening call only
+		// replayed the parent's history. Explicit ownership takes priority.
+		if _, err := transaction.ExecContext(ctx, `DELETE FROM request_session_branches WHERE session_id = ?`, record.SessionID); err != nil {
+			return fmt.Errorf("clear subagent branch: %w", err)
+		}
+	} else if record.BranchFromSessionID != nil && record.ParentRequestID == nil {
+		// A purge can race the opening snapshot. Never recreate a link to
+		// a conversation whose last retained root has gone away.
+		if _, err := transaction.ExecContext(ctx, `INSERT INTO request_session_branches (session_id, source_session_id)
+SELECT ?, ? WHERE EXISTS (SELECT 1 FROM request_records WHERE parent_request_id IS NULL AND COALESCE(session_id, id) = ?)
+AND NOT EXISTS (SELECT 1 FROM request_records WHERE parent_request_id IS NULL AND COALESCE(session_id, id) = ? AND parent_session_id IS NOT NULL)
+ON CONFLICT(session_id) DO NOTHING`, record.SessionID, record.BranchFromSessionID, record.BranchFromSessionID, record.SessionID); err != nil {
+			return fmt.Errorf("store session branch: %w", err)
+		}
+	}
 	if _, err := transaction.ExecContext(ctx,
 		`DELETE FROM request_record_cursors WHERE request_id = ?`, string(record.ID),
 	); err != nil {

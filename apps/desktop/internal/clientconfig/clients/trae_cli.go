@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/QuantumNous/astrlink/desktop/internal/agents"
 	cc "github.com/QuantumNous/astrlink/desktop/internal/clientconfig"
@@ -23,7 +22,9 @@ var TraeCLI = cc.Register(traeCLI{})
 type traeCLI struct{}
 
 // traeConfig is `traecli.toml`.
-type traeConfig struct{}
+type traeConfig struct{ record *cc.Record }
+
+func (traeConfig) WithNetworkRecord(record *cc.Record) cc.File { return traeConfig{record} }
 
 // traeBackends are each protocol and the subtable that takes it.
 var traeBackends = []struct{ protocol, backend string }{
@@ -49,15 +50,13 @@ func traeRank(name string) int {
 	return len(order)
 }
 
-// traeOwned reports an entry that sends an AstrLink token to a gateway on
-// this computer.
-func traeOwned(entry any) bool {
+func (f traeConfig) owned(entry any) bool {
 	object, _ := entry.(map[string]any)
 	for _, route := range traeBackends {
 		address := object[route.backend]
 		key, _ := field(address, "api_key")
 		url, _ := field(address, "base_url")
-		if strings.HasPrefix(key, "astr_") && (strings.HasPrefix(url, "http://127.0.0.1:") || strings.HasPrefix(url, "http://localhost:")) {
+		if ownedEndpoint(f.record, url, key) {
 			return true
 		}
 	}
@@ -188,7 +187,7 @@ func (traeConfig) Format() format.Format { return format.TOMLFormat{} }
 func (traeConfig) Secret() bool { return true }
 
 // Get reads the list as AstrLink's entries in it.
-func (traeConfig) Get(document format.Document, key string) (string, bool, bool) {
+func (f traeConfig) Get(document format.Document, key string) (string, bool, bool) {
 	toml, ok := document.(*format.TOMLDocument)
 	if !ok {
 		return "", false, false
@@ -196,11 +195,11 @@ func (traeConfig) Get(document format.Document, key string) (string, bool, bool)
 	if key != traeModelsKey {
 		return document.Get(key)
 	}
-	return getOwnedTables(toml, key, traeOwned)
+	return getOwnedTables(toml, key, f.owned)
 }
 
 // Set gives each entry's address a `[models.<backend>]` table of its own.
-func (traeConfig) Set(document format.Document, key, value string) error {
+func (f traeConfig) Set(document format.Document, key, value string) error {
 	if key != traeModelsKey {
 		return document.Set(key, value)
 	}
@@ -213,7 +212,7 @@ func (traeConfig) Set(document format.Document, key, value string) error {
 	if err != nil || !isList {
 		return fmt.Errorf("%s is not a list", key)
 	}
-	dropOwnedTables(toml, key, traeOwned)
+	dropOwnedTables(toml, key, f.owned)
 	root := toml.Root()
 	if !root.ContainsKey(key) {
 		root.Insert(key, &format.TOMLArrayOfTables{})
@@ -256,9 +255,9 @@ func (traeConfig) Set(document format.Document, key, value string) error {
 	return nil
 }
 
-func (traeConfig) Remove(document format.Document, key string) {
+func (f traeConfig) Remove(document format.Document, key string) {
 	if toml, ok := document.(*format.TOMLDocument); ok && key == traeModelsKey {
-		dropOwnedTables(toml, key, traeOwned)
+		dropOwnedTables(toml, key, f.owned)
 		return
 	}
 	document.Remove(key)

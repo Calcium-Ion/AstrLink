@@ -100,7 +100,6 @@ import {
   type ModelListChange,
 } from "./client-config-model";
 import {
-  builtinClientProtocols,
   checkedByDefault,
   clientMatches,
   defaultModel,
@@ -142,7 +141,7 @@ import {
   targetName,
 } from "./client-setup-clients";
 import { useCodexModelReasoning } from "./CodexModelMenu";
-import { ClientSettingsForm } from "./ClientSetupSettings";
+import { ClientAddressField, ClientSettingsForm } from "./ClientSetupSettings";
 import type { ConversionEngineCapability } from "./core-model";
 import type { ClientType } from "./request-record-model";
 import { i18n } from "./i18n";
@@ -161,10 +160,9 @@ interface Failure {
 }
 
 /** One place in a write: a client in a home and, if it has several, a target. */
-interface Planned {
+interface Planned
+  extends Pick<ClientConfigItem, "action" | "models" | "network_ip"> {
   status: ClientConfigStatus;
-  action: ClientConfigAction;
-  models?: ClientConfigModels;
 }
 
 /** How a place's write went, with what it was before. */
@@ -608,6 +606,9 @@ function DesktopClientSetupDialog({
   const [selection, setSelection] = useState<string | null>(null);
   // What the user changed, by place. A place left alone shows its config.
   const [drafts, setDrafts] = useState<Record<string, ModelDraft>>({});
+  const [addressDrafts, setAddressDrafts] = useState<Record<string, string>>(
+    {},
+  );
   // The model each guide client's values are shown for.
   const [guideModels, setGuideModels] = useState<Record<string, string>>({});
   // The protocol each link client's import link carries.
@@ -623,7 +624,7 @@ function DesktopClientSetupDialog({
     unsupported: false,
   });
   const [tab, setTab] = useState<Tab>("settings");
-  const [previewClientsOpen, setPreviewClientsOpen] = useState(false);
+  const [clientsOpen, setClientsOpen] = useState(false);
   const [busy, setBusy] = useState<"write" | "remove" | null>(null);
   const [writing, setWriting] = useState<readonly string[]>([]);
   const [error, setError] = useState<Failure | null>(null);
@@ -779,7 +780,13 @@ function DesktopClientSetupDialog({
   // the gateway serves the model with best (see `modelProtocol`).
   const protocolOf = (entry: ClientCatalogEntry, model: string) =>
     entry.protocols.length > 1
-      ? modelProtocol(catalog, model, entry.protocols, conversionEngine)
+      ? modelProtocol(
+          catalog,
+          model,
+          entry.protocols,
+          conversionEngine,
+          entry.id === "pi",
+        )
       : (entry.protocols[0] ?? "openai.chat");
   const protocolOfClient = (client: ClientConfigClient, model: string) => {
     const entry = entryOf(client);
@@ -905,15 +912,18 @@ function DesktopClientSetupDialog({
             )
           : status.models,
       },
-      status.client === "pi"
-        ? (piCandidates.get(
-            status.models.defaultProtocol ?? builtinClientProtocols.pi,
-          ) ?? [])
+      status.client === "pi" && status.models.defaultProtocol
+        ? (piCandidates.get(status.models.defaultProtocol) ?? [])
         : candidatesOf(status.client),
       catalog.services,
     );
-  const draftOf = (status: ClientConfigStatus) =>
-    drafts[placeKey(status)] ?? baseDraft(status);
+  // Derive the suggestion for display, preview and writing. Keep it out of
+  // edits so prefilling limits doesn't pin the protocol of the first model.
+  const draftOf = (status: ClientConfigStatus) => {
+    const draft = drafts[placeKey(status)] ?? baseDraft(status);
+    if (status.client !== "pi" || draft.defaultProtocol) return draft;
+    return { ...draft, defaultProtocol: protocolOfClient("pi", draft.model) };
+  };
   const listOf = (status: ClientConfigStatus) => {
     const draft = draftOf(status);
     if (
@@ -952,7 +962,7 @@ function DesktopClientSetupDialog({
     patch: Partial<ModelDraft>,
     quiet = false,
   ) => {
-    const base = draftOf(lead);
+    const base = baseDraft(lead);
     const list = entryOf(lead.client)?.list ? listOf(lead) : null;
     setDrafts((current) => {
       const fields = current[placeKey(lead)] ?? base;
@@ -1003,13 +1013,28 @@ function DesktopClientSetupDialog({
       : {};
   };
 
+  const addresses = new Map(
+    overview?.network_addresses?.map((a) => [a.ip, a.interface]),
+  );
+  const ipOf = (status: ClientConfigStatus) =>
+    addressDrafts[placeKey(status)] ?? status.network_ip ?? "";
+  const missingAddress = (status: ClientConfigStatus) =>
+    ipOf(status) !== "" && !addresses.has(ipOf(status));
+  const writeSettings = (status: ClientConfigStatus) => {
+    const ip = ipOf(status);
+    return { models: modelsFor(status), ...(ip && { network_ip: ip }) };
+  };
   const isChecked = (status: ClientConfigStatus) =>
     placeWritable(status) &&
     (checks[placeKey(status)] ??
-      checkedByDefault(status, tokenId, needsAttention(status)));
-  // Unchecking a config this token wrote removes it in the same write.
+      (!missingAddress(status) &&
+        checkedByDefault(status, tokenId, needsAttention(status))));
+  // An unavailable address starts unchecked. Leave its file alone when
+  // deselecting it again, including after Select All. Remove stays available.
   const isRemoval = (status: ClientConfigStatus) =>
-    checks[placeKey(status)] === false && ownedConfig(status, tokenId);
+    checks[placeKey(status)] === false &&
+    ownedConfig(status, tokenId) &&
+    !status.notes.includes("network_unavailable");
   const setChecked = (
     places: readonly ClientConfigStatus[],
     value: boolean,
@@ -1041,13 +1066,14 @@ function DesktopClientSetupDialog({
   const removals = railPlaces.filter(isRemoval);
   const blocked = writes.filter(
     (status) =>
+      missingAddress(status) ||
       draftProblem(status.client, draftOf(status), listOf(status)) !== null ||
       unavailableEntry(status),
   );
   const plan = (places: ClientConfigStatus[]): Planned[] =>
     places.flatMap((status): Planned[] =>
       isChecked(status)
-        ? [{ status, action: "write", models: modelsFor(status) }]
+        ? [{ status, action: "write", ...writeSettings(status) }]
         : isRemoval(status)
           ? [{ status, action: "remove" }]
           : [],
@@ -1119,9 +1145,18 @@ function DesktopClientSetupDialog({
     (selection === null ? null : resolve(selection)) ?? defaultSelection();
   const selectedKey = selected?.key ?? "";
   const selectedHome = selected?.kind === "home" ? selected : null;
-  // When the rail stacks above a diff, let the preview use its height.
-  const reviewing = tab === "changes" && selectedHome !== null;
-  const foldClients = reviewing && !previewClientsOpen;
+  const hasAddressChoices =
+    selectedHome !== null &&
+    (addresses.size > 0 ||
+      selectedHome.places.some((s) => s.network_ip || ipOf(s)));
+  // In a stacked layout keep the list available for initial selection.
+  // Let the user expand it again while editing an address or reviewing a diff.
+  const canFoldClients =
+    selectedHome !== null &&
+    (tab === "changes" ||
+      (hasAddressChoices &&
+        selectedHome.places.some((s) => isChecked(s) || ipOf(s))));
+  const foldClients = canFoldClients && !clientsOpen;
   const reasoning = useCodexModelReasoning(
     tokenId,
     inferenceURL,
@@ -1208,6 +1243,7 @@ function DesktopClientSetupDialog({
   // The system proxy applies to this computer's Codex, not to one in WSL.
   const checksProxy =
     selectedHome?.entry.id === "codex" &&
+    !ipOf(selectedHome.lead) &&
     selectedHome.wsl === null &&
     inferenceURL !== "";
   useEffect(() => {
@@ -1243,7 +1279,7 @@ function DesktopClientSetupDialog({
     target: status.target,
     inferenceUrl: inferenceURL,
     ...(isChecked(status)
-      ? { action: "write" as const, models: modelsFor(status) }
+      ? { action: "write" as const, ...writeSettings(status) }
       : { action: "remove" as const, models: {} }),
   }));
   const previewKey =
@@ -1423,18 +1459,12 @@ function DesktopClientSetupDialog({
       // gateway cannot serve it.
       const writes = items.filter((item) => item.action === "write");
       if (!(await enableEntries(writes))) return;
-      const request: ClientConfigItem[] = items.map(
-        ({ status, action, models }) => {
-          const place = {
-            client: status.client,
-            wsl: status.wsl,
-            target: status.target,
-          };
-          return action === "write"
-            ? { ...place, action, models }
-            : { ...place, action };
-        },
-      );
+      const request: ClientConfigItem[] = items.map(({ status, ...edit }) => ({
+        client: status.client,
+        wsl: status.wsl,
+        target: status.target,
+        ...edit,
+      }));
       const outcome = await applyClientConfigs({
         tokenId,
         inferenceUrl: inferenceURL,
@@ -1464,6 +1494,7 @@ function DesktopClientSetupDialog({
     } catch (cause) {
       if (active.current)
         setError(failure(t("clientSetup.writeFailed"), cause));
+      if (items.some((item) => item.network_ip)) await refresh();
     } finally {
       if (active.current) setWriting([]);
       finish();
@@ -1483,6 +1514,11 @@ function DesktopClientSetupDialog({
         }),
       );
       setDrafts((current) => {
+        const next = { ...current };
+        for (const place of places) delete next[placeKey(place)];
+        return next;
+      });
+      setAddressDrafts((current) => {
         const next = { ...current };
         for (const place of places) delete next[placeKey(place)];
         return next;
@@ -1510,6 +1546,7 @@ function DesktopClientSetupDialog({
     if (!next || next === tokenId || pending.current) return;
     setTokenChoice(next);
     setChecks({});
+    setAddressDrafts({});
     setOutcomes(null);
     setError(null);
     setFrozen(null);
@@ -1545,7 +1582,11 @@ function DesktopClientSetupDialog({
           );
     }
     if (result.action === "remove") return t("clientSetup.result.removed");
-    if (before.token_id === tokenId && before.state === "outdated") {
+    if (
+      before.token_id === tokenId &&
+      before.state === "outdated" &&
+      !before.notes.includes("network_unavailable")
+    ) {
       return t("clientSetup.result.portUpdated");
     }
     if (ownedConfig(before, tokenId)) return t("clientSetup.result.updated");
@@ -1685,7 +1726,10 @@ function DesktopClientSetupDialog({
     ) : null;
   };
 
-  const select = (key: string) => setSelection(key);
+  const select = (key: string) => {
+    setSelection(key);
+    setClientsOpen(false);
+  };
 
   // 全选 covers the installed clients a write can go to, as the search
   // shows them.
@@ -2059,7 +2103,7 @@ function DesktopClientSetupDialog({
         );
       }
     }
-    if (status.wsl !== null && !overview?.wsl_localhost) {
+    if (status.wsl !== null && !overview?.wsl_localhost && !ipOf(status)) {
       items.push(
         <FormMessage key="wsl" tone="warning">
           {t("clientSetup.wslNetwork", {
@@ -2216,6 +2260,13 @@ function DesktopClientSetupDialog({
     const installed = places.some(
       (status) => status.detected || status.state !== "not_configured",
     );
+    const writable = places.filter(placeWritable);
+    const addressPlaces = writable.filter(
+      (status) =>
+        inferenceURL &&
+        (addresses.size || status.network_ip || ipOf(status)) &&
+        (writable.length === 1 || isChecked(status) || ipOf(status)),
+    );
     return (
       <>
         {places.length > 1 ? targetsField(home) : null}
@@ -2224,6 +2275,40 @@ function DesktopClientSetupDialog({
         ) : (
           <>
             {notes(lead)}
+            {addressPlaces.length > 0 ? (
+              <div className="grid min-w-0 gap-2">
+                {addressPlaces.map((status) => (
+                  <ClientAddressField
+                    key={placeKey(status)}
+                    inferenceURL={inferenceURL}
+                    addresses={addresses}
+                    ip={ipOf(status)}
+                    target={
+                      status.target
+                        ? targetName(status.client, status.target)
+                        : undefined
+                    }
+                    disabled={working}
+                    onChange={(ip) => {
+                      setAddressDrafts((current) => ({
+                        ...current,
+                        [placeKey(status)]: ip,
+                      }));
+                      setChecked([status], true);
+                    }}
+                  />
+                ))}
+                {addressPlaces.some(missingAddress) ? (
+                  <FormMessage tone="warning">
+                    {t("clientSetup.addressMissing")}
+                  </FormMessage>
+                ) : addressPlaces.some(ipOf) ? (
+                  <FormMessage tone="warning">
+                    {t("clientSetup.addressNotice")}
+                  </FormMessage>
+                ) : null}
+              </div>
+            ) : null}
             {lead.state !== "invalid" ? (
               <ClientSettingsForm
                 candidates={candidatesOf(entry.id)}
@@ -2337,7 +2422,11 @@ function DesktopClientSetupDialog({
     if (previewPlaces.length === 0) {
       return (
         <p className="text-xs text-muted-foreground">
-          {t("clientSetup.changesNeedModel")}
+          {t(
+            places.some(missingAddress)
+              ? "clientSetup.addressMissing"
+              : "clientSetup.changesNeedModel",
+          )}
         </p>
       );
     }
@@ -2385,13 +2474,13 @@ function DesktopClientSetupDialog({
     end: ReactNode,
   ) => (
     <div className="flex min-w-0 flex-wrap items-center gap-2.5 px-5 pt-3 pb-2.5">
-      {reviewing ? (
+      {canFoldClients ? (
         <Button
           aria-controls="client-setup-clients"
-          aria-expanded={previewClientsOpen}
+          aria-expanded={clientsOpen}
           aria-label={t("clientSetup.client")}
           className="@[720px]:hidden aria-expanded:[&_svg]:rotate-90"
-          onClick={() => setPreviewClientsOpen((open) => !open)}
+          onClick={() => setClientsOpen((open) => !open)}
           size="icon-xs"
           type="button"
           variant="ghost"
@@ -2767,7 +2856,12 @@ function DesktopClientSetupDialog({
   const removeHomes = homesIn(removals).length;
   const planSummary =
     blocked.length > 0
-      ? t("clientSetup.needsModel", { names: homeNames(blocked) })
+      ? t(
+          blocked.some(missingAddress)
+            ? "clientSetup.needsAddress"
+            : "clientSetup.needsModel",
+          { names: homeNames(blocked) },
+        )
       : writes.length > 0 && removals.length > 0
         ? t("clientSetup.willWriteAndRemove", {
             written: homeNames(writes),
@@ -2791,7 +2885,7 @@ function DesktopClientSetupDialog({
       const status =
         shown.find((item) => placeKey(item) === placeKey(before)) ?? before;
       return result.action === "write"
-        ? { status, action: "write", models: modelsFor(status) }
+        ? { status, action: "write", ...writeSettings(status) }
         : { status, action: "remove" };
     });
 
@@ -2918,12 +3012,14 @@ function DesktopClientSetupDialog({
                   })}
                 </p>
               ) : null}
-              <p className="border-t px-4 py-1 text-xs text-muted-foreground @[720px]:py-2.5">
-                {t("overview.apiAddress")}{" "}
-                <code className="font-mono break-all text-foreground">
-                  {inferenceURL}
-                </code>
-              </p>
+              {!hasAddressChoices ? (
+                <p className="border-t px-4 py-1 text-xs text-muted-foreground @[720px]:py-2.5">
+                  {t("overview.apiAddress")}{" "}
+                  <code className="font-mono break-all text-foreground">
+                    {inferenceURL}
+                  </code>
+                </p>
+              ) : null}
             </aside>
             {selected?.kind === "home" ? (
               homePane(selected)
@@ -3082,7 +3178,7 @@ function DesktopClientSetupDialog({
                       setConfirmation(null);
                       select(homeKey(item));
                       setTab("changes");
-                      setPreviewClientsOpen(false);
+                      setClientsOpen(false);
                       setPreviewRevision((count) => count + 1);
                     }}
                   />

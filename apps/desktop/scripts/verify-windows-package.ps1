@@ -106,7 +106,7 @@ foreach ($name in @("LICENSE", "LICENSING.md", "LICENSES/AGPL-3.0.txt")) {
     throw "Packaged $name does not match the repository license file"
   }
 }
-$names = @("AstrLink.exe", "astrlink-core.exe", "astrlink-cli.exe", "astrlink-privacy-worker.exe", "astrlink-classifier-worker.exe", "DirectML.dll")
+$names = @("AstrLink.exe", "astrlink-core.exe", "astrlink-cli.exe", "astrlink-input.exe", "astrlink-privacy-worker.exe", "astrlink-classifier-worker.exe", "DirectML.dll")
 $files = @{}
 foreach ($name in $names) {
   $matches = @(Get-ChildItem $installDir -Recurse -File -Filter $name)
@@ -114,7 +114,7 @@ foreach ($name in $names) {
   $files[$name] = $matches[0].FullName
 }
 
-foreach ($name in @("AstrLink.exe", "astrlink-core.exe", "astrlink-cli.exe", "astrlink-privacy-worker.exe", "astrlink-classifier-worker.exe")) {
+foreach ($name in @("AstrLink.exe", "astrlink-core.exe", "astrlink-cli.exe", "astrlink-input.exe", "astrlink-privacy-worker.exe", "astrlink-classifier-worker.exe")) {
   $bytes = [IO.File]::ReadAllBytes($files[$name])
   if ($bytes.Length -lt 64 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { throw "$name is not PE" }
   $offset = [BitConverter]::ToInt32($bytes, 0x3C)

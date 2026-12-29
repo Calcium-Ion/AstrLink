@@ -90,14 +90,15 @@ func TestCodexForkRequestSessionsInSQLite(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	var currentSession, responseID string
+	var currentSession, responseID, turnMetadata string
 	const body = `{"model":"public","prompt_cache_key":"shared-cache","input":"hello"}`
 	handler := NewWithDependencies(Dependencies{
 		Resolver:       candidateResolver{candidates: []endpoint.Resolved{{Endpoint: validEndpoint(contract.ProtocolOpenAIResponses, false)}}},
 		RequestRecords: store,
 		Forwarder: transport.New(roundTripFunc(func(request *http.Request) (*http.Response, error) {
 			forwarded, err := io.ReadAll(request.Body)
-			if err != nil || string(forwarded) != body || request.Header.Get("Session_id") != currentSession {
+			if err != nil || string(forwarded) != body || request.Header.Get("Session_id") != currentSession ||
+				request.Header.Get(codexTurnMetadataHeader) != turnMetadata {
 				t.Fatal("session grouping changed the outgoing request")
 			}
 			return jsonResponse(http.StatusOK, `{"id":"`+responseID+`","output":[]}`), nil
@@ -109,6 +110,11 @@ func TestCodexForkRequestSessionsInSQLite(t *testing.T) {
 		responseID = "resp_" + string(rune('a'+index))
 		request := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
 		request.Header.Set("Session_id", clientSession)
+		turnMetadata = ""
+		if index == 1 {
+			turnMetadata = `{"forked_from_thread_id":"parent"}`
+			request.Header.Set(codexTurnMetadataHeader, turnMetadata)
+		}
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
 		if response.Code != http.StatusOK {
@@ -135,6 +141,23 @@ func TestCodexForkRequestSessionsInSQLite(t *testing.T) {
 	page, err := store.ListRequestSessions(ctx, storage.RequestSessionListOptions{})
 	if err != nil || len(page.Items) != 3 {
 		t.Fatalf("session list = %+v, err = %v", page, err)
+	}
+	for _, item := range page.Items {
+		switch item.ID {
+		case sessions["fork"]:
+			if item.BranchFromSessionID == nil || *item.BranchFromSessionID != sessions["parent"] || item.CallCount != 2 {
+				t.Fatalf("fork summary = %+v", item)
+			}
+		case sessions["unrelated"]:
+			if item.BranchFromSessionID != nil || item.BranchCount != 0 {
+				t.Fatal("a shared cache key and prompt created a branch")
+			}
+		}
+	}
+	source, err := store.GetRequestSession(ctx, string(sessions["parent"]))
+	if err != nil || source.CallCount != 2 || source.BranchCount != 1 || len(source.Branches) != 1 ||
+		source.Branches[0].ID != sessions["fork"] || source.Branches[0].Title != "hello" || source.WithSubagents != nil {
+		t.Fatalf("source = %+v, err = %v", source, err)
 	}
 }
 

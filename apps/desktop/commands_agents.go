@@ -36,7 +36,7 @@ import (
 // (src/native-host/commands-agents.ts). Once the host started, astrlink://
 // links reach the provider import, and the instance that is not isolated
 // refreshes the agent tools AstrLink installed.
-func registerAgentCommands(router bridge.Router, h *host.Host) error {
+func registerAgentCommands(router bridge.Router, h *host.Host, refreshBroker func()) error {
 	api := &control.API{Caller: h}
 	services := control.Services{API: api}
 	links := imports.NewProviderImports(instance.FromEnvironment().LinkScheme())
@@ -55,9 +55,10 @@ func registerAgentCommands(router bridge.Router, h *host.Host) error {
 			return &http.Client{Transport: transport, Timeout: clientupdates.FetchTimeout}
 		}),
 	)
+	skillsReady := make(chan struct{})
 	gateway := clientGateway{host: h, tokens: control.Tokens{API: api}, pricing: control.Pricing{API: api}}
 	if err := router.Bind(
-		AgentTools{host: h},
+		AgentTools{host: h, refreshBroker: refreshBroker, skillsReady: skillsReady},
 		ProviderImport{imports: links, services: services},
 		LocalImport{host: h, imports: imports.NewLocalImports(), services: services},
 		LocalClients{manager: clients},
@@ -72,9 +73,12 @@ func registerAgentCommands(router bridge.Router, h *host.Host) error {
 		// The development instance shares the user's agent tools with the
 		// other AstrLink. Only that one refreshes them at startup, so a
 		// development instance's skills and CLI do not replace its copies.
-		if !h.Instance().Isolated {
-			go syncAgentInstalls(h)
-		}
+		go func() {
+			defer close(skillsReady)
+			if !h.Instance().Isolated {
+				syncAgentInstalls(h)
+			}
+		}()
 	})
 	return nil
 }
@@ -90,7 +94,11 @@ func preferences(h *host.Host) prefs.Preferences {
 
 // AgentTools installs AstrLink's skills, CLI access and guards for the
 // agent tools in the desktop user's home and in WSL homes.
-type AgentTools struct{ host *host.Host }
+type AgentTools struct {
+	skillsReady   <-chan struct{}
+	host          *host.Host
+	refreshBroker func()
+}
 
 // PickRelayExecutable lets the operator register a local ACP program outside PATH.
 func (AgentTools) PickRelayExecutable() (*string, error) {
@@ -238,7 +246,15 @@ func (a AgentTools) ApplyRelayEditor(ctx context.Context, editor acplink.EditorI
 
 // AgentDebugStatus is what is installed for every tool. Stopped WSL
 // distributions are listed unchecked; checking never starts one.
-func (a AgentTools) AgentDebugStatus() (agents.AgentInstallStatus, error) {
+func (a AgentTools) AgentDebugStatus(ctx context.Context) (agents.AgentInstallStatus, error) {
+	// Never report "available" while startup sync is still installing it.
+	if a.skillsReady != nil {
+		select {
+		case <-a.skillsReady:
+		case <-ctx.Done():
+			return agents.AgentInstallStatus{}, ctx.Err()
+		}
+	}
 	installs, unchecked, err := agentInstallContext(a.host, wsl.Running())
 	if err != nil {
 		return agents.AgentInstallStatus{}, err
@@ -260,7 +276,11 @@ func (a AgentTools) InstallAgentDebug(skillIDs []agents.AgentSkillID, tools []ag
 	if err != nil {
 		return agents.InstallReceipt{}, err
 	}
-	return agents.Install(installs, skillIDs, tools)
+	receipt, err := agents.Install(installs, skillIDs, tools)
+	if err == nil {
+		a.refreshBroker()
+	}
+	return receipt, err
 }
 
 // UninstallAgentDebug removes every install. It also reaches recorded WSL
@@ -275,7 +295,9 @@ func (a AgentTools) UninstallAgentDebug() error {
 	if err != nil {
 		return err
 	}
-	return agents.Uninstall(installs)
+	err = agents.Uninstall(installs)
+	a.refreshBroker()
+	return err
 }
 
 // agentInstallContext is the homes agent installs work on: the desktop

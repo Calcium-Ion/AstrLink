@@ -131,7 +131,7 @@ func assertRealSkillCopy(t *testing.T, home string, bundle *skillBundle, dir str
 }
 
 func TestBundlesMatchTheRepository(t *testing.T) {
-	for _, bundle := range []*skillBundle{debugBundle, placeholderBundle, delegateBundle} {
+	for _, bundle := range []*skillBundle{debugBundle, placeholderBundle, delegateBundle, privateInputBundle} {
 		root := filepath.Join("..", "..", "..", "..", "agent-bundle", bundle.name)
 		var onDisk []string
 		err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
@@ -476,7 +476,7 @@ func TestInstallAndUninstallDetectedTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantSkills := []ReceiptSkill{{SkillAstrlinkDebug, debugBundle.version}, {SkillRedactionPlaceholders, placeholderBundle.version}, {SkillACPDelegate, delegateBundle.version}}
+	wantSkills := []ReceiptSkill{{SkillAstrlinkDebug, debugBundle.version}, {SkillRedactionPlaceholders, placeholderBundle.version}, {SkillACPDelegate, delegateBundle.version}, {SkillPrivateInput, privateInputBundle.version}}
 	if !reflect.DeepEqual(receipt.Skills, wantSkills) {
 		t.Fatalf("skills = %v", receipt.Skills)
 	}
@@ -571,3 +571,110 @@ func TestInstallAndUninstallDetectedTools(t *testing.T) {
 }
 
 func jsonUnmarshal(text string, v any) error { return json.Unmarshal([]byte(text), v) }
+
+func TestManagedSkillUpdateNotices(t *testing.T) {
+	home := t.TempDir()
+	allDirs(t, home)
+	ctx := newContext(home)
+	if _, err := installLocal(ctx, []AgentSkillID{SkillPrivateInput}, []AgentToolID{ToolClaude, ToolCodex}); err != nil {
+		t.Fatal(err)
+	}
+	local := Local(home)
+	check := func(id AgentToolID, state string) {
+		t.Helper()
+		got := skillStatus(local, SkillPrivateInput, id, true).Update
+		if state == "" && got == nil {
+			return
+		}
+		if got == nil || got.State != state || got.From != "0.2.0" || got.To != privateInputBundle.version {
+			t.Fatalf("%s want %q, got %+v", id, state, got)
+		}
+	}
+	check(ToolClaude, "")
+	check(ToolCodex, "")
+	for _, id := range []AgentToolID{ToolClaude, ToolCodex} {
+		dir := toolSkillDir(local, privateInputBundle, id)
+		old := *privateInputBundle
+		old.version = "0.2.0"
+		if err := os.Remove(filepath.Join(dir, "scripts", "request.sh")); err != nil {
+			t.Fatal(err)
+		}
+		mustWrite(t, filepath.Join(dir, "SKILL.md"), "previous version")
+		hashes := managedHashes(t, dir)
+		delete(hashes, "scripts/request.sh")
+		hashes["SKILL.md"] = sha256Hex([]byte("previous version"))
+		if err := writeManagedManifest(dir, &old, hashes); err != nil {
+			t.Fatal(err)
+		}
+		check(id, "available")
+	}
+	claude := filepath.Join(toolSkillDir(local, privateInputBundle, ToolClaude), "SKILL.md")
+	mustWrite(t, claude, "my local edits")
+	check(ToolClaude, "modified")
+	for range 2 {
+		if err := SyncInstalledSkills(local); err != nil {
+			t.Fatal(err)
+		}
+		check(ToolClaude, "modified")
+		check(ToolCodex, "updated")
+		check(ToolPi, "updated")
+		if mustRead(t, claude) != "my local edits" {
+			t.Fatal("overwrote local edits")
+		}
+	}
+	mustWrite(t, claude, "previous version")
+	helper := filepath.Join(filepath.Dir(claude), "scripts", "request.sh")
+	mustWrite(t, helper, "my helper")
+	if err := SyncInstalledSkills(local); err != nil {
+		t.Fatal(err)
+	}
+	check(ToolClaude, "modified")
+	if mustRead(t, claude) != "previous version" || mustRead(t, helper) != "my helper" {
+		t.Fatal("adopted an unmanaged helper")
+	}
+	if err := os.Remove(helper); err != nil {
+		t.Fatal(err)
+	}
+	if err := SyncInstalledSkills(local); err != nil {
+		t.Fatal(err)
+	}
+	check(ToolClaude, "updated")
+	if got := mustRead(t, filepath.Join(filepath.Dir(claude), "scripts", "request.sh")); !strings.Contains(got, "CLAUDE_CODE_SESSION_ID") {
+		t.Fatal("curl helper was not installed")
+	}
+	unmanaged := toolSkillDir(local, privateInputBundle, ToolCursor)
+	mustWrite(t, filepath.Join(unmanaged, "SKILL.md"), "external skill")
+	check(ToolCursor, "")
+}
+
+func TestAuthorizationSkillOptInAndRemoval(t *testing.T) {
+	home := t.TempDir()
+	allDirs(t, home)
+	ctx := newContext(home)
+	if APIAuthorizationInstalled(home) {
+		t.Fatal("enabled by default")
+	}
+	if _, err := installLocal(ctx, []AgentSkillID{SkillRedactionPlaceholders}, []AgentToolID{ToolCodex}); err != nil {
+		t.Fatal(err)
+	}
+	if APIAuthorizationInstalled(home) {
+		t.Fatal("enabled by unrelated install")
+	}
+	receipt, err := installLocal(ctx, []AgentSkillID{SkillPrivateInput}, []AgentToolID{ToolCodex})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := toolSkillDir(Local(home), privateInputBundle, ToolCodex)
+	if !isFile(filepath.Join(dir, "scripts", "request.ps1")) || !isFile(filepath.Join(dir, "scripts", "request.sh")) {
+		t.Fatal("missing native request helper")
+	}
+	if receipt.CLIBinary != nil || !APIAuthorizationInstalled(home) {
+		t.Fatal("skill-only install did not enable agent requests")
+	}
+	if err := Uninstall(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if APIAuthorizationInstalled(home) {
+		t.Fatal("still enabled after removal")
+	}
+}

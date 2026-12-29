@@ -443,6 +443,17 @@ if (!target.includes("windows")) {
 console.log(`Staged astrlink-cli for NSGo: ${cliOutput}`);
 stageProgram(cliOutput, "astrlink-cli");
 
+const inputOutput = path.join(
+  binariesDirectory,
+  `astrlink-input-${target}${executableSuffix}`,
+);
+execFileSync(
+  "go",
+  ["build", "-trimpath", "-o", inputOutput, "./cmd/astrlink-input"],
+  { cwd: desktopDirectory, stdio: "inherit" },
+);
+stageProgram(inputOutput, "astrlink-input");
+
 const macOSRuntime = await stageMacOSRuntime();
 const coreMLRuntime = await stageCoreMLRuntime();
 const linuxRuntime = await stageLinuxRuntime();

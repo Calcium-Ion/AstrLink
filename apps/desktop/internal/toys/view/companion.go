@@ -26,11 +26,13 @@ func (u companionPanel) tr(key string, vars ...string) string {
 	return prefs.T(u.locale, "desktopToys.pet.care."+key, vars...)
 }
 
-func (u companionPanel) control(id scene.MenuID, name string) base.Button {
-	b := nativeui.ActionButton(u.cx, u.theme, nativeui.ActionButtonProps{TestID: "toy-menu-" + string(id), Label: name, Variant: nativeui.Ghost,
+func (u companionPanel) control(id scene.MenuID, name string, disabled bool) base.Button {
+	b := nativeui.ActionButton(u.cx, u.theme, nativeui.ActionButtonProps{TestID: "toy-menu-" + string(id), Label: name, Variant: nativeui.Ghost, Disabled: disabled,
 		OnPress: func() { u.view.send(scene.GestureMenuSelect, core.Point{}, id, false) }})
 	b.NoFocus = true
-	b.Style.Cursor = core.CursorPointer
+	if !disabled {
+		b.Style.Cursor = core.CursorPointer
+	}
 	return b
 }
 
@@ -89,7 +91,7 @@ func (u companionPanel) tabs() core.Node {
 		{scene.MenuPlay, lucide.HandHeart()}, {scene.MenuTea, lucide.Coffee()}, {scene.MenuWardrobe, lucide.Shirt()},
 	} {
 		name := u.tr(string(tab.id))
-		b := u.control(tab.id, name)
+		b := u.control(tab.id, name, false)
 		active := u.state.Page == tab.id
 		b.Selected = func() bool { return active }
 		s := &b.Style
@@ -110,16 +112,21 @@ func (u companionPanel) tabs() core.Node {
 	return row
 }
 
-func (u companionPanel) tile(id scene.MenuID, name string, active bool) base.Button {
+func (u companionPanel) wardrobeTile(id scene.MenuID, name string, active bool) base.Button {
 	p := u.theme
-	b := u.control(id, name)
+	b := u.control(id, name, !u.state.WardrobeEditable)
 	s := &b.Style
 	s.Background = p.Muted
 	s.FlexBasis, s.FlexGrow = core.Pt(0), 1
 	s.BorderWidth = 1.5
 	s.BorderColor = core.Transparent
 	s.CornerRadius = p.Radii.XL
-	s.Hover = &core.Style{Background: p.Accent}
+	if u.state.WardrobeEditable {
+		s.Hover = &core.Style{Background: p.Accent}
+	} else {
+		// Keep the collection legible while the controls are read-only.
+		s.Disabled, s.Hover, s.Active = nil, nil, nil
+	}
 	if active {
 		s.Background, s.BorderColor = p.Accent, p.Ring
 		b.Selected = func() bool { return true }
@@ -135,24 +142,24 @@ func (u companionPanel) tea() core.Node {
 		total += count
 	}
 	titleText := u.tr("shelf", "count", strconv.Itoa(total))
-	full := tea.EarnedToday >= scene.DailyTeaLimit
+	full := tea.FedToday >= scene.DailyFeedingLimit
 	switch {
 	case tea.Sipping:
 		titleText = u.tr("sipping", "drink", u.tr(string(m.LastDrink)))
 	case total == 0 && !full:
 		titleText = u.tr("empty")
-	case total > 0 && m.Favorite == "":
+	case total > 0 && !full && m.Favorite == "":
 		titleText = u.tr("clue." + string(m.Character))
 	}
-	key := "earnedToday"
+	key := "fedToday"
 	if full {
 		key = "dailyLimit"
 	}
-	today := u.tr(key, "count", strconv.Itoa(tea.EarnedToday), "goal", strconv.Itoa(scene.DailyTeaLimit))
+	today := u.tr(key, "count", strconv.Itoa(tea.FedToday), "goal", strconv.Itoa(scene.DailyFeedingLimit))
 	counter := label(today, p.Font.XS, core.FontWeightMedium, p.Secondary)
 	counter.Style.FlexShrink = core.Shrink(0)
 	title := nativeui.SectionHeader(u.cx, p, titleText, counter)
-	body := core.View{Style: core.Style{Gap: 5}, Children: []core.Node{title}}
+	body := core.View{Style: core.Style{Gap: 5}, Children: []core.Node{title, u.teaBalance()}}
 	choices := scene.TeaRecipes()
 	for i := range 2 {
 		row := core.View{Style: core.Style{Direction: core.Row, Gap: 10}}
@@ -167,7 +174,6 @@ func (u companionPanel) tea() core.Node {
 	return body
 }
 
-// Keep exact remainders visible, even one token below the next cup.
 func teaNumber(n int64) string {
 	s := strconv.FormatInt(n, 10)
 	for i := len(s) - 3; i > 0; i -= 3 {
@@ -176,73 +182,112 @@ func teaNumber(n int64) string {
 	return s
 }
 
-// Use the same scale on both sides. Round down so a partial cup never
-// appears full. The accessible label keeps the exact token counts.
-func (u companionPanel) teaTokens(n, goal int64) string {
+func (u companionPanel) teaAmount(unit string, n int64) string {
+	key := unit + "_other"
+	if n == 1 {
+		key = unit + "_one"
+	}
+	return u.tr(key, "count", teaNumber(n))
+}
+
+// Round down so a partial balance never looks sufficient for a cup.
+func (u companionPanel) teaTokens(n int64) string {
 	unit, step := int64(10_000), int64(100)
 	if u.locale == prefs.LocaleEn {
 		unit, step = 1_000_000, 1_000
 	}
-	count := strconv.FormatFloat(float64(n/step*step)/float64(unit), 'f', -1, 64)
-	if n > 0 && n < step {
-		count = "<" + strconv.FormatFloat(float64(step)/float64(unit), 'f', -1, 64)
+	if n < unit {
+		return u.teaAmount("tokens", n)
 	}
-	return u.tr("progress.compactTokens", "count", count, "goal", strconv.FormatInt(goal/unit, 10))
+	count := strconv.FormatFloat(float64(n/step*step)/float64(unit), 'f', -1, 64)
+	return u.tr("compactTokens", "count", count)
+}
+
+func (u companionPanel) teaBalance() core.Node {
+	p, balance := u.theme, u.state.Tea.Balance
+	turns := u.teaAmount("turns", balance.Turns)
+	exact := turns + " · " + u.teaAmount("tokens", balance.Tokens)
+	tokens := label(u.teaTokens(balance.Tokens), p.Font.XS, core.FontWeightSemibold, p.AccentForeground)
+	tokens.Style.FlexShrink = core.Shrink(1)
+	return core.View{
+		TestID: "toy-tea-balance", Label: u.tr("balance") + " · " + exact, Tooltip: nativeui.Tooltip(p, exact),
+		Style: core.Style{Direction: core.Row, Gap: 8, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Background: p.Accent, CornerRadius: p.Radii.LG, Padding: core.Symmetric(5, 6)},
+		Children: []core.Node{
+			label(u.tr("balance"), p.Font.XS, core.FontWeightMedium, p.Secondary),
+			label(turns, p.Font.XS, core.FontWeightSemibold, p.AccentForeground),
+			label("·", p.Font.XS, core.FontWeightMedium, p.Secondary),
+			tokens,
+		},
+	}
+}
+
+func (u companionPanel) teaButton(props nativeui.ActionButtonProps, detail string) base.Button {
+	if props.Disabled {
+		props.Variant = nativeui.Outline
+	}
+	b := nativeui.ActionButton(u.cx, u.theme, props)
+	b.Label += " · " + detail
+	b.NoFocus = true
+	b.Style.FlexBasis, b.Style.FlexGrow = core.Pt(0), 1
+	b.Style.Padding = core.Symmetric(3, 2)
+	b.Style.MinHeight = core.Pt(25)
+	if !props.Disabled {
+		b.Style.Cursor = core.CursorPointer
+		if props.Variant == nativeui.Outline {
+			b.Style.Background = u.theme.Popover
+			b.Style.Color = u.theme.AccentForeground
+			b.Style.Hover.Background = u.theme.Accent
+		}
+	}
+	return b
 }
 
 func (u companionPanel) teaChoice(recipe scene.TeaRecipe, idx int) core.Node {
 	p, m := u.theme, u.state
-	count := m.Tea.Cups[idx]
-	id := recipe.Drink
+	tea, id := m.Tea, recipe.Drink
+	count := tea.Cups[idx]
 	name := u.tr(string(id))
-	active := m.Tea.Sipping && id == m.LastDrink
-	b := u.tile(id, name, active)
-	b.Style.MinHeight = core.Pt(66)
-	b.Style.Padding = core.Symmetric(4, 6)
-	b.Style.Direction = core.Column
-	b.Style.Gap = 2
-	b.Style.AlignItems = core.AlignStart
-	b.Label += " × " + strconv.Itoa(count)
-	if count == 0 || m.Tea.Sipping {
-		b.Disabled = func() bool { return true }
-		b.Style.Hover, b.Style.Active = nil, nil
-		b.Style.Cursor = 0
-		b.Style.Disabled = nil
+	cost := u.teaAmount("turns", recipe.Cost)
+	if recipe.UsesTokens {
+		cost = u.teaTokens(recipe.Cost)
 	}
-	amount := strconv.Itoa(count)
+	stock := strconv.Itoa(count)
 	if count > 999 {
-		amount = "999+"
+		stock = "999+"
 	}
-	detail := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4}, Children: []core.Node{
-		label("× "+amount, p.Font.XS, core.FontWeightSemibold, p.Secondary),
+	card := core.View{Style: core.Style{
+		FlexBasis: core.Pt(0), FlexGrow: 1, MinWidth: core.Pt(0), Padding: core.Symmetric(6, 7),
+		Gap: 5, Background: p.Muted, CornerRadius: p.Radii.XL,
+	}}
+	drink := label(name, p.Font.XS, core.FontWeightSemibold, p.Foreground)
+	drink.Style.TextAlign, drink.Style.FlexShrink = core.TextAlignLeft, core.Shrink(1)
+	title := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4}, Children: []core.Node{
+		drink, label("×"+stock, p.Font.XS, core.FontWeightMedium, p.Secondary),
 	}}
 	if id == m.Favorite {
-		b.Label += " · " + u.tr("favorite")
-		if active || count > 0 {
-			b.Style.Background, b.Style.BorderColor = p.PositiveWash, p.Positive
-		}
-		detail.Children = append(detail.Children, core.Icon{SVG: lucide.Heart(), Style: core.Style{FontSize: 12, Color: p.Danger}},
-			label(u.tr("favorite"), p.Font.Micro, core.FontWeightMedium, p.PositiveForeground))
+		name += " · " + u.tr("favorite")
+		card.Style.Background = p.PositiveWash
+		title.Children = append(title.Children, core.Icon{SVG: lucide.Heart(), Style: core.Style{FontSize: 12, Color: p.Danger}})
 	}
-	source := u.tr("progress."+recipe.Metric, "count", teaNumber(m.Tea.Progress[idx]), "goal", teaNumber(recipe.Goal))
-	b.Label += " · " + source
-	if recipe.Metric == "tokens" {
-		source = u.teaTokens(m.Tea.Progress[idx], recipe.Goal)
-	}
-	title := label(name, p.Font.SM, core.FontWeightMedium, p.Foreground)
-	icon := pixelIcon(scene.DrinkIcon(id), 36)
-	if count == 0 && !active {
-		icon = core.View{Style: core.Style{Opacity: core.Alpha(.5)}, Children: []core.Node{icon}}
-		title.Style.Color = p.MutedForeground
-	}
-	caption := core.View{Style: core.Style{AlignItems: core.AlignStart, Gap: 2, FlexShrink: core.Shrink(1)}, Children: []core.Node{
-		title, detail,
+	price := label(cost, p.Font.Micro, core.FontWeightNormal, p.Secondary)
+	price.Style.TextAlign = core.TextAlignLeft
+	caption := core.View{Style: core.Style{Gap: 2, FlexBasis: core.Pt(0), FlexGrow: 1, MinWidth: core.Pt(0)}, Children: []core.Node{
+		title, price,
 	}}
-	header := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6}, Children: []core.Node{icon, caption}}
-	progress := label(source, p.Font.Micro, core.FontWeightNormal, p.Secondary)
-	progress.Style.TextAlign = core.TextAlignLeft
-	b.Children = []core.Node{header, progress}
-	return b
+	header := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 5, FlexGrow: 1}, Children: []core.Node{pixelIcon(scene.DrinkIcon(id), 32), caption}}
+	redeem := u.teaButton(nativeui.ActionButtonProps{
+		TestID: "toy-menu-redeem-" + string(id), Label: u.tr("redeem"), Variant: nativeui.Primary, Disabled: !tea.Redeemable[idx],
+		OnPress: func() {
+			u.view.dispatch(scene.Input{Gesture: &scene.Gesture{Kind: scene.GestureRedeemTea, Item: id, Stock: count}})
+		},
+	}, name+" · "+u.tr("price", "cost", cost))
+	serve := u.teaButton(nativeui.ActionButtonProps{
+		TestID: "toy-menu-" + string(id), Label: u.tr("serve"), Variant: nativeui.Outline, Disabled: count == 0 || tea.Sipping || tea.FedToday >= scene.DailyFeedingLimit,
+		OnPress: func() { u.view.send(scene.GestureMenuSelect, core.Point{}, id, false) },
+	}, name+" × "+strconv.Itoa(count))
+	buttons := core.View{Style: core.Style{Direction: core.Row, Gap: 5}, Children: []core.Node{redeem, serve}}
+	card.Children = []core.Node{header, buttons}
+	return card
 }
 
 func (u companionPanel) stamps() core.Node {
@@ -285,7 +330,7 @@ func (u companionPanel) wardrobe() core.Node {
 		}
 		try := m.Trial == piece.ID
 		active := try || m.Trial == "" && piece.ID == m.Wearing
-		b := u.tile(piece.ID, name, active)
+		b := u.wardrobeTile(piece.ID, name, active)
 		b.Style.Direction = core.Column
 		b.Style.Padding = core.Symmetric(7, 1)
 		b.Style.Gap = 4
@@ -300,7 +345,9 @@ func (u companionPanel) wardrobe() core.Node {
 			icon, col := lucide.Check(), p.Primary
 			if locked {
 				icon, col = lucide.Lock(), p.Secondary
-				b.Label = u.tr("try", "item", name, "count", strconv.Itoa(piece.Days))
+				if m.WardrobeEditable {
+					b.Label = u.tr("try", "item", name, "count", strconv.Itoa(piece.Days))
+				}
 				if try {
 					hint = b.Label
 					goal = piece.Days
@@ -321,7 +368,7 @@ func (u companionPanel) wardrobe() core.Node {
 	}
 	options := core.View{Style: core.Style{Direction: core.Row, Gap: 3}}
 	for _, id := range []scene.MenuID{scene.MenuPlain, scene.MenuAuto} {
-		toggle := u.control(id, u.tr(string(id)))
+		toggle := u.control(id, u.tr(string(id)), !m.WardrobeEditable)
 		if id == scene.MenuAuto && m.Auto || id == scene.MenuPlain && !m.Auto && m.Wearing == "" {
 			toggle.Style.Background = p.Accent
 			toggle.Selected = func() bool { return true }
@@ -338,5 +385,9 @@ func (u companionPanel) wardrobe() core.Node {
 		progress.Children = append(progress.Children, core.View{Style: core.Style{Background: col, Height: core.Pt(5), FlexGrow: 1, CornerRadius: 3}})
 	}
 	detail := nativeui.SectionHeader(u.cx, p, hint, label(strconv.Itoa(min(m.Days, goal))+" / "+strconv.Itoa(goal), p.Font.XS, core.FontWeightMedium, p.Secondary))
-	return core.View{Style: core.Style{Gap: 12}, Children: []core.Node{title, row, detail, progress}}
+	body := core.View{Style: core.Style{Gap: 12}, Children: []core.Node{title, row, detail, progress}}
+	if !m.WardrobeEditable {
+		body.Children = append(body.Children, label(u.tr("wardrobePreview"), p.Font.XS, core.FontWeightNormal, p.MutedForeground))
+	}
+	return body
 }

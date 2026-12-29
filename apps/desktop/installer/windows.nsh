@@ -503,6 +503,7 @@ Function ${UN}AstrLinkProcesses
       ${OrIf} $6 == "astrlink-privacy-worker.exe"
       ${OrIf} $6 == "astrlink-classifier-worker.exe"
       ${OrIf} $6 == "astrlink-cli.exe"
+      ${OrIf} $6 == "astrlink-input.exe"
         StrCpy $0 "$INSTDIR\bin\$6"
       ${EndIf}
       ${If} $0 != ""

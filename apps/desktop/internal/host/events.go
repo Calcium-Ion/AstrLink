@@ -13,6 +13,8 @@ import (
 // part that emits them owns their type, and the frontend listener keeps its
 // own parser.
 var (
+	// CredentialBrokerChanged refreshes receipts and active grants in the main window.
+	CredentialBrokerChanged = newEvent[struct{}]("credential-broker-changed")
 	// AppUpdateStatus carries the update snapshot to the main window.
 	AppUpdateStatus = newEvent[any]("app-update-status")
 	// PrivacyModelUpdate tells the main window of a new privacy model release.
@@ -35,6 +37,7 @@ var (
 	// QuotaDisplayModeChanged carries whether quotas show what is used or
 	// what remains.
 	QuotaDisplayModeChanged = newEvent[string]("quota-display-mode-changed")
+	QuotaPanelHotkeyChanged = newEvent[HotkeyStatus]("quota-panel-hotkey-changed")
 	// ThemePreferenceChanged carries the theme the user chose.
 	ThemePreferenceChanged = newEvent[string]("theme-preference-changed")
 	// PluginApprovalFinished tells every window that the user decided the

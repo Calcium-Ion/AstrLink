@@ -1,0 +1,15 @@
+{
+  "name": "astrlink-private-input",
+  "version": "0.7.1",
+  "adapters": [
+    "cursor",
+    "claude",
+    "codex",
+    "grok",
+    "pi",
+    "dsh",
+    "oi",
+    "agy",
+    "gemini"
+  ]
+}

@@ -10,14 +10,25 @@ import (
 // Keep extensions optional so ordinary Go builds use the published module.
 // The packaging coordinator applies the patches in patches/ for releases.
 type dragView interface{ SetWebDragRegions([]core.Bounds) }
-type transparentView interface{ SetWebTransparent(bool) }
-type webCreatedView interface{ OnWebCreated(*core.Scope, func()) }
 type secondaryTray interface{ OnSecondaryClick(func()) }
+type doubleClickTray interface{ OnDoubleClick(func()) }
 type inactiveWindow interface{ ShowInactive() }
 type closeRequester interface{ RequestClose() }
 type focusWindow interface {
 	Focused() bool
 	OnFocus(*core.Scope, func(bool))
+}
+
+// OnWindowBlur observes key-window switches within the same application
+// on hosts with per-window focus events. Register from the window scope.
+func OnWindowBlur(cx *core.Scope, onBlur func()) {
+	if w, ok := any(desktop.CurrentWindow(cx)).(focusWindow); ok {
+		w.OnFocus(cx, func(focused bool) {
+			if !focused {
+				onBlur()
+			}
+		})
+	}
 }
 
 // requestClose runs on the graph. The patched path invokes the same
@@ -43,18 +54,6 @@ func setDragRegions(ref *core.Ref, regions []core.Bounds) {
 	}
 }
 
-func transparent(ref *core.Ref) {
-	if v, ok := any(ref).(transparentView); ok {
-		v.SetWebTransparent(true)
-	}
-}
-
-func onWebCreated(ref *core.Ref, cx *core.Scope, fn func()) {
-	if v, ok := any(ref).(webCreatedView); ok {
-		v.OnWebCreated(cx, fn)
-	}
-}
-
 func secondary(tray *desktop.Tray, fn func()) {
 	if t, ok := any(tray).(secondaryTray); ok {
 		t.OnSecondaryClick(fn)
@@ -67,11 +66,6 @@ func CanShowInactive() bool {
 	}
 	_, patched := any((*desktop.Window)(nil)).(inactiveWindow)
 	return patched && capabilities().Place && hasInactiveHint()
-}
-
-func supportsTransparency() bool {
-	_, patched := any((*core.Ref)(nil)).(transparentView)
-	return runtime.GOOS == "darwin" || patched
 }
 
 func showInactive(w *desktop.Window, panel bool) {

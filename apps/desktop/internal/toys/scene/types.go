@@ -126,6 +126,7 @@ const (
 	GestureDoubleClick GestureKind = "doubleClick"
 	GestureContextMenu GestureKind = "contextMenu"
 	GestureMenuSelect  GestureKind = "menuSelect"
+	GestureRedeemTea   GestureKind = "redeemTea"
 	GestureMenuDismiss GestureKind = "menuDismiss"
 	GestureBubbleClick GestureKind = "bubbleClick"
 	GestureHover       GestureKind = "hover"
@@ -136,6 +137,7 @@ type Gesture struct {
 	Kind     GestureKind
 	Position Point
 	Item     MenuID // menu selection
+	Stock    int    // displayed inventory of the selected drink for redemption
 	Hovered  bool   // bubble enter/leave, including passive speech
 }
 
@@ -188,7 +190,7 @@ type Pose struct {
 	Mug               bool   // earned by this pet, also used during work breaks
 	Facing            int    // -1 left, +1 right
 
-	CellSize float64 // points per kit pixel, snapped to the DPR
+	CellSize float64 // logical points per kit pixel for drawing and hit testing
 	Anchor   Point   // drawn foot line after bob and hop
 	Hand     Point
 	Body     Rect // drawn crown to soles, before hit padding

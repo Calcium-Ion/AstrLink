@@ -45,8 +45,20 @@ describe("desktop client compatibility", () => {
       new URL("./bindings.ts", import.meta.url),
       "utf8",
     );
-    expect(source.match(/^export interface /gm)).toHaveLength(85);
+    expect(source.match(/^export interface /gm)).toHaveLength(88);
     expect(source.match(/^export type /gm)).toHaveLength(38);
+  });
+
+  it("exposes only credential history and revocation to WebViews", () => {
+    expect(Object.keys(bindings.CredentialBroker).sort()).toEqual([
+      "revoke",
+      "state",
+    ]);
+    expect(
+      Object.keys(commandTable)
+        .filter((name) => name.startsWith("credential_broker_"))
+        .sort(),
+    ).toEqual(["credential_broker_revoke", "credential_broker_state"]);
   });
 
   it("passes the selected role and client scope to the native connection handler", () => {
@@ -59,6 +71,33 @@ describe("desktop client compatibility", () => {
     };
     commandTable.acp_relay_client({ request });
     expect(send).toHaveBeenLastCalledWith("AgentTools.RelayClient", request);
+  });
+
+  it("passes the selected IP separately from the local preview session", () => {
+    const request = {
+      tokenId: "token_01",
+      client: "claude",
+      action: "write",
+      models: {},
+      inferenceUrl: "http://localhost:18317",
+    };
+    for (const ip of [undefined, "192.168.1.20"]) {
+      commandTable.preview_client_config_changes({
+        ...request,
+        network_ip: ip,
+      });
+      expect(send).toHaveBeenLastCalledWith(
+        "Clients.PreviewClientConfigChanges",
+        request.tokenId,
+        "claude",
+        null,
+        null,
+        "write",
+        {},
+        request.inferenceUrl,
+        ip ?? "",
+      );
+    }
   });
 
   it("preserves every event, including the private resize subscription", () => {

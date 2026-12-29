@@ -31,6 +31,7 @@ import {
   SquarePen,
   SlidersHorizontal as Settings2,
   Shredder as Trash2,
+  Waypoints,
   X,
 } from "@/components/icons";
 
@@ -173,6 +174,7 @@ import {
   type RequestStatus,
   type SessionContext,
   type SessionStatus,
+  type SessionBranch,
   type SessionTotals,
 } from "./request-record-model";
 import {
@@ -210,12 +212,11 @@ import {
 } from "./session-live-model";
 import { protocolEntryPath } from "./service-presets";
 import {
-  isCustomUsageRange,
   localDayKey,
-  resolveUsageWindow,
+  resolveUsageTimeFilter,
   usageRangeKey,
   USAGE_RANGE_PRESETS,
-  type UsageRange,
+  type UsageTimeFilter,
 } from "./usage-range";
 import type { ConversationContentCache } from "./use-conversation-content";
 
@@ -375,6 +376,8 @@ function sessionSummaryKey(session: RequestSession): string {
     session.client_type ?? "",
     session.client_host ?? "",
     session.acp_call_id ?? "",
+    session.branch_from_session_id ?? "",
+    session.branch_count ?? 0,
     session.requested_model ?? "",
     session.model_redirect?.from ?? "",
     session.model_redirect?.to ?? "",
@@ -404,6 +407,9 @@ function sessionDetailKey(detail: RequestSessionDetail): string {
     sessionSummaryKey(detail),
     detail.turns.length,
   ];
+  for (const branch of detail.branches ?? []) {
+    parts.push(branch.id, branch.title, branch.started_at);
+  }
   for (const turn of detail.turns) {
     parts.push(
       turn.id,
@@ -480,7 +486,7 @@ export function RequestRecords({
     targetFilters(target),
   );
   const [models, setModels] = useState<string[]>(() => target?.models ?? []);
-  const [dateRange, setDateRange] = useState<UsageRange | null>(
+  const [dateRange, setDateRange] = useState<UsageTimeFilter | null>(
     () => target?.range ?? null,
   );
   // Core matches the status of each call, not a conversation's outcome, so a
@@ -503,7 +509,7 @@ export function RequestRecords({
   // A preset range moves with the clock, so every read resolves it again.
   const sessionQuery = (cursor?: string): RequestSessionListQuery => {
     const window =
-      dateRange === null ? null : resolveUsageWindow(dateRange, new Date());
+      dateRange === null ? null : resolveUsageTimeFilter(dateRange, new Date());
     return {
       limit: PAGE_LIMIT,
       kind: kind === "all" ? undefined : kind,
@@ -1928,7 +1934,7 @@ export function RequestRecords({
     addChip(
       "time",
       t("records.time"),
-      isCustomUsageRange(dateRange)
+      typeof dateRange === "object"
         ? customRangeLabel(dateRange, t("usageRange.today"))
         : t(`overview.range.${dateRange}`),
       () => setDateRange(null),
@@ -2657,6 +2663,7 @@ export function RequestRecords({
               services={servicesById}
               session={selectedSession}
               sessionContext={overlaySessions[selectedSession.id]?.context}
+              branches={overlaySessions[selectedSession.id]?.branches}
               subagents={overlaySessions[selectedSession.id]?.subagents}
               withSubagents={
                 overlaySessions[selectedSession.id]?.with_subagents
@@ -3165,6 +3172,7 @@ const SessionRow = memo(function SessionRow({
           >
             {title}
           </strong>
+          <BranchBadge session={session} />
           {session.acp_call_id && (
             <Badge
               variant="secondary"
@@ -3350,6 +3358,7 @@ const SessionLane = memo(function SessionLane({
               >
                 {title}
               </strong>
+              <BranchBadge session={session} />
               {session.acp_call_id && (
                 <Badge
                   variant="secondary"
@@ -3795,6 +3804,88 @@ function LaneActionLabel({
   );
 }
 
+function BranchBadge({ session }: { session: RequestSession }) {
+  const t = useT();
+  if (!session.branch_from_session_id && !session.branch_count) return null;
+  return (
+    <Badge variant={session.branch_from_session_id ? "accent" : "secondary"}>
+      <Waypoints animateOnHover={false} aria-hidden="true" />
+      {session.branch_from_session_id
+        ? t("records.branch")
+        : t("records.branchCount", { count: session.branch_count })}
+    </Badge>
+  );
+}
+
+function RelatedSessionsMenu({
+  items,
+  depth,
+  onOpen,
+}: {
+  items: readonly (RequestSession | SessionBranch)[];
+  /** Only the subagent menu is a tree. Branches are direct forks. */
+  depth?: ReadonlyMap<string, number>;
+  onOpen: (id: string) => void;
+}) {
+  const t = useT();
+  const Icon = depth ? Bot : Waypoints;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          className="text-muted-foreground"
+          data-testid={depth ? "session-subagents" : "session-branches"}
+          size="xs"
+          type="button"
+          variant="ghost"
+        >
+          <Icon animateOnHover={false} aria-hidden="true" />
+          {depth
+            ? t("records.subagentCount", { count: items.length })
+            : t("records.branchCount", { count: items.length })}
+          <ChevronDown aria-hidden="true" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="start"
+        aria-label={depth ? t("records.subagentList") : t("records.branchList")}
+        className="max-w-[min(24rem,calc(100vw-2rem))]"
+      >
+        {items.map((item) => (
+          <DropdownMenuItem
+            data-depth={depth?.get(item.id)}
+            data-session-id={item.id}
+            key={item.id}
+            onSelect={() => onOpen(item.id)}
+            style={
+              depth
+                ? {
+                    paddingInlineStart: `${0.5 + (depth.get(item.id) ?? 0)}rem`,
+                  }
+                : undefined
+            }
+          >
+            {"status" in item && (
+              <StatusDot
+                label={statusLabel(item.status)}
+                tone={statusTone(item.status)}
+              />
+            )}
+            <span className="min-w-0 truncate" title={item.title}>
+              {compactTitle(item.title) || t("records.untitledSession")}
+            </span>
+            <span className="ml-auto shrink-0 pl-3 text-micro tabular-nums text-muted-foreground">
+              {"turn_count" in item
+                ? t("records.turnsCount", { count: item.turn_count })
+                : formatDateTime(item.started_at)}
+            </span>
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 function RecordDetail({
   serviceNames,
   services,
@@ -3827,6 +3918,7 @@ function RecordDetail({
   onOpenMemory,
   onReadAudit,
   sessionContext,
+  branches,
   subagents,
   withSubagents,
 }: {
@@ -3863,7 +3955,7 @@ function RecordDetail({
   /** Sets up the raw password, for parts kept out while there was none. */
   onSetRawPassword: () => void;
   onUnlockRaw: () => void;
-  /** Opens another conversation: a subagent or the one that started this. */
+  /** Opens a related conversation, even one outside the current page. */
   onOpenSession: (sessionId: string) => void;
   /** Opens a memory a call wrote in the memory tab. */
   onOpenMemory?: (focus: MemoryFocus) => void;
@@ -3874,6 +3966,7 @@ function RecordDetail({
    * right after the one that started it.
    */
   subagents?: readonly RequestSession[];
+  branches?: readonly SessionBranch[];
   /** This conversation together with every subagent under it. */
   withSubagents?: SessionTotals;
 }) {
@@ -4105,6 +4198,7 @@ function RecordDetail({
   };
 
   const clientHost = session.client_host ?? record.client_host;
+  const sourceId = session.branch_from_session_id;
   // A session may include both delegated and ordinary requests.
   const acpCall = record.acp_call_id;
 
@@ -4130,7 +4224,7 @@ function RecordDetail({
           />
         }
         overline={
-          <span className="flex min-w-0 items-center gap-1.5">
+          <span className="flex min-w-0 flex-wrap items-center gap-1.5">
             <StatusBadge
               className="shrink-0"
               data-testid="record-status"
@@ -4145,54 +4239,28 @@ function RecordDetail({
             </StatusBadge>
             {clientHost ? <ClientHostPill clientHost={clientHost} /> : null}
             {acpCall && <ACPCallLink id={acpCall} />}
-            {/* Subagent links sit beside the status, clear of the title row. */}
+            {sourceId && (
+              <Button
+                className="text-muted-foreground"
+                data-testid="branch-source"
+                onClick={() => onOpenSession(sourceId)}
+                size="xs"
+                type="button"
+                variant="ghost"
+              >
+                <Waypoints animateOnHover={false} aria-hidden="true" />
+                {t("records.branchSource")}
+              </Button>
+            )}
+            {branches && branches.length > 0 ? (
+              <RelatedSessionsMenu items={branches} onOpen={onOpenSession} />
+            ) : null}
             {subagents && subagents.length > 0 ? (
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    className="text-muted-foreground"
-                    data-testid="session-subagents"
-                    size="xs"
-                    type="button"
-                    variant="ghost"
-                  >
-                    <Bot animateOnHover={false} aria-hidden="true" />
-                    {t("records.subagentCount", { count: subagents.length })}
-                    <ChevronDown aria-hidden="true" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent
-                  align="start"
-                  aria-label={t("records.subagentList")}
-                  className="max-w-96"
-                >
-                  {subagents.map((subagent) => (
-                    <DropdownMenuItem
-                      data-depth={subagentDepth.get(subagent.id) ?? 0}
-                      data-session-id={subagent.id}
-                      key={subagent.id}
-                      onSelect={() => onOpenSession(subagent.id)}
-                      style={{
-                        paddingInlineStart: `${0.5 + (subagentDepth.get(subagent.id) ?? 0)}rem`,
-                      }}
-                    >
-                      <StatusDot
-                        label={statusLabel(subagent.status)}
-                        tone={statusTone(subagent.status)}
-                      />
-                      <span className="min-w-0 truncate">
-                        {compactTitle(subagent.title) ||
-                          t("records.untitledSession")}
-                      </span>
-                      <span className="ml-auto shrink-0 pl-3 text-micro tabular-nums text-muted-foreground">
-                        {t("records.turnsCount", {
-                          count: subagent.turn_count,
-                        })}
-                      </span>
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuContent>
-              </DropdownMenu>
+              <RelatedSessionsMenu
+                items={subagents}
+                depth={subagentDepth}
+                onOpen={onOpenSession}
+              />
             ) : null}
             {session.parent_session_id ? (
               <Button

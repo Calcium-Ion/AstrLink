@@ -1,4 +1,5 @@
 import { tokenClientIds } from "./client-catalog";
+import { parseNetworkAddresses, type NetworkAddress } from "./core-model";
 import type { CodexModelReasoning } from "./native-host/bindings";
 import type { ModelRedirect } from "./failure-policy-model";
 import { serviceBuiltinRedirects, type ServiceKind } from "./service-model";
@@ -187,7 +188,7 @@ export function clientModelFields(
 export type ClientConfigState =
   | "not_configured"
   | "configured"
-  /** Still ours, pointing at a port the gateway no longer uses. */
+  /** Still ours, pointing at an old port or unavailable address. */
   | "outdated"
   /** Another AstrLink on this computer wrote it for its own address. */
   | "elsewhere"
@@ -218,6 +219,8 @@ export interface ClientConfigStatus {
   exists: boolean[];
   state: ClientConfigState;
   token_id: string | null;
+  /** Omitted for the gateway's local address. */
+  network_ip?: string;
   /**
    * The models a config AstrLink wrote holds now. The client may have picked
    * them itself since, like with Codex's `/model`.
@@ -237,6 +240,7 @@ export interface ClientConfigStatus {
 export interface ClientConfigOverview {
   /** This computer's clients, then each running WSL distribution's. */
   clients: ClientConfigStatus[];
+  network_addresses?: NetworkAddress[];
   /** WSL distributions whose clients went unchecked, usually stopped ones. */
   wsl_unchecked: string[];
   /** Whether WSL clients reach the gateway at localhost (mirrored networking). */
@@ -282,6 +286,7 @@ export interface ClientConfigItem {
   action: ClientConfigAction;
   /** Required for a write; ignored for a removal. */
   models?: ClientConfigModels;
+  network_ip?: string;
 }
 
 /** Only model IDs cross the bridge, never the settings inside each entry. */
@@ -621,6 +626,7 @@ function parseStatus(
       "exists",
       "state",
       "token_id",
+      ...(Object.hasOwn(status, "network_ip") ? ["network_ip"] : []),
       "models",
       "notes",
       "paste_since_unix",
@@ -666,6 +672,9 @@ function parseStatus(
     exists,
     state,
     token_id: tokenID,
+    ...(status.network_ip !== undefined && {
+      network_ip: lineAt(status.network_ip, `${path}.network_ip`, 64),
+    }),
     models: parseModels(status.models, slot.entry, `${path}.models`),
     notes: arrayAt(status.notes, `${path}.notes`).map((item, index) =>
       noteAt(item, `${path}.notes[${index}]`),
@@ -705,7 +714,15 @@ export function parseClientConfigOverview(
   const root = objectAt(value, "$");
   exactKeys(
     root,
-    ["clients", "wsl_unchecked", "wsl_localhost", "installed"],
+    [
+      "clients",
+      "wsl_unchecked",
+      "wsl_localhost",
+      "installed",
+      ...(Object.hasOwn(root, "network_addresses")
+        ? ["network_addresses"]
+        : []),
+    ],
     "$",
   );
   const slots: StatusSlot[] = catalog.clients
@@ -743,6 +760,11 @@ export function parseClientConfigOverview(
   );
   return {
     clients,
+    ...(root.network_addresses !== undefined && {
+      network_addresses: parseNetworkAddresses({
+        addresses: root.network_addresses,
+      }).addresses,
+    }),
     wsl_unchecked: arrayAt(root.wsl_unchecked, "$.wsl_unchecked").map(
       (item, index) => lineAt(item, `$.wsl_unchecked[${index}]`, 255),
     ),

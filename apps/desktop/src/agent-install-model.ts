@@ -8,6 +8,7 @@ export type AgentToolId = AgentToolID;
  */
 export type AgentSkillId =
   | "astrlink-debug"
+  | "astrlink-private-input"
   | "redaction-placeholders"
   | "acp-delegate";
 
@@ -34,7 +35,14 @@ export type AgentCliAccessKind =
 export type ApprovalPolicy = "ask" | "caller" | "manual";
 export const defaultDelegateApproval: ApprovalPolicy = "caller";
 
+export interface SkillUpdate {
+  from: string;
+  to: string;
+  state: "available" | "modified" | "updated";
+}
+
 export interface AgentSkillStatus {
+  update?: SkillUpdate;
   approval?: ApprovalPolicy;
   pi_extension?: boolean;
   pi_extension_path?: string;
@@ -93,6 +101,7 @@ export const SKILL_IDS: readonly AgentSkillId[] = [
   "astrlink-debug",
   "redaction-placeholders",
   "acp-delegate",
+  "astrlink-private-input",
 ];
 const GUARD_KINDS: readonly AgentGuardKind[] = [
   "deny_rules",
@@ -144,16 +153,28 @@ function booleanAt(value: unknown, path: string): boolean {
 }
 
 function skillIdAt(value: unknown, path: string): AgentSkillId {
+  if (value === "api-authorization") return "astrlink-private-input";
   if (!SKILL_IDS.includes(value as AgentSkillId))
     invalid(path, "unknown skill");
   return value as AgentSkillId;
 }
 
+function parseSkillUpdate(value: unknown, path: string): SkillUpdate {
+  const root = objectAt(value, path);
+  exactKeys(root, ["from", "to", "state"], path);
+  const { state } = root;
+  if (state !== "available" && state !== "modified" && state !== "updated")
+    return invalid(path + ".state", "unknown skill update state");
+  return {
+    from: boundedString(root.from, path + ".from", 64),
+    to: boundedString(root.to, path + ".to", 64),
+    state,
+  };
+}
+
 function parseSkill(value: unknown, path: string): AgentSkillStatus {
-  const { approval, pi_extension, pi_extension_path, ...root } = objectAt(
-    value,
-    path,
-  );
+  const { update, approval, pi_extension, pi_extension_path, ...root } =
+    objectAt(value, path);
   exactKeys(root, ["id", "installed", "preview_paths"], path);
   if (
     approval !== undefined &&
@@ -163,6 +184,9 @@ function parseSkill(value: unknown, path: string): AgentSkillStatus {
   )
     invalid(path + ".approval", "unknown approval policy");
   return {
+    ...(update === undefined
+      ? {}
+      : { update: parseSkillUpdate(update, path + ".update") }),
     ...(approval === undefined ? {} : { approval }),
     ...(pi_extension === undefined
       ? {}
@@ -301,4 +325,71 @@ export function parseAgentInstallReceipt(value: unknown): AgentInstallReceipt {
 
 export function toolLabelKey(id: AgentToolId): AgentToolId {
   return id;
+}
+
+export const installableSkills = SKILL_IDS.filter(
+  (id) => id !== "acp-delegate",
+);
+// A separate opt-in. A debug install neither starts the request socket nor
+// becomes incomplete when the user chooses not to install this skill.
+export const debugSkills = installableSkills.filter(
+  (id) => id !== "astrlink-private-input",
+);
+
+/** Identifies a tool by where it runs: this computer or a WSL distribution. */
+type ToolKey = string;
+
+export function toolKey(tool: AgentToolTarget): ToolKey {
+  return `${tool.wsl ?? ""}/${tool.id}`;
+}
+
+/** This computer's tools always show; a WSL distribution lists what it has. */
+export function toolRows(status: AgentInstallStatus | null): AgentToolTarget[] {
+  return [
+    ...skillToolIds.map((id) => ({ id, wsl: null })),
+    ...(status?.tools
+      .filter((tool) => tool.wsl !== null)
+      .map(({ id, wsl }) => ({ id, wsl })) ?? []),
+  ];
+}
+
+export function skillInstalled(
+  tool: AgentToolStatus | undefined,
+  id: AgentSkillId,
+): boolean {
+  return Boolean(
+    tool?.skills.some((skill) => skill.id === id && skill.installed),
+  );
+}
+
+export function anySkillInstalled(tool: AgentToolStatus | undefined): boolean {
+  return Boolean(tool?.skills.some((skill) => skill.installed));
+}
+
+type ToolPart = AgentSkillId | "cliAccess" | "guard";
+
+// An authorization-only install is complete on its own. For debug installs
+// check the debug skills and, once the CLI is installed, the host rules
+// that let it run the CLI and keep agents out of AstrLink's files. Hosts that
+// ask on first run, never ask, or have no guard location need no rule.
+export function missingParts(tool: AgentToolStatus): ToolPart[] {
+  if (
+    skillInstalled(tool, "astrlink-private-input") &&
+    !debugSkills.some((id) => skillInstalled(tool, id))
+  )
+    return [];
+  const missing: ToolPart[] = debugSkills.filter(
+    (id) => !skillInstalled(tool, id),
+  );
+  if (skillInstalled(tool, "astrlink-debug")) {
+    if (
+      (tool.cli_access === "allow_rules" ||
+        tool.cli_access === "exec_policy") &&
+      !tool.cli_access_installed
+    )
+      missing.push("cliAccess");
+    if (tool.guard !== "skill_only" && !tool.guard_installed)
+      missing.push("guard");
+  }
+  return missing;
 }

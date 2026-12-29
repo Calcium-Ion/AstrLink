@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -71,7 +73,7 @@ func nativeTray(t *testing.T, view core.View) *nativeTrayFixture {
 	}
 	run(func() {
 		var err error
-		c.tray, err = shell.NewTray(shell.TrayOptions{Click: c.toggle})
+		c.tray, err = shell.NewTray(shell.TrayOptions{Click: c.toggle, DoubleClick: c.openMain})
 		if err != nil {
 			t.Error(err)
 		}
@@ -115,6 +117,43 @@ func (f *nativeTrayFixture) hidden(t *testing.T) func() {
 		t.Fatalf("quits %d, timers %d", f.m.Quits, len(f.armed))
 	}
 	return <-f.armed
+}
+
+func TestWindowsTrayDoubleClickOpensAndRestoresMain(t *testing.T) {
+	f := nativeTray(t, core.View{Phase: core.PhaseStopped})
+	tray, ok := any(f.m).(interface{ DoubleClickTray(string) })
+	if !ok {
+		if os.Getenv("ASTRLINK_NSGO_PATCHED") == "1" {
+			t.Fatal("missing Windows double-click support in patched NSGo")
+		}
+		t.Skip("requires the NSGo tray patch")
+	}
+	f.m.SetEnvironment(ns.Environment{OS: ns.OSWindows, Idiom: ns.IdiomDesktop, FontScale: 1,
+		Displays: []ns.DisplayInfo{{Main: true, Scale: 1, Frame: ns.Bounds{Size: ns.Size{Width: 1600, Height: 1000}}}}})
+	f.a.registerMainWindow()
+	f.a.deferredStartup.Store(true)
+	f.click(t)
+	tray.DoubleClickTray("index:0")
+	f.drainWorker()
+	f.hidden(t)
+	main := f.a.h.MainWindow()
+	if main == nil || len(f.m.Opened) != 2 {
+		t.Fatal("double-click did not build the main window")
+	}
+	readyAndFocused(t, f.m, "id:desktop-page")
+
+	// A visible panel may lose focus on the first press, suppressing
+	// the primary click. The native double-click must still restore main.
+	f.run(main.Hide)
+	page := f.m.Surface("id:desktop-page")
+	start := len(page.Window())
+	tray.DoubleClickTray("index:0")
+	f.drainWorker()
+	if f.a.h.MainWindow() != main || len(f.m.Opened) != 2 || !slices.ContainsFunc(page.Window()[start:], func(cmd nsgotest.WindowRequest) bool {
+		return cmd.Action == nsgotest.WindowOrderFront
+	}) {
+		t.Fatal("double-click did not bring the existing window to the front")
+	}
 }
 
 func TestNativeTrayRoutes(t *testing.T) {

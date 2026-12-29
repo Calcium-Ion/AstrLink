@@ -32,6 +32,8 @@ interface ConfirmDialogProps {
   tone?: ConfirmDialogTone;
   /** Room for a table, such as values before and after a change. */
   wide?: boolean;
+  /** Pin title and actions while a long form or list scrolls. */
+  scrollBody?: boolean;
 }
 
 export function ConfirmDialog(props: ConfirmDialogProps) {
@@ -48,6 +50,7 @@ export function ConfirmDialog(props: ConfirmDialogProps) {
     title,
     tone = "default",
     wide = false,
+    scrollBody = false,
   } = useExitSnapshot(props, open);
   const actionPendingRef = useRef(false);
   return (
@@ -63,9 +66,21 @@ export function ConfirmDialog(props: ConfirmDialogProps) {
       }}
     >
       <AlertDialogContent
-        className={wide ? "data-[size=default]:sm:max-w-3xl" : undefined}
+        className={
+          scrollBody
+            ? "grid-rows-[minmax(0,1fr)_auto] overflow-hidden gap-3 data-[size=default]:sm:max-w-xl"
+            : wide
+              ? "data-[size=default]:sm:max-w-3xl"
+              : undefined
+        }
       >
-        <AlertDialogHeader>
+        <AlertDialogHeader
+          className={
+            scrollBody
+              ? "min-h-0 grid-rows-[auto_minmax(0,1fr)] items-stretch justify-items-stretch text-left sm:group-data-[size=default]/alert-dialog-content:place-items-stretch"
+              : undefined
+          }
+        >
           <AlertDialogTitle
             className={
               tone === "warning" ? "flex items-center gap-2" : undefined
@@ -77,7 +92,15 @@ export function ConfirmDialog(props: ConfirmDialogProps) {
             {title}
           </AlertDialogTitle>
           <AlertDialogDescription asChild>
-            <div className={wide ? "w-full space-y-2" : "space-y-2"}>
+            <div
+              className={
+                scrollBody
+                  ? "min-h-0 w-full overflow-y-auto overscroll-contain p-0.5 text-left"
+                  : wide
+                    ? "w-full space-y-2"
+                    : "space-y-2"
+              }
+            >
               {description}
             </div>
           </AlertDialogDescription>

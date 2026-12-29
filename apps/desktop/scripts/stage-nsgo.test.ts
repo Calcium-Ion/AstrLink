@@ -19,7 +19,6 @@ import {
 import { verifyBuildSettings, verifyDesktop } from "./verify-desktop.mjs";
 
 const names = [
-  "nsgo-v0.7.0-1-webview-transparency.patch",
   "nsgo-v0.7.0-2-webview-drag-regions.patch",
   "nsgo-v0.7.0-3-secondary-tray-click.patch",
   "nsgo-v0.7.0-4-linux-inactive-show.patch",
@@ -32,6 +31,7 @@ import "github.com/nsgo-dev/nsgo/core"
 type Window struct{}
 type Tray struct{}
 func (*Tray) OnSecondaryClick(func()) {}
+func (*Tray) OnDoubleClick(func()) {}
 func (*Window) ShowInactive() {}
 func (*Window) Focused() bool { return false }
 func (*Window) OnFocus(*core.Scope, func(bool)) {}
@@ -56,9 +56,7 @@ function fixture() {
 type Ref struct{}
 type Bounds struct{}
 type Scope struct{}
-func (*Ref) SetWebTransparent(bool) {}
 func (*Ref) SetWebDragRegions([]Bounds) {}
-func (*Ref) OnWebCreated(*Scope, func()) {}
 `,
   );
   writeFileSync(path.join(Dir, "desktop/window.go"), windowMethods);
@@ -75,7 +73,7 @@ func (*Ref) OnWebCreated(*Scope, func()) {}
   return { root, info: { Dir, Sum: "h1:fixture" }, patches, patch };
 }
 
-it("requires exactly the six patches before downloading, staging or verifying", () => {
+it("requires exactly the five patches before downloading, staging or verifying", () => {
   const { root, patches, patch } = fixture();
   expect(patchFiles(root).map((file) => path.basename(file))).toEqual(names);
   for (const [i, name] of names.entries()) {
@@ -113,27 +111,26 @@ it("hashes and applies in order outside the module cache", () => {
   const { root, info, patch } = fixture();
   const read = (dir: string) => readFileSync(path.join(dir, "test"), "utf8");
   const result = patchedModule(root, { info });
-  expect(read(result)).toBe("6\n");
+  expect(read(result)).toBe(String(names.length) + "\n");
   expect(patchedModule(root, { info })).toBe(result);
   expect(read(info.Dir)).toBe("one\n");
-  patch(6, "5", "changed");
+  patch(names.length, String(names.length - 1), "changed");
   expect(read(patchedModule(root, { info }))).toBe("changed\n");
   expect(patchedModule(root, { info: { ...info, Sum: "changed" } })).not.toBe(
     result,
   );
   patch(2, "missing", "broken");
   expect(() => patchedModule(root, { info })).toThrow();
-  expect(read(result)).toBe("6\n");
+  expect(read(result)).toBe(String(names.length) + "\n");
   expect(read(info.Dir)).toBe("one\n");
 });
 
 it("compiles the patch interfaces on a fresh copy and every cache hit", () => {
   const { root, info } = fixture();
   for (const signature of [
-    "SetWebTransparent(bool)",
     "SetWebDragRegions([]core.Bounds)",
-    "OnWebCreated(*core.Scope, func())",
     "OnSecondaryClick(func())",
+    "OnDoubleClick(func())",
     "ShowInactive()",
     "Focused() bool",
     "OnFocus(*core.Scope, func(bool))",
@@ -147,8 +144,8 @@ it("compiles the patch interfaces on a fresh copy and every cache hit", () => {
   const cached = patchedModule(root, { info });
   const core = path.join(cached, "core/core.go");
   const methods = readFileSync(core, "utf8");
-  writeFileSync(core, methods.replace("OnWebCreated", "OnWebLoad"));
-  expect(() => patchedModule(root, { info })).toThrow(/OnWebCreated/);
+  writeFileSync(core, methods.replace("SetWebDragRegions", "SetRegions"));
+  expect(() => patchedModule(root, { info })).toThrow(/SetWebDragRegions/);
   writeFileSync(core, methods);
   writeFileSync(
     file(cached),

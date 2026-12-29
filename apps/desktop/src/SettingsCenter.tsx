@@ -20,6 +20,7 @@ import { Panel, PanelFooter, PanelHeader } from "@/components/Panel";
 import { SectionKicker } from "@/components/SectionKicker";
 import { SegmentedControl } from "@/components/SegmentedControl";
 import { SettingRow, SettingSwitchRow } from "@/components/SettingRow";
+import { ShortcutRecorder } from "@/components/ShortcutRecorder";
 import { StatusBadge } from "@/components/StatusBadge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -57,6 +58,7 @@ import {
   updatePreferences,
 } from "./bridge";
 import {
+  networkClientURL,
   phaseLabel,
   phaseTone,
   type AppSnapshot,
@@ -72,6 +74,7 @@ import {
 } from "./i18n";
 import {
   INFERENCE_LISTENS,
+  isHotkeyStatus,
   MAX_MAX_CONCURRENT_INSPECTIONS,
   MAX_REQUEST_BODY_MIB,
   MAX_RESPONSE_START_TIMEOUT_SECONDS,
@@ -85,6 +88,9 @@ import {
   type TrayMenubarText,
   type TrayPreferences,
 } from "./preferences-model";
+import type { HotkeyStatus } from "./native-host/bindings";
+import { isDesktopHost } from "./native-host/core";
+import { listen, type UnlistenFn } from "./native-host/event";
 import { notify } from "./notify";
 import { PageHeader } from "./PageHeader";
 import { applyQuotaDisplayMode, QUOTA_DISPLAY_MODES } from "./quota-display";
@@ -122,15 +128,10 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : i18n.t("settings.failed");
 }
 
-/** The URL a client on another device types for one of this machine's addresses. */
-function networkClientURL(ip: string, port: number): string {
-  return ip.includes(":") ? `http://[${ip}]:${port}` : `http://${ip}:${port}`;
-}
-
 function activePort(snapshot: AppSnapshot | null): number | null {
   if (!snapshot?.ready) return null;
   try {
-    const port = Number(new URL(snapshot.ready.inference_url).port);
+    const port = Number(new URL(snapshot.ready.inference_url).port || 80);
     return Number.isInteger(port) ? port : null;
   } catch {
     return null;
@@ -292,6 +293,7 @@ export function SettingsCenter({
       "desktop",
     );
   const [settings, setSettings] = useState(savedSettings);
+  const [hotkeyStatus, setHotkeyStatus] = useState<HotkeyStatus>();
   const mutationVersion = useRef(0);
   const [portDraft, setPortDraft] = useState<number | null>(
     settings?.values.inference_port ?? null,
@@ -328,6 +330,27 @@ export function SettingsCenter({
   const entryDirtyRef = useRef(false);
   const fieldId = useId();
   const currency = useDisplayCurrency();
+
+  // Listen before fetching settings. A portal can answer on either side of
+  // the save response, and the snapshot may still say pending.
+  useEffect(() => {
+    if (!isDesktopHost()) return;
+    let active = true;
+    let unlisten: UnlistenFn | null = null;
+    void listen<HotkeyStatus>("quota-panel-hotkey-changed", ({ payload }) => {
+      if (!active || !isHotkeyStatus(payload)) return;
+      setHotkeyStatus((current) =>
+        current && current.shortcut !== payload.shortcut ? current : payload,
+      );
+    }).then((off) => {
+      if (active) unlisten = off;
+      else off();
+    });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
 
   // The preview is the real panel over real data; refresh it on a slow tick.
   useEffect(() => {
@@ -526,6 +549,12 @@ export function SettingsCenter({
     mutationVersion.current += 1;
     setBusy("prefs");
     setActionError(null);
+    if (patch.hotkeys) {
+      setHotkeyStatus({
+        shortcut: patch.hotkeys.quota_panel,
+        state: "pending",
+      });
+    }
     setSettings({ ...settings, values });
     try {
       const next = await updatePreferences(values);
@@ -539,6 +568,7 @@ export function SettingsCenter({
       }
     } catch (error) {
       setSettings(previous);
+      if (patch.hotkeys) setHotkeyStatus(hotkeyStatus);
       setActionError(messageOf(error));
     } finally {
       setBusy(null);
@@ -667,6 +697,16 @@ export function SettingsCenter({
 
   const prefs = settings.values;
   const prefsBusy = busy === "prefs";
+  const shortcut = prefs.hotkeys?.quota_panel ?? "";
+  const live =
+    hotkeyStatus?.shortcut === shortcut ? hotkeyStatus.state : undefined;
+  const saved = settings.quota_panel_hotkey;
+  const registration =
+    live && live !== "pending"
+      ? live
+      : saved?.shortcut === shortcut
+        ? saved.state
+        : "pending";
   const applyTray = (patch: Partial<TrayPreferences>) =>
     void applyInstant({ tray: { ...prefs.tray, ...patch } });
   const phase = snapshot?.phase ?? "unavailable";
@@ -910,6 +950,29 @@ export function SettingsCenter({
                   label={t("settings.autostartHidden")}
                   onCheckedChange={(autostart_hidden) =>
                     void applyInstant({ autostart_hidden })
+                  }
+                />
+                <ShortcutRecorder
+                  label={t("settings.quotaPanelShortcut")}
+                  hint={
+                    !shortcut || registration === "registered" ? (
+                      t("settings.quotaPanelShortcutHint")
+                    ) : registration === "pending" ? (
+                      t("settings.shortcutPending")
+                    ) : (
+                      <span className="text-warning-foreground">
+                        {registration === "taken"
+                          ? t("settings.shortcutTaken")
+                          : t("settings.shortcutUnsupported")}
+                      </span>
+                    )
+                  }
+                  disabled={busy !== null}
+                  value={shortcut}
+                  onChange={(quota_panel) =>
+                    void applyInstant({
+                      hotkeys: { ...prefs.hotkeys, quota_panel },
+                    })
                   }
                 />
               </Panel>

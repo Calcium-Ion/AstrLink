@@ -986,6 +986,39 @@ describe("subagent links", () => {
     local_access_token_id: null,
   };
 
+  it("reads lightweight branch links without treating them as subagents", () => {
+    const link = {
+      id: "session_fork",
+      title: "Edited",
+      started_at: sessionFields.started_at,
+    };
+    const source = parseRequestSessionDetail({
+      ...sessionFields,
+      branch_count: 1,
+      branches: [link],
+      turns: [fullRecord],
+    });
+    expect(source.branches).toEqual([link]);
+    expect(source.branch_count).toBe(1);
+    expect(source.subagents).toBeUndefined();
+    const branch = parseRequestSession({
+      ...sessionFields,
+      ...link,
+      branch_from_session_id: source.id,
+    });
+    expect(branch.branch_from_session_id).toBe(source.id);
+    expect(branch.parent_session_id).toBeUndefined();
+    expect(() =>
+      parseRequestSession({ ...sessionFields, branch_count: -1 }),
+    ).toThrow("branch_count");
+    expect(() =>
+      parseRequestSession({ ...sessionFields, branch_from_session_id: 5 }),
+    ).toThrow("branch_from_session_id");
+    expect(() =>
+      parseRequestSessionDetail({ ...source, branches: [{}] }),
+    ).toThrow("branches[0].id");
+  });
+
   it("reads the parent and the subagents a conversation started", () => {
     const child = parseRequestSession({
       ...sessionFields,
@@ -1149,6 +1182,7 @@ describe("client attribution", () => {
     "goose",
     "antigravity",
     "oi",
+    "astrlink",
     "unknown",
   ])("keeps %s on records and summaries", (client_type) => {
     expect(parseRequestRecord({ ...fullRecord, client_type }).client_type).toBe(

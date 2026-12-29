@@ -72,8 +72,9 @@ type Host struct {
 	// preload adds to every window's preload script (OnPreload).
 	preload func() string
 
-	mu   sync.Mutex
-	main *shell.Surface
+	mu               sync.Mutex
+	main             *shell.Surface
+	quotaPanelHotkey HotkeyStatus
 	// started runs once the host is up, for areas that start their own work
 	// after Core's (the tray, updates).
 	started            []func()
@@ -215,13 +216,19 @@ func (h *Host) Raw() raw.Raw {
 	return raw.Raw{Core: rawCore{h}, Pins: rawPins{h}, Changed: h.RawSealingChanged, Locale: h.locale}
 }
 
-// locale is the language native prompts use.
-func (h *Host) locale() prefs.Locale {
-	if h.prefs == nil {
-		return prefs.SystemLocale()
+// NativePreferences also serves standalone approval windows. They can be
+// mounted before Start installs the native language source and loads settings.
+func (h *Host) NativePreferences() prefs.Preferences {
+	if h.prefs != nil {
+		return h.prefs.Values()
 	}
-	return h.prefs.Values().Locale
+	if h.preferredLanguages != nil {
+		return prefs.Preferences{Locale: prefs.LocaleFromPreferred(h.preferredLanguages())}
+	}
+	return prefs.Preferences{Locale: prefs.SystemLocale()}
 }
+
+func (h *Host) locale() prefs.Locale { return h.NativePreferences().Locale }
 
 // rawCore and rawPins reach the Core and the pins Start creates.
 type rawCore struct{ h *Host }
@@ -505,6 +512,17 @@ func Label(w *shell.Surface) string {
 // save a part of the preferences on their own.
 func (h *Host) SettingsSnapshot() SettingsSnapshot { return h.settingsSnapshot() }
 
+// SetQuotaPanelHotkeyStatus also reaches Settings if the platform answers
+// after the save returned. A silent launch has no pages to notify.
+func (h *Host) SetQuotaPanelHotkeyStatus(status HotkeyStatus) {
+	h.mu.Lock()
+	h.quotaPanelHotkey = status
+	h.mu.Unlock()
+	if status.Shortcut != "" {
+		_ = QuotaPanelHotkeyChanged.Broadcast(status)
+	}
+}
+
 // settingsSnapshot is what the settings page shows. The backups are
 // rescanned every time, so a backup the user deletes stops showing.
 func (h *Host) settingsSnapshot() SettingsSnapshot {
@@ -520,6 +538,14 @@ func (h *Host) settingsSnapshot() SettingsSnapshot {
 	}
 	if storage := h.core.LocalKeyStorage(); storage != "" {
 		snapshot.LocalKeyStorage = &storage
+	}
+	if key := snapshot.Values.Hotkeys.QuotaPanel; key != "" {
+		h.mu.Lock()
+		status := h.quotaPanelHotkey
+		h.mu.Unlock()
+		if status.Shortcut == key {
+			snapshot.QuotaPanelHotkey = &status
+		}
 	}
 	return snapshot
 }
@@ -552,7 +578,8 @@ func (h *Host) updatePreferences(values prefs.Preferences) error {
 			return errors.New(prefs.T(locale, "host.autostart.mismatch"))
 		}
 	}
-	if _, persistErr := h.prefs.Replace(values); persistErr != nil {
+	saved, persistErr := h.prefs.Replace(values)
+	if persistErr != nil {
 		if values.Autostart == actual {
 			return persistErr
 		}
@@ -562,6 +589,8 @@ func (h *Host) updatePreferences(values prefs.Preferences) error {
 		}
 		return errors.New(prefs.T(locale, "host.autostart.rollbackOk", "persist_error", persistErr.Error()))
 	}
+	// Hooks and Core see the same canonical settings as the next read.
+	values = saved.Values
 	h.core.Configure(values)
 	h.mu.Lock()
 	hooks := append([]func(previous, current prefs.Preferences){}, h.preferencesChanged...)

@@ -116,6 +116,8 @@ const bridgeMocks = vi.hoisted(() => ({
   getRawSealingStatus: vi.fn(),
   listenRawSealingChanged: vi.fn(async () => () => {}),
   listenACPPermissions: vi.fn(async () => () => {}),
+  getRelayEditors: vi.fn(async () => []),
+  relayClient: vi.fn(async () => ({ state: "ready" })),
   getRelayStatus: vi.fn().mockResolvedValue({
     instance: "default",
     agents: [],
@@ -2238,6 +2240,217 @@ describe("App workspace navigation", () => {
     expect(bridgeMocks.getLocalDataStatus).toHaveBeenCalledTimes(reads);
   });
 
+  it("installs only private input and stays on the broker when cancelling or confirming", async () => {
+    const native = await import("./native-host/core");
+    vi.spyOn(native, "invoke").mockResolvedValue({
+      enabled: false,
+      grants: [],
+      receipts: [],
+      sources: ["manual"],
+    });
+    await renderApp();
+    eventMocks.listen.mockResolvedValue(() => {});
+    await act(async () => button("凭据代理").click());
+    const open = async () => {
+      await act(async () => button("安装「私密输入」Skill").click());
+      const dialog = document.querySelector<HTMLElement>(
+        '[role="alertdialog"]',
+      )!;
+      expect(workspaceHeading().textContent).toBe("凭据代理");
+      expect(dialog.querySelector("[id^='agent-skill-']")).toBeNull();
+      expect(
+        dialog.querySelector("#agent-install-codex")?.closest("label")
+          ?.textContent,
+      ).toContain("未安装");
+      return dialog;
+    };
+    const action = (dialog: HTMLElement, label: string) =>
+      [...dialog.querySelectorAll("button")].find(
+        (b) => b.textContent === label,
+      )!;
+    const first = await open();
+    await act(async () => action(first, "取消").click());
+    await settleClosedLayer();
+    expect(bridgeMocks.installAgentDebug).not.toHaveBeenCalled();
+    const second = await open();
+    await act(async () =>
+      second.querySelector<HTMLButtonElement>("#agent-install-cursor")!.click(),
+    );
+    await act(async () => action(second, "安装到 1 个 Agent").click());
+    await settleClosedLayer();
+    expect(bridgeMocks.installAgentDebug).toHaveBeenCalledExactlyOnceWith(
+      ["astrlink-private-input"],
+      [{ id: "codex", wsl: null }],
+    );
+    expect(workspaceHeading().textContent).toBe("凭据代理");
+  });
+
+  it("opens the credential broker directly from the sidebar and from agent tools", async () => {
+    await renderApp();
+    eventMocks.listen.mockResolvedValue(() => {});
+    const reads = bridgeMocks.getPrivacyPolicy.mock.calls.length;
+    const nav = container.querySelector('[data-slot="sidebar-navigation"]')!;
+    expect(nav.querySelector('button[aria-label="凭据代理"]')).not.toBeNull();
+    await act(async () => button("凭据代理").click());
+    expect(workspaceHeading().textContent).toBe("凭据代理");
+    expect(bridgeMocks.getPrivacyPolicy).toHaveBeenCalledTimes(reads);
+    await act(async () => button("Agent 工具").click());
+    const shortcut = [
+      ...container.querySelectorAll<HTMLButtonElement>(
+        '[data-slot="workspace"] button',
+      ),
+    ].find((b) => b.textContent === "凭据代理");
+    expect(shortcut).toBeDefined();
+    await act(async () => shortcut?.click());
+    expect(workspaceHeading().textContent).toBe("凭据代理");
+  });
+
+  it.each(["updated", "available", "modified", "renamed"])(
+    "announces a %s skill update outside the tools page",
+    async (scenario) => {
+      const renamed = scenario === "renamed";
+      const state = renamed ? "updated" : scenario;
+      const to = renamed ? "0.7.1" : "0.7.0";
+      const oldKey = "astrlink.skill.seen.api-authorization";
+      if (renamed) localStorage.setItem(oldKey, to);
+      const key = "astrlink.skill.seen.astrlink-private-input";
+      localStorage.removeItem(key);
+      const tool = {
+        wsl: null,
+        detected: true,
+        skills: [
+          {
+            id: "astrlink-private-input",
+            installed: true,
+            preview_paths: [],
+            update: { from: renamed ? to : "0.6.0", to, state },
+          },
+        ],
+        cli_access: "prompt",
+        guard: "skill_only",
+        guard_installed: false,
+        cli_access_installed: false,
+      };
+      bridgeMocks.getAgentDebugStatus.mockResolvedValue({
+        cli_binary: false,
+        tools: [
+          { ...tool, id: "claude" },
+          { ...tool, id: "codex" },
+        ],
+        shared_paths: [],
+        wsl_unchecked: [],
+      });
+      await renderApp();
+      const badge = () => button("Agent 工具").querySelector('[role="status"]');
+      expect(badge()?.textContent).toBe("1");
+      const notice = updateMocks.info.mock.calls[0][0];
+      expect(notice).toContain("「私密输入」Skill");
+      expect(notice).toContain(
+        renamed
+          ? "已从 api-authorization 更名为 astrlink-private-input"
+          : state === "modified"
+            ? "已跳过更新"
+            : to,
+      );
+      await act(async () => updateMocks.info.mock.calls[0][1].action.onClick());
+      const panel = container.querySelector('[aria-label="查看 Skill 更新"]')!;
+      expect(panel.textContent).toContain(
+        renamed
+          ? "api-authorization → astrlink-private-input"
+          : "0.6.0 → 0.7.0",
+      );
+      if (renamed) {
+        expect(panel.textContent).toContain("登录服务器、安装软件");
+        expect(panel.textContent).toContain("不用发给 Agent");
+      } else if (state !== "modified")
+        expect(panel.textContent).toContain(
+          "路径超出批准范围或查询参数改变时会停止请求",
+        );
+      expect(panel.textContent).toContain("Claude Code、Codex");
+      if (state === "updated") {
+        expect(panel.textContent).toContain("新开 Agent 会话后生效");
+        expect(badge()).toBeNull();
+        expect(localStorage.getItem(key)).toBe(to);
+        await act(async () => root.unmount());
+        root = createRoot(container);
+        await renderApp();
+        expect(badge()).toBeNull();
+        expect(updateMocks.info).toHaveBeenCalledTimes(1);
+      } else {
+        expect(badge()).not.toBeNull();
+        expect(panel.textContent).toContain(
+          state === "modified" ? "保留了本地修改" : "更新 Skill",
+        );
+        expect(localStorage.getItem(key)).toBeNull();
+      }
+      localStorage.removeItem(key);
+      localStorage.removeItem(oldKey);
+    },
+  );
+  it("offers a delegation update in ACP Link and refreshes only its own notice", async () => {
+    const delegateKey = "astrlink.skill.seen.acp-delegate";
+    const otherKey = "astrlink.skill.seen.astrlink-debug";
+    localStorage.removeItem(delegateKey);
+    localStorage.removeItem(otherKey);
+    const status = (state: "available" | "updated") => ({
+      cli_binary: true,
+      shared_paths: [],
+      wsl_unchecked: [],
+      tools: [
+        {
+          id: "pi",
+          wsl: null,
+          detected: true,
+          cli_access: "unrestricted",
+          cli_access_installed: false,
+          guard: "skill_only",
+          guard_installed: false,
+          skills: [
+            {
+              id: "acp-delegate",
+              installed: true,
+              approval: "manual",
+              pi_extension: true,
+              preview_paths: [],
+              update: { state, from: "0.2.0", to: "0.3.1" },
+            },
+            {
+              id: "astrlink-debug",
+              installed: true,
+              preview_paths: [],
+              update: { state: "updated", from: "0.1.0", to: "0.2.0" },
+            },
+          ],
+        },
+      ],
+    });
+    bridgeMocks.getAgentDebugStatus.mockResolvedValue(status("available"));
+    await renderApp();
+    const badge = () => button("Agent 工具").querySelector('[role="status"]');
+    expect(badge()?.textContent).toBe("2");
+    await act(async () => button("ACP Link").click());
+    const update = button("更新 Pi 的委派 Skill");
+    expect(update.closest("li")?.textContent).toContain("0.2.0 → 0.3.1");
+    expect(update.closest("li")?.querySelector("[aria-expanded]")).toBeNull();
+    await act(async () => update.click());
+    const dialog = document.querySelector('[role="alertdialog"]')!;
+    expect(dialog.textContent).toContain("更新 Pi 的委派 Skill");
+    expect(button("我来确认").getAttribute("aria-checked")).toBe("true");
+    expect(
+      dialog.querySelector('[role="checkbox"]')?.getAttribute("aria-checked"),
+    ).toBe("true");
+    bridgeMocks.getAgentDebugStatus.mockResolvedValue(status("updated"));
+    await act(async () => button("更新 Skill").click());
+    await settleClosedLayer();
+    expect(bridgeMocks.installAgentDebug).toHaveBeenCalledExactlyOnceWith(
+      ["acp-delegate"],
+      [{ id: "pi", wsl: null, approval: "manual" }],
+    );
+    expect(badge()?.textContent).toBe("1");
+    expect(localStorage.getItem(delegateKey)).toBe("0.3.1");
+    expect(localStorage.getItem(otherKey)).toBeNull();
+    localStorage.removeItem(delegateKey);
+  });
   it("opens the agent tools page from the system nav", async () => {
     await renderApp();
 

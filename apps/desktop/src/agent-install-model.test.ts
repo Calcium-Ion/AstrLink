@@ -52,6 +52,22 @@ const receipt = {
 };
 
 describe("agent-install-model", () => {
+  it("reads the previous private input ID in status and receipts", () => {
+    const id = "api-authorization";
+    const legacy = { ...status.tools[0].skills[0], id };
+    const old = parseAgentInstallStatus({
+      ...status,
+      tools: [{ ...status.tools[0], skills: [legacy] }],
+    });
+    expect(old.tools[0].skills[0].id).toBe("astrlink-private-input");
+    expect(
+      parseAgentInstallReceipt({
+        ...receipt,
+        skills: [{ id, version: "0.7.1" }],
+      }).skills,
+    ).toEqual([{ id: "astrlink-private-input", version: "0.7.1" }]);
+  });
+
   it("parses a status snapshot", () => {
     expect(parseAgentInstallStatus(status).tools[0]?.id).toBe("codex");
   });
@@ -81,6 +97,21 @@ describe("agent-install-model", () => {
         ],
       }),
     ).toThrow(/skills\[0\]\.preview_paths/);
+  });
+
+  it("reads managed skill transitions and rejects ambiguous states", () => {
+    const item = status.tools[0];
+    const read = (update: unknown) =>
+      parseAgentInstallStatus({
+        ...status,
+        tools: [{ ...item, skills: [{ ...item.skills[0], update }] }],
+      }).tools[0].skills[0].update;
+    const transition = { from: "0.2.0", to: "0.3.0", state: "updated" };
+    expect(read(transition)).toEqual(transition);
+    expect(() => read({ ...transition, state: "other" })).toThrow(
+      /update.state/,
+    );
+    expect(() => read({ ...transition, from: "" })).toThrow(/update.from/);
   });
 
   it("validates the per-skill status", () => {

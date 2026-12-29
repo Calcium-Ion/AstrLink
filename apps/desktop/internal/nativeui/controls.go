@@ -112,6 +112,14 @@ func StatusDot(p Palette, tone Tone) core.View {
 	return core.View{Style: core.Style{Width: core.Pt(8), Height: core.Pt(8), CornerRadius: 4, Background: p.fill(tone), FlexShrink: core.Shrink(0)}}
 }
 
+// Mark highlights a run in selectable text without changing copied content.
+func Mark(p Palette, content string) core.Span {
+	return core.Span{Content: content, Style: core.Style{
+		Background: p.Mark, Color: p.MarkForeground, FontWeight: core.FontWeightSemibold,
+		Padding: core.Symmetric(0, 4), CornerRadius: p.Radii.SM,
+	}}
+}
+
 func Badge(p Palette, text string, tone Tone) core.View {
 	return badge(p, text, nil, tone)
 }

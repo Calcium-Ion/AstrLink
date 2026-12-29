@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/QuantumNous/astrlink/core/contract"
 	"github.com/QuantumNous/astrlink/desktop/internal/agents"
 )
 
@@ -91,9 +92,10 @@ type ApplyItem struct {
 	Client Client  `json:"client"`
 	WSL    *string `json:"wsl"`
 	// Target is one of the client's targets; nil for a client without.
-	Target *string `json:"target"`
-	Action Action  `json:"action"`
-	Models *Models `json:"models"`
+	Target    *string `json:"target"`
+	Action    Action  `json:"action"`
+	Models    *Models `json:"models"`
+	NetworkIP string  `json:"network_ip,omitempty"`
 }
 
 // UnmarshalJSON reads an item as serde does: no unknown field, and the
@@ -168,6 +170,7 @@ type Job struct {
 	WSL       *string
 	Action    Action
 	Selection *Selection
+	Origin    string
 	Details   Catalog
 }
 
@@ -196,7 +199,7 @@ func HomeOf(homes *agents.Homes, wsl *string) *agents.Home {
 // Apply writes and removes each item. Without confirmed, nothing is
 // written while any item needs the user's confirmation. Items are written
 // one by one; one failing leaves the others written.
-func Apply(ctx context.Context, gateway Gateway, homes *agents.Homes, tokenID *string, inferenceURL string, items []ApplyItem, confirmed bool) (BatchOutcome, error) {
+func Apply(ctx context.Context, gateway SetupGateway, homes *agents.Homes, tokenID *string, inferenceURL string, items []ApplyItem, confirmed bool) (BatchOutcome, error) {
 	if len(items) == 0 || len(items) > 64 {
 		return BatchOutcome{}, errors.New("invalid client list")
 	}
@@ -221,16 +224,27 @@ func Apply(ctx context.Context, gateway Gateway, homes *agents.Homes, tokenID *s
 	if err != nil {
 		return BatchOutcome{}, err
 	}
-	selections := make([]*Selection, len(items))
+	var addresses []contract.NetworkAddress
+	var session string
+	if slices.ContainsFunc(items, func(i ApplyItem) bool { return i.Action == ActionWrite && i.NetworkIP != "" }) {
+		_, session, _ = gateway.Session()
+		addresses = gateway.NetworkAddresses(ctx)
+	}
+	jobs := make([]Job, len(items))
 	writes := false
 	for i, item := range items {
+		job := &jobs[i]
+		*job = Job{Home: HomeOf(homes, item.WSL), Place: places[i], WSL: item.WSL, Action: item.Action}
 		if item.Action != ActionWrite {
 			continue
 		}
 		if item.Models == nil {
 			return BatchOutcome{}, errors.New("models are required")
 		}
-		if selections[i], err = Select(item.Models, item.Client); err != nil {
+		if job.Origin, err = clientOrigin(origin, item.NetworkIP, addresses); err != nil {
+			return BatchOutcome{}, err
+		}
+		if job.Selection, err = Select(item.Models, item.Client); err != nil {
 			return BatchOutcome{}, err
 		}
 		writes = true
@@ -251,17 +265,28 @@ func Apply(ctx context.Context, gateway Gateway, homes *agents.Homes, tokenID *s
 		}
 	}
 	known := Catalog{}
-	jobs := make([]Job, len(items))
 	for i, item := range items {
-		jobs[i] = Job{Home: HomeOf(homes, item.WSL), Place: places[i], WSL: item.WSL, Action: item.Action, Selection: selections[i], Details: Catalog{}}
-		if selections[i] != nil {
-			jobs[i].Details, err = selectionDetails(ctx, gateway, item.Client, selections[i], known, *tokenID, inferenceURL)
+		if jobs[i].Selection != nil {
+			jobs[i].Details, err = selectionDetails(ctx, gateway, item.Client, jobs[i].Selection, known, *tokenID, inferenceURL)
 			if err != nil {
 				return BatchOutcome{}, err
 			}
 		}
 	}
-	return Run(jobs, secret, origin, tokens, confirmed), nil
+	// Resolving a catalog may take long enough for a network change or
+	// a restart on the same port. Check the whole batch before touching files.
+	if len(addresses) != 0 {
+		current := gateway.NetworkAddresses(ctx)
+		if url, now, ready := gateway.Session(); !ready || now != session || url != inferenceURL {
+			return BatchOutcome{}, errSessionChanged
+		}
+		for _, item := range items {
+			if item.Action == ActionWrite && item.NetworkIP != "" && !hasAddress(current, item.NetworkIP) {
+				return BatchOutcome{}, errAddressUnavailable
+			}
+		}
+	}
+	return Run(jobs, secret, tokens, confirmed), nil
 }
 
 func unavailable(wsl *string) *ItemError {
@@ -272,15 +297,15 @@ func unavailable(wsl *string) *ItemError {
 	return &ItemError{Message: fmt.Sprintf("WSL distribution %s is no longer available", name)}
 }
 
-func (j *Job) connection(secret *Secret, origin string) *Connection {
+func (j *Job) connection(secret *Secret) *Connection {
 	if j.Selection == nil || secret == nil {
 		return nil
 	}
-	return j.Selection.Connection(j.Place.Target, secret.ID, secret.Token, origin)
+	return j.Selection.Connection(j.Place.Target, secret.ID, secret.Token, j.Origin)
 }
 
 // Run is Apply once the gateway was asked.
-func Run(jobs []Job, secret *Secret, origin string, tokens Tokens, confirmed bool) BatchOutcome {
+func Run(jobs []Job, secret *Secret, tokens Tokens, confirmed bool) BatchOutcome {
 	if !confirmed {
 		var confirmations []Confirmation
 		for _, job := range jobs {
@@ -289,7 +314,7 @@ func Run(jobs []Job, secret *Secret, origin string, tokens Tokens, confirmed boo
 			}
 			var confirmation *Confirmation
 			var err error
-			switch connection := job.connection(secret, origin); {
+			switch connection := job.connection(secret); {
 			case job.Action == ActionRemove:
 				confirmation, err = removalCheck(*job.Home, job.Place)
 			case connection != nil:
@@ -309,7 +334,7 @@ func Run(jobs []Job, secret *Secret, origin string, tokens Tokens, confirmed boo
 	results := []ItemResult{}
 	for _, job := range jobs {
 		var err *ItemError
-		connection := job.connection(secret, origin)
+		connection := job.connection(secret)
 		switch {
 		case job.Home == nil:
 			err = unavailable(job.WSL)
@@ -391,7 +416,7 @@ func confirm(home agents.Home, place Place, records *Records, paths []string, ex
 	if err != nil {
 		return nil, err.At(paths)
 	}
-	config, err := ParseConfig(client, existing)
+	config, err := ParseConfig(client, existing, record)
 	if err != nil {
 		return nil, err.At(paths)
 	}
@@ -600,7 +625,7 @@ func Remove(home agents.Home, place Place) *ItemError {
 // Sync moves every untouched config the gateway wrote with one of its
 // tokens to its current address. Another AstrLink's configs stay pointed
 // at it.
-func Sync(home agents.Home, inferenceURL string, tokens Tokens) error {
+func Sync(home agents.Home, inferenceURL string, tokens Tokens, addresses ...contract.NetworkAddress) error {
 	origin, err := LocalOrigin(inferenceURL)
 	if err != nil {
 		return err
@@ -616,6 +641,11 @@ func Sync(home agents.Home, inferenceURL string, tokens Tokens) error {
 		if record == nil || !tokens.Own(record) {
 			continue
 		}
+		// Never repoint a shared config when its interface is unavailable.
+		destination, err := clientOrigin(origin, record.NetworkIP(), addresses)
+		if err != nil {
+			continue
+		}
 		record = record.Clone()
 		client := place.Client
 		if client.Running(home, place.Target) {
@@ -623,7 +653,7 @@ func Sync(home agents.Home, inferenceURL string, tokens Tokens) error {
 			continue
 		}
 		paths := client.ConfigPaths(home, place.Target, record)
-		if err := syncPlace(home, records, place, record, paths, origin); err != nil {
+		if err := syncPlace(home, records, place, record, paths, destination); err != nil {
 			errs = append(errs, err.Error())
 		}
 	}

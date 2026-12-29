@@ -19,6 +19,7 @@ import urllib.request
 PROGRAMS = (
     "astrlink-core",
     "astrlink-cli",
+    "astrlink-input",
     "astrlink-privacy-worker",
     "astrlink-classifier-worker",
 )

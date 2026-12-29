@@ -61,6 +61,17 @@ const (
 	MaxPolicyCustomKindLabelRunes = 32
 )
 
+// PrivacyTokenHexLength is shared by gateway and locally held input markers.
+const PrivacyTokenHexLength = 16
+
+// PrivacyToken formats an opaque marker. This carries no authority to resolve it.
+func PrivacyToken(base, suffix string) string {
+	if strings.HasPrefix(base, "<") && strings.HasSuffix(base, ">") {
+		return base[:len(base)-1] + "_" + suffix + ">"
+	}
+	return base + "_" + suffix
+}
+
 // PlaceholderStyle selects the wire shape of a redaction placeholder.
 //
 // "token" emits an opaque marker such as <PRIVATE_EMAIL_b299548153dfc50a>.

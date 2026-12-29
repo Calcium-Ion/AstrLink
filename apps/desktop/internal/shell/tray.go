@@ -15,6 +15,7 @@ type TrayOptions struct {
 	Title, Tooltip     string
 	Menu               []MenuItem
 	Click, Unavailable func()
+	DoubleClick        func()
 }
 
 type Tray struct {
@@ -48,6 +49,9 @@ func NewTray(o TrayOptions) (*Tray, error) {
 		}
 		if o.Click != nil {
 			secondary(t.tray, opts.OnClick)
+		}
+		if tr, ok := any(t.tray).(doubleClickTray); ok && o.DoubleClick != nil && a.scope.Env().OS() == core.OSWindows {
+			tr.OnDoubleClick(func() { a.callbacks.add(o.DoubleClick) })
 		}
 		a.scope.Effect(func() {
 			visible := t.tray.Visible()

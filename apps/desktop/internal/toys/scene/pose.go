@@ -101,15 +101,16 @@ func (k *kit) workDetail(clip string, t float64) string {
 }
 
 func (e *PetEngine) cell() float64 {
-	size := 1.5
+	// Only the anchor needs snapping. Rounding each cell to whole device
+	// pixels merges small and normal at 100%, normal and large at 125%.
 	switch e.cfg.Pet.Size {
 	case prefs.ToySmall:
-		size = 1
+		return 1
 	case prefs.ToyLarge:
-		size = 2
+		return 2
+	default:
+		return 1.5
 	}
-	dpr := e.geometry.DPR
-	return max(1, round(size*dpr-.01)) / dpr
 }
 
 func (e *PetEngine) shape() (half, tall float64) {

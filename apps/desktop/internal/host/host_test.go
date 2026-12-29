@@ -382,6 +382,20 @@ func TestWriteClipboardReportsARefusedClipboard(t *testing.T) {
 	}
 }
 
+func TestStandalonePromptLanguageBeforeStartup(t *testing.T) {
+	for _, key := range []string{"LANG", "LANGUAGE", "LC_ALL", "LC_MESSAGES"} {
+		t.Setenv(key, "C.UTF-8")
+	}
+	h := &Host{preferredLanguages: func() []string { return []string{"zh-Hans-SG", "en-SG"} }}
+	if got := h.NativePreferences().Locale; got != prefs.LocaleZhCN {
+		t.Fatalf("independent review fell back to %q before host startup", got)
+	}
+	h.prefs = prefs.LoadWithFallbackLocale(t.TempDir(), t.TempDir(), prefs.DefaultInferencePort, prefs.LocaleJa)
+	if got := h.NativePreferences().Locale; got != prefs.LocaleJa {
+		t.Fatalf("system language overrode app preference: %q", got)
+	}
+}
+
 // A first run starts in the system's language, which the app reads from the
 // system's own list rather than from LANG.
 func TestAFirstRunFollowsTheSystemLanguages(t *testing.T) {

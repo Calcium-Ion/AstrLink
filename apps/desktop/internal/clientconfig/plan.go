@@ -19,8 +19,8 @@ type State string
 const (
 	NotConfigured State = "not_configured"
 	Configured    State = "configured"
-	// Outdated is still AstrLink's, pointing at a port the gateway no
-	// longer uses.
+	// Outdated is still AstrLink's, pointing at an old port or an
+	// unavailable network address.
 	Outdated State = "outdated"
 	// Elsewhere is another AstrLink's, pointing at its own address.
 	Elsewhere State = "elsewhere"
@@ -151,7 +151,7 @@ type WritePlan struct {
 // files, in Files order, nil for a missing one. details is what a list
 // entry for each model says besides its id.
 func PlanWrite(client Client, existing []*string, connection *Connection, details Catalog, previous *Record) (*WritePlan, *FileError) {
-	config, err := ParseConfig(client, existing)
+	config, err := ParseConfig(client, existing, previous)
 	if err != nil {
 		return nil, err
 	}
@@ -305,7 +305,7 @@ func PlanRemove(client Client, existing []*string, record *Record) ([]Removal, *
 // key goes back to its old value only while it holds what AstrLink wrote,
 // or while it is still gone; a value changed since stays.
 func PlanRestore(client Client, existing []*string, record *Record) ([]Removal, int, *FileError) {
-	config, err := ParseConfig(client, existing)
+	config, err := ParseConfig(client, existing, record)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -363,7 +363,7 @@ func PlanRestore(client Client, existing []*string, record *Record) ([]Removal, 
 // Inspect is the state of a client's files; origin is "" when the
 // gateway's address is unknown.
 func Inspect(client Client, existing []*string, record *Record, origin string) State {
-	config, err := ParseConfig(client, existing)
+	config, err := ParseConfig(client, existing, record)
 	if err != nil {
 		return Invalid
 	}
@@ -384,7 +384,8 @@ func Inspect(client Client, existing []*string, record *Record, origin string) S
 func PlaceState(records *Records, place Place, existing []*string, origin string, tokens Tokens) State {
 	record := records.Get(place)
 	state := Inspect(place.Client, existing, record, origin)
-	if state == Outdated && tokens != nil && record != nil && !tokens.Own(record) {
+	if tokens != nil && record != nil && !tokens.Own(record) &&
+		(state == Outdated || state == Configured && record.NetworkIP() != "") {
 		return Elsewhere
 	}
 	return state
@@ -394,7 +395,7 @@ func PlaceState(records *Records, place Place, existing []*string, origin string
 // may have picked them itself since, like with Codex's `/model`. Names
 // AstrLink could not write back are left out.
 func CurrentModelsOf(client Client, existing []*string) CurrentModels {
-	config, err := ParseConfig(client, existing)
+	config, err := ParseConfig(client, existing, nil)
 	if err != nil {
 		return CurrentModels{}
 	}
@@ -440,7 +441,7 @@ func PlanSync(client Client, existing []*string, record *Record, origin string) 
 	if state != Outdated && state != Configured {
 		return nil, nil, nil
 	}
-	config, err := ParseConfig(client, existing)
+	config, err := ParseConfig(client, existing, record)
 	if err != nil {
 		return nil, nil, err
 	}

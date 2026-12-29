@@ -3,6 +3,7 @@ import { events } from "./bindings";
 
 // The events the Go host emits, under the names the frontend listens to.
 export const eventTable = {
+  "credential-broker-changed": events.credentialBrokerChanged,
   "app-update-status": events.appUpdateStatus,
   "privacy-model-update": events.privacyModelUpdate,
   "provider-import": events.providerImport,
@@ -13,6 +14,7 @@ export const eventTable = {
   "acp-permissions": events.acpPermissions,
   "display-currency-changed": events.displayCurrencyChanged,
   "quota-display-mode-changed": events.quotaDisplayModeChanged,
+  "quota-panel-hotkey-changed": events.quotaPanelHotkeyChanged,
   "theme-preference-changed": events.themePreferenceChanged,
   "plugin-approval-finished": events.pluginApprovalFinished,
 } satisfies Record<string, HostEvent<unknown>>;

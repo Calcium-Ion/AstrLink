@@ -380,6 +380,63 @@ describe("RequestRecords subagents", () => {
     expect(rows[1].textContent).not.toContain("子代理");
   });
 
+  it("keeps a branch in the list and opens it and its source independently", async () => {
+    const source = session({ ...parent, branch_count: 1 });
+    const branch = session({
+      ...unrelated,
+      branch_from_session_id: source.id,
+      title: "Edited prompt",
+    });
+    const link = {
+      id: branch.id,
+      title: branch.title,
+      started_at: branch.started_at,
+    };
+    bridgeMocks.listRequestSessions.mockResolvedValue({
+      items: [source, working, finished, branch],
+      next_cursor: null,
+    });
+    bridgeMocks.getRequestSession.mockImplementation(async (id: string) =>
+      id === source.id
+        ? { ...detail(source), branches: [link] }
+        : detail(branch),
+    );
+    await renderRecords();
+    const row = (id: string) =>
+      container.querySelector<HTMLButtonElement>(`[data-session-id="${id}"]`)!;
+    const button = (id: string) =>
+      document.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!;
+    expect(row(source.id).textContent).toContain("1 个分支");
+    expect(row(source.id).textContent).toContain("2 个子代理");
+    expect(row(branch.id).textContent).toContain("分支");
+    await act(async () => row(source.id).click());
+    expect(button("session-subagents").textContent).toContain("2 个子代理");
+    await act(async () => {
+      button("session-branches").dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          button: 0,
+          pointerType: "mouse",
+        }),
+      );
+    });
+    const items = document.querySelectorAll<HTMLElement>('[role="menuitem"]');
+    expect(items).toHaveLength(1);
+    expect(items[0].textContent).toContain(branch.title);
+    await act(async () => items[0].click());
+    await act(async () => {
+      const settling = settleClosedLayer();
+      await vi.advanceTimersByTimeAsync(0);
+      await settling;
+    });
+    expect(bridgeMocks.getRequestSession).toHaveBeenLastCalledWith(branch.id);
+    expect(button("parent-session")).toBeNull();
+    expect(button("branch-source").textContent).toContain("原对话");
+    await act(async () => button("branch-source").click());
+    expect(bridgeMocks.getRequestSession).toHaveBeenLastCalledWith(source.id);
+    expect(button("session-branches").textContent).toContain("1 个分支");
+  });
+
   it("reaches each subagent from its conversation's details and back", async () => {
     await renderRecords();
     await act(async () =>

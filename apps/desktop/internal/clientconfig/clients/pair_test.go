@@ -166,8 +166,8 @@ func TestPairEachTargetIsAPlaceOfItsOwn(t *testing.T) {
 
 	// A batch names the place by its target.
 	secret := &cc.Secret{ID: "token_01", Token: token}
-	jobs := []cc.Job{{Home: &home, Place: intl, Action: cc.ActionWrite, Selection: pairSelection(t, "intl-route"), Details: cc.Catalog{}}}
-	outcome := cc.Run(jobs, secret, origin, tokens(), false)
+	jobs := []cc.Job{{Home: &home, Place: intl, Origin: origin, Action: cc.ActionWrite, Selection: pairSelection(t, "intl-route"), Details: cc.Catalog{}}}
+	outcome := cc.Run(jobs, secret, tokens(), false)
 	if len(outcome.Results) != 1 || !outcome.Results[0].OK {
 		t.Fatalf("%+v", outcome)
 	}
@@ -224,7 +224,7 @@ func TestPairABatchTellsTheTargetsItAsksAboutApart(t *testing.T) {
 	writeAt(t, home, Claude, connection(nil), false)
 	secret := &cc.Secret{ID: "token_01", Token: token}
 	job := func(place cc.Place, action cc.Action) cc.Job {
-		job := cc.Job{Home: &home, Place: place, Action: action, Details: cc.Catalog{}}
+		job := cc.Job{Home: &home, Place: place, Origin: origin, Action: action, Details: cc.Catalog{}}
 		if action == cc.ActionWrite {
 			job.Selection = pairSelection(t, "pair-route")
 		}
@@ -241,7 +241,7 @@ func TestPairABatchTellsTheTargetsItAsksAboutApart(t *testing.T) {
 	}
 	expected := [][2]any{{"pair", "cn"}, {"pair", "intl"}, {"claude", nil}}
 
-	asked := asJSON(t, cc.Run(jobs, secret, origin, tokens(), false))
+	asked := asJSON(t, cc.Run(jobs, secret, tokens(), false))
 	if at(asked, "status") != "needs_confirmation" || !reflect.DeepEqual(places(asked, "items"), expected) {
 		t.Fatalf("%v", asked)
 	}
@@ -257,7 +257,7 @@ func TestPairABatchTellsTheTargetsItAsksAboutApart(t *testing.T) {
 		t.Fatalf("%v", asked)
 	}
 
-	done := asJSON(t, cc.Run(jobs, secret, origin, tokens(), true))
+	done := asJSON(t, cc.Run(jobs, secret, tokens(), true))
 	if at(done, "status") != "done" || !reflect.DeepEqual(places(done, "results"), expected) {
 		t.Fatalf("%v", done)
 	}

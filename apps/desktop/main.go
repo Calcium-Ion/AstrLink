@@ -76,7 +76,13 @@ func registerCommands(router bridge.Router, h *host.Host, app *shell.App) error 
 	if err := registerClientCommands(router, h, &catalog); err != nil {
 		return err
 	}
-	if err := registerAgentCommands(router, h); err != nil {
+	broker := &CredentialBroker{host: h, present: windows.PresentCredentialApproval}
+	if err := router.Bind(broker); err != nil {
+		return err
+	}
+	app.Observe(broker.closeOnExit)
+	h.OnStarted(broker.refresh)
+	if err := registerAgentCommands(router, h, broker.refresh); err != nil {
 		return err
 	}
 	if err := registerReleaseCommands(router, h); err != nil {

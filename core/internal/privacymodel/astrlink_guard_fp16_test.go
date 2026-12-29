@@ -131,6 +131,17 @@ func newGuardTestRegistry(t *testing.T, hub *fakeGuardHub, root string) *Registr
 	return registry
 }
 
+func assertGuardRecommendation(t *testing.T, variants []contract.PrivacyModelVariant, want string) {
+	t.Helper()
+	var recommended []contract.PrivacyModelVariant
+	for _, variant := range variants {
+		if variant.Recommended {
+			recommended = append(recommended, variant)
+		}
+	}
+	assertVariantIDs(t, recommended, want)
+}
+
 func assertGuardVariants(
 	t *testing.T,
 	platform guardPlatform,
@@ -139,12 +150,17 @@ func assertGuardVariants(
 ) {
 	t.Helper()
 	assertVariantIDs(t, variants, append([]string{"cpu_int8", "cpu_fp32"}, platform.accelerated...)...)
-	if !variants[0].Recommended || variants[0].Quantization != "int8" {
-		t.Fatalf("INT8 is no longer the recommended variant: %#v", variants[0])
+	recommended := "cpu_int8"
+	if platform.coreML == coreMLSupported {
+		recommended = "coreml_fp16_gpu"
+	}
+	assertGuardRecommendation(t, variants, recommended)
+	if variants[0].Quantization != "int8" {
+		t.Fatalf("INT8 variant=%#v", variants[0])
 	}
 	for _, variant := range variants[2:] {
 		choice, _ := astrLinkGuardAccelerated(variant.ID)
-		if variant.Recommended || variant.Quantization != "f16" ||
+		if variant.Quantization != "f16" ||
 			variant.Name != choice.name || variant.BytesTotal != fp16Bytes ||
 			variant.EstimatedRAMBytes != acceleratedEstimatedRAM(astrLinkGuardFP16Bytes, choice.ramMultiplier) ||
 			variant.Supported != (platform.reason == nil) ||
@@ -176,6 +192,7 @@ func TestAstrLinkGuardPinsFP16OnlyOnceItsCommitIsKnown(t *testing.T) {
 	guardPlatforms()[0].apply(t)
 	guard := BuiltinCatalog().Items[0]
 	assertVariantIDs(t, guard.Variants, "cpu_int8", "cpu_fp32")
+	assertGuardRecommendation(t, guard.Variants, "cpu_int8")
 	if guard.Revision != astrLinkGuardCPURevision || *guard.Version != "0.1.2" {
 		t.Fatalf("placeholder pin=%#v", guard)
 	}
@@ -375,6 +392,7 @@ func TestAstrLinkGuardReleaseWithoutFP16ResolvesAsBefore(t *testing.T) {
 		t.Fatalf("releases=%#v err=%v", releases, err)
 	}
 	assertVariantIDs(t, releases.Items[0].Variants, "cpu_int8", "cpu_fp32")
+	assertGuardRecommendation(t, releases.Items[0].Variants, "cpu_int8")
 	if _, err := registry.Install(context.Background(), contract.PrivacyModelInstallRequest{
 		RepoID: astrLinkGuardRepoID, Revision: guardUpdateSHA, VariantID: "coreml_fp16_gpu",
 	}); !errors.Is(err, ErrUnsupportedModel) {
@@ -426,6 +444,7 @@ func TestAstrLinkGuardBrokenFP16DropsOnlyTheAcceleratedVariants(t *testing.T) {
 				t.Fatalf("releases=%#v err=%v", releases, err)
 			}
 			assertVariantIDs(t, releases.Items[0].Variants, "cpu_int8", "cpu_fp32")
+			assertGuardRecommendation(t, releases.Items[0].Variants, "cpu_int8")
 			if _, err := registry.Install(context.Background(), contract.PrivacyModelInstallRequest{
 				RepoID: astrLinkGuardRepoID, Revision: guardUpdateSHA, VariantID: "coreml_fp16_gpu",
 			}); !errors.Is(err, ErrUnsupportedModel) {

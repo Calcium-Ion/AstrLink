@@ -1619,6 +1619,23 @@ END`,
 			`ALTER TABLE request_records ADD COLUMN acp_call_id TEXT`,
 			`CREATE INDEX request_records_acp_call ON request_records (acp_call_id) WHERE acp_call_id IS NOT NULL`,
 		}},
+		{Version: 67, Name: "request_session_branches", Statements: []string{
+			// A fork is a link between two retained sessions. Neither owns the
+			// other's requests, and the first call can expire before the rest.
+			`CREATE TABLE request_session_branches (
+    session_id TEXT PRIMARY KEY,
+    source_session_id TEXT NOT NULL CHECK (source_session_id <> session_id)
+)`,
+			`CREATE INDEX request_session_branches_source_idx ON request_session_branches (source_session_id)`,
+			`CREATE TRIGGER request_session_branches_cleanup AFTER DELETE ON request_records
+WHEN OLD.parent_request_id IS NULL AND OLD.session_id IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM request_records
+                    WHERE parent_request_id IS NULL AND COALESCE(session_id, id) = OLD.session_id)
+BEGIN
+    DELETE FROM request_session_branches
+    WHERE session_id = OLD.session_id OR source_session_id = OLD.session_id;
+END`,
+		}},
 	}
 }
 

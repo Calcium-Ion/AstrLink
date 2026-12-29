@@ -36,6 +36,7 @@ export const CLIENT_TYPES = [
   "goose",
   "antigravity",
   "oi",
+  "astrlink",
 ] as const;
 
 export type ClientType = (typeof CLIENT_TYPES)[number];
@@ -686,6 +687,9 @@ export interface RequestSession {
    * absent for none.
    */
   subagent_count?: number;
+  /** Direct forks stay separate from the subagent tree and its totals. */
+  branch_from_session_id?: string;
+  branch_count?: number;
   /**
    * Input tokens of the newest main call, cache included; absent when no
    * main call reported usage. Helper calls such as a title are left out.
@@ -771,6 +775,8 @@ export interface RequestSessionPage {
   next_cursor: string | null;
 }
 
+export type SessionBranch = Pick<RequestSession, "id" | "title" | "started_at">;
+
 export interface RequestSessionDetail extends RequestSession {
   turns: RequestRecord[];
   /**
@@ -778,6 +784,7 @@ export interface RequestSessionDetail extends RequestSession {
    * right after the one that started it, siblings oldest first.
    */
   subagents?: RequestSession[];
+  branches?: SessionBranch[];
   /** Absent when no main call reported usage. */
   context?: SessionContext;
   /** This conversation together with every subagent under it. */
@@ -1936,14 +1943,9 @@ function parseRequestSessionAt(value: unknown, path: string): RequestSession {
           ),
         }),
     ...optionalParentSession(session.parent_session_id, path),
-    ...(session.subagent_count == null
-      ? {}
-      : {
-          subagent_count: nonNegativeIntAt(
-            session.subagent_count,
-            `${path}.subagent_count`,
-          ),
-        }),
+    ...optionalStringField(session, "branch_from_session_id", path),
+    ...optionalCount(session, "branch_count", path),
+    ...optionalCount(session, "subagent_count", path),
     ...optionalCount(session, "context_tokens", path),
     ...optionalCount(session, "compaction_point_tokens", path),
     ...optionalCount(session, "context_window_tokens", path),
@@ -1966,6 +1968,8 @@ function parseRequestSessionAt(value: unknown, path: string): RequestSession {
 }
 
 type SessionCountField =
+  | "branch_count"
+  | "subagent_count"
   | "context_tokens"
   | "compaction_point_tokens"
   | "context_window_tokens"
@@ -2636,6 +2640,9 @@ export function parseRequestSessionDetail(
   if (detail.subagents != null && !Array.isArray(detail.subagents)) {
     invalid("$.subagents", "array");
   }
+  if (detail.branches != null && !Array.isArray(detail.branches)) {
+    invalid("$.branches", "array");
+  }
   return {
     ...session,
     turns: detail.turns.map((item, index) =>
@@ -2646,6 +2653,19 @@ export function parseRequestSessionDetail(
           subagents: detail.subagents.map((item, index) =>
             parseRequestSessionAt(item, `$.subagents[${index}]`),
           ),
+        }
+      : {}),
+    ...(Array.isArray(detail.branches)
+      ? {
+          branches: detail.branches.map((item, index) => {
+            const path = `$.branches[${index}]`;
+            const link = objectAt(item, path);
+            return {
+              id: stringAt(link.id, `${path}.id`),
+              title: stringAt(link.title, `${path}.title`),
+              started_at: stringAt(link.started_at, `${path}.started_at`),
+            };
+          }),
         }
       : {}),
     ...(detail.context == null

@@ -42,6 +42,10 @@ export interface CustomUsageRange {
 
 export type UsageRange = UsageRangePreset | CustomUsageRange;
 
+/** A chart can narrow the time filter to one local hour within a day. */
+export type UsageHour = Pick<UsageHourBucket, "date" | "hour">;
+export type UsageTimeFilter = UsageRange | UsageHour;
+
 /** Core sums at most 366 days; a year of local days stays under it across DST. */
 export const MAX_CUSTOM_RANGE_DAYS = 365;
 
@@ -55,8 +59,10 @@ export function isCustomUsageRange(
 }
 
 /** Equal ranges share a key, so a list or a cache can be kept per range. */
-export function usageRangeKey(range: UsageRange): string {
-  return isCustomUsageRange(range) ? `${range.from}~${range.to}` : range;
+export function usageRangeKey(range: UsageTimeFilter): string {
+  if (typeof range === "string") return range;
+  if ("hour" in range) return `${range.date}T${range.hour}`;
+  return `${range.from}~${range.to}`;
 }
 
 const DAY_KEY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -454,6 +460,28 @@ export function localDayWindow(now: Date): Pick<UsageWindow, "from" | "to"> {
   const to = new Date(from);
   to.setDate(to.getDate() + 1);
   return { from: from.toISOString(), to: to.toISOString() };
+}
+
+export function hourRange(hour: number): string {
+  const pad = (value: number) => `${String(value).padStart(2, "0")}:00`;
+  return `${pad(hour)}–${pad(hour + 1)}`;
+}
+
+/** Resolve a request filter, including a single hour selected on a chart. */
+export function resolveUsageTimeFilter(
+  range: UsageTimeFilter,
+  now: Date,
+): Pick<UsageWindow, "from" | "to"> {
+  if (typeof range === "string" || !("hour" in range)) {
+    return resolveUsageWindow(range, now);
+  }
+  // Use consecutive wall-clock boundaries so a repeated hour includes both occurrences.
+  const { date, hour } = range;
+  const [year, month, day] = date.split("-").map(Number);
+  return {
+    from: new Date(year, month - 1, day, hour).toISOString(),
+    to: new Date(year, month - 1, day, hour + 1).toISOString(),
+  };
 }
 
 /**

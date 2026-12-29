@@ -43,8 +43,32 @@ func TestCompanionshipCountsDaysAndRealReplies(t *testing.T) {
 	}
 }
 
+func TestWardrobeReadOnlyByDefault(t *testing.T) {
+	e := setup()
+	e.menu = &Point{}
+	e.memo.Companionship.Days = 3
+	e.memo.Companionship.DeepSeek.Outfit = "star"
+	before := e.Memo().Companionship
+	selectItem := func(id MenuID) {
+		e.Apply(Input{Gesture: &Gesture{Kind: GestureMenuSelect, Item: id}})
+	}
+	selectItem(MenuWardrobe)
+	for _, id := range []MenuID{"flower", "crown", MenuPlain, MenuAuto} {
+		selectItem(id)
+		m := e.companionMenu()
+		if e.menu == nil || m.Page != MenuWardrobe || m.WardrobeEditable || m.Trial != "" || m.Wearing != "star" || e.Memo().Companionship != before {
+			t.Fatal("read-only wardrobe accepted a change", id, m)
+		}
+	}
+	selectItem(MenuTea)
+	if e.companionMenu().Page != MenuTea {
+		t.Fatal("cannot leave the wardrobe")
+	}
+}
+
 func TestWardrobeUsesSharedDaysAndRemembersEachPet(t *testing.T) {
 	e := setup()
+	WithWardrobeEditing(true)(e)
 	e.menuPage = MenuWardrobe
 	for day := 1; day <= 14; day++ {
 		date := start.AddDate(0, 0, day*2)
@@ -113,9 +137,12 @@ func TestTeaAndPersonalReactions(t *testing.T) {
 				if drink == want {
 					continue
 				}
+				if e.teaMenu().FedToday == DailyFeedingLimit {
+					e.Step(0, start.AddDate(0, 0, 1))
+				}
 				e.chooseCompanion(drink)
 				m := e.companionMenu()
-				if m.Favorite != "" || m.LastDrink != drink || m.Affinity != 1 {
+				if m.Favorite != "" || m.LastDrink != drink || m.Affinity != m.Days {
 					t.Fatal("early favorite or farmed points", m)
 				}
 				advance(e, 4.1)
@@ -123,7 +150,7 @@ func TestTeaAndPersonalReactions(t *testing.T) {
 			e.chooseCompanion(want)
 			e.chooseCompanion(want)
 			m := e.companionMenu()
-			if m.Favorite != want || m.LastDrink != want || m.Affinity != 2 || m.Days != 1 {
+			if m.Favorite != want || m.LastDrink != want || m.Affinity != 3 || m.Days != 2 {
 				t.Fatal("favorite was not remembered", m)
 			}
 			for _, locale := range []prefs.Locale{prefs.LocaleEn, prefs.LocaleJa, prefs.LocaleZhCN} {

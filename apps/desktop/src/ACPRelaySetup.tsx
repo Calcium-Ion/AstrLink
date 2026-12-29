@@ -8,6 +8,7 @@ import {
 import { ACPDelegateOptions } from "./ACPDelegateOptions";
 import { useT } from "./i18n";
 import { installAgentDebug } from "./bridge";
+import { skillUpdateApplied } from "./skill-updates";
 import { notify } from "./notify";
 import {
   agentRows,
@@ -29,6 +30,7 @@ import {
   defaultDelegateApproval,
   type ApprovalPolicy,
   type AgentInstallStatus,
+  type AgentSkillStatus,
   type AgentToolStatus,
 } from "./agent-install-model";
 import {
@@ -384,10 +386,14 @@ function editorLine(
   };
 }
 
-function delegateInstalled(tool: AgentToolStatus) {
-  return tool.skills.some(
-    (skill) => skill.id === "acp-delegate" && skill.installed,
-  );
+function delegateSkill(tool: AgentToolStatus) {
+  return tool.skills.find((skill) => skill.id === "acp-delegate");
+}
+
+function availableDelegateUpdate(skill?: AgentSkillStatus) {
+  return skill?.installed && skill.update?.state === "available"
+    ? skill.update
+    : undefined;
 }
 
 function toolName(tool: AgentToolStatus, t: Translate) {
@@ -416,12 +422,12 @@ function DelegateRow({
   const [open, setOpen] = useState(false);
   const [target, setTarget] = useState("");
   const [reviewOverride, setReviewOverride] = useState<boolean>();
-  const policy =
-    tool.skills.find((s) => s.id === "acp-delegate")?.approval ??
-    defaultDelegateApproval;
+  const skill = delegateSkill(tool);
+  const policy = skill?.approval ?? defaultDelegateApproval;
+  const installed = skill?.installed;
+  const update = availableDelegateUpdate(skill);
   const preview = useRef<HTMLDivElement>(null);
   const labelId = useId();
-  const installed = delegateInstalled(tool);
   const name = toolName(tool, t);
   const example =
     shared.length === 1
@@ -457,16 +463,26 @@ function DelegateRow({
       title={name}
       line={
         <p className="truncate text-xs text-text-secondary">
-          {t(
-            installed
-              ? "acpRelay.delegate.installedLine"
-              : "acpRelay.delegate.notInstalled",
+          {update ? (
+            <span className="tabular-nums">
+              {update.from} → {update.to}
+            </span>
+          ) : (
+            t(
+              skill?.update?.state === "modified"
+                ? "agentDebug.updates.modified"
+                : !installed
+                  ? "acpRelay.delegate.notInstalled"
+                  : shared.length
+                    ? "acpRelay.delegate.installedLine"
+                    : "acpRelay.delegate.installed",
+            )
           )}
         </p>
       }
       action={
         <div className="flex items-center gap-1">
-          {installed ? (
+          {installed && shared.length > 0 && (
             <Button
               type="button"
               size="sm"
@@ -474,25 +490,38 @@ function DelegateRow({
               aria-expanded={open}
               onClick={() => setOpen((value) => !value)}
             >
-              <StatusBadge tone="positive">
-                {t("acpRelay.delegate.installed")}
-              </StatusBadge>
+              {update ? (
+                t("acpRelay.delegate.showExample")
+              ) : (
+                <StatusBadge tone="positive">
+                  {t("acpRelay.delegate.installed")}
+                </StatusBadge>
+              )}
               <ChevronDown
                 className={cn("transition-transform", open && "rotate-180")}
               />
             </Button>
-          ) : (
+          )}
+          {!installed || update ? (
             <Button
               type="button"
               size="sm"
-              variant="outline"
+              variant={update ? "default" : "outline"}
               disabled={busy}
               onClick={onInstall}
+              aria-label={
+                update
+                  ? t("acpRelay.delegate.updateTitle", { tool: name })
+                  : undefined
+              }
             >
-              {t("acpRelay.delegate.install")}
+              {t(
+                update
+                  ? "agentDebug.updates.update"
+                  : "acpRelay.delegate.install",
+              )}
             </Button>
-          )}
-          {installed && (
+          ) : (
             <Button
               type="button"
               variant="ghost"
@@ -754,14 +783,60 @@ function CallersPanel({
   const [refresh, setRefresh] = useState(0);
   const [managing, setManaging] = useState(false);
   const [connecting, setConnecting] = useState(false);
-  const detected = tools?.tools.filter((tool) => tool.detected) ?? [];
+  const pending: AgentToolStatus[] = [];
+  const other: AgentToolStatus[] = [];
+  for (const tool of tools?.tools ?? []) {
+    if (!tool.detected) continue;
+    if (availableDelegateUpdate(delegateSkill(tool))) pending.push(tool);
+    else other.push(tool);
+  }
+  const detected = [...pending, ...other];
   const undetected = (tools?.tools.length ?? 0) - detected.length;
   const preparing = shared.find((route) => !routeReady(route));
+  const hasUpdates = pending.length > 0;
+  const showTools = ready.length > 0 || managing || hasUpdates;
+  const delegation = (
+    <section className="not-last:border-b">
+      <SectionTitle
+        title={
+          hasUpdates
+            ? t("agentDebug.skills.acp-delegate.name") + " Skill"
+            : t("acpRelay.delegate.title")
+        }
+        hint={t(
+          hasUpdates
+            ? "agentDebug.updates.available"
+            : "acpRelay.delegate.hint",
+        )}
+      />
+      {!tools ? (
+        <LoadingState className="w-full py-6" label={t("common.checking")} />
+      ) : detected.length ? (
+        <ul>
+          {detected.map((tool) => (
+            <DelegateRow
+              key={`${tool.wsl ?? ""}/${tool.id}`}
+              tool={tool}
+              shared={ready}
+              hasRoles={!!status.roles?.some((role) => role.available)}
+              instance={status.instance}
+              busy={busy}
+              onInstall={() => onInstall(tool)}
+            />
+          ))}
+        </ul>
+      ) : (
+        <p className="px-4 py-3 text-xs text-text-secondary">
+          {t("acpRelay.delegate.noTools")}
+        </p>
+      )}
+    </section>
+  );
   return (
     <Panel className="flex min-h-0 flex-col" data-slot="acp-callers">
       <PanelHeader
         actions={
-          ready.length || managing ? (
+          showTools ? (
             <Button
               size="icon-sm"
               variant="ghost"
@@ -794,13 +869,14 @@ function CallersPanel({
           }
         />
       </PanelHeader>
-      {!ready.length && !managing ? (
+      {!showTools ? (
         <FirstUse status={status} shared={shared} />
       ) : (
         <div
           className="min-h-0 flex-1 @[720px]:overflow-y-auto @[720px]:overscroll-contain"
           data-tab-scroller
         >
+          {hasUpdates && delegation}
           <section>
             <ACPQuickConnect
               status={status}
@@ -831,36 +907,7 @@ function CallersPanel({
               />
             </ul>
           </section>
-          <section>
-            <SectionTitle
-              title={t("acpRelay.delegate.title")}
-              hint={t("acpRelay.delegate.hint")}
-            />
-            {!tools ? (
-              <LoadingState
-                className="w-full py-6"
-                label={t("common.checking")}
-              />
-            ) : detected.length ? (
-              <ul>
-                {detected.map((tool) => (
-                  <DelegateRow
-                    key={`${tool.wsl ?? ""}/${tool.id}`}
-                    tool={tool}
-                    shared={ready}
-                    hasRoles={!!status.roles?.some((role) => role.available)}
-                    instance={status.instance}
-                    busy={busy}
-                    onInstall={() => onInstall(tool)}
-                  />
-                ))}
-              </ul>
-            ) : (
-              <p className="px-4 py-3 text-xs text-text-secondary">
-                {t("acpRelay.delegate.noTools")}
-              </p>
-            )}
-          </section>
+          {!hasUpdates && delegation}
         </div>
       )}
       {ready.length > 0 && undetected > 0 && (
@@ -895,7 +942,7 @@ export function ACPRelaySetup({
   onSave: (action: RelayAction) => Promise<void>;
   onChange: (action: RelayAction) => void;
   onEditorsChanged: () => void;
-  onToolsChanged: () => void;
+  onToolsChanged: () => Promise<AgentInstallStatus | null>;
   onOpenActivity: (turn: string | null) => void;
   onOpenRoles: () => void;
 }) {
@@ -908,7 +955,8 @@ export function ACPRelaySetup({
   const [installing, setInstalling] = useState(false);
   const [policy, setPolicy] = useState<ApprovalPolicy>(defaultDelegateApproval);
   const [watch, setWatch] = useState(false);
-  const currentSkill = install?.skills.find((s) => s.id === "acp-delegate");
+  const currentSkill = install ? delegateSkill(install) : undefined;
+  const update = availableDelegateUpdate(currentSkill);
   const changeWatch =
     install?.id === "pi" && watch !== !!currentSkill?.pi_extension;
   const [installError, setInstallError] = useState("");
@@ -958,11 +1006,18 @@ export function ACPRelaySetup({
           },
         ],
       );
-      notify.success(
-        t("acpRelay.delegate.done", { tool: toolName(install, t) }),
-      );
+      const next = await onToolsChanged();
       setInstall(null);
-      onToolsChanged();
+      if (!next) return;
+      if (update && !skillUpdateApplied(next, "acp-delegate", [install])) {
+        notify.warning(t("agentDebug.updates.notApplied"));
+        return;
+      }
+      notify.success(
+        t(update ? "acpRelay.delegate.updated" : "acpRelay.delegate.done", {
+          tool: toolName(install, t),
+        }),
+      );
     } catch (cause) {
       setInstallError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -987,7 +1042,7 @@ export function ACPRelaySetup({
           onStdio={setStdio}
           onRoles={onOpenRoles}
           onInstall={(tool) => {
-            const skill = tool.skills.find((s) => s.id === "acp-delegate");
+            const skill = delegateSkill(tool);
             setPolicy(skill?.approval ?? defaultDelegateApproval);
             setWatch(!!skill?.pi_extension);
             setInstallError("");
@@ -1059,21 +1114,38 @@ export function ACPRelaySetup({
       )}
       <ConfirmDialog
         open={install !== null}
+        scrollBody
         title={t(
-          currentSkill?.installed
-            ? "acpRelay.delegate.settings"
-            : "acpRelay.delegate.installTitle",
+          update
+            ? "acpRelay.delegate.updateTitle"
+            : currentSkill?.installed
+              ? "acpRelay.delegate.settings"
+              : "acpRelay.delegate.installTitle",
           {
             tool: install ? toolName(install, t) : "",
           },
         )}
         description={
           <div className="grid gap-3">
-            <p>
-              {t("acpRelay.delegate.installBody", {
-                tool: install ? toolName(install, t) : "",
-              })}
-            </p>
+            {update ? (
+              <p>
+                <strong className="mr-2 text-foreground tabular-nums">
+                  {update.from} → {update.to}
+                </strong>
+                {t("agentDebug.updates.reopen")}
+              </p>
+            ) : (
+              <p>
+                {t("acpRelay.delegate.installBody", {
+                  tool: install ? toolName(install, t) : "",
+                })}
+              </p>
+            )}
+            {currentSkill?.update?.state === "modified" && (
+              <FormMessage tone="warning">
+                {t("agentDebug.updates.localEdits")}
+              </FormMessage>
+            )}
             <ACPDelegateOptions
               policy={policy}
               onPolicy={setPolicy}
@@ -1099,7 +1171,13 @@ export function ACPRelaySetup({
           </div>
         }
         confirmLabel={t(
-          currentSkill?.installed ? "common.save" : "acpRelay.delegate.install",
+          update
+            ? installing
+              ? "agentDebug.updates.updating"
+              : "agentDebug.updates.update"
+            : currentSkill?.installed
+              ? "common.save"
+              : "acpRelay.delegate.install",
         )}
         disabled={installing}
         onCancel={() => setInstall(null)}

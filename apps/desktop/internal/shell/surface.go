@@ -26,20 +26,20 @@ type Surface struct {
 	fitted                bool
 	fittedSize            core.Size
 	pendingUnanchoredShow bool
-	options               WindowOptions
+	options               surfaceOptions
 	closing               atomic.Bool
 	closeScheduled        atomic.Bool
 	closed                atomic.Bool
 	epoch                 uint64
 	page                  *endpoint
 	frame                 Rectangle
+	pendingBounds         bool // frame is reserved for the first presentation
 	state                 windowState
 	ready                 func()
 	shown                 bool   // initial OnReadyToShow callback already queued
 	foreground            bool   // presentation requested and not since hidden
 	presentGen            uint64 // Hide invalidates queued failures for this presentation
 	stopDeadline          func() bool
-	webCreated            bool
 	loadFailed            bool
 	fatalInit             bool
 	failureQueued         bool

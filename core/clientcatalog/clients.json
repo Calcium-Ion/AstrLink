@@ -622,6 +622,13 @@
     }
   },
   {
+    "id": "astrlink",
+    "name": "AstrLink",
+    "request": {
+      "type": "astrlink"
+    }
+  },
+  {
     "id": "jetbrains",
     "name": "JetBrains",
     "editorAliases": [

@@ -19,6 +19,8 @@ const notifyMocks = vi.hoisted(() => ({
 vi.mock("./notify", () => ({ notify: notifyMocks }));
 
 import { applyLocale } from "./i18n";
+import { settleClosedLayer } from "./lib/test-layer-settle";
+import { QuickSkillInstall } from "./AgentSkillInstallDialog";
 import { AgentDebugSettings } from "./AgentDebugSettings";
 
 type SkillFlags = { debug?: boolean; placeholder?: boolean };
@@ -210,6 +212,119 @@ describe("AgentDebugSettings", () => {
     container.remove();
   });
 
+  it("targets only the selected skill and existing hosts when updating", async () => {
+    bridge.getAgentDebugStatus.mockResolvedValue({
+      ...status,
+      tools: status.tools.map((tool) =>
+        tool.id === "cursor"
+          ? {
+              ...tool,
+              skills: [
+                ...tool.skills,
+                {
+                  id: "astrlink-private-input",
+                  installed: true,
+                  preview_paths: [],
+                  update: { state: "available", from: "0.2.0", to: "0.3.0" },
+                },
+              ],
+            }
+          : tool,
+      ),
+    });
+    await act(async () => root.render(<AgentDebugSettings />));
+    expect(container.textContent).toContain("识别到当前会话后");
+    const cell = [...container.querySelectorAll("tbody tr")]
+      .find((row) => row.textContent?.includes("Cursor"))
+      ?.querySelectorAll("td")[1];
+    expect(cell?.textContent).toBe("已安装");
+    await act(async () => button("更新 Skill").click());
+    const dialog = document.querySelector('[role="alertdialog"]')!;
+    expect(dialog.textContent).toContain("更新「私密输入」Skill");
+    await act(async () => button("为 1 个 Agent 更新", dialog).click());
+    expect(bridge.installAgentDebug).toHaveBeenCalledExactlyOnceWith(
+      ["astrlink-private-input"],
+      local("cursor"),
+    );
+    // The mock still reports an available update after the install.
+    expect(notifyMocks.success).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("未能更新");
+  });
+
+  it("updates delegation in place, limited to the listed version and locations", async () => {
+    const fixture = detectedOnly("claude", "codex", "pi", "gemini", "cursor");
+    const withDelegation = (state: "available" | "updated") => ({
+      ...fixture,
+      tools: [
+        ...fixture.tools,
+        {
+          ...fixture.tools.find((tool) => tool.id === "claude")!,
+          wsl: "Ubuntu",
+        },
+      ].map((tool) => ({
+        ...tool,
+        skills: [
+          ...tool.skills,
+          {
+            id: "acp-delegate",
+            installed: tool.detected && tool.id !== "gemini",
+            preview_paths: ["/skills/acp-delegate"],
+            approval: tool.id === "claude" ? "manual" : "ask",
+            pi_extension: tool.id === "pi",
+            update: {
+              state:
+                tool.id === "cursor"
+                  ? "modified"
+                  : tool.wsl
+                    ? "available"
+                    : state,
+              from: tool.wsl ? "0.3.0" : "0.2.0",
+              to: "0.3.1",
+            },
+          },
+        ],
+      })),
+    });
+    bridge.getAgentDebugStatus
+      .mockResolvedValueOnce(withDelegation("available"))
+      .mockResolvedValue(withDelegation("updated"));
+    const onStatus = vi.fn();
+    await act(async () =>
+      root.render(<AgentDebugSettings onStatus={onStatus} />),
+    );
+    const row = () =>
+      [...container.querySelectorAll('[data-slot="data-row"]')].find((item) =>
+        item.textContent?.includes("Claude Code、Codex、Pi"),
+      )!;
+    expect(row().textContent).toContain("多个角色并行评审");
+    await act(async () => button("更新 Skill", row()).click());
+    const dialog = document.querySelector('[role="alertdialog"]')!;
+    expect(dialog.textContent).toContain("更新「ACP 任务委派」Skill");
+    expect(dialog.textContent).toContain("0.2.0 → 0.3.1");
+    expect(dialog.textContent).toContain("保留现有委派设置");
+    expect(dialog.textContent).toContain("Codex / Pi（共享 Skill）");
+    expect(dialog.textContent).not.toMatch(/Cursor|Gemini CLI|Ubuntu/);
+    expect(dialog.querySelectorAll('[role="checkbox"]')).toHaveLength(2);
+    await act(async () => button("取消全选", dialog).click());
+    expect(button("为 0 个 Agent 更新", dialog).disabled).toBe(true);
+    await act(async () => button("全选", dialog).click());
+    expect(bridge.installAgentDebug).not.toHaveBeenCalled();
+    await act(async () => button("为 3 个 Agent 更新", dialog).click());
+    await settleClosedLayer();
+    // No approval or Pi extension override: the host retains both settings.
+    expect(bridge.installAgentDebug).toHaveBeenCalledExactlyOnceWith(
+      ["acp-delegate"],
+      local("claude", "codex", "pi"),
+    );
+    expect(onStatus).toHaveBeenLastCalledWith(withDelegation("updated"));
+    expect(notifyMocks.success).toHaveBeenCalledWith(
+      expect.stringContaining("「ACP 任务委派」Skill 已更新至 0.3.1"),
+    );
+    expect(row().textContent).toContain("已更新");
+    expect(row().textContent).toContain("新开 Agent 会话后生效");
+    expect(row().querySelector("button")).toBeNull();
+  });
+
   it("shows detected tools and confirms install", async () => {
     await act(async () => {
       root.render(<AgentDebugSettings />);
@@ -250,9 +365,17 @@ describe("AgentDebugSettings", () => {
     );
 
     const dialog = document.querySelector("[role='alertdialog']");
+    const requestSkill = dialog
+      ?.querySelector("#agent-skill-astrlink-private-input")
+      ?.closest("label");
+    expect(requestSkill?.textContent).toContain("私密输入");
+    expect(requestSkill?.textContent).toContain(
+      "在 AstrLink 弹窗里输入密码或密钥",
+    );
+    expect(requestSkill?.textContent).toContain("不会发给 Agent");
     const confirm = dialog
       ? [...dialog.querySelectorAll("button")].find(
-          (button) => button.textContent === "安装所选工具（3）",
+          (button) => button.textContent === "安装到 3 个 Agent",
         )
       : undefined;
     if (!confirm) throw new Error("missing confirm");
@@ -296,7 +419,7 @@ describe("AgentDebugSettings", () => {
     await act(async () => button("安装 / 更新").click());
     await act(async () =>
       button(
-        "安装所选工具（1）",
+        "安装到 1 个 Agent",
         document.querySelector("[role='alertdialog']")!,
       ).click(),
     );
@@ -364,11 +487,11 @@ describe("AgentDebugSettings", () => {
     for (const id of ["cursor", "codex", "grok"]) {
       await act(async () => checkbox(id).click());
     }
-    expect(button("安装所选工具（0）", dialog).disabled).toBe(true);
+    expect(button("安装到 0 个 Agent", dialog).disabled).toBe(true);
     expect(button("取消", dialog).disabled).toBe(false);
     expect(pathsPreview(dialog)).toBeUndefined();
     await act(async () => checkbox("grok").click());
-    expect(button("安装所选工具（1）", dialog).disabled).toBe(false);
+    expect(button("安装到 1 个 Agent", dialog).disabled).toBe(false);
     expect(dialog.textContent).toContain("/tmp/.grok/skills/astrlink-debug");
     expect(dialog.textContent).toContain("/tmp/.astrlink/bin/astrlink");
     expect(dialog.textContent).toContain("/tmp/.astrlink/agent-installs.json");
@@ -376,7 +499,7 @@ describe("AgentDebugSettings", () => {
     expect(dialog.textContent).not.toContain("/tmp/.agents");
     expect(dialog.textContent).not.toContain("/tmp/.codex");
     expect(dialog.textContent).not.toContain("/tmp/.cursor");
-    await act(async () => button("安装所选工具（1）", dialog).click());
+    await act(async () => button("安装到 1 个 Agent", dialog).click());
     expect(bridge.installAgentDebug).toHaveBeenCalledExactlyOnceWith(
       ["astrlink-debug"],
       local("grok"),
@@ -400,9 +523,9 @@ describe("AgentDebugSettings", () => {
     expect(
       skillCheckbox("redaction-placeholders").getAttribute("aria-checked"),
     ).toBe("true");
-    expect(button("安装所选工具（3）", dialog).disabled).toBe(false);
+    expect(button("安装到 3 个 Agent", dialog).disabled).toBe(false);
     await act(async () => checkbox("codex").click());
-    await act(async () => button("安装所选工具（2）", dialog).click());
+    await act(async () => button("安装到 2 个 Agent", dialog).click());
     expect(bridge.installAgentDebug).toHaveBeenCalledExactlyOnceWith(
       ["astrlink-debug", "redaction-placeholders"],
       local("cursor", "grok"),
@@ -447,10 +570,10 @@ describe("AgentDebugSettings", () => {
     expect(dialog.textContent).toContain("仅 Skill，不含命令行工具和命令权限");
     await act(async () => skillCheckbox("redaction-placeholders").click());
     await act(async () => skillCheckbox("astrlink-debug").click());
-    expect(button("安装所选工具（3）", dialog).disabled).toBe(true);
+    expect(button("安装到 3 个 Agent", dialog).disabled).toBe(true);
     expect(pathsPreview(dialog)).toBeUndefined();
     await act(async () => skillCheckbox("redaction-placeholders").click());
-    expect(button("安装所选工具（3）", dialog).disabled).toBe(false);
+    expect(button("安装到 3 个 Agent", dialog).disabled).toBe(false);
     expect(dialog.textContent).toContain(
       "/tmp/.agents/skills/redaction-placeholders",
     );
@@ -459,7 +582,7 @@ describe("AgentDebugSettings", () => {
     );
     expect(dialog.textContent).not.toContain("/tmp/.astrlink/bin/astrlink");
     expect(dialog.textContent).not.toContain("/tmp/.codex");
-    await act(async () => button("安装所选工具（3）", dialog).click());
+    await act(async () => button("安装到 3 个 Agent", dialog).click());
     expect(bridge.installAgentDebug).toHaveBeenCalledExactlyOnceWith(
       ["redaction-placeholders"],
       local("cursor", "codex", "grok"),
@@ -488,11 +611,11 @@ describe("AgentDebugSettings", () => {
     expect(shared.getAttribute("aria-checked")).toBe("true");
     expect(dialog.querySelector("#agent-install-codex")).toBeNull();
     expect(dialog.querySelector("#agent-install-pi")).toBeNull();
-    expect(shared.closest("label")?.textContent).toBe(
-      "Codex / Pi（共享 Skill）Codex · 部分安装Pi · 已安装",
+    expect(shared.closest("label")?.textContent).toContain(
+      "Codex / Pi（共享 Skill）部分安装",
     );
     expect(dialog.textContent).toContain(
-      "Codex · Pi · DeepSeek Harness · oi 共用 ~/.agents/skills，将一起安装或更新。",
+      "共享的工具使用同一个 ~/.agents/skills 目录",
     );
     expect(dialog.textContent).toContain("/tmp/.codex/rules/astrlink.rules");
     expect(
@@ -505,13 +628,13 @@ describe("AgentDebugSettings", () => {
     await act(async () => checkbox("grok").click());
     await act(async () => shared.click());
     expect(shared.getAttribute("aria-checked")).toBe("false");
-    expect(button("安装所选工具（0）", dialog).disabled).toBe(true);
+    expect(button("安装到 0 个 Agent", dialog).disabled).toBe(true);
     expect(pathsPreview(dialog)).toBeUndefined();
     await act(async () => shared.click());
     expect(shared.getAttribute("aria-checked")).toBe("true");
     await act(async () => skillCheckbox("astrlink-debug").click());
     await act(async () => skillCheckbox("astrlink-debug").click());
-    await act(async () => button("安装所选工具（2）", dialog).click());
+    await act(async () => button("安装到 2 个 Agent", dialog).click());
     expect(bridge.installAgentDebug).toHaveBeenCalledExactlyOnceWith(
       ["astrlink-debug", "redaction-placeholders"],
       local("codex", "pi"),
@@ -535,7 +658,7 @@ describe("AgentDebugSettings", () => {
     expect(checkbox("pi").disabled).toBe(false);
     expect(checkbox("pi").getAttribute("aria-checked")).toBe("true");
     expect(dialog.textContent).not.toContain("/tmp/.codex");
-    await act(async () => button("安装所选工具（1）", dialog).click());
+    await act(async () => button("安装到 1 个 Agent", dialog).click());
     expect(bridge.installAgentDebug).toHaveBeenCalledExactlyOnceWith(
       ["astrlink-debug", "redaction-placeholders"],
       local("pi"),
@@ -561,11 +684,11 @@ describe("AgentDebugSettings", () => {
     for (const id of ["codex", "pi", "dsh", "oi"]) {
       expect(dialog.querySelector(`#agent-install-${id}`)).toBeNull();
     }
-    expect(shared.closest("label")?.textContent).toBe(
-      "Codex / Pi / DeepSeek Harness / oi（共享 Skill）Codex · 已安装Pi · 已安装DeepSeek Harness · 已安装oi · 已安装",
+    expect(shared.closest("label")?.textContent).toContain(
+      "Codex / Pi / DeepSeek Harness / oi（共享 Skill）已安装",
     );
     // The other detected tools, Cursor and Grok Build, start selected too.
-    await act(async () => button("安装所选工具（6）", dialog).click());
+    await act(async () => button("安装到 6 个 Agent", dialog).click());
     expect(bridge.installAgentDebug).toHaveBeenCalledExactlyOnceWith(
       ["astrlink-debug", "redaction-placeholders"],
       local("cursor", "codex", "grok", "pi", "dsh", "oi"),
@@ -588,11 +711,11 @@ describe("AgentDebugSettings", () => {
     expect(dialog.querySelector("#agent-install-pi")).toBeNull();
     expect(dialog.querySelector("#agent-install-dsh")).toBeNull();
     const shared = checkbox("pi-dsh");
-    expect(shared.closest("label")?.textContent).toBe(
-      "Pi / DeepSeek Harness（共享 Skill）Pi · 已检测到DeepSeek Harness · 已检测到",
+    expect(shared.closest("label")?.textContent).toContain(
+      "Pi / DeepSeek Harness（共享 Skill）未安装",
     );
     expect(shared.getAttribute("aria-checked")).toBe("true");
-    await act(async () => button("安装所选工具（2）", dialog).click());
+    await act(async () => button("安装到 2 个 Agent", dialog).click());
     expect(bridge.installAgentDebug).toHaveBeenCalledExactlyOnceWith(
       ["astrlink-debug", "redaction-placeholders"],
       local("pi", "dsh"),
@@ -646,6 +769,17 @@ describe("AgentDebugSettings", () => {
     expect(checkbox("wsl-Ubuntu-codex-pi").getAttribute("aria-checked")).toBe(
       "true",
     );
+    const passwordSkill = dialog.querySelector<HTMLButtonElement>(
+      "#agent-skill-astrlink-private-input",
+    )!;
+    await act(async () => passwordSkill.click());
+    expect(checkbox("wsl-Ubuntu-codex-pi").getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    expect(checkbox("wsl-Ubuntu-claude").getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    await act(async () => passwordSkill.click());
     // Codex and Pi share a skill directory only within one home.
     expect(dialog.querySelector("#agent-install-wsl-Ubuntu-pi")).toBeNull();
     expect(dialog.querySelector("#agent-install-wsl-Ubuntu-codex")).toBeNull();
@@ -663,7 +797,7 @@ describe("AgentDebugSettings", () => {
     for (const id of ["cursor", "grok", "wsl-Ubuntu-claude"]) {
       await act(async () => checkbox(id).click());
     }
-    await act(async () => button("安装所选工具（3）", dialog).click());
+    await act(async () => button("安装到 3 个 Agent", dialog).click());
     expect(bridge.installAgentDebug).toHaveBeenCalledExactlyOnceWith(
       ["astrlink-debug", "redaction-placeholders"],
       [
@@ -677,25 +811,24 @@ describe("AgentDebugSettings", () => {
   it("opens the install dialog with a preselected skill", async () => {
     await act(async () =>
       root.render(
-        <AgentDebugSettings preselectSkill="redaction-placeholders" />,
+        <QuickSkillInstall
+          skill="redaction-placeholders"
+          onClose={() => root.render(null)}
+          onStatus={vi.fn()}
+        />,
       ),
     );
     const dialog = document.querySelector("[role='alertdialog']");
     if (!dialog) throw new Error("dialog did not open");
-    expect(skillCheckbox("astrlink-debug").getAttribute("aria-checked")).toBe(
-      "false",
-    );
-    expect(
-      skillCheckbox("redaction-placeholders").getAttribute("aria-checked"),
-    ).toBe("true");
+    expect(dialog.textContent).toContain("安装隐私脱敏 Skill");
+    expect(dialog.querySelector("[id^=agent-skill-]")).toBeNull();
     // Every detected tool starts selected, the set-up Codex included.
-    await act(async () => button("安装所选工具（3）", dialog).click());
+    await act(async () => button("安装到 3 个 Agent", dialog).click());
     expect(bridge.installAgentDebug).toHaveBeenCalledExactlyOnceWith(
       ["redaction-placeholders"],
       local("cursor", "codex", "grok"),
     );
-    // Only the first status opens the dialog.
-    await act(async () => button("重新检测").click());
+
     expect(document.querySelector("[role='alertdialog']")).toBeNull();
   });
 
@@ -709,11 +842,15 @@ describe("AgentDebugSettings", () => {
     });
     await act(async () =>
       root.render(
-        <AgentDebugSettings preselectSkill="redaction-placeholders" />,
+        <QuickSkillInstall
+          skill="redaction-placeholders"
+          onClose={() => root.render(null)}
+          onStatus={vi.fn()}
+        />,
       ),
     );
     const dialog = document.querySelector("[role='alertdialog']")!;
-    await act(async () => button("安装所选工具（3）", dialog).click());
+    await act(async () => button("安装到 3 个 Agent", dialog).click());
     expect(bridge.installAgentDebug).toHaveBeenCalledExactlyOnceWith(
       ["redaction-placeholders"],
       local("cursor", "codex", "grok"),
@@ -729,7 +866,7 @@ describe("AgentDebugSettings", () => {
     const dialog = document.querySelector("[role='alertdialog']")!;
     expect(checkbox("claude").getAttribute("aria-checked")).toBe("true");
     expect(checkbox("codex").getAttribute("aria-checked")).toBe("true");
-    const confirm = button("安装所选工具（2）", dialog);
+    const confirm = button("安装到 2 个 Agent", dialog);
     expect(confirm.disabled).toBe(false);
     await act(async () => confirm.click());
     expect(bridge.installAgentDebug).toHaveBeenCalledExactlyOnceWith(
@@ -811,7 +948,7 @@ describe("AgentDebugSettings", () => {
     for (const id of ["cursor", "codex", "grok"]) {
       await act(async () => checkbox(id).click());
     }
-    expect(button("安装所选工具（0）", dialog).disabled).toBe(true);
+    expect(button("安装到 0 个 Agent", dialog).disabled).toBe(true);
     await act(async () => button("取消", dialog).click());
     expect(bridge.installAgentDebug).not.toHaveBeenCalled();
     expect(document.querySelector("[role='alertdialog']")).toBeNull();

@@ -175,10 +175,11 @@ export function testDesktop(
     } else if (platform.startsWith("windows-")) {
       modules.push("./internal/platform/windows");
       tests.push(
-        "TestWebFocusRespectsNoActivate",
         "TestWebWithoutRuntimeReportsPermanentFailure",
         "TestWindowCloseDoesNotCommitToDestruction",
         "TestPrimaryFinishQuitDestroysWindowOnClose",
+        "TestTrayEventsDecodeVersion4",
+        "TestTrayDoubleClick",
       );
     }
     runNSGoTests(execute, source, modules, tests);
@@ -217,6 +218,22 @@ export function startDevServer(root, start = spawn) {
 
 async function build(options) {
   const { root, platform, profile, dir, installers } = options;
+  if (!profile.embeddedAssets) {
+    const helper = platform.startsWith("windows-")
+      ? "astrlink-input.exe"
+      : "astrlink-input";
+    run(
+      "go",
+      [
+        "build",
+        "-trimpath",
+        "-o",
+        path.join(root, "resources", platform, "bin", helper),
+        "./cmd/astrlink-input",
+      ],
+      root,
+    );
+  }
   if (profile.embeddedAssets) buildFrontend(root);
   const { work, source, clean } = stageModule(root, platform, profile);
   try {
@@ -293,6 +310,7 @@ const sidecarRoots = ["../../core", "../../convo"];
 const watchRoots = [
   ".",
   "internal",
+  "cmd/astrlink-input",
   ...embeddedJSONRoots,
   ...sidecarRoots,
   "patches",
