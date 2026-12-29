@@ -211,7 +211,7 @@ function goTestOutput(args: string[], loginAction = "pass") {
 }
 
 it.each([
-  ["darwin-arm64", null, "TestLoginLaunchHandoff"],
+  ["darwin-arm64", "./internal/platform/macos", "TestNonactivatingWindowPanel"],
   [
     "linux-amd64",
     "./internal/platform/linux",
@@ -281,6 +281,9 @@ it.each([
     const filter = new RegExp(moduleArgs[moduleArgs.indexOf("-run") + 1]);
     expect(filter.test("TestShowInactiveNeedsGTKConfirmation")).toBe(true);
     expect(filter.test("TestWindowFocused")).toBe(true);
+    expect(filter.test("TestOrderFrontKeepsTheDockAnimation")).toBe(
+      platform.startsWith("darwin-"),
+    );
     expect(filter.test("TestWebStartFailureReportsTheHRESULT")).toBe(
       platform.startsWith("windows-"),
     );

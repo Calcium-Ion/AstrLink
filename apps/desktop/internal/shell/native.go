@@ -40,6 +40,8 @@ type NativeWindowOptions struct {
 	Width, Height          int
 	MinWidth, MinHeight    int
 	AlwaysOnTop, Resizable bool
+	// On macOS the window can take keyboard input while another app stays active.
+	NonactivatingPanel bool
 }
 
 // NewNativeWindow opens a hidden, independent Go window with system chrome.
@@ -53,13 +55,19 @@ func NewNativeWindow(label string, o NativeWindowOptions, mount NativeMount) *Su
 }
 
 func (o NativeWindowOptions) open(cx *core.Scope, _ *Surface) *desktop.Window {
-	return desktop.OpenWindow(cx, desktop.WindowOptions{
+	opts := desktop.WindowOptions{
 		Title: o.Title, Width: core.Points(o.Width), Height: core.Points(o.Height),
 		Hidden: true, TitleBar: desktop.TitleBarDefault,
 		Constraints: desktop.WindowConstraints{
 			MinWidth: core.Points(o.MinWidth), MinHeight: core.Points(o.MinHeight), NoResize: !o.Resizable,
 		},
-	}, nil)
+	}
+	if o.NonactivatingPanel && cx.Env().OS() == core.OSMacOS {
+		if panel, ok := any(&opts).(nonactivatingWindow); ok {
+			panel.SetNonactivatingPanel(true)
+		}
+	}
+	return desktop.OpenWindow(cx, opts, nil)
 }
 
 // NewNativePanel opens a hidden Go view tree without a WebView or bridge.
