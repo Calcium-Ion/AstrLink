@@ -475,9 +475,13 @@ func (dog *watchdog) pause() {
 func (dog *watchdog) expire() {
 	dog.mutex.Lock()
 	defer dog.mutex.Unlock()
-	// A timer that fired while a pause stopped it finds the dog paused, or
-	// running again on a newer timer with time left.
-	if dog.since.IsZero() || dog.spent+time.Since(dog.since) < dog.budget {
+	if dog.since.IsZero() {
+		return
+	}
+	// A stale wake can race a resume. Keep the original deadline even
+	// when this was the only pending wake and the clock is still short.
+	if left := dog.budget - dog.spent - time.Since(dog.since); left > 0 {
+		dog.timer.Reset(left)
 		return
 	}
 	dog.interrupt(errScriptTime)

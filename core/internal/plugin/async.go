@@ -27,27 +27,24 @@ var restTime = 250 * time.Millisecond
 
 var errRestTime = errors.New("what the call left behind did not settle")
 
-// The runtime of a plugin that is not a task plugin runs on an event loop
-// of moejs (package eventloop), which the web APIs and node:fs of moejs
-// need: the hook of an apiVersion 2 call runs in it until the promise it
-// returned settles, and with it the continuations of the host functions,
-// the requests of fetch, the operations of node:fs and the timers.
-//
-// What the call runs on the loop counts as its script time and needs one of
-// the pool's execution slots; while it waits on the host, the network or a
-// timer, it holds neither. The loop has no hook for the moments it falls
-// idle, so the host keeps the waits out instead: everything that comes back
-// to the loop as a task of the host's, the settling of the host functions,
-// the timers' callbacks and the operations of node:fs, runs through script,
-// and the promises of the web APIs reach the plugin through such a task too
-// (prelude.js relays them). What the web APIs run of the plugin's own
-// directly, the callbacks of a stream it built, is not counted; the call's
-// deadline bounds it.
-
-// newLoop gives the runtime its loop and the timers of Node on it, which
-// fire while a call runs.
+// newLoop runs an async hook until its promise settles. Keep the script
+// budget and execution slot active across ready tasks, including callbacks
+// that the web APIs dispatch directly. Give both up when the loop waits.
+// Loading and draining have their own deadlines and no current call.
 func (bound *instance) newLoop() error {
-	loop, err := eventloop.New(bound.runtime, eventloop.Options{})
+	loop, err := eventloop.New(bound.runtime, eventloop.Options{
+		OnIdle: func() {
+			if c := bound.current; c != nil {
+				c.leave()
+			}
+		},
+		OnWake: func() error {
+			if c := bound.current; c != nil {
+				return c.enter()
+			}
+			return nil
+		},
+	})
 	if err != nil {
 		return err
 	}
@@ -97,26 +94,10 @@ func (c *call) leave() {
 	}
 }
 
-// script returns task as the loop runs it for the call that runs: as its
-// script time. Once no call runs, task runs as it is.
-func (bound *instance) script(task func(*moejs.Runtime) error) func(*moejs.Runtime) error {
-	return func(runtime *moejs.Runtime) error {
-		c := bound.current
-		if c == nil {
-			return task(runtime)
-		}
-		if err := c.enter(); err != nil {
-			return err
-		}
-		defer c.leave()
-		return task(runtime)
-	}
-}
-
 // post queues task on the loop, to run as the call's script time. It may
 // be called from any goroutine, and reports false once the loop is over.
 func (bound *instance) post(task func(*moejs.Runtime) error) bool {
-	return eventloop.Post(bound.loop, bound.script(task))
+	return eventloop.Post(bound.loop, task)
 }
 
 // queue notes that the call that runs gave the loop work, which may
@@ -179,8 +160,6 @@ func (bound *instance) callHook(c *call, hook moejs.Hook, values []moejs.Value) 
 		if state, _, ok := moejs.PromiseResult(value); ok && c.async && state == moejs.PromisePending {
 			pending = true
 			_, err := runtime.CallFunction(bound.then, value, bound.stop, bound.stop)
-			// The call waits: what runs next is the loop's.
-			c.leave()
 			return err
 		}
 		bound.loop.StopNoWait()

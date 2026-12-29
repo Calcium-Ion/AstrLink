@@ -7,9 +7,9 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -422,13 +422,95 @@ export async function prepareTurn() {
 	}
 }
 
+func TestWatchdogRearmsForRemainingScriptTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fired := make(chan error, 1)
+		dog := watchdog{budget: time.Second, interrupt: func(err error) { fired <- err }}
+		dog.start()
+		defer dog.pause()
+		// Deliver the timer before the script clock reaches its deadline.
+		dog.timer.Reset(0)
+		synctest.Wait()
+		select {
+		case err := <-fired:
+			t.Fatalf("early interrupt: %v", err)
+		default:
+		}
+		select {
+		case err := <-fired:
+			if err != errScriptTime || dog.used() != dog.budget {
+				t.Fatalf("interrupt: %v after %s", err, dog.used())
+			}
+		case <-time.After(dog.budget + time.Nanosecond):
+			t.Fatal("lost the interrupt after an early wake")
+		}
+	})
+}
+
+func TestStreamCallbacksCountAsScriptTime(t *testing.T) {
+	manager := newTestManager(t, map[string]string{
+		"demo": pluginSourceV2("demo", []string{CapabilityNetwork}, `
+export async function prepareTurn() {
+  const response = await fetch("https://api.example/");
+  await response.body.pipeTo(new WritableStream({ write() { for (;;) {} } }));
+}
+`),
+	}, settingsMap{"demo": enabled(CapabilityNetwork)}, Services{Fetcher: fetcherFunc(func(context.Context, *Plugin, HTTPRequest) HTTPResponse {
+		return HTTPResponse{Status: 200, Body: []byte("data")}
+	})}, Limits{ScriptTime: 40 * time.Millisecond})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	outcome := callWithin(t, ctx, loadedPlugin(t, manager, "demo"), HookPrepareTurn, nil, CallOptions{NetworkBudget: time.Second})
+	callError(t, outcome, ReasonTimeout, "JavaScript")
+}
+
 func TestWaitsAreNotScriptTime(t *testing.T) {
+	synctest.Test(t, testAsyncWaits)
+}
+
+func testAsyncWaits(t *testing.T) {
 	fetcher := fetcherFunc(func(ctx context.Context, _ *Plugin, _ HTTPRequest) HTTPResponse {
 		select {
 		case <-time.After(120 * time.Millisecond):
 		case <-ctx.Done():
 			return HTTPResponse{Error: FetchNetwork}
 		}
+		return HTTPResponse{Status: 200, Body: []byte(`{"ok":true}`)}
+	})
+	manager := newTestManager(t, map[string]string{
+		"demo": pluginSourceV2("demo", []string{CapabilityNetwork}, `
+export async function prepareTurn() {
+  const result = await (await fetch("https://api.example/")).json();
+  await new Promise(resolve => setTimeout(resolve, 150));
+  return result.ok;
+}
+`),
+	}, settingsMap{"demo": enabled(CapabilityNetwork)}, Services{Fetcher: fetcher}, Limits{ScriptTime: 40 * time.Millisecond, Concurrency: 1})
+	plugin := loadedPlugin(t, manager, "demo")
+	// With a single slot, two calls can overlap both waits completely.
+	started := time.Now()
+	done := make(chan callOutcome, 2)
+	for range 2 {
+		go func() {
+			result, info, err := plugin.Call(t.Context(), HookPrepareTurn, nil, CallOptions{NetworkBudget: 5 * time.Second})
+			done <- callOutcome{result, info, err}
+		}()
+	}
+	for range 2 {
+		outcome := <-done
+		if outcome.err != nil || string(outcome.result) != "true" || outcome.info.Script != 0 {
+			t.Fatalf("waiting call = %s, %v, script %s", outcome.result, outcome.err, outcome.info.Script)
+		}
+	}
+	if elapsed := time.Since(started); elapsed != 270*time.Millisecond {
+		t.Fatalf("two calls with one slot took %s", elapsed)
+	}
+}
+
+func TestScriptTimeResumesAfterWaits(t *testing.T) {
+	// An infinite loop needs the real script timer. Name each resumption
+	// point so a missed interrupt identifies the callback that stalled.
+	fetcher := fetcherFunc(func(context.Context, *Plugin, HTTPRequest) HTTPResponse {
 		return HTTPResponse{Status: 200, Body: []byte(`{"ok":true}`)}
 	})
 	fixture := newNodeFixture(t, `
@@ -440,33 +522,14 @@ export async function prepareTurn(input) {
     case "afterJSON": await (await fetch("https://api.example/")).json(); spin();
     case "timer": await new Promise(() => setTimeout(spin, 1));
     case "fs": fs.writeFileSync("x.txt", "x"); await fs.promises.readFile("x.txt"); spin();
-    case "sleep": await new Promise((resolve) => setTimeout(resolve, 150)); return "slept";
   }
-  return (await (await fetch("https://api.example/")).json()).ok;
 }
 `, map[string]string{}, Services{Fetcher: fetcher}, Limits{ScriptTime: 40 * time.Millisecond, Concurrency: 1}, CapabilityNetwork)
-	outcome := callWithin(t, context.Background(), fixture.plugin, HookPrepareTurn, nil, CallOptions{NetworkBudget: 5 * time.Second})
-	if outcome.err != nil || string(outcome.result) != "true" || outcome.info.Script > 30*time.Millisecond {
-		t.Fatalf("waiting call = %s, %v, script %s", outcome.result, outcome.err, outcome.info.Script)
-	}
 	for _, mode := range []string{"afterFetch", "afterJSON", "timer", "fs"} {
-		outcome := callWithin(t, context.Background(), fixture.plugin, HookPrepareTurn, map[string]string{"mode": mode}, CallOptions{NetworkBudget: 5 * time.Second})
-		callError(t, outcome, ReasonTimeout, "JavaScript")
-	}
-	// A call that waits gives its slot to another.
-	started := time.Now()
-	var group sync.WaitGroup
-	for range 2 {
-		group.Go(func() {
-			outcome := callWithin(t, context.Background(), fixture.plugin, HookPrepareTurn, map[string]string{"mode": "sleep"}, CallOptions{})
-			if outcome.err != nil {
-				t.Errorf("sleep: %v", outcome.err)
-			}
+		t.Run(mode, func(t *testing.T) {
+			outcome := callWithin(t, t.Context(), fixture.plugin, HookPrepareTurn, map[string]string{"mode": mode}, CallOptions{NetworkBudget: 5 * time.Second})
+			callError(t, outcome, ReasonTimeout, "JavaScript")
 		})
-	}
-	group.Wait()
-	if elapsed := time.Since(started); elapsed > 280*time.Millisecond {
-		t.Fatalf("two calls that sleep 150 ms with one slot took %s", elapsed)
 	}
 }
 
