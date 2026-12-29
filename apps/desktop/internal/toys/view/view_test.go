@@ -411,8 +411,8 @@ func TestCanvas(t *testing.T) {
 			for i := range d.Ops {
 				op := &d.Ops[i]
 				if src := d.Image(op); src != nil {
-					if src.Pixels == nil || !src.Frozen || op.Sampling != core.ImageSamplingNearest {
-						t.Fatalf("sprite sampling %v frozen %v", op.Sampling, src.Frozen)
+					if src.Pixels == nil || !src.Frozen || op.Sampling() != core.ImageSamplingNearest {
+						t.Fatalf("sprite sampling %v frozen %v", op.Sampling(), src.Frozen)
 					}
 					images++
 				}

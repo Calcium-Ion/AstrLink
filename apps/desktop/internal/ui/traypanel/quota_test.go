@@ -249,13 +249,17 @@ func TestQuotaRefreshRequiresReadyCore(t *testing.T) {
 		phase Phase
 		busy  bool
 		want  int
-	}{{PhaseStopped, false, 0}, {PhaseReady, true, 0}, {PhaseReady, false, 1}, {PhaseStopping, false, 1}} {
+	}{{PhaseReady, true, 0}, {PhaseReady, false, 1}, {PhaseStopping, false, 1}, {PhaseStopped, false, 1}} {
 		next := q
 		next.Phase, next.Refreshing = state.phase, state.busy
 		push(&next)
 		app.Settle()
-		if app.Find(id).Props.Disabled != (state.phase != PhaseReady || state.busy) {
-			t.Fatalf("incorrect disabled state for %+v", state)
+		props := app.Find(id).Props
+		if props.Disabled != (state.phase != PhaseReady) || props.Busy != state.busy {
+			t.Fatalf("incorrect refresh state for %+v", state)
+		}
+		if state.phase == PhaseReady && !app.Find(id).Focused {
+			t.Fatal("refresh dropped keyboard focus")
 		}
 		app.Key("Enter")
 		if presses != state.want {

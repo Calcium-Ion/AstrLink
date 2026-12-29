@@ -53,7 +53,14 @@ MimeType=x-scheme-handler/astrlink;
 `;
 }
 
-export function packageLinux({ root, dir, profile, source, installers }) {
+export function packageLinux({
+  root,
+  dir,
+  profile,
+  source,
+  installers,
+  run = execFileSync,
+}) {
   stageLinuxRuntime(source, dir);
   const launcher = path.join(dir, "astrlink-launch");
   copyFileSync(path.join(root, "linux/AppRun"), launcher);
@@ -77,6 +84,7 @@ export function packageLinux({ root, dir, profile, source, installers }) {
       "DEBIAN",
       "opt/astrlink",
       "usr/bin",
+      "usr/share/astrlink",
       "usr/share/applications",
       "usr/share/pixmaps",
     ])
@@ -109,7 +117,18 @@ Description: AstrLink desktop API gateway
       join("usr/share/applications/astrlink.desktop"),
       desktopEntry(true),
     );
-    execFileSync(
+    // Only the installed DEB has the fixed executable path in the profile.
+    const debian = path.join(root, "linux/debian");
+    copyFileSync(
+      path.join(debian, "webview.apparmor"),
+      join("usr/share/astrlink/webview.apparmor"),
+    );
+    for (const name of ["postinst", "prerm"]) {
+      const script = join("DEBIAN", name);
+      copyFileSync(path.join(debian, name), script);
+      chmodSync(script, 0o755);
+    }
+    run(
       "dpkg-deb",
       [
         "--root-owner-group",

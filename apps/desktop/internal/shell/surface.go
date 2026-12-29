@@ -225,7 +225,7 @@ func (a *App) control(ctx context.Context, req bridge.WindowControlRequest) (res
 		case bridge.WindowControlToggleMaximize:
 			desktop.ToggleMaximize(s.window.Scope())
 		case bridge.WindowControlIsFocused:
-			res.Bool = new(s.focused())
+			res.Bool = new(s.window.Focused())
 		case bridge.WindowControlIsMaximized:
 			res.Bool = new(s.state.maximized)
 		case bridge.WindowControlIsFullscreen:

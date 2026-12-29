@@ -1,0 +1,14 @@
+#!/bin/sh
+set -e
+
+# During an upgrade postinst replaces the loaded policy in place.
+[ "$1" = remove ] || exit 0
+
+policy=/usr/share/astrlink/webview.apparmor
+profile=/etc/apparmor.d/com.astrlink.desktop
+if [ "$(readlink "$profile")" = "$policy" ]; then
+    if aa-enabled --quiet 2>/dev/null; then
+        apparmor_parser --remove "$profile" || true
+    fi
+    rm -f "$profile"
+fi

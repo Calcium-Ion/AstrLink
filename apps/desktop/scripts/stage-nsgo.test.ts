@@ -19,22 +19,19 @@ import {
 import { verifyBuildSettings, verifyDesktop } from "./verify-desktop.mjs";
 
 const names = [
-  "nsgo-v0.7.0-2-webview-drag-regions.patch",
-  "nsgo-v0.7.0-3-secondary-tray-click.patch",
-  "nsgo-v0.7.0-4-linux-inactive-show.patch",
-  "nsgo-v0.7.0-5-window-focus.patch",
-  "nsgo-v0.7.0-6-windows-close-and-login.patch",
+  "nsgo-v0.8.0-2-webview-drag-regions.patch",
+  "nsgo-v0.8.0-3-secondary-tray-click.patch",
+  "nsgo-v0.8.0-4-linux-inactive-show.patch",
+  "nsgo-v0.8.0-6-windows-close-and-login.patch",
 ];
 
 const windowMethods = `package desktop
-import "github.com/nsgo-dev/nsgo/core"
 type Window struct{}
 type Tray struct{}
 func (*Tray) OnSecondaryClick(func()) {}
 func (*Tray) OnDoubleClick(func()) {}
 func (*Window) ShowInactive() {}
 func (*Window) Focused() bool { return false }
-func (*Window) OnFocus(*core.Scope, func(bool)) {}
 func (*Window) RequestClose() {}
 `;
 
@@ -55,7 +52,6 @@ function fixture() {
     `package core
 type Ref struct{}
 type Bounds struct{}
-type Scope struct{}
 func (*Ref) SetWebDragRegions([]Bounds) {}
 `,
   );
@@ -73,7 +69,7 @@ func (*Ref) SetWebDragRegions([]Bounds) {}
   return { root, info: { Dir, Sum: "h1:fixture" }, patches, patch };
 }
 
-it("requires exactly the five patches before downloading, staging or verifying", () => {
+it("requires exactly the four patches before downloading, staging or verifying", () => {
   const { root, patches, patch } = fixture();
   expect(patchFiles(root).map((file) => path.basename(file))).toEqual(names);
   for (const [i, name] of names.entries()) {
@@ -133,7 +129,6 @@ it("compiles the patch interfaces on a fresh copy and every cache hit", () => {
     "OnDoubleClick(func())",
     "ShowInactive()",
     "Focused() bool",
-    "OnFocus(*core.Scope, func(bool))",
     "RequestClose()",
   ])
     expect(apiProbeSource).toContain(signature);

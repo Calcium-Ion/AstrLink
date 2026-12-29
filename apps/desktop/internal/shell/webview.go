@@ -94,15 +94,15 @@ func (e *endpoint) OnReady(document string) {
 		}
 		e.ready = true
 		s.signalReady()
-		_ = s.app.router.Emit(e.caller, bridge.EventWindowFocus, s.focused())
+		_ = s.app.router.Emit(e.caller, bridge.EventWindowFocus, s.window.Focused())
 		_ = s.app.router.Emit(e.caller, bridge.EventWindowResized, struct{}{})
 	})
 }
 
 func (s *Surface) isFatalWebViewInitError(err error) bool {
-	// Packaged backends wrap ErrUnsupported for a permanently unavailable
-	// runtime or controller, including a controller recreated after a crash.
-	if errors.Is(err, errors.ErrUnsupported) {
+	// NSGo reports a missing engine directly. Packaged backends also wrap
+	// ErrUnsupported for permanent failures creating or recreating a controller.
+	if errors.Is(err, core.ErrWebEngineMissing) || errors.Is(err, errors.ErrUnsupported) {
 		return true
 	}
 	// Stock NSGo's WebView2 startFailed supplies the underlying error

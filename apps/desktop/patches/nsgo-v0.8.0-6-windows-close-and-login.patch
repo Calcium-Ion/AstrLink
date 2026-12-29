@@ -1,8 +1,8 @@
 diff --git a/core/window.go b/core/window.go
-index dc62440..7fff14f 100644
+index fce9df6..fcd95ab 100644
 --- a/core/window.go
 +++ b/core/window.go
-@@ -794,6 +794,13 @@ func (w *Window) OnClose(cx *Scope, fn func()) {
+@@ -783,6 +783,13 @@ func (w *Window) OnClose(cx *Scope, fn func()) {
  	owner.addCleanup(func() { w.closes = slices.DeleteFunc(w.closes, func(o *closeHandler) bool { return o == h }) })
  }
  
@@ -16,11 +16,33 @@ index dc62440..7fff14f 100644
  // requestClose asks the OnClosing handlers, then asks OnQuitRequest if
  // this user close would end a desktop app. A refusal keeps the window open.
  func (w *Window) requestClose() {
+diff --git a/internal/driver/webview.go b/internal/driver/webview.go
+index b561f69..063bd0d 100644
+--- a/internal/driver/webview.go
++++ b/internal/driver/webview.go
+@@ -685,6 +685,17 @@ func RefusedNavigation(url string) string {
+ 	return "nsgo: the web view may not navigate to " + url + " (the webview capability's hosts or schemes)"
+ }
+ 
++// WebInitFailureEvent tells OnError that the native host cannot load any
++// page. Keep the platform cause (including HRESULTs) available to errors.As.
++func WebInitFailureEvent(id NodeID, url string, cause error) Event {
++	err := cause
++	if !errors.Is(err, ErrWebEngineMissing) {
++		err = errors.Join(errors.ErrUnsupported, cause)
++	}
++	return Event{Kind: EventError, ID: id, Text: cause.Error(), Navigation: &WebNavigation{URL: url},
++		Data: &WebFailure{Err: err}}
++}
++
+ // ErrWebProcessGone is WebFailure.Err of the EventError a web view reports when the engine's process rendering its page ended, crashed or was killed, as by the system reclaiming memory (core.ErrWebProcessGone).
+ var ErrWebProcessGone = errors.New("nsgo: the web view's content process ended")
+ 
 diff --git a/internal/engine/engine.go b/internal/engine/engine.go
-index 8ff7e24..1582e02 100644
+index e3b3f0a..132d4a3 100644
 --- a/internal/engine/engine.go
 +++ b/internal/engine/engine.go
-@@ -1752,8 +1752,8 @@ type Launch struct {
+@@ -1857,8 +1857,8 @@ type Launch struct {
  // bytes from all remaining arguments (including "--" and what follows it).
  // Returning a non-nil error from parseData fails the launch without handing
  // off to a running instance.
@@ -31,7 +53,7 @@ index 8ff7e24..1582e02 100644
  }
  
  // FailLaunch reports a launch-argument parse error to stderr and exits the
-@@ -1764,7 +1764,7 @@ func FailLaunch(err error) {
+@@ -1869,7 +1869,7 @@ func FailLaunch(err error) {
  	os.Exit(1)
  }
  
@@ -40,7 +62,7 @@ index 8ff7e24..1582e02 100644
  	launch := Launch{Links: launchLinks(args)}
  	// The Windows shell inserts a link into a quoted argument. If the
  	// link breaks out of the quotes, it still cannot name files or app
-@@ -1772,8 +1772,14 @@ func parseLaunch(args []string, parseFiles func([]string) []string, parseData fu
+@@ -1877,8 +1877,14 @@ func parseLaunch(args []string, parseFiles func([]string) []string, parseData fu
  	if preferLinks && len(launch.Links) > 0 {
  		return launch, nil
  	}
@@ -190,10 +212,10 @@ index 541f445..13448af 100644
 +	}
 +}
 diff --git a/internal/platform/linux/linux.go b/internal/platform/linux/linux.go
-index a7c0f04..2f72955 100644
+index 95eb726..e0a6f0c 100644
 --- a/internal/platform/linux/linux.go
 +++ b/internal/platform/linux/linux.go
-@@ -529,7 +529,7 @@ func ResolveUpdates(c updates.Config, decide func(driver.UpdateOrigin) driver.Up
+@@ -612,7 +612,7 @@ func ResolveUpdates(c updates.Config, decide func(driver.UpdateOrigin) driver.Up
  // Run opens a window showing app and runs GTK's main loop. Call it from
  // main; it returns when the window closes.
  func Run(app engine.App, opts Options) {
@@ -202,194 +224,6 @@ index a7c0f04..2f72955 100644
  	if err != nil {
  		engine.FailLaunch(err)
  		return
-diff --git a/internal/platform/macos/macos.go b/internal/platform/macos/macos.go
-index a5f43bb..ef32116 100644
---- a/internal/platform/macos/macos.go
-+++ b/internal/platform/macos/macos.go
-@@ -827,7 +827,7 @@ func register(name string, super objc.Class, protocols []*objc.Protocol, methods
- // is gone and its storage written, leaving the process to the caller,
- // as NSH's run_app does.
- func Run(app engine.App, opts Options) {
--	args, err := engine.Launched(opts.LaunchFiles, opts.LaunchData)
-+	args, err := engine.Launched(opts.LaunchFiles, opts.LaunchData, opts.LaunchedAtLogin)
- 	if err != nil {
- 		engine.FailLaunch(err)
- 		return
-diff --git a/internal/platform/windows/chrome.go b/internal/platform/windows/chrome.go
-index 5bcd144..13061ff 100644
---- a/internal/platform/windows/chrome.go
-+++ b/internal/platform/windows/chrome.go
-@@ -313,6 +313,14 @@ func (w *window) windowCommand(c *driver.WindowCommand) {
- 			return
- 		}
- 	}
-+	if c.Action == driver.WindowClose {
-+		// A secondary window can veto WM_CLOSE too. Preserve first show
-+		// and leave teardown to WindowDestroy after the graph accepts it.
-+		if w.hwnd != 0 && !w.destroying && !w.destroyed {
-+			postMessageW.Call(w.hwnd, wmClose, 0, 0)
-+		}
-+		return
-+	}
- 	w.showFirst.command(c.Action)
- 	switch c.Action {
- 	case driver.WindowRetireMain:
-@@ -321,6 +329,7 @@ func (w *window) windowCommand(c *driver.WindowCommand) {
- 		showWindow.Call(w.hwnd, swHide)
- 		w.updateEnvironment()
- 	case driver.WindowDestroy:
-+		w.cancelPanelFrame()
- 		if w.testID != 0 {
- 			delete(w.opts.test.windows, w.testID)
- 		}
-@@ -354,15 +363,6 @@ func (w *window) windowCommand(c *driver.WindowCommand) {
- 		w.toggleFullScreen()
- 	case driver.WindowSetFullScreen:
- 		w.setFullScreen(c.On, c.DisplayID)
--	case driver.WindowClose:
--		w.cancelPanelFrame()
--		w.destroying = true
--		w.visible = false
--		w.endPopupForDestroy()
--		w.cancelDialogs()
--		if w.hwnd != 0 {
--			postMessageW.Call(w.hwnd, wmClose, 0, 0)
--		}
- 	case driver.WindowShow:
- 		w.visible, w.focused = true, false
- 		if !w.parentVisible() {
-diff --git a/internal/platform/windows/nativewindow_native_test.go b/internal/platform/windows/nativewindow_native_test.go
-index 1e6cdfb8..81078aff 100644
---- a/internal/platform/windows/nativewindow_native_test.go
-+++ b/internal/platform/windows/nativewindow_native_test.go
-@@ -81,3 +81,71 @@ func TestNativeWindowHandleOfPlatformMain(t *testing.T) {
- 		checkNativeHWND(t, own, "the main window")
- 	})
- }
-+
-+func TestWindowCloseDoesNotCommitToDestruction(t *testing.T) {
-+	w := &window{visible: true, kind: driver.SurfaceWindow}
-+	w.showFirst.arm(false)
-+	w.windowCommand(&driver.WindowCommand{Action: driver.WindowClose})
-+	if w.destroying || !w.visible || !w.showFirst.pending {
-+		t.Fatal("close request destroyed or hid a secondary window before WM_CLOSE")
-+	}
-+}
-+
-+func TestPrimaryFinishQuitDestroysWindowOnClose(t *testing.T) {
-+	origWindows := windows
-+	origDestroy := destroyWindowFn
-+	origPostQuit := postQuitMessageFn
-+	origUIADisconnect := uiaDisconnectHwndFn
-+	origMainGfx := mainGfx
-+	origGen := gfxGeneration
-+	defer func() {
-+		windows = origWindows
-+		destroyWindowFn = origDestroy
-+		postQuitMessageFn = origPostQuit
-+		uiaDisconnectHwndFn = origUIADisconnect
-+		mainGfx = origMainGfx
-+		gfxGeneration = origGen
-+	}()
-+
-+	windows = map[uintptr]*window{}
-+	mainGfx = nil
-+
-+	var destroyed []uintptr
-+	var postQuitCalls int
-+	destroyWindowFn = func(hwnd uintptr) {
-+		destroyed = append(destroyed, hwnd)
-+		if w := windows[hwnd]; w != nil {
-+			w.onDestroy(hwnd)
-+		}
-+	}
-+	postQuitMessageFn = func(uintptr) { postQuitCalls++ }
-+	uiaDisconnectHwndFn = func(uintptr) {}
-+
-+	const primaryHWND, secondaryHWND uintptr = 100, 200
-+	primary := &window{hwnd: primaryHWND, primary: true, closed: make(chan struct{})}
-+	secondary := &window{hwnd: secondaryHWND, hostWindow: primary, kind: driver.SurfaceWindow, closed: make(chan struct{})}
-+	windows[primaryHWND] = primary
-+	windows[secondaryHWND] = secondary
-+
-+	// A queued WM_CLOSE on a secondary window already marked destroying must
-+	// never invoke DestroyWindow ahead of an explicit WindowDestroy command.
-+	secondary.destroying = true
-+	wndProc(secondaryHWND, wmClose, 0, 0)
-+	if len(destroyed) != 0 || postQuitCalls != 0 || secondary.destroyed {
-+		t.Fatalf("queued secondary WM_CLOSE destroyed window: destroyed=%v quits=%d", destroyed, postQuitCalls)
-+	}
-+	secondary.destroying = false
-+
-+	// finishQuit marks the primary window destroying and posts WM_CLOSE;
-+	// wndProc must destroy the primary window, cascade secondary teardown and
-+	// post WM_QUIT so the process exits cleanly (including during updates).
-+	primary.destroying = true
-+	wndProc(primaryHWND, wmClose, 0, 0)
-+	if len(destroyed) != 2 || destroyed[0] != primaryHWND || destroyed[1] != secondaryHWND {
-+		t.Fatalf("finishQuit WM_CLOSE destroy order = %v, want [%d %d]", destroyed, primaryHWND, secondaryHWND)
-+	}
-+	if !primary.destroyed || !secondary.destroyed || primary.hwnd != 0 || secondary.hwnd != 0 || postQuitCalls != 1 {
-+		t.Fatalf("primary=(destroyed=%v hwnd=%d) secondary=(destroyed=%v hwnd=%d) postQuit=%d",
-+			primary.destroyed, primary.hwnd, secondary.destroyed, secondary.hwnd, postQuitCalls)
-+	}
-+}
-diff --git a/internal/platform/windows/windows.go b/internal/platform/windows/windows.go
-index 076b9eef..ad150833 100644
---- a/internal/platform/windows/windows.go
-+++ b/internal/platform/windows/windows.go
-@@ -825,7 +825,7 @@ func startRun(app engine.App, opts Options) (w *window, end func()) {
- 	}
- 	var args launch
- 	if opts.test == nil {
--		l, err := engine.Launched(opts.LaunchFiles, opts.LaunchData)
-+		l, err := engine.Launched(opts.LaunchFiles, opts.LaunchData, opts.LaunchedAtLogin)
- 		if err != nil {
- 			end()
- 			engine.FailLaunch(err)
-@@ -3201,14 +3201,22 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
- 	if !w.embedded {
- 		switch message {
- 		case wmClose:
--			if !w.destroying {
-+			// finishQuit marks the primary window destroying and posts WM_CLOSE
-+			// so teardown runs after the current batch finishes.
-+			if w.primary && w.destroying && !w.destroyed {
-+				destroyWindowFn(hwnd)
-+				return 0
-+			}
-+			// Never let DefWindowProc destroy a window on a queued close.
-+			// Accepted requests return as an explicit WindowDestroy.
-+			if !w.destroying && !w.destroyed && w.engine != nil {
- 				if w.primary && !w.opts.PlatformMain {
- 					w.requestQuit()
- 				} else {
- 					w.engine.Dispatch(driver.Event{Kind: driver.EventWindowClose})
- 				}
--				return 0
- 			}
-+			return 0
- 		case wmQueryEndSession:
- 			return 1
- 		case wmEndSession:
-diff --git a/internal/driver/webview.go b/internal/driver/webview.go
-index 9e9dfd0..5b1f41b 100644
---- a/internal/driver/webview.go
-+++ b/internal/driver/webview.go
-@@ -569,6 +569,13 @@ func RefusedNavigation(url string) string {
- 	return "nsgo: the web view may not navigate to " + url + " (the webview capability's hosts or schemes)"
- }
- 
-+// WebInitFailureEvent tells OnError that the native host cannot load any
-+// page. Keep the platform cause (including HRESULTs) available to errors.As.
-+func WebInitFailureEvent(id NodeID, url string, cause error) Event {
-+	return Event{Kind: EventError, ID: id, Text: cause.Error(), Navigation: &WebNavigation{URL: url},
-+		Data: &WebFailure{Err: errors.Join(errors.ErrUnsupported, cause)}}
-+}
-+
- // ErrWebProcessGone is WebFailure.Err of the EventError a web view reports when the engine's process rendering its page ended, crashed or was killed, as by the system reclaiming memory (core.ErrWebProcessGone).
- var ErrWebProcessGone = errors.New("nsgo: the web view's content process ended")
- 
 diff --git a/internal/platform/linux/login.go b/internal/platform/linux/login.go
 index 0630927..0858380 100644
 --- a/internal/platform/linux/login.go
@@ -455,20 +289,22 @@ index bf62398..d32dd85 100644
  	if _, err := os.Stat("/.flatpak-info"); err == nil {
  		t.Skip("runs in a Flatpak")
 diff --git a/internal/platform/linux/web.go b/internal/platform/linux/web.go
-index e95da0d..73ca80e 100644
+index d794389..b4046bd 100644
 --- a/internal/platform/linux/web.go
 +++ b/internal/platform/linux/web.go
-@@ -406,8 +406,7 @@ func (w *window) configureWeb(v *view, c *driver.WebConfig) {
+@@ -418,10 +418,7 @@ func (w *window) configureWeb(v *view, c *driver.WebConfig) {
  		v.web = &web{config: *c}
  		w.keyframeChanged(v)
  		if err := openWebKit(); err != nil {
 -			webWarned.Do(func() { logging.Errorf("nsgo: WebView is not available: %v; it shows a placeholder", err) })
 -			w.host(v, &v.web.hosted, webPlaceholder(), false)
+-			w.report(v, driver.Event{Kind: driver.EventError, ID: v.id, Text: err.Error(),
+-				Data: &driver.WebFailure{Err: err}, Navigation: &driver.WebNavigation{URL: c.Source.Src}})
 +			w.webUnavailable(v, err)
  			return
  		}
  		w.makeWeb(v)
-@@ -489,6 +488,13 @@ func (w *window) webBackground(v *view) {
+@@ -502,6 +499,13 @@ func (w *window) webBackground(v *view) {
  	webkitWebViewSetBackgroundColor(wv.widget, &bg)
  }
  
@@ -482,7 +318,7 @@ index e95da0d..73ca80e 100644
  // webPlaceholder is what a web view shows without WebKitGTK, as NSH's
  // does: gray, which reads on light and dark apps alike.
  func webPlaceholder() uintptr {
-@@ -554,6 +560,10 @@ func (w *window) makeWeb(v *view) {
+@@ -567,6 +571,10 @@ func (w *window) makeWeb(v *view) {
  		}
  	}
  	wv.widget = gObjectNew(webkitWebViewGetType(), cstr("network-session"), session, uintptr(0))
@@ -493,28 +329,143 @@ index e95da0d..73ca80e 100644
  	wv.content = webkitWebViewGetUserContentManager(wv.widget)
  	wv.bridge = newWebBridgeState(randomWebToken)
  	wv.page = ""
+diff --git a/internal/platform/macos/macos.go b/internal/platform/macos/macos.go
+index a122dc7..5c3dca9 100644
+--- a/internal/platform/macos/macos.go
++++ b/internal/platform/macos/macos.go
+@@ -946,7 +946,7 @@ func register(name string, super objc.Class, protocols []*objc.Protocol, methods
+ // is gone and its storage written, leaving the process to the caller,
+ // as NSH's run_app does.
+ func Run(app engine.App, opts Options) {
+-	args, err := engine.Launched(opts.LaunchFiles, opts.LaunchData)
++	args, err := engine.Launched(opts.LaunchFiles, opts.LaunchData, opts.LaunchedAtLogin)
+ 	if err != nil {
+ 		engine.FailLaunch(err)
+ 		return
+diff --git a/internal/platform/windows/chrome.go b/internal/platform/windows/chrome.go
+index 3313361..36da13b 100644
+--- a/internal/platform/windows/chrome.go
++++ b/internal/platform/windows/chrome.go
+@@ -324,6 +324,14 @@ func (w *window) windowCommand(c *driver.WindowCommand) {
+ 			return
+ 		}
+ 	}
++	if c.Action == driver.WindowClose {
++		// A secondary window can veto WM_CLOSE too. Preserve first show
++		// and leave teardown to WindowDestroy after the graph accepts it.
++		if w.hwnd != 0 && !w.destroying && !w.destroyed {
++			postMessageW.Call(w.hwnd, wmClose, 0, 0)
++		}
++		return
++	}
+ 	if w.showFirst.pending {
+ 		// Whether it opens with the keyboard may change with it (opensForeground).
+ 		w.post(w.reportFrameWindow)
+@@ -336,6 +344,7 @@ func (w *window) windowCommand(c *driver.WindowCommand) {
+ 		showWindow.Call(w.hwnd, swHide)
+ 		w.updateEnvironment()
+ 	case driver.WindowDestroy:
++		w.cancelPanelFrame()
+ 		if w.testID != 0 {
+ 			delete(w.opts.test.windows, w.testID)
+ 		}
+@@ -369,15 +378,6 @@ func (w *window) windowCommand(c *driver.WindowCommand) {
+ 		w.toggleFullScreen()
+ 	case driver.WindowSetFullScreen:
+ 		w.setFullScreen(c.On, c.DisplayID)
+-	case driver.WindowClose:
+-		w.cancelPanelFrame()
+-		w.destroying = true
+-		w.visible = false
+-		w.endPopupForDestroy()
+-		w.cancelDialogs()
+-		if w.hwnd != 0 {
+-			postMessageW.Call(w.hwnd, wmClose, 0, 0)
+-		}
+ 	case driver.WindowShow:
+ 		w.visible, w.focused = true, false
+ 		if !w.parentVisible() {
+diff --git a/internal/platform/windows/nativewindow_native_test.go b/internal/platform/windows/nativewindow_native_test.go
+index 1e6cdfb..5f1f613 100644
+--- a/internal/platform/windows/nativewindow_native_test.go
++++ b/internal/platform/windows/nativewindow_native_test.go
+@@ -81,3 +81,71 @@ func TestNativeWindowHandleOfPlatformMain(t *testing.T) {
+ 		checkNativeHWND(t, own, "the main window")
+ 	})
+ }
++
++func TestWindowCloseDoesNotCommitToDestruction(t *testing.T) {
++	w := &window{visible: true, kind: driver.SurfaceWindow}
++	w.showFirst.arm(false)
++	w.windowCommand(&driver.WindowCommand{Action: driver.WindowClose})
++	if w.destroying || !w.visible || !w.showFirst.pending || len(w.tasks) != 0 {
++		t.Fatal("close request affected a secondary window before WM_CLOSE")
++	}
++}
++
++func TestPrimaryFinishQuitDestroysWindowOnClose(t *testing.T) {
++	origWindows := windows
++	origDestroy := destroyWindowFn
++	origPostQuit := postQuitMessageFn
++	origUIADisconnect := uiaDisconnectHwndFn
++	origMainGfx := mainGfx
++	origGen := gfxGeneration
++	defer func() {
++		windows = origWindows
++		destroyWindowFn = origDestroy
++		postQuitMessageFn = origPostQuit
++		uiaDisconnectHwndFn = origUIADisconnect
++		mainGfx = origMainGfx
++		gfxGeneration = origGen
++	}()
++
++	windows = map[uintptr]*window{}
++	mainGfx = nil
++
++	var destroyed []uintptr
++	var postQuitCalls int
++	destroyWindowFn = func(hwnd uintptr) {
++		destroyed = append(destroyed, hwnd)
++		if w := windows[hwnd]; w != nil {
++			w.onDestroy(hwnd)
++		}
++	}
++	postQuitMessageFn = func(uintptr) { postQuitCalls++ }
++	uiaDisconnectHwndFn = func(uintptr) {}
++
++	const primaryHWND, secondaryHWND uintptr = 100, 200
++	primary := &window{hwnd: primaryHWND, primary: true, closed: make(chan struct{})}
++	secondary := &window{hwnd: secondaryHWND, hostWindow: primary, kind: driver.SurfaceWindow, closed: make(chan struct{})}
++	windows[primaryHWND] = primary
++	windows[secondaryHWND] = secondary
++
++	// A queued WM_CLOSE on a secondary window already marked destroying must
++	// never invoke DestroyWindow ahead of an explicit WindowDestroy command.
++	secondary.destroying = true
++	wndProc(secondaryHWND, wmClose, 0, 0)
++	if len(destroyed) != 0 || postQuitCalls != 0 || secondary.destroyed {
++		t.Fatalf("queued secondary WM_CLOSE destroyed window: destroyed=%v quits=%d", destroyed, postQuitCalls)
++	}
++	secondary.destroying = false
++
++	// finishQuit marks the primary window destroying and posts WM_CLOSE;
++	// wndProc must destroy the primary window, cascade secondary teardown and
++	// post WM_QUIT so the process exits cleanly (including during updates).
++	primary.destroying = true
++	wndProc(primaryHWND, wmClose, 0, 0)
++	if len(destroyed) != 2 || destroyed[0] != primaryHWND || destroyed[1] != secondaryHWND {
++		t.Fatalf("finishQuit WM_CLOSE destroy order = %v, want [%d %d]", destroyed, primaryHWND, secondaryHWND)
++	}
++	if !primary.destroyed || !secondary.destroyed || primary.hwnd != 0 || secondary.hwnd != 0 || postQuitCalls != 1 {
++		t.Fatalf("primary=(destroyed=%v hwnd=%d) secondary=(destroyed=%v hwnd=%d) postQuit=%d",
++			primary.destroyed, primary.hwnd, secondary.destroyed, secondary.hwnd, postQuitCalls)
++	}
++}
 diff --git a/internal/platform/windows/web.go b/internal/platform/windows/web.go
-index 5a285c1..a1c6946 100644
+index 2e7a4ce..3e55d08 100644
 --- a/internal/platform/windows/web.go
 +++ b/internal/platform/windows/web.go
-@@ -96,8 +96,6 @@ type webView struct {
- 	failed bool
- 	// inPrivate is set when the controller runs in-private (Incognito, or Proxy without a DataStore).
- 	inPrivate bool
--	// proxyErr is non-nil when WebConfig.Proxy is invalid; configure reports OnError instead of connecting directly.
--	proxyErr error
- 
- 	config, applied        driver.WebConfig
- 	configured, hasApplied bool
-@@ -177,14 +175,13 @@ func (w *window) newWeb(v *view, c *driver.WebConfig) *webView {
- 	w.webs[wv] = true
- 	folder, args, inPrivate, err := webViewEnvironmentSpec(w.profileFolder(), c)
- 	if err != nil {
--		wv.proxyErr = err
--		wv.failed = true
-+		wv.startFailed(err)
- 		return wv
- 	}
+@@ -190,7 +190,7 @@ func (w *window) newWeb(v *view, c *driver.WebConfig) *webView {
  	wv.inPrivate = inPrivate
  	p, err := w.newPortal()
  	if err != nil {
@@ -523,57 +474,21 @@ index 5a285c1..a1c6946 100644
  		return wv
  	}
  	wv.portal = p
-@@ -210,16 +207,6 @@ func (w *window) profileFolder() string {
- // where nothing covers it.
- func (wv *webView) composed() bool { return !wv.failed && !wv.closed && wv.portal != nil }
- 
--// unavailable shows the placeholder: there is no web view.
--func (wv *webView) unavailable() {
--	wv.failed = true
--	if wv.portal != nil {
--		wv.portal.release()
--		wv.portal = nil
--	}
--	wv.w.redrawAll()
--}
--
- func (wv *webView) report(e driver.Event) {
- 	if wv.v.events.Has(e.Kind) {
- 		e.ID = wv.v.id
-@@ -235,11 +222,6 @@ func (wv *webView) environmentReady(env *comObject, err error) {
- 	if wv.closed {
- 		return
- 	}
--	if errors.Is(err, errNoWebView2) {
--		// Without the runtime the view is the placeholder, as NSH's.
--		wv.unavailable()
--		return
--	}
- 	if err != nil {
- 		wv.startFailed(err)
- 		return
-@@ -302,13 +284,13 @@ func (wv *webView) environmentReady(env *comObject, err error) {
- // startFailed shows the placeholder for a web view WebView2 could not make, logging why and reporting it to the app as the source's failure, so neither waits for a page that never comes.
+@@ -305,12 +305,7 @@ func (wv *webView) environmentReady(env *comObject, err error) {
  func (wv *webView) startFailed(err error) {
  	logging.Warnf("nsgo: the web view cannot show its page: %v", err)
--	wv.unavailable()
+ 	wv.unavailable()
 -	wv.report(driver.Event{
 -		Kind:       driver.EventError,
 -		Text:       err.Error(),
 -		Data:       &driver.WebFailure{Err: err},
 -		Navigation: &driver.WebNavigation{URL: wv.config.Source.Src},
 -	})
-+	wv.failed = true
-+	if wv.portal != nil {
-+		wv.portal.release()
-+		wv.portal = nil
-+	}
-+	wv.w.redrawAll()
 +	wv.report(driver.WebInitFailureEvent(wv.v.id, wv.config.Source.Src, err))
  }
  
  // controllerReady sets the controller up and applies what waited for it.
-@@ -316,17 +298,17 @@ func (wv *webView) controllerReady(comp *comObject) {
+@@ -318,17 +313,21 @@ func (wv *webView) controllerReady(comp *comObject) {
  	wv.comp = comp
  	wv.controller = comp.query(&iidController)
  	if wv.controller == nil || wv.portal == nil {
@@ -586,7 +501,11 @@ index 5a285c1..a1c6946 100644
 -		wv.unavailable()
 +	if hr := wv.controller.call(controllerGetCoreWebView2, uintptr(unsafe.Pointer(&wv.web))); failed(hr) || wv.web == nil {
 +		wv.controller.call(controllerClose)
-+		wv.startFailed(hresultError("WebView2 controller has no web view", hr))
++		if failed(hr) {
++			wv.startFailed(hresultError("WebView2 controller has no web view", hr))
++		} else {
++			wv.startFailed(errors.New("WebView2 controller has no web view"))
++		}
  		return
  	}
 -	if failed(comp.call(compPutRootVisualTarget, wv.portal.inner.ptr())) {
@@ -597,7 +516,7 @@ index 5a285c1..a1c6946 100644
  		return
  	}
  	if c3 := wv.controller.query(&iidController3); c3 != nil {
-@@ -342,7 +324,7 @@ func (wv *webView) controllerReady(comp *comObject) {
+@@ -344,7 +343,7 @@ func (wv *webView) controllerReady(comp *comObject) {
  	}
  	if !wv.listenWindowRequests() {
  		wv.controller.call(controllerClose)
@@ -606,23 +525,8 @@ index 5a285c1..a1c6946 100644
  		return
  	}
  	wv.addScript(webBridge, func(string) bool { return true })
-@@ -968,13 +950,7 @@ func webError(status int32) string {
- // configure takes c, applying it once the controller exists.
- func (wv *webView) configure(c *driver.WebConfig) {
- 	wv.config, wv.configured = *c, true
--	if wv.proxyErr != nil {
--		wv.report(driver.Event{
--			Kind:       driver.EventError,
--			Text:       wv.proxyErr.Error(),
--			Data:       &driver.WebFailure{Err: wv.proxyErr},
--			Navigation: &driver.WebNavigation{URL: c.Source.Src},
--		})
-+	if wv.failed {
- 		return
- 	}
- 	if wv.needsRemake {
 diff --git a/internal/platform/windows/webstart_logic_test.go b/internal/platform/windows/webstart_logic_test.go
-index 3faccee..d033d36 100644
+index 53e2b97..a47d146 100644
 --- a/internal/platform/windows/webstart_logic_test.go
 +++ b/internal/platform/windows/webstart_logic_test.go
 @@ -33,7 +33,7 @@ func TestWebStartFailureReportsTheHRESULT(t *testing.T) {
@@ -634,38 +538,49 @@ index 3faccee..d033d36 100644
  		t.Errorf("Data = %#v; want a WebFailure carrying the HRESULT", e.Data)
  	}
  	if e.Navigation == nil || e.Navigation.URL != "https://example.com/" {
-@@ -41,8 +41,7 @@ func TestWebStartFailureReportsTheHRESULT(t *testing.T) {
+diff --git a/internal/platform/windows/windows.go b/internal/platform/windows/windows.go
+index 520a1b0..2d35b60 100644
+--- a/internal/platform/windows/windows.go
++++ b/internal/platform/windows/windows.go
+@@ -962,7 +962,7 @@ func startRun(app engine.App, opts Options) (w *window, end func()) {
  	}
- }
- 
--// Without the runtime the view is NSH's placeholder, which is not an error to report.
--func TestWebWithoutRuntimeShowsThePlaceholderQuietly(t *testing.T) {
-+func TestWebWithoutRuntimeReportsPermanentFailure(t *testing.T) {
- 	var events []driver.Event
- 	w := &window{webs: map[*webView]bool{}}
- 	wv := &webView{
-@@ -52,9 +51,14 @@ func TestWebWithoutRuntimeShowsThePlaceholderQuietly(t *testing.T) {
- 	}
- 	w.webs[wv] = true
- 	wv.environmentReady(nil, errNoWebView2)
--	if !wv.failed || len(events) != 0 {
--		t.Fatalf("failed = %v, events = %+v; want the placeholder and no error", wv.failed, events)
-+	if !wv.failed || len(events) != 1 || events[0].Kind != driver.EventError || events[0].ID != 3 {
-+		t.Fatalf("failed = %v, events = %+v; want the placeholder and one error", wv.failed, events)
- 	}
-+	failure, ok := events[0].Data.(*driver.WebFailure)
-+	if !ok || !errors.Is(failure.Err, errors.ErrUnsupported) || !errors.Is(failure.Err, errNoWebView2) {
-+		t.Fatalf("missing WebView2 cause: %#v", events[0].Data)
-+	}
-+	events = nil
- 	wv2 := &webView{
- 		w:        w,
- 		v:        &view{id: 4, events: driver.EventMask(1 << driver.EventError)},
+ 	var args launch
+ 	if opts.test == nil {
+-		l, err := engine.Launched(opts.LaunchFiles, opts.LaunchData)
++		l, err := engine.Launched(opts.LaunchFiles, opts.LaunchData, opts.LaunchedAtLogin)
+ 		if err != nil {
+ 			end()
+ 			engine.FailLaunch(err)
+@@ -3572,14 +3572,22 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
+ 	if !w.embedded {
+ 		switch message {
+ 		case wmClose:
+-			if !w.destroying {
++			// finishQuit marks the primary window destroying and posts WM_CLOSE
++			// so teardown runs after the current batch finishes.
++			if w.primary && w.destroying && !w.destroyed {
++				destroyWindowFn(hwnd)
++				return 0
++			}
++			// Never let DefWindowProc destroy a window on a queued close.
++			// Accepted requests return as an explicit WindowDestroy.
++			if !w.destroying && !w.destroyed && w.engine != nil {
+ 				if w.primary && !w.opts.PlatformMain {
+ 					w.requestQuit()
+ 				} else {
+ 					w.engine.Dispatch(driver.Event{Kind: driver.EventWindowClose})
+ 				}
+-				return 0
+ 			}
++			return 0
+ 		case wmQueryEndSession:
+ 			return 1
+ 		case wmEndSession:
 diff --git a/nsgotest/reports.go b/nsgotest/reports.go
-index 874222d..c40ac98 100644
+index 819b147..aede6ac 100644
 --- a/nsgotest/reports.go
 +++ b/nsgotest/reports.go
-@@ -1068,6 +1068,18 @@ func (a *App) Navigate(selector string, nav driver.WebNavigation) {
+@@ -1164,6 +1164,18 @@ func (a *App) Navigate(selector string, nav driver.WebNavigation) {
  	}
  }
  

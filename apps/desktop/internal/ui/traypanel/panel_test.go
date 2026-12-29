@@ -72,6 +72,28 @@ func ready() Model {
 	}
 }
 
+func TestTrayRefreshKeepsFocusAndIgnoresRepeatPresses(t *testing.T) {
+	m := ready()
+	f := start(t, &m)
+	const id = "id:tray.refresh"
+	f.Focus(id)
+	m.Refreshing = true
+	f.set(m)
+	if b := f.Find(id); !b.Focused || !b.Props.Busy || b.Props.Disabled {
+		t.Fatal("busy refresh should stay focused")
+	}
+	f.Key("Enter")
+	f.check(t)
+	m.Refreshing = false
+	f.set(m)
+	f.Key("Enter")
+	f.check(t, "refresh")
+	m.Refreshing = true
+	f.set(m)
+	f.Press(id)
+	f.check(t)
+}
+
 func TestSmallViewport(t *testing.T) {
 	m := ready()
 	m.MaxWidth, m.MaxHeight = 300, 320
@@ -215,7 +237,7 @@ func TestActionsAndReactiveAppearance(t *testing.T) {
 	m.Refreshing = true
 	f.set(m)
 	if f.Find("id:tray.copy.feedback").Text != m.CopyFeedback ||
-		!f.Find("id:tray.refresh").Props.Disabled ||
+		!f.Find("id:tray.refresh").Props.Busy ||
 		f.Find("id:tray.settings").Props.Label != prefs.T(m.Locale, "tray.settings") ||
 		f.Find("id:tray.root").Style.Background != nativeui.Theme(false).Popover {
 		t.Fatal(f.Dump())

@@ -1,19 +1,20 @@
 diff --git a/core/window.go b/core/window.go
-index e0b848b..74278e8 100644
+index 80e8069..87a4489 100644
 --- a/core/window.go
 +++ b/core/window.go
-@@ -943,14 +943,16 @@ type TrayOptions struct {
+@@ -954,15 +954,17 @@ type TrayOptions struct {
  // Its methods do nothing on a nil Tray, which NewTray returns where the
  // platform has no tray support.
  type Tray struct {
--	rt      *runtime
--	owner   *Scope
--	opts    TrayOptions
--	cfg     driver.TrayConfig
--	view    *Window
--	bounds  Bounds // the rectangle reported by the latest native click
--	visible *Signal[bool]
--	removed bool
+-	rt        *runtime
+-	owner     *Scope
+-	opts      TrayOptions
+-	cfg       driver.TrayConfig
+-	view      *Window
+-	bounds    Bounds // the rectangle reported by the latest native click
+-	visible   *Signal[bool]
+-	removed   bool
+-	menuScope *Scope
 +	secondary   func()
 +	doubleClick func()
 +	rt          *runtime
@@ -24,10 +25,11 @@ index e0b848b..74278e8 100644
 +	bounds      Bounds // the rectangle reported by the latest native click
 +	visible     *Signal[bool]
 +	removed     bool
++	menuScope   *Scope
  	// click is clicked, which NewTray sets, so an app without a tray icon links none of its menus' and panels' handling.
  	click func(*Tray, driver.Event)
  }
-@@ -1053,6 +1055,22 @@ func (tr *Tray) Remove() {
+@@ -1069,6 +1071,22 @@ func (tr *Tray) Remove() {
  	tr.view.Close()
  }
  
@@ -50,7 +52,7 @@ index e0b848b..74278e8 100644
  // clicked handles a click on the icon: button 0 is the primary.
  func (tr *Tray) clicked(ev driver.Event) {
  	tr.bounds, _ = ev.Data.(Bounds)
-@@ -1067,6 +1085,12 @@ func (tr *Tray) clicked(ev driver.Event) {
+@@ -1083,6 +1101,12 @@ func (tr *Tray) clicked(ev driver.Event) {
  		}
  	case button == 0 && o.OnClick != nil:
  		tr.rt.tree.within(tr.owner, o.OnClick)
@@ -64,10 +66,10 @@ index e0b848b..74278e8 100644
  		tr.showMenu()
  	}
 diff --git a/internal/driver/events.go b/internal/driver/events.go
-index f3e2d33..550038a 100644
+index 103798a..ec25482 100644
 --- a/internal/driver/events.go
 +++ b/internal/driver/events.go
-@@ -250,7 +250,8 @@ const (
+@@ -273,7 +273,8 @@ const (
  	// a []string of paths): from the Finder, or named when it launched.
  	EventOpenFiles
  	// EventTray reports a click on tray icon Count: Index 0 for the
@@ -78,10 +80,10 @@ index f3e2d33..550038a 100644
  	EventTray
  	// EventHotKey reports the global shortcut whose ID is Count.
 diff --git a/internal/platform/windows/logic_test.go b/internal/platform/windows/logic_test.go
-index a20c5a8..34228e5 100644
+index 438b61b..4e6c611 100644
 --- a/internal/platform/windows/logic_test.go
 +++ b/internal/platform/windows/logic_test.go
-@@ -1562,6 +1562,7 @@ func TestTrayEventsDecodeVersion4(t *testing.T) {
+@@ -1714,6 +1714,7 @@ func TestTrayEventsDecodeVersion4(t *testing.T) {
  		{ninSelect, 0, true},
  		{ninKeySelect, 0, true},
  		{wmContextMenu, 1, true},
@@ -89,7 +91,7 @@ index a20c5a8..34228e5 100644
  		{wmMButtonUp, 0, true},
  		{wmLButtonUp, 0, false},
  		{wmRButtonUp, 0, false},
-@@ -1574,6 +1575,37 @@ func TestTrayEventsDecodeVersion4(t *testing.T) {
+@@ -1726,6 +1727,37 @@ func TestTrayEventsDecodeVersion4(t *testing.T) {
  	}
  }
  
@@ -128,7 +130,7 @@ index a20c5a8..34228e5 100644
  func TestRecycleBinKeeps(t *testing.T) {
  	const mb = 1 << 20
 diff --git a/internal/platform/windows/tray.go b/internal/platform/windows/tray.go
-index 5df6e15..474cef9 100644
+index c491582..d316a07 100644
 --- a/internal/platform/windows/tray.go
 +++ b/internal/platform/windows/tray.go
 @@ -87,6 +87,8 @@ type trayIcon struct {
@@ -140,7 +142,7 @@ index 5df6e15..474cef9 100644
  }
  
  // blurClick is how long after a panel hid on blur the icon's next click is the one that hid it.
-@@ -260,27 +262,45 @@ func trayEvent(lParam uintptr) (id uint32, index int, ok bool) {
+@@ -261,27 +263,45 @@ func trayEvent(lParam uintptr) (id uint32, index int, ok bool) {
  		return id, 0, true
  	case wmContextMenu:
  		return id, 1, true
@@ -196,10 +198,10 @@ index 5df6e15..474cef9 100644
  	if r, ok := w.trayRect(id); ok {
  		monitor, _, _ := monitorFromRect.Call(uintptr(unsafe.Pointer(&r)), monitorDefaultNear)
 diff --git a/nsgotest/reports.go b/nsgotest/reports.go
-index 874222d..fa04788 100644
+index 2fb814a..819b147 100644
 --- a/nsgotest/reports.go
 +++ b/nsgotest/reports.go
-@@ -415,6 +415,13 @@ func (a *App) ClickTray(selector string, button core.MouseButton, bounds ...core
+@@ -504,6 +504,13 @@ func (a *App) ClickTray(selector string, button core.MouseButton, bounds ...core
  	a.dispatch(driver.Event{Kind: driver.EventTray, Count: id, Index: index, Data: data})
  }
  

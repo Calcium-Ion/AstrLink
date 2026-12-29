@@ -33,7 +33,6 @@ func requirePatchedNSGo(t *testing.T) {
 	check((*desktop.Tray)(nil), reflect.TypeFor[secondaryTray]())
 	check((*desktop.Tray)(nil), reflect.TypeFor[doubleClickTray]())
 	check((*desktop.Window)(nil), reflect.TypeFor[inactiveWindow]())
-	check((*desktop.Window)(nil), reflect.TypeFor[focusWindow]())
 	check((*desktop.Window)(nil), reflect.TypeFor[closeRequester]())
 	check((*nsgotest.Surface)(nil), reflect.TypeFor[patchedWebHost]())
 }
@@ -130,7 +129,7 @@ func TestPatchedNSGoInactiveShowAndWindowFocus(t *testing.T) {
 	checkFocus := func(s *Surface, want bool) {
 		t.Helper()
 		if got := worker(m, s.IsFocused); got != want || s.state.focused != want {
-			t.Fatalf("%s Focused = %v, OnFocus state = %v, want %v", s.Label, got, s.state.focused, want)
+			t.Fatalf("%s Focused = %v, observed focus = %v, want %v", s.Label, got, s.state.focused, want)
 		}
 	}
 	worker(m, func() bool { main.Focus(); other.ShowInactive(); return true })

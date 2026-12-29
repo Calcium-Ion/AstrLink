@@ -1,0 +1,9 @@
+# WebKitGTK uses bubblewrap to start its sandbox in a user namespace.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile com.astrlink.desktop "/opt/astrlink/astrlink" flags=(unconfined) {
+  userns,
+
+  include if exists <local/com.astrlink.desktop>
+}

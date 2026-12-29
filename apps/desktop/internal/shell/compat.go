@@ -14,21 +14,19 @@ type secondaryTray interface{ OnSecondaryClick(func()) }
 type doubleClickTray interface{ OnDoubleClick(func()) }
 type inactiveWindow interface{ ShowInactive() }
 type closeRequester interface{ RequestClose() }
-type focusWindow interface {
-	Focused() bool
-	OnFocus(*core.Scope, func(bool))
-}
 
-// OnWindowBlur observes key-window switches within the same application
-// on hosts with per-window focus events. Register from the window scope.
+// OnWindowBlur observes key-window switches within the same application.
+// Register from the window scope. The initial hidden state is not a blur.
 func OnWindowBlur(cx *core.Scope, onBlur func()) {
-	if w, ok := any(desktop.CurrentWindow(cx)).(focusWindow); ok {
-		w.OnFocus(cx, func(focused bool) {
-			if !focused {
-				onBlur()
-			}
-		})
-	}
+	var focused bool
+	cx.Untrack(func() { focused = cx.Env().WindowFocused() })
+	cx.Effect(func() {
+		wasFocused := focused
+		focused = cx.Env().WindowFocused()
+		if wasFocused && !focused {
+			cx.Untrack(onBlur)
+		}
+	})
 }
 
 // requestClose runs on the graph. The patched path invokes the same
@@ -39,13 +37,6 @@ func (s *Surface) requestClose() {
 	} else if !s.interceptClose() {
 		s.window.Close()
 	}
-}
-
-func (s *Surface) focused() bool {
-	if w, ok := any(s.window).(focusWindow); ok {
-		return w.Focused()
-	}
-	return s.window.Visible() && !s.options.NoActivate && s.window.Scope().Env().Lifecycle() == core.LifecycleActive
 }
 
 func setDragRegions(ref *core.Ref, regions []core.Bounds) {

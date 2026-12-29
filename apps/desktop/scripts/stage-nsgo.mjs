@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 import { projectConfig } from "./desktop-profile.mjs";
 
 export const desktop = fileURLToPath(new URL("../", import.meta.url));
-export const version = "v0.7.0";
+export const version = "v0.8.0";
 export const moduleName = "github.com/nsgo-dev/nsgo";
 // These Go packages embed JSON shared with the frontend.
 export const embeddedJSONRoots = ["src/i18n/locales", "src/toys/pet-art"];
@@ -84,11 +84,10 @@ export function moduleSource(root = desktop, execute = execFileSync) {
 }
 
 const expectedPatches = [
-  "nsgo-v0.7.0-2-webview-drag-regions.patch",
-  "nsgo-v0.7.0-3-secondary-tray-click.patch",
-  "nsgo-v0.7.0-4-linux-inactive-show.patch",
-  "nsgo-v0.7.0-5-window-focus.patch",
-  "nsgo-v0.7.0-6-windows-close-and-login.patch",
+  "nsgo-v0.8.0-2-webview-drag-regions.patch",
+  "nsgo-v0.8.0-3-secondary-tray-click.patch",
+  "nsgo-v0.8.0-4-linux-inactive-show.patch",
+  "nsgo-v0.8.0-6-windows-close-and-login.patch",
 ];
 
 export function patchFiles(root) {
@@ -120,7 +119,7 @@ var _ interface{ SetWebDragRegions([]core.Bounds) } = (*core.Ref)(nil)
 var _ interface{ OnSecondaryClick(func()) } = (*desktop.Tray)(nil)
 var _ interface{ OnDoubleClick(func()) } = (*desktop.Tray)(nil)
 var _ interface{ ShowInactive() } = (*desktop.Window)(nil)
-var _ interface{ Focused() bool; OnFocus(*core.Scope, func(bool)) } = (*desktop.Window)(nil)
+var _ interface{ Focused() bool } = (*desktop.Window)(nil)
 var _ interface{ RequestClose() } = (*desktop.Window)(nil)
 `;
 

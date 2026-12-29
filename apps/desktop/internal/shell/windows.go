@@ -99,10 +99,6 @@ func newSurface(label string, o surfaceOptions, native *nativeSurface) *Surface 
 					}
 				}
 			})
-			if w, ok := any(s.window).(focusWindow); ok {
-				s.state.focused = w.Focused()
-				w.OnFocus(s.listeners, s.setFocused)
-			}
 		})
 		s.window.Mount(func(cx *core.Scope) core.Node {
 			if !s.native {
@@ -167,14 +163,14 @@ func (s *Surface) contentSize() core.Size {
 }
 
 func (s *Surface) observe(cx *core.Scope) {
-	if _, native := any(s.window).(focusWindow); !native {
-		s.setFocused(s.focused())
-	}
 	old := s.state
 	s.state = windowState{
-		focused:   old.focused,
+		focused:   s.window.Focused(),
 		maximized: desktop.Maximized(cx), fullscreen: desktop.FullScreen(cx),
 		minimized: desktop.Minimized(cx), visible: s.window.Visible(), size: cx.Env().Window(),
+	}
+	if old.focused != s.state.focused && s.page != nil && s.page.ready {
+		_ = s.app.router.Emit(s.page.caller, bridge.EventWindowFocus, s.state.focused)
 	}
 	previous := s.frame
 	frame := s.window.Frame()
@@ -200,16 +196,6 @@ func (s *Surface) observe(cx *core.Scope) {
 		} else if s.options.Tray != nil && s.onClosing != nil {
 			s.app.callbacks.add(s.onClosing)
 		}
-	}
-}
-
-func (s *Surface) setFocused(focused bool) {
-	if s.state.focused == focused {
-		return
-	}
-	s.state.focused = focused
-	if s.page != nil && s.page.ready {
-		_ = s.app.router.Emit(s.page.caller, bridge.EventWindowFocus, focused)
 	}
 }
 
@@ -283,7 +269,7 @@ func (s *Surface) CloseAfterBlur(timeout time.Duration) {
 		cx.Run(func() {
 			cx.AfterFunc(timeout, s.window.Close)
 			cx.Effect(func() {
-				if !s.focused() {
+				if !s.window.Focused() {
 					cx.Post(s.window.Close)
 				}
 			})
@@ -321,7 +307,7 @@ func (s *Surface) SetAlwaysOnTop(on bool) {
 func (s *Surface) SetTitle(title string) { s.do(func() { desktop.SetTitle(s.window.Scope(), title) }) }
 
 func (s *Surface) snapshot() (v windowState) {
-	s.do(func() { v = s.state; v.visible = s.window.Visible(); v.focused = s.focused() })
+	s.do(func() { v = s.state; v.visible = s.window.Visible(); v.focused = s.window.Focused() })
 	return
 }
 

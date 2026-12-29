@@ -334,28 +334,14 @@ func TestPermanentCloseBypassesPolicy(t *testing.T) {
 func TestFocusFollowsKeyWindowAcrossAppAndSystem(t *testing.T) {
 	m, a, r := testApp(t)
 	main, page := testWindow(t, m, "main")
-	if _, ok := any(main.window).(focusWindow); !ok {
-		t.Skip("stock NSGo only reports application activation")
-	}
 	page.PostMessage("id:desktop-page", readyMessage)
 	inspector, ip := testWindow(t, m, "inspector")
 	approval, ap := testWindow(t, m, "approval")
 	ip.PostMessage("id:desktop-page", readyMessage)
 	ap.PostMessage("id:desktop-page", readyMessage)
 	r.events = nil
-	for _, target := range []*Surface{main, inspector, approval, nil, main} {
-		if target == nil {
-			// Simulate another app taking the keyboard.
-			ap.BlurWindow()
-		} else {
-			worker(m, func() bool { target.Focus(); return true })
-			if target == inspector {
-				worker(m, func() bool { approval.ShowInactive(); return true })
-				if !worker(m, approval.IsVisible) {
-					t.Fatal("inactive approval was not mapped")
-				}
-			}
-		}
+	checkFocus := func(target *Surface) {
+		t.Helper()
 		for _, s := range []*Surface{main, inspector, approval} {
 			ctx := bridge.ContextWithCaller(t.Context(), s.page.caller)
 			got := worker(m, func() bool {
@@ -367,6 +353,22 @@ func TestFocusFollowsKeyWindowAcrossAppAndSystem(t *testing.T) {
 			}
 		}
 	}
+	for _, target := range []*Surface{main, inspector, approval} {
+		worker(m, func() bool { target.Focus(); return true })
+		if target == inspector && worker(m, CanShowInactive) {
+			worker(m, func() bool { approval.ShowInactive(); return true })
+			if !worker(m, approval.IsVisible) {
+				t.Fatal("inactive approval was not mapped")
+			}
+		}
+		checkFocus(target)
+	}
+	// Simulate another application taking the keyboard and giving it back.
+	ap.BlurWindow()
+	checkFocus(nil)
+	page.FocusWindow()
+	checkFocus(main)
+
 	var mainFocus []bool
 	for _, e := range r.events {
 		if e.caller == main.page.caller && e.name == bridge.EventWindowFocus {
@@ -496,7 +498,11 @@ func reportUnavailable(m *nsgotest.App, s *Surface, page *nsgotest.Surface, caus
 		host.FailWebInit("id:desktop-page", cause)
 	} else {
 		m.Post(func() {
-			s.webError(&core.WebError{Message: cause.Error(), Err: errors.Join(errors.ErrUnsupported, cause)})
+			err := cause
+			if !errors.Is(err, core.ErrWebEngineMissing) {
+				err = errors.Join(errors.ErrUnsupported, cause)
+			}
+			s.webError(&core.WebError{Message: cause.Error(), Err: err})
 		})
 	}
 	m.Settle()
@@ -507,7 +513,7 @@ func TestMissingRuntimeWaitsForForegroundRequest(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			m, a, _ := testAppOn(t, platform)
 			s, page := testWindow(t, m, "main")
-			reportUnavailable(m, s, page, errors.New(name+" missing"))
+			reportUnavailable(m, s, page, core.ErrWebEngineMissing)
 			m.Advance(11 * time.Second)
 			if !s.fatalInit || s.failureQueued || s.shown || s.window.Visible() || len(m.Notifications) != 0 || m.Quits != 0 {
 				t.Fatal("hidden login must retain the error without showing or quitting")

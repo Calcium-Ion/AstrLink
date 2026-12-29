@@ -41,7 +41,7 @@ export function linkerFlags({ publicKey, ...profile }) {
 }
 
 export function projectConfig(yaml, profile) {
-  // NSGo 0.7 accepts -ldflags, but build tags are configured in build.tags.
+  // NSGo reads build tags from build.tags and linker flags from -ldflags.
   return yaml
     .replace(/^name: .+$/m, "name: " + profile.productName)
     .replace(/^id: .+$/m, "id: " + profile.nativeID)

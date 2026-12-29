@@ -155,6 +155,7 @@ export function testDesktop(
       "TestWebViewConfiguresLoadsAndReports",
       "TestTrayClickReportsCurrentBoundsWithoutChangingCallbacks",
       "TestWindowClosingCancels",
+      "TestWindowFocused",
       "TestWindowCapabilitiesFromAppAndTrayScopes",
       "TestValidateItemAllDeclaredKinds",
       "TestValidateItemRejectsInvalid",
@@ -175,7 +176,8 @@ export function testDesktop(
     } else if (platform.startsWith("windows-")) {
       modules.push("./internal/platform/windows");
       tests.push(
-        "TestWebWithoutRuntimeReportsPermanentFailure",
+        "TestWebWithoutRuntimeReportsTheMissingEngine",
+        "TestWebStartFailureReportsTheHRESULT",
         "TestWindowCloseDoesNotCommitToDestruction",
         "TestPrimaryFinishQuitDestroysWindowOnClose",
         "TestTrayEventsDecodeVersion4",

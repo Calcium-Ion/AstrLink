@@ -11,7 +11,7 @@ if [ "${self##*/}" = AppRun ]; then
     app="$image/lib/astrlink"
 fi
 
-# NSGo 0.7's Steam launcher uses the GTK SONAME target, e.g. 1.1400.5.
+# NSGo's Steam launcher uses the GTK SONAME target, e.g. 1.1400.5.
 libs=$(PATH="$PATH:/sbin:/usr/sbin" ldconfig -p 2>/dev/null || :)
 gtk=$(printf '%s\n' "$libs" | sed -n 's/^[[:space:]]*libgtk-4\.so\.1 (libc6,x86-64[^)]*) => //p' | sed -n 1p)
 version=$(readlink -f -- "$gtk" 2>/dev/null || :)

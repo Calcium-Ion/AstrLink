@@ -122,14 +122,8 @@ func (v panel) quotaHeader(cx *core.Scope) core.Node {
 		return b
 	}
 	refresh := button("tray.refresh", func(p nativeui.Palette) base.Button {
-		return nativeui.IconButton(cx, p, nativeui.IconButtonProps{
-			TestID: "quota.refresh", Icon: lucide.RefreshCw, OnPress: v.actions.Refresh,
-		})
+		return v.refreshButton(cx, p, "quota.refresh", "")
 	})
-	refresh.Disabled = func() bool {
-		m := v.model.Get()
-		return m.Refreshing || m.Phase != PhaseReady
-	}
 	open := button("tray.open", func(p nativeui.Palette) base.Button {
 		return nativeui.ActionButton(cx, p, nativeui.ActionButtonProps{
 			TestID: "quota.open", LabelFunc: func() string { return v.look.Get().t("tray.quotaOpen") },

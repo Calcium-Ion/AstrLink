@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"os"
 	"testing"
 	"time"
 
@@ -81,12 +80,6 @@ func TestHTMLCloseToTrayKeepsUnsavedEditsThroughReclaim(t *testing.T) {
 }
 
 func TestInspectorFocusAllowsMainWindowNotifications(t *testing.T) {
-	if _, ok := any((*core.Window)(nil)).(interface{ Focused() bool }); !ok {
-		if os.Getenv("ASTRLINK_NSGO_PATCHED") == "1" {
-			t.Fatal("patched NSGo must provide per-window native focus")
-		}
-		t.Skip("requires per-window native focus")
-	}
 	m, a, run := windowModel(t, core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop})
 	a.h.OnMainWindowOpened(func(w *shell.Surface) { w.Show() })
 	p := acpPermission{turn: "t1", id: "ask", title: "Run tests"}

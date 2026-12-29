@@ -73,6 +73,8 @@ func TestNativePanelLifetime(t *testing.T) {
 		s.Focus()
 		return true
 	})
+	// Simulate the OS returning focus to the app after BlurWindow.
+	panel.FocusWindow()
 	drainWindowCallbacks(m, a)
 	if hidden.Load() != 2 || !worker(m, s.IsVisible) || content.Disposed() || len(m.Surfaces()) != 1 {
 		t.Fatalf("panel reuse failed, hidden = %d", hidden.Load())
@@ -395,9 +397,11 @@ func TestNativeWindowLifetime(t *testing.T) {
 	m.SetEnvironment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Lifecycle: core.LifecycleActive})
 	o := NativeWindowOptions{Title: "Review", Width: 440, Height: 620, MinWidth: 380, MinHeight: 460, Resizable: true, AlwaysOnTop: true}
 	var content *core.Scope
+	blurs := 0
 	s := worker(m, func() *Surface {
 		return NewNativeWindow("review", o, func(cx *core.Scope, _ func(func())) core.Node {
 			content = cx
+			OnWindowBlur(cx, func() { blurs++ })
 			return core.View{TestID: "review.root", Style: core.Style{FlexGrow: 1}}
 		})
 	})
@@ -415,27 +419,33 @@ func TestNativeWindowLifetime(t *testing.T) {
 		t.Fatal("native window created or reloaded a WebView")
 	}
 	if worker(m, CanShowInactive) {
+		// The review appears while a different application has the keyboard.
+		window.BlurWindow()
 		worker(m, func() bool { s.ShowInactive(); return true })
 		if !worker(m, s.IsVisible) || slices.ContainsFunc(window.Window(), func(r nsgotest.WindowRequest) bool {
 			return r.Action == nsgotest.WindowOrderFront
 		}) {
 			t.Fatal("inactive show must map without ordering front")
 		}
-		// Only the patched engine reports per-window focus.
-		if _, ok := any(s.window).(focusWindow); ok && worker(m, s.IsFocused) {
+		if worker(m, s.IsFocused) {
 			t.Fatal("inactive show took focus")
 		}
 		worker(m, func() bool { s.Hide(); return true })
 	}
 	worker(m, func() bool { s.Focus(); return true })
+	window.FocusWindow()
+	if blurs != 0 {
+		t.Fatal("initially hidden or inactive window reported a blur")
+	}
 	if !worker(m, s.IsVisible) || !worker(m, s.IsFocused) || !slices.ContainsFunc(window.Window(), func(r nsgotest.WindowRequest) bool {
 		return r.Action == nsgotest.WindowOrderFront
 	}) {
 		t.Fatal("explicit focus did not activate a hidden window")
 	}
 	window.BlurWindow()
-	if !worker(m, s.IsVisible) {
-		t.Fatal("ordinary window hid on blur")
+	window.BlurWindow()
+	if blurs != 1 || !worker(m, s.IsVisible) {
+		t.Fatalf("expected one blur without hiding the window, got %d", blurs)
 	}
 	worker(m, func() bool {
 		s.Hide()
