@@ -127,10 +127,11 @@ func (b *Broker) serveInput(w http.ResponseWriter, r *http.Request, reject func(
 		b.serveTerminal(ctx, w, view, program, rt, scope)
 		return
 	}
+	agent := agentName(ctx)
 	d, approved := b.review(ctx, cacheScope{}, view)
 	defer d.clearInputs()
 	if !approved || ctx.Err() != nil {
-		b.record(req.Kind, 403, "denied", false)
+		b.record(agent, req.Kind, "", 403, "denied", false)
 		reject(403, "denied")
 		return
 	}
@@ -140,7 +141,7 @@ func (b *Broker) serveInput(w http.ResponseWriter, r *http.Request, reject func(
 			reject(403, "placeholder_unavailable")
 			return
 		}
-		b.record(req.Kind, 200, "protected", false)
+		b.record(agent, req.Kind, "", 200, "protected", false)
 		enc := json.NewEncoder(w)
 		enc.SetEscapeHTML(false)
 		_ = enc.Encode(map[string]any{"placeholders": markers})
@@ -161,7 +162,7 @@ func (b *Broker) serveInput(w http.ResponseWriter, r *http.Request, reject func(
 	plan.FilteredOutput = d.filteredOutput
 	result, err := program.Run(ctx, &plan, d.values)
 	if err != nil {
-		b.record(req.Kind, 422, "process_failed", false)
+		b.record(agent, req.Kind, "", 422, "process_failed", false)
 		reject(422, "process_failed")
 		return
 	}
@@ -174,9 +175,9 @@ func (b *Broker) serveInput(w http.ResponseWriter, r *http.Request, reject func(
 		reply.Output = "withheld"
 	}
 	if result.ExitCode == 0 {
-		b.record(req.Kind, 200, "executed", false)
+		b.record(agent, req.Kind, "", 200, "executed", false)
 	} else {
-		b.record(req.Kind, 422, "process_failed", false)
+		b.record(agent, req.Kind, "", 422, "process_failed", false)
 	}
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)

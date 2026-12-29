@@ -37,7 +37,9 @@ func start(t *testing.T, m *Model) *fixture {
 	record := func(name string) func() { return func() { f.log = append(f.log, name) } }
 	actions := Actions{OpenMain: record("open"), OpenSettings: record("settings"), Close: record("close"), Quit: record("quit"), Refresh: record("refresh"), CopyURL: record("copy"),
 		StartCore: record("start"), RestartCore: record("restart"), StopCore: record("stop"), OpenFailures: record("failures"), OpenPrivacy: record("privacy"),
-		OpenACPActivity: record("activity"), OpenACPChanges: record("changes"), OpenRawAccess: record("raw"), RevokeRawGrant: func(id string) { record("revoke:" + id)() }}
+		OpenACPActivity: record("activity"), OpenACPChanges: record("changes"), OpenRawAccess: record("raw"),
+		OpenCredentialApproval: record("cred_open"), DenyCredentialApproval: record("cred_deny"),
+		RevokeRawGrant: func(id string) { record("revoke:" + id)() }}
 	f.App = nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		return Mount(cx, &initial, actions, func(update func(*Model), reset func()) { f.update, f.reset = update, reset })
 	}, nsgotest.Size(360, 720), nsgotest.Environment(env(false)), nsgotest.WallTime(fixed))
@@ -431,6 +433,31 @@ func TestGrantsAndACP(t *testing.T) {
 	f.set(m)
 	if f.Exists("id:tray.acp.activity") || f.Exists("id:tray.acp.changes") {
 		t.Fatal("stale ACP pending")
+	}
+}
+
+func TestPendingCredentialCard(t *testing.T) {
+	expiry := fixed.Add(95 * time.Second)
+	m := Model{
+		Locale: prefs.LocaleEn, Phase: PhaseStopped,
+		PendingCredential: &PendingCredential{ID: "req1", Agent: "Claude Code", Host: "api.stripe.com", Scheme: "bearer", ExpiresAt: &expiry},
+	}
+	f := start(t, &m)
+	if !f.Exists("id:tray.credential.pending") || !f.Exists("text:Claude Code → api.stripe.com") ||
+		f.Find("id:tray.credential.timer").Text != "1:35" {
+		t.Fatal(f.Dump())
+	}
+	f.Advance(time.Second)
+	if f.Find("id:tray.credential.timer").Text != "1:34" {
+		t.Fatal("tray credential countdown did not tick")
+	}
+	f.Press("id:tray.credential.open")
+	f.Press("id:tray.credential.deny")
+	f.check(t, "cred_open", "cred_deny")
+	m.PendingCredential = nil
+	f.set(m)
+	if f.Exists("id:tray.credential.pending") {
+		t.Fatal("pending credential card did not clear")
 	}
 }
 

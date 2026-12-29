@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
 	"github.com/QuantumNous/astrlink/desktop/internal/raw"
 	"github.com/QuantumNous/astrlink/desktop/internal/shell"
+	"github.com/QuantumNous/astrlink/desktop/internal/ui/traypanel"
 	"github.com/QuantumNous/astrlink/desktop/internal/widget"
 )
 
@@ -135,6 +136,7 @@ type trayController struct {
 	presented               bool
 	presentation            uint64
 	acpTurns, acpConfigs    int
+	credentialPending       *traypanel.PendingCredential
 	copyFeedback, copyError bool
 	copyGeneration          uint64
 	copyTail                <-chan struct{}

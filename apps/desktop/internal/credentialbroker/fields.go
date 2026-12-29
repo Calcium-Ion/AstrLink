@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/astrlink/desktop/internal/agentinput"
 )
@@ -36,8 +37,9 @@ type requestForm struct {
 func visibleText(s string, limit int) bool { return agentinput.Visible(s, limit) }
 
 var (
-	refPattern = regexp.MustCompile(`^alr_[A-Z2-7]{26,64}$`)
-	headerName = regexp.MustCompile(`^X-[A-Za-z0-9]+(-[A-Za-z0-9]+)*$`)
+	refPattern  = regexp.MustCompile(`^alr_[A-Z2-7]{26,64}$`)
+	headerName  = regexp.MustCompile(`^X-[A-Za-z0-9]+(-[A-Za-z0-9]+)*$`)
+	numberValue = regexp.MustCompile(`^-?[0-9]+(\.[0-9]+)?$`)
 )
 
 // Keep the local namespace, HTTP control, routing, client identity and
@@ -140,4 +142,171 @@ func containsInput(data, value []byte) bool {
 	quoted, _ := jsontext.AppendQuote(nil, string(value))
 	defer clear(quoted)
 	return bytes.Contains(data, quoted[1:len(quoted)-1])
+}
+
+// InputIssue identifies a concrete validation issue on a prompt field so the
+// native form can highlight the exact input and offer one-click whitespace or
+// prefix cleanup without silently mutating user secrets.
+type InputIssue string
+
+const (
+	IssueNone                      InputIssue = ""
+	IssueEmpty                     InputIssue = "empty"
+	IssueWhitespace                InputIssue = "whitespace"
+	IssueBearerPrefix              InputIssue = "bearer_prefix"
+	IssueBearerPrefixAndWhitespace InputIssue = "bearer_prefix_whitespace"
+	IssueLeadingDash               InputIssue = "leading_dash"
+	IssueInvalidChars              InputIssue = "invalid_chars"
+	IssueInvalidNumber             InputIssue = "invalid_number"
+	IssueInvalidOption             InputIssue = "invalid_option"
+	IssueTooLong                   InputIssue = "too_long"
+)
+
+// CanFix reports whether explicit one-click cleanup can normalize the issue.
+func (i InputIssue) CanFix() bool {
+	return i == IssueWhitespace || i == IssueBearerPrefix || i == IssueBearerPrefixAndWhitespace
+}
+
+func hasBearerPrefix(trimmed string) bool {
+	return len(trimmed) > 7 && strings.EqualFold(trimmed[:6], "bearer") && (trimmed[6] == ' ' || trimmed[6] == '\t')
+}
+
+// DiagnoseUsername validates a Basic authentication username.
+func DiagnoseUsername(value string) InputIssue {
+	if value == "" {
+		return IssueEmpty
+	}
+	if len(value) > 512 {
+		return IssueTooLong
+	}
+	if strings.ContainsAny(value, ":\r\n\x00") {
+		return IssueInvalidChars
+	}
+	return IssueNone
+}
+
+// DiagnoseSecret validates a bearer, api-key or basic password value.
+func DiagnoseSecret(scheme, value string) InputIssue {
+	if value == "" {
+		return IssueEmpty
+	}
+	if len(value) > maxKeyBytes {
+		return IssueTooLong
+	}
+	switch scheme {
+	case "bearer":
+		hasWS := strings.ContainsAny(value, "\r\n") || strings.TrimSpace(value) != value
+		trimmed := strings.TrimSpace(strings.NewReplacer("\r", "", "\n", "").Replace(value))
+		hasPrefix := hasBearerPrefix(trimmed)
+		if hasPrefix && hasWS {
+			return IssueBearerPrefixAndWhitespace
+		}
+		if hasPrefix {
+			return IssueBearerPrefix
+		}
+		if hasWS {
+			return IssueWhitespace
+		}
+		if !validSecret(scheme, []byte(value)) {
+			return IssueInvalidChars
+		}
+	case "api-key":
+		if strings.ContainsAny(value, "\r\n") || strings.TrimSpace(value) != value {
+			return IssueWhitespace
+		}
+		if !validSecret(scheme, []byte(value)) {
+			return IssueInvalidChars
+		}
+	case "basic":
+		if strings.ContainsAny(value, "\r\n") {
+			return IssueWhitespace
+		}
+		if !validSecret(scheme, []byte(value)) {
+			return IssueInvalidChars
+		}
+	}
+	return IssueNone
+}
+
+// DiagnoseField validates one custom InputField value, respecting destination
+// rules when input is a declarative agentinput request.
+func DiagnoseField(input *agentinput.Request, index int, field InputField, value string) InputIssue {
+	if field.Placeholder != "" {
+		return IssueNone
+	}
+	if value == "" {
+		return IssueEmpty
+	}
+	if field.Type == "select" {
+		if !slices.Contains(field.Options, value) {
+			return IssueInvalidOption
+		}
+		return IssueNone
+	}
+	if input != nil && index >= 0 && index < len(input.Destinations) {
+		dest := input.Destinations[index].Kind
+		if (dest == agentinput.Stdin || dest == agentinput.Prompt) && field.Type == "secret" {
+			// Single-line passwords preserve leading/trailing spaces.
+			if len(value) > maxKeyBytes {
+				return IssueTooLong
+			}
+			if strings.ContainsAny(value, "\r\n") {
+				return IssueWhitespace
+			}
+			if !utf8.ValidString(value) || strings.ContainsRune(value, '\x00') {
+				return IssueInvalidChars
+			}
+			return IssueNone
+		}
+		if dest == agentinput.Argument && field.Type != "number" && strings.HasPrefix(value, "-") {
+			return IssueLeadingDash
+		}
+	}
+	if strings.ContainsAny(value, "\r\n") || strings.TrimSpace(value) != value {
+		return IssueWhitespace
+	}
+	limit := maxKeyBytes
+	switch field.Type {
+	case "number":
+		limit = 64
+	case "text":
+		limit = 512
+	}
+	if len(value) > limit {
+		return IssueTooLong
+	}
+	if !visibleText(value, maxKeyBytes) {
+		return IssueInvalidChars
+	}
+	if field.Type == "number" && !numberValue.MatchString(value) {
+		return IssueInvalidNumber
+	}
+	return IssueNone
+}
+
+// CleanSecret strips line breaks and, for token schemes, surrounding whitespace
+// and a redundant "Bearer " prefix. Only call on explicit user action.
+func CleanSecret(scheme, value string) string {
+	cleaned := strings.NewReplacer("\r", "", "\n", "").Replace(value)
+	if scheme == "basic" {
+		return cleaned
+	}
+	cleaned = strings.TrimSpace(cleaned)
+	if scheme == "bearer" && hasBearerPrefix(cleaned) {
+		cleaned = strings.TrimSpace(cleaned[6:])
+	}
+	return cleaned
+}
+
+// CleanFieldValue strips line breaks and, unless the destination preserves
+// password spaces, surrounding whitespace on explicit user action.
+func CleanFieldValue(input *agentinput.Request, index int, field InputField, value string) string {
+	cleaned := strings.NewReplacer("\r", "", "\n", "").Replace(value)
+	if input != nil && index >= 0 && index < len(input.Destinations) {
+		dest := input.Destinations[index].Kind
+		if (dest == agentinput.Stdin || dest == agentinput.Prompt) && field.Type == "secret" {
+			return cleaned
+		}
+	}
+	return strings.TrimSpace(cleaned)
 }

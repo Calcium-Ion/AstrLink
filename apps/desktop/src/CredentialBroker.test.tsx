@@ -70,6 +70,7 @@ it("shows the scoped grant and revokes it using only its public identifier", asy
       {
         id: "grant1",
         host: "api.example.com",
+        reuse_path: "/v1/*",
         scheme: "bearer",
         expires: Date.now() + 900000,
         session: "Pi · b0a826fb",
@@ -79,13 +80,39 @@ it("shows the scoped grant and revokes it using only its public identifier", asy
   rpc.mockResolvedValueOnce(undefined);
   await act(async () => root.render(<CredentialBrokerPanel />));
   expect(host.textContent).toContain("api.example.com");
+  expect(host.textContent).toContain("GET /v1/*");
   expect(host.textContent).toContain("Pi · b0a826fb");
   expect(host.textContent).not.toContain("Codex");
-  await click("立即撤销");
+  await click("撤销");
   expect(rpc).toHaveBeenCalledWith("credential_broker_revoke", {
     id: "grant1",
   });
   expect(host.textContent).not.toContain("b0a826fb");
+});
+
+it("shows a pending request banner and opens the isolated native input window", async () => {
+  rpc.mockResolvedValueOnce({
+    enabled: true,
+    sources: ["manual", "onepassword"],
+    pending: {
+      id: "req1",
+      agent: "Claude Code",
+      host: "api.stripe.com",
+      scheme: "bearer",
+      field_count: 1,
+      expires: Date.now() + 95000,
+    },
+    grants: [],
+    receipts: [],
+  });
+  rpc.mockResolvedValueOnce(undefined);
+  await act(async () => root.render(<CredentialBrokerPanel />));
+  expect(host.textContent).toContain("Claude Code 正在等待隐私输入");
+  expect(host.textContent).toContain("https://api.stripe.com");
+  expect(host.textContent).toContain("1 个附加字段");
+  expect(host.querySelector("input")).toBeNull();
+  await click("打开填写窗口");
+  expect(rpc).toHaveBeenCalledWith("credential_broker_open_pending");
 });
 
 it("can revoke an unused private entry without exposing its marker", async () => {
@@ -108,7 +135,7 @@ it("can revoke an unused private entry without exposing its marker", async () =>
   expect(host.textContent).toContain("项目名称");
   expect(host.textContent).toContain("受保护的输入");
   expect(host.textContent).not.toContain("revoke-project");
-  await click("立即撤销");
+  await click("撤销");
   expect(rpc).toHaveBeenCalledWith("credential_broker_revoke", {
     id: "revoke-project",
   });
@@ -121,7 +148,9 @@ it("refreshes receipts from the change event without requesting credentials", as
     sources: ["manual", "keychain"],
     receipts: [
       {
+        agent: "Claude Code",
         host: "example.org",
+        path: "/v1/balance",
         status: 200,
         time: Date.now(),
         result: "redacted",
@@ -155,6 +184,8 @@ it("refreshes receipts from the change event without requesting credentials", as
     window.dispatchEvent(new Event("credential-broker-changed"));
   });
   expect(host.textContent).toContain("example.org");
+  expect(host.textContent).toContain("GET /v1/balance");
+  expect(host.textContent).toContain("Claude Code");
   expect(host.textContent).toContain("受保护的输入");
   expect(host.textContent).toContain("已生成占位符");
   expect(host.textContent).toContain("本机命令");

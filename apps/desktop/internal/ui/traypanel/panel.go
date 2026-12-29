@@ -168,12 +168,15 @@ func (v panel) clock(cx *core.Scope) {
 		now := v.now.Get()
 		m := v.model.Get()
 		interval := 30 * time.Second
+		if p := m.PendingCredential; p != nil && p.ExpiresAt != nil && p.ExpiresAt.After(now) {
+			interval = min(interval, time.Second, p.ExpiresAt.Sub(now))
+		}
 		for _, g := range m.RawGrants {
 			if g.ExpiresAt != nil && g.ExpiresAt.After(now) {
 				interval = min(interval, time.Second, g.ExpiresAt.Sub(now))
 			}
 		}
-		if interval > time.Second && m.DigestAt == nil && !m.ShowPlans && !m.ShowUsage {
+		if interval > time.Second && m.DigestAt == nil && !m.ShowPlans && !m.ShowUsage && m.PendingCredential == nil {
 			return
 		}
 		cx.AfterFunc(interval, func() { v.syncNow(cx) })

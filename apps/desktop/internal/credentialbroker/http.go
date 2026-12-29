@@ -215,6 +215,7 @@ func (b *Broker) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	bindings, fingerprint := form.bindings()
 	scope.form = fingerprint
 	form.reusePath = scope.bindResource(dest.Path, dest.RawQuery)
+	agent := agentName(ctx)
 	var d decision
 	reused := form.reuseRef != ""
 	if reused {
@@ -223,7 +224,7 @@ func (b *Broker) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			// An invalid selector must never fall back to a different grant or to
 			// a prompt that could be mistaken for the requested account.
-			b.record(dest.Host, 403, "reuse_unavailable", false)
+			b.record(agent, dest.Host, dest.Path, 403, "reuse_unavailable", false)
 			reject(403, "reuse_unavailable")
 			return
 		}
@@ -231,7 +232,7 @@ func (b *Broker) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		var ok bool
 		d, ok = b.authorize(ctx, dest.Host, dest.RequestURI(), scheme, scope, form)
 		if !ok {
-			b.record(dest.Host, 403, "denied", false)
+			b.record(agent, dest.Host, dest.Path, 403, "denied", false)
 			reject(403, "denied")
 			return
 		}
@@ -249,7 +250,7 @@ func (b *Broker) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	if reused {
 		b.finishReuse(scope, status)
 	}
-	b.record(dest.Host, status, result, reused)
+	b.record(agent, dest.Host, dest.Path, status, result, reused)
 	if body == nil {
 		reject(status, result)
 		return
@@ -380,7 +381,7 @@ func (b *Broker) forward(ctx context.Context, dest *url.URL, scheme string, d de
 		return 403, nil, "denied"
 	}
 	if d.api == nil && !d.until.IsZero() && resp.StatusCode/100 == 2 {
-		if ref := b.remember(d.scope, d.until, d.username, key, d.values...); ref != "" {
+		if ref := b.rememberPath(d.scope, d.reusePath, d.until, d.username, key, d.values...); ref != "" {
 			// Local metadata is never read from the upstream response.
 			reply.Set(refHeader, ref)
 		}

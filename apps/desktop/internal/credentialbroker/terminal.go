@@ -181,10 +181,11 @@ func (b *Broker) serveTerminal(ctx context.Context, w http.ResponseWriter, view 
 				clear(pending.Stderr)
 			}
 		}()
+		agent := agentName(live)
 		answer, approved := b.review(live, cacheScope{}, part)
 		defer answer.clearInputs()
 		if !approved || !b.verifiedHost(live) {
-			b.record(agentinput.Terminal, 403, "denied", false)
+			b.record(agent, agentinput.Terminal, "", 403, "denied", false)
 			_ = terminalwire.Bind(conn, nil, false)
 			return
 		}
@@ -231,10 +232,11 @@ func (b *Broker) serveTerminal(ctx context.Context, w http.ResponseWriter, view 
 			reply.Output = "withheld"
 		}
 	}
+	agent := agentName(ctx)
 	if reply.ExitCode != 0 {
-		b.record(agentinput.Terminal, 422, "process_failed", false)
+		b.record(agent, agentinput.Terminal, "", 422, "process_failed", false)
 	} else if event.Delivered {
-		b.record(agentinput.Terminal, 200, "executed", false)
+		b.record(agent, agentinput.Terminal, "", 200, "executed", false)
 	}
 	_ = terminalwire.Send(conn, reply)
 }

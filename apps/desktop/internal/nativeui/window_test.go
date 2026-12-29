@@ -203,6 +203,45 @@ func TestBlockEnterKey(t *testing.T) {
 	}
 }
 
+func TestRevealablePasswordInputAndSegmentedControl(t *testing.T) {
+	var secret, mode *core.Signal[string]
+	p := Theme(false)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		secret = core.NewSignal(cx, "")
+		mode = core.NewSignal(cx, "manual")
+		return core.View{Children: []core.Node{
+			SegmentedControl(cx, p, SegmentedControlProps{
+				TestID: "seg", Label: "Mode", Value: mode.Get, OnChange: mode.Set,
+				Options: []SegmentedOption{
+					{Value: "manual", Label: "Manual", TestID: "seg.manual"},
+					{Value: "vault", Label: "Vault", TestID: "seg.vault"},
+				},
+			}),
+			PasswordInput(cx, p, PasswordInputProps{
+				TestID: "secret", Label: "Secret", Value: secret.Get, OnChange: secret.Set,
+				Revealable: true, RevealTestID: "secret.reveal", RevealLabel: "Show", HideLabel: "Hide",
+			}),
+		}}
+	})
+	if !app.Find("id:secret").Input.Masked || !app.Find("id:seg.manual").Props.Selected {
+		t.Fatal("unexpected initial state")
+	}
+	app.Type("id:secret", "s3cr3t")
+	app.Press("id:secret.reveal")
+	if app.Find("id:secret").Input.Masked {
+		t.Fatal("reveal button did not show password")
+	}
+	app.Post(func() { secret.Set("") })
+	app.Settle()
+	if !app.Find("id:secret").Input.Masked {
+		t.Fatal("clearing value did not re-mask password")
+	}
+	app.Press("id:seg.vault")
+	if !app.Find("id:seg.vault").Props.Selected || app.Find("id:seg.manual").Props.Selected {
+		t.Fatal("segmented control did not switch selection")
+	}
+}
+
 func TestWindowScaffoldSelectAllowsEnterWhileBlockingDecisions(t *testing.T) {
 	var approved, checked bool
 	var chosen, secret string

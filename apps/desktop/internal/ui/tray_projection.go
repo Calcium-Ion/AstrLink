@@ -24,6 +24,7 @@ type trayProjection struct {
 	digest             *UsageDigest
 	now, digestAt      time.Time
 	pending            traypanel.ACPPending
+	credentialPending  *traypanel.PendingCredential
 	refreshing         bool
 	copied, copyFailed bool
 	grants             []activeGrant
@@ -66,6 +67,11 @@ func (s trayProjection) model() *traypanel.Model {
 	}
 	m.StatusText = prefs.T(l, "tray.status."+key)
 	m.Notices = s.notices()
+	if s.credentialPending != nil {
+		cp := *s.credentialPending
+		cp.ExpiresAt = cloneTime(cp.ExpiresAt)
+		m.PendingCredential = &cp
+	}
 	if v.Phase != core.PhaseReady {
 		return m
 	}

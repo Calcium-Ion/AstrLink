@@ -22,11 +22,23 @@ const approvalTimeout = 2 * time.Minute
 
 var errStale = errors.New("stale_approval")
 
+type PendingSummary struct {
+	ID         string `json:"id"`
+	Agent      string `json:"agent,omitempty"`
+	Kind       string `json:"kind,omitempty"`
+	Host       string `json:"host"`
+	Method     string `json:"method,omitempty"`
+	Scheme     string `json:"scheme"`
+	FieldCount int    `json:"field_count,omitempty"`
+	Expires    int64  `json:"expires"`
+}
+
 type BrokerState struct {
-	Enabled  bool        `json:"enabled"`
-	Sources  []string    `json:"sources"`
-	Grants   []GrantView `json:"grants"`
-	Receipts []Receipt   `json:"receipts"`
+	Enabled  bool            `json:"enabled"`
+	Pending  *PendingSummary `json:"pending,omitempty"`
+	Sources  []string        `json:"sources"`
+	Grants   []GrantView     `json:"grants"`
+	Receipts []Receipt       `json:"receipts"`
 }
 
 type BrokerApproval struct {
@@ -45,6 +57,7 @@ type BrokerApproval struct {
 	ReusePath     string              `json:"reuse_path,omitempty"`
 	Scheme        string              `json:"scheme"`
 	Sources       []string            `json:"sources"`
+	Expires       int64               `json:"expires,omitempty"`
 }
 
 // BrokerAnswer travels only from the trusted desktop prompt to the waiting
@@ -63,7 +76,9 @@ type BrokerAnswer struct {
 type Receipt struct {
 	Reused bool   `json:"reused"`
 	Time   int64  `json:"time"`
+	Agent  string `json:"agent,omitempty"`
 	Host   string `json:"host"`
+	Path   string `json:"path,omitempty"`
 	Status int    `json:"status"`
 	Result string `json:"result"`
 }
@@ -116,6 +131,7 @@ type decision struct {
 	fields                      []fieldBinding
 	values                      [][]byte
 	scope                       cacheScope
+	reusePath                   string
 	until                       time.Time
 	source, username, reference string
 	secret                      []byte
@@ -171,10 +187,32 @@ func IdleState() BrokerState {
 	return BrokerState{Grants: []GrantView{}, Sources: localProviders().names(""), Receipts: []Receipt{}}
 }
 
+func (b *Broker) notifyChanged() {
+	if b.changed != nil {
+		b.changed()
+	}
+}
+
 func (b *Broker) State() BrokerState {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return BrokerState{Enabled: !b.closed, Grants: b.activeLocked(), Sources: b.sources.names(""), Receipts: slices.Clone(b.receipts)}
+	var pending *PendingSummary
+	if !b.closed && b.pending != nil && b.pending.ctx.Err() == nil {
+		v := b.pending.view
+		kind := ""
+		host := v.Host
+		if v.Input != nil {
+			kind = v.Input.Kind
+			if host == "" {
+				host = v.Input.Kind
+			}
+		}
+		pending = &PendingSummary{
+			ID: v.ID, Agent: v.Agent, Kind: kind, Host: host, Method: v.Method,
+			Scheme: v.Scheme, FieldCount: len(v.Fields), Expires: v.Expires,
+		}
+	}
+	return BrokerState{Enabled: !b.closed, Pending: pending, Grants: b.activeLocked(), Sources: b.sources.names(""), Receipts: slices.Clone(b.receipts)}
 }
 
 func (b *Broker) Pending() *BrokerApproval {
@@ -299,17 +337,20 @@ func (b *Broker) Decide(id string, a BrokerAnswer) error {
 }
 
 func (b *Broker) authorize(ctx context.Context, host, resource, scheme string, scope cacheScope, form requestForm) (decision, bool) {
-	return b.review(ctx, scope, BrokerApproval{
+	d, ok := b.review(ctx, scope, BrokerApproval{
 		Reason: form.reason, Fields: form.fields, SwitchAccount: form.switchAccount,
 		Session: scope.label(),
 		Host:    host, Resource: resource, ReusePath: form.reusePath, Scheme: scheme, Sources: b.sources.names(scheme),
 	})
+	d.reusePath = form.reusePath
+	return d, ok
 }
 
 func (b *Broker) review(ctx context.Context, scope cacheScope, view BrokerApproval) (decision, bool) {
-	ctx, cancel := context.WithTimeout(ctx, approvalTimeout)
+	deadline := time.Now().Add(approvalTimeout)
+	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	view.ID, view.Agent = rand.Text(), agentName(ctx)
+	view.ID, view.Agent, view.Expires = rand.Text(), agentName(ctx), deadline.UnixMilli()
 	p := &approval{ctx: ctx, decision: make(chan decision), view: view}
 	b.mu.Lock()
 	if b.closed || ctx.Err() != nil {
@@ -318,6 +359,7 @@ func (b *Broker) review(ctx context.Context, scope cacheScope, view BrokerApprov
 	}
 	b.pending = p
 	b.mu.Unlock()
+	b.notifyChanged()
 	id := p.view.ID
 	b.present(ctx, p.view, Review{
 		Dismiss:     cancel,
@@ -335,16 +377,17 @@ func (b *Broker) review(ctx context.Context, scope cacheScope, view BrokerApprov
 		b.pending = nil
 	}
 	b.mu.Unlock()
+	b.notifyChanged()
 	d.scope = scope
 	return d, d.source != "" && d.source != "deny"
 }
 
-func (b *Broker) record(host string, status int, result string, reused bool) {
+func (b *Broker) record(agent, host, path string, status int, result string, reused bool) {
 	b.mu.Lock()
-	b.receipts = append(b.receipts, Receipt{Reused: reused, Time: time.Now().UnixMilli(), Host: host, Status: status, Result: result})
+	b.receipts = append(b.receipts, Receipt{Reused: reused, Time: time.Now().UnixMilli(), Agent: agent, Host: host, Path: path, Status: status, Result: result})
 	if len(b.receipts) > 20 {
 		b.receipts = b.receipts[1:]
 	}
 	b.mu.Unlock()
-	b.changed()
+	b.notifyChanged()
 }

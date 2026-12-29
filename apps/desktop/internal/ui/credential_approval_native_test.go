@@ -77,9 +77,11 @@ func TestCredentialApprovalNativeWindow(t *testing.T) {
 	_, _, answers := f.present(t, "first", true)
 	w := m.Surface("id:credential.root")
 	cfg := w.Config()
+	r := credentialRequest("first")
+	wantW, wantH := credentialBaseSize(r)
 	if cfg.Kind != nsgotest.SurfaceWindow || cfg.TitleBar != desktop.TitleBarDefault || cfg.Main || cfg.NoActivate ||
 		cfg.HideOnBlur || ordered(w) || len(w.QueryMounted("id:desktop-page")) != 0 || f.router.attached.Load() != 0 ||
-		cfg.Width != 496 || cfg.Height != 540 || cfg.Constraints != (desktop.WindowConstraints{MinWidth: 380, MinHeight: 360}) ||
+		cfg.Width != core.Points(wantW) || cfg.Height != core.Points(wantH) || cfg.Constraints != (desktop.WindowConstraints{MinWidth: 380, MinHeight: 360}) ||
 		!slices.ContainsFunc(w.Window(), func(r nsgotest.WindowRequest) bool {
 			return r.Action == nsgotest.WindowSetLevel && r.Level == desktop.WindowLevelFloating
 		}) {
@@ -101,9 +103,8 @@ func TestCredentialApprovalNativeWindow(t *testing.T) {
 			t.Fatal("sensitive metadata in notification")
 		}
 	}
-	r := credentialRequest("first")
-	scope := r.Session + "\n" + prefs.T(a.locale(), "broker.scope", "path", r.ReusePath)
-	if !w.Exists("text:"+scope) || !w.Exists("text:"+prefs.T(a.locale(), "broker.agentRequest", "agent", r.Agent)) ||
+	if !w.Exists("id:credential.scopeInfo") || !w.Exists("text:GET "+r.ReusePath) ||
+		!w.Exists("text:"+prefs.T(a.locale(), "broker.agentRequest", "agent", r.Agent)) ||
 		w.Find("id:credential.remember").Props.Checked || w.Find("id:credential.secret").Focused ||
 		!w.Find("id:credential.secret").Input.Masked || !w.Exists("text:GET /v1/list?limit=3") || !w.Exists("text:https://api.example.org") {
 		t.Fatal("unsafe defaults or missing destination")
@@ -383,4 +384,19 @@ func TestCredentialApprovalShutdownRetractsNotice(t *testing.T) {
 	f.present(t, "shutdown", false)
 	f.m.RequestQuit(false)
 	f.m.WaitUntil(time.Second, func() bool { return len(f.m.Notifications) == 0 })
+}
+
+func TestFocusAndDenyPendingCredential(t *testing.T) {
+	f := newCredentialFixture(t)
+	ctx, _, _ := f.present(t, "tray-open", false)
+	if len(f.m.Opened) != 0 {
+		t.Fatal("unexpected automatic window")
+	}
+	f.a.FocusCredentialApproval()
+	f.m.WaitUntil(time.Second, func() bool { return len(f.m.Opened) == 1 && ordered(f.m.Surface("id:credential.root")) })
+	f.a.denyCurrentCredentialApproval()
+	f.cleared(t)
+	if ctx.Err() == nil {
+		t.Fatal("denyCurrentCredentialApproval did not cancel pending request")
+	}
 }
