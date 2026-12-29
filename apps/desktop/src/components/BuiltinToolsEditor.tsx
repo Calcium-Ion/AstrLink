@@ -1,576 +1,559 @@
-import { useEffect, useId, useState, type ComponentProps } from "react";
+import { useEffect, useState } from "react";
 import { builtinToolAction } from "../bridge";
 import {
-  builtinImageModels,
-  builtinImagesServiceKinds,
-  builtinSearchServiceKinds,
   defaultBuiltinTools,
-  isImageGenerationModel,
   parseBuiltinTools,
-  runsImageGenerationTool,
-  type BuiltinTool,
+  profileSelection,
+  toolProfiles,
+  searchPreset,
+  type BuiltinToolProfile,
   type BuiltinToolKind,
   type BuiltinTools,
 } from "@/builtin-tools-model";
 import type { RoutableService } from "@/service-model";
-import { currentLocale, useT } from "@/i18n";
-import { cn } from "@/lib/utils";
-import { Field } from "./Field";
-import { FilterSelect } from "./FilterSelect";
-import { FormMessage } from "./FormMessage";
+import { useT } from "@/i18n";
+import {
+  DeepSeekColor,
+  ExaColor,
+  TavilyColor,
+  OpenAIMono,
+} from "./brand-icons";
+import { BuiltinToolDialog } from "./BuiltinToolDialog";
+import { ConfirmDialog } from "./ConfirmDialog";
+import { EmptyState } from "./EmptyState";
 import { HelpPopover } from "./HelpPopover";
-import { ModelSelect } from "./ModelSelect";
-import { Panel, PanelHeader } from "./Panel";
-import { ServiceSelect } from "./ServiceSelect";
+import { IconButton } from "./IconButton";
+import { Panel } from "./Panel";
+import { SegmentedControl } from "./SegmentedControl";
+import { ServiceKindIcon } from "./ServiceKindIcon";
+import { StatusBadge } from "./StatusBadge";
+import { Connect, ImageDown, Plus, Search, Shredder, SquarePen } from "./icons";
+import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
-import { Input } from "./ui/input";
 import { Switch } from "./ui/switch";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "./ui/table";
 
-/** In-memory drafts owned by the routing page, separate from saved settings. */
-export type BuiltinToolDrafts = Map<
-  `${BuiltinToolKind}/${BuiltinTool["backend"]}`,
-  BuiltinTool
->;
-
-function activeToolConfig(
-  kind: BuiltinToolKind,
-  value: BuiltinTool,
-): BuiltinTool {
-  const { enabled, backend } = value;
-  return backend === "external"
-    ? {
-        enabled,
-        backend,
-        base_url: value.base_url ?? "",
-        ...(kind === "image_generation" ? { model: value.model ?? "" } : {}),
-      }
-    : {
-        enabled,
-        backend,
-        service_id: value.service_id ?? "",
-        model: value.model ?? "",
-      };
-}
-
-/**
- * Typed text reaches the routing draft only on selection, Enter, or blur.
- * Routing autosaves, and a saved tool applies to the next request, so a
- * half-typed model or URL must never be stored.
- */
-function useCommittedText(
-  value: string | undefined,
-  onCommit: (value: string) => void,
-) {
-  const [text, setText] = useState(value ?? "");
-  useEffect(() => setText(value ?? ""), [value]);
-  const commit = (next: string) => {
-    const trimmed = next.trim();
-    setText(trimmed);
-    if (trimmed !== (value ?? "")) onCommit(trimmed);
-  };
-  return { text, setText, commit };
-}
-
-function CommittedInput({
-  value,
-  onCommit,
-  ...props
-}: Omit<ComponentProps<typeof Input>, "value" | "onChange"> & {
-  value: string | undefined;
-  onCommit: (value: string) => void;
-}) {
-  const field = useCommittedText(value, onCommit);
-  return (
-    <Input
-      {...props}
-      value={field.text}
-      onChange={(event) => field.setText(event.target.value)}
-      onBlur={(event) => field.commit(event.currentTarget.value)}
-      onKeyDown={(event) => {
-        if (event.key === "Enter") field.commit(event.currentTarget.value);
-      }}
-    />
-  );
-}
-
-function ToolEditor({
+function ExternalToolIcon({
   kind,
-  value,
-  services,
-  disabled,
-  testHintId,
-  drafts,
-  onChange,
+  base,
 }: {
   kind: BuiltinToolKind;
-  value: BuiltinTool;
-  services: readonly RoutableService[];
-  disabled: boolean;
-  testHintId: string;
-  drafts: BuiltinToolDrafts;
-  onChange: (value: BuiltinTool) => void;
+  base?: string;
 }) {
-  const t = useT();
-  const [secret, setSecret] = useState("");
-  const [configured, setConfigured] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("");
-  const [error, setError] = useState("");
-  const title = t(`builtinTools.${kind}`);
-  const sourceTypes =
-    kind === "web_search"
-      ? [
-          "web_search",
-          "web_search_preview",
-          "web_search_preview_2025_03_11",
-          "web_search_2025_08_26",
-        ]
-      : [kind];
-  const backend = value.backend || "upstream";
-  const direct = backend === "service_images";
-  const searchAPI = backend === "service_search";
-  const providersFor = (backend: BuiltinTool["backend"]) =>
-    services.filter(
-      (service) =>
-        service.enabled &&
-        (backend === "service_images"
-          ? builtinImagesServiceKinds.includes(service.kind)
-          : backend === "service_search"
-            ? builtinSearchServiceKinds.includes(service.kind)
-            : service.capabilities.some(
-                (capability) =>
-                  capability.protocol === "openai.responses" &&
-                  !capability.convert_to,
-              )),
+  if (kind === "image_generation")
+    return base && new URL(base).hostname === "api.openai.com" ? (
+      <OpenAIMono size={18} />
+    ) : (
+      <ImageDown className="size-4" />
     );
-  const providers = providersFor(backend);
-  const selected = providers.find((service) => service.id === value.service_id);
-  const models = selected?.models ?? [];
-  const modelOptions = direct
-    ? [
-        ...((selected && builtinImageModels[selected.kind]) || []),
-        ...models.filter(isImageGenerationModel),
-      ]
-    : kind === "image_generation"
-      ? models.filter(runsImageGenerationTool)
-      : models;
-  useEffect(() => {
-    if (disabled) return;
-    let active = true;
-    void builtinToolAction(kind, "status")
-      .then((result) => {
-        if (active) setConfigured(result.configured === true);
-      })
-      .catch(() => {
-        if (active) setError(t("builtinTools.keyStatusFailed"));
-      });
-    return () => {
-      active = false;
-    };
-  }, [kind, disabled, t]);
-  const change = (patch: Partial<BuiltinTool>) => {
-    setMessage("");
-    setError("");
-    onChange(activeToolConfig(kind, { ...value, ...patch }));
-  };
-  const model = useCommittedText(value.model, (model) => change({ model }));
-  const missing = (
-    !value.enabled
-      ? []
-      : backend === "external"
-        ? [
-            !value.base_url && t("builtinTools.apiUrl"),
-            kind === "image_generation" &&
-              !value.model &&
-              t("builtinTools.imageModel"),
-          ]
-        : [
-            !value.service_id && t("builtinTools.provider"),
-            !value.model &&
-              t(direct ? "builtinTools.imageModel" : "builtinTools.model"),
-          ]
-  ).filter((field): field is string => Boolean(field));
-  // Each backend owns its fields. Keep inactive drafts outside the autosaved
-  // document so browsing another backend cannot erase or submit them.
-  const changeBackend = (next: BuiltinTool["backend"]) => {
-    if (next === backend) return;
-    drafts.set(`${kind}/${backend}`, activeToolConfig(kind, value));
-    const restored = activeToolConfig(kind, {
-      ...drafts.get(`${kind}/${next}`),
-      enabled: value.enabled,
-      backend: next,
-    });
-    if (
-      next !== "external" &&
-      restored.service_id &&
-      !providersFor(next).some((service) => service.id === restored.service_id)
-    ) {
-      restored.service_id = "";
-      restored.model = "";
-    }
-    setMessage("");
-    setError("");
-    onChange(restored);
-  };
-  const act = async (action: "save_key" | "delete_key" | "test") => {
-    setBusy(true);
-    setError("");
-    setMessage("");
-    try {
-      const config = activeToolConfig(kind, { ...value, enabled: true });
-      if (action === "test")
-        parseBuiltinTools({
-          ...defaultBuiltinTools(),
-          [kind]: config,
-        });
-      const result = await builtinToolAction(
-        kind,
-        action,
-        action === "save_key"
-          ? { secret }
-          : action === "test"
-            ? config
-            : undefined,
-      );
-      if (action !== "test") {
-        setConfigured(result.configured === true);
-        setSecret("");
-      }
-      setMessage(
-        action === "test"
-          ? t("builtinTools.testPassed", { duration: result.duration_ms })
-          : t("builtinTools.keySaved"),
-      );
-    } catch (error) {
-      setError(
-        error instanceof Error ? error.message : t("builtinTools.failed"),
-      );
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <Panel>
-      <PanelHeader
-        size="sm"
-        className="px-4 py-2"
-        actions={
-          <>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              aria-describedby={testHintId}
-              disabled={
-                busy || disabled || (backend === "external" && Boolean(secret))
-              }
-              onClick={() => void act("test")}
-            >
-              {busy ? t("builtinTools.testing") : t("builtinTools.test")}
-            </Button>
-            <Switch
-              aria-label={t("builtinTools.enable", { tool: title })}
-              checked={value.enabled}
-              disabled={disabled || busy}
-              onCheckedChange={(enabled) => change({ enabled })}
-            />
-          </>
-        }
-      >
-        <div className="flex items-center gap-1.5">
-          <h3 className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm font-semibold">
-            <code>{kind}</code>
-            <span className="text-xs font-normal text-muted-foreground">
-              {title}
-            </span>
-          </h3>
-          <HelpPopover label={t("builtinTools.toolHelp", { tool: kind })}>
-            <div className="grid gap-2">
-              <div className="grid gap-1">
-                <p className="font-medium">{t("builtinTools.sourceTypes")}</p>
-                {sourceTypes.map((type) => (
-                  <code key={type} className="break-all">
-                    {type}
-                  </code>
-                ))}
-              </div>
-              <div className="grid gap-1">
-                <p className="font-medium">{t("builtinTools.executionHelp")}</p>
-                <p>{t("builtinTools.switchHint")}</p>
-                <p>
-                  {t(
-                    backend === "external"
-                      ? kind === "web_search"
-                        ? "builtinTools.externalSearchHint"
-                        : "builtinTools.externalImagesHint"
-                      : direct
-                        ? "builtinTools.serviceImagesHint"
-                        : searchAPI
-                          ? "builtinTools.serviceSearchHint"
-                          : "builtinTools.upstreamHint",
-                  )}
-                </p>
-              </div>
-              {backend !== "external" || kind === "image_generation" ? (
-                <div className="grid gap-1">
-                  <p className="font-medium">{t("builtinTools.modelHelp")}</p>
-                  <p>
-                    {t(
-                      direct || backend === "external"
-                        ? "builtinTools.serviceImageModelHint"
-                        : searchAPI
-                          ? "builtinTools.serviceSearchModelHint"
-                          : kind === "web_search"
-                            ? "builtinTools.searchModelHint"
-                            : "builtinTools.imageExecutorHint",
-                    )}
-                  </p>
-                </div>
-              ) : null}
-            </div>
-          </HelpPopover>
-        </div>
-      </PanelHeader>
-      <fieldset disabled={disabled || busy} className="grid gap-3 px-4 py-3">
-        <div
-          className={cn(
-            "grid min-w-0 items-end gap-3 @sm/tools:grid-cols-2",
-            backend === "external"
-              ? kind === "image_generation"
-                ? "@2xl/tools:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,0.8fr)]"
-                : "@2xl/tools:grid-cols-2"
-              : "@2xl/tools:grid-cols-[minmax(0,1fr)_minmax(0,0.6fr)_minmax(0,1fr)]",
-          )}
-        >
-          <Field
-            label={t("builtinTools.executor")}
-            className="@sm/tools:col-span-2 @2xl/tools:col-span-1"
-          >
-            <FilterSelect
-              ariaLabel={t("builtinTools.backend", { tool: title })}
-              label=""
-              className="w-full data-[size=sm]:h-8"
-              value={backend}
-              onChange={(next) => changeBackend(next as BuiltinTool["backend"])}
-              options={
-                kind === "web_search"
-                  ? [
-                      {
-                        value: "service_search",
-                        label: t("builtinTools.serviceSearch"),
-                      },
-                      {
-                        value: "upstream",
-                        label: t("builtinTools.upstream", { tool: kind }),
-                      },
-                      { value: "external", label: t("builtinTools.tavily") },
-                    ]
-                  : [
-                      {
-                        value: "service_images",
-                        label: t("builtinTools.serviceImages"),
-                      },
-                      {
-                        value: "upstream",
-                        label: t("builtinTools.upstream", { tool: kind }),
-                      },
-                      { value: "external", label: t("builtinTools.imagesApi") },
-                    ]
-              }
-            />
-          </Field>
-          {backend !== "external" ? (
-            <>
-              <Field label={t("builtinTools.provider")}>
-                <ServiceSelect
-                  ariaLabel={t("builtinTools.providerFor", { tool: title })}
-                  label=""
-                  className="w-full data-[size=sm]:h-8"
-                  value={value.service_id ?? ""}
-                  onChange={(service_id) => change({ service_id, model: "" })}
-                  services={providers}
-                />
-              </Field>
-              <Field
-                label={t(
-                  direct ? "builtinTools.imageModel" : "builtinTools.model",
-                )}
-              >
-                <ModelSelect
-                  aria-label={t(
-                    direct
-                      ? "builtinTools.imageModelFor"
-                      : "builtinTools.modelFor",
-                    { tool: title },
-                  )}
-                  options={modelOptions}
-                  value={model.text}
-                  onValueChange={model.setText}
-                  onValueCommit={model.commit}
-                />
-              </Field>
-            </>
-          ) : (
-            <>
-              <Field
-                label={t("builtinTools.apiUrl")}
-                className={
-                  kind === "web_search"
-                    ? "@sm/tools:col-span-2 @2xl/tools:col-span-1"
-                    : undefined
-                }
-              >
-                <CommittedInput
-                  aria-label={t("builtinTools.urlFor", { tool: title })}
-                  value={value.base_url}
-                  onCommit={(base_url) => change({ base_url })}
-                  placeholder={
-                    kind === "web_search"
-                      ? "https://api.tavily.com"
-                      : "https://api.openai.com/v1"
-                  }
-                />
-              </Field>
-              {kind === "image_generation" ? (
-                <Field label={t("builtinTools.imageModel")}>
-                  <CommittedInput
-                    aria-label={t("builtinTools.imageModelFor", {
-                      tool: title,
-                    })}
-                    value={value.model}
-                    onCommit={(model) => change({ model })}
-                  />
-                </Field>
-              ) : null}
-            </>
-          )}
-        </div>
-        {backend !== "external" && providers.length === 0 ? (
-          <p className="text-xs text-muted-foreground">
-            {t(
-              direct
-                ? "builtinTools.noImageProviders"
-                : searchAPI
-                  ? "builtinTools.noSearchProviders"
-                  : "builtinTools.noProviders",
-            )}
-          </p>
-        ) : null}
-        {missing.length ? (
-          <FormMessage tone="warning">
-            {t("builtinTools.incomplete", {
-              fields: new Intl.ListFormat(currentLocale()).format(missing),
-            })}
-          </FormMessage>
-        ) : null}
-        {backend === "external" ? (
-          <Field
-            label={
-              configured
-                ? t("builtinTools.keyConfigured")
-                : t("builtinTools.apiKey")
-            }
-          >
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <div className="min-w-32 flex-1">
-                <Input
-                  type="password"
-                  autoComplete="off"
-                  aria-label={t("builtinTools.keyFor", { tool: title })}
-                  value={secret}
-                  onChange={(event) => setSecret(event.target.value)}
-                />
-              </div>
-              <Button
-                size="sm"
-                type="button"
-                disabled={!secret}
-                onClick={() => void act("save_key")}
-              >
-                {t("builtinTools.saveKey")}
-              </Button>
-              {configured ? (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  type="button"
-                  onClick={() => void act("delete_key")}
-                >
-                  {t("builtinTools.clearKey")}
-                </Button>
-              ) : null}
-            </div>
-          </Field>
-        ) : null}
-        {message ? (
-          <p role="status" className="text-xs text-text-secondary">
-            {message}
-          </p>
-        ) : null}
-        {error ? <FormMessage tone="error">{error}</FormMessage> : null}
-      </fieldset>
-    </Panel>
-  );
+  switch (searchPreset(base)?.label) {
+    case "DeepSeek":
+      return <DeepSeekColor size={18} />;
+    case "Exa":
+    case "Exa (EU)":
+      return <ExaColor size={18} />;
+    case "Tavily":
+      return <TavilyColor size={18} />;
+    default:
+      return <Search className="size-4" />;
+  }
 }
-
-export function BuiltinToolsEditor({
-  value,
-  services,
-  disabled,
-  backendDrafts,
-  onChange,
-}: {
+interface Props {
   value?: BuiltinTools;
   services: readonly RoutableService[];
   disabled: boolean;
-  backendDrafts?: BuiltinToolDrafts;
-  onChange: (value: BuiltinTools) => void;
-}) {
+  kind: BuiltinToolKind;
+  onKindChange: (kind: BuiltinToolKind) => void;
+  saving?: boolean;
+  onChange: (
+    value: BuiltinTools,
+    key?: { profile_id: string; secret: string },
+  ) => void | Promise<void>;
+}
+
+export function BuiltinToolsEditor(props: Props) {
+  return <ToolServices key={props.kind} {...props} />;
+}
+
+function ToolServices({
+  value,
+  services,
+  disabled,
+  saving,
+  kind,
+  onKindChange,
+  onChange,
+}: Props) {
   const t = useT();
-  const id = useId();
-  const [localDrafts] = useState<BuiltinToolDrafts>(() => new Map());
-  const testHintId = `${id}-test-hint`;
   const tools = value ?? defaultBuiltinTools();
+  const tool = tools[kind];
+  const profiles = toolProfiles(tool);
+  const activeID = tool.profile_id ?? profiles[0]?.id;
+  const search = kind === "web_search";
+  const title = t(`builtinTools.${kind}`);
+  const Icon = search ? Search : ImageDown;
+  const [editing, setEditing] = useState<BuiltinToolProfile | "new">();
+  const [deleting, setDeleting] = useState<BuiltinToolProfile>();
+  const [testing, setTesting] = useState<BuiltinToolProfile>();
+  const [running, setRunning] = useState<string>();
+  const [result, setResult] = useState<{
+    id: string;
+    message: string;
+    error: boolean;
+  }>();
+  const [keys, setKeys] = useState<Record<string, boolean | null>>({});
+  const missingKey = (profile: BuiltinToolProfile) =>
+    profile.backend === "external" && keys[profile.id] !== true;
+  const currentProfile = profiles.find((profile) => profile.id === activeID);
+  // Check each external key only when entering the list or changing its IDs.
+  const externalIDs = profiles
+    .filter((p) => p.backend === "external")
+    .map((p) => p.id)
+    .join(",");
+  useEffect(() => {
+    if (disabled || !externalIDs) return;
+    let active = true;
+    for (const profile_id of externalIDs.split(",")) {
+      void builtinToolAction(kind, "status", { profile_id })
+        .then((status) => {
+          if (active)
+            setKeys((prev) => ({
+              ...prev,
+              [profile_id]: status.configured === true,
+            }));
+        })
+        .catch(() => {
+          if (active) setKeys((prev) => ({ ...prev, [profile_id]: null }));
+        });
+    }
+    return () => {
+      active = false;
+    };
+  }, [kind, externalIDs, disabled]);
+
+  const save = async (
+    profile: BuiltinToolProfile,
+    current: boolean,
+    secret?: string,
+  ) => {
+    const profilesNext =
+      editing === "new"
+        ? [profile, ...profiles]
+        : profiles.map((p) => (p.id === editing?.id ? profile : p));
+    const selected = current || !activeID ? profile.id : activeID;
+    const cleared =
+      profile.backend === "external" &&
+      editing !== "new" &&
+      profile.id !== editing?.id &&
+      !secret;
+    const next = {
+      ...tools,
+      [kind]: profileSelection(
+        profilesNext,
+        selected,
+        tool.enabled && !(cleared && current),
+      ),
+    };
+    parseBuiltinTools(next);
+    await onChange(
+      next,
+      secret ? { profile_id: profile.id, secret } : undefined,
+    );
+    if (secret) setKeys((prev) => ({ ...prev, [profile.id]: true }));
+    setResult(undefined);
+    setEditing(undefined);
+  };
+  const remove = () => {
+    if (!deleting) return;
+    const rest = profiles.filter((p) => p.id !== deleting.id);
+    const current = activeID === deleting.id;
+    // Removing a live endpoint must never silently send traffic to a different one.
+    onChange({
+      ...tools,
+      [kind]: profileSelection(
+        rest,
+        current ? rest[0]?.id : activeID,
+        tool.enabled && !current,
+      ),
+    });
+    setDeleting(undefined);
+  };
+  const test = async (profile: BuiltinToolProfile) => {
+    setTesting(undefined);
+    setRunning(profile.id);
+    setResult(undefined);
+    try {
+      const { id, name: _, ...backend } = profile;
+      const res = await builtinToolAction(kind, "test", {
+        ...backend,
+        enabled: true,
+        profile_id: id,
+      });
+      setResult({
+        id,
+        error: false,
+        message: t("builtinTools.testPassed", { duration: res.duration_ms }),
+      });
+    } catch (err) {
+      setResult({
+        id: profile.id,
+        error: true,
+        message: err instanceof Error ? err.message : t("builtinTools.failed"),
+      });
+    } finally {
+      setRunning(undefined);
+    }
+  };
   return (
     <section
-      aria-labelledby={id}
-      className="@container/tools grid min-w-0 shrink-0 gap-2"
+      className="@container/tools flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-hidden"
+      data-testid="builtin-tools-region"
+      aria-label={t("builtinTools.title")}
     >
-      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-        <div className="flex items-center gap-1.5">
-          <h2 id={id} className="text-sm font-semibold">
-            {t("builtinTools.title")}
-          </h2>
-          <HelpPopover label={t("builtinTools.help")}>
+      <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-2">
+        <SegmentedControl
+          label={t("builtinTools.title")}
+          value={kind}
+          onValueChange={onKindChange}
+          options={[
+            {
+              value: "web_search",
+              label: t("builtinTools.web_search"),
+              icon: <Search />,
+            },
+            {
+              value: "image_generation",
+              label: t("builtinTools.image_generation"),
+              icon: <ImageDown />,
+            },
+          ]}
+        />
+        <div className="flex items-center gap-1.5 @lg/tools:ml-2">
+          <label className="flex items-center gap-2 text-xs">
+            <Switch
+              aria-label={t("builtinTools.enable", { tool: title })}
+              checked={tool.enabled}
+              disabled={
+                disabled ||
+                !currentProfile ||
+                (!tool.enabled && missingKey(currentProfile))
+              }
+              onCheckedChange={(enabled) =>
+                onChange({ ...tools, [kind]: { ...tool, enabled } })
+              }
+            />
+            {t("builtinTools.takeOver")}{" "}
+            <code className="hidden text-muted-foreground @lg/tools:inline">
+              {kind}
+            </code>
+          </label>
+          <HelpPopover
+            label={t("builtinTools.toolHelp", { tool: kind })}
+            size="wide"
+          >
             <div className="grid gap-2">
               <p>{t("builtinTools.description")}</p>
-              <pre className="whitespace-pre-wrap break-all font-mono">
-                {
-                  '{"tools":[{"type":"web_search"},{"type":"image_generation"}]}'
-                }
-              </pre>
+              <p className="font-medium">{t("builtinTools.sourceTypes")}</p>
+              <code className="break-all">
+                {search
+                  ? "web_search · web_search_preview · web_search_preview_2025_03_11 · web_search_2025_08_26"
+                  : kind}
+              </code>
+              <p>
+                {t(
+                  search
+                    ? "builtinTools.externalSearchHint"
+                    : "builtinTools.externalImagesHint",
+                )}
+              </p>
+              <p>{t("builtinTools.testHint")}</p>
             </div>
           </HelpPopover>
-          <code className="text-xs text-muted-foreground">tools[].type</code>
         </div>
-        <p id={testHintId} className="text-xs text-muted-foreground">
-          {t("builtinTools.testHint")}
-        </p>
+        <Button
+          type="button"
+          size="sm"
+          className="ml-auto"
+          disabled={disabled || profiles.length >= 100}
+          onClick={() => setEditing("new")}
+        >
+          <Plus />
+          {t("builtinTools.addService")}
+        </Button>
       </div>
-      <div className="space-y-3" data-testid="builtin-tools-region">
-        {(["web_search", "image_generation"] as const).map((kind) => (
-          <ToolEditor
-            key={kind}
-            kind={kind}
-            value={tools[kind]}
-            services={services}
-            disabled={disabled}
-            testHintId={testHintId}
-            drafts={backendDrafts ?? localDrafts}
-            onChange={(next) => onChange({ ...tools, [kind]: next })}
+      <Panel className="flex min-h-0 flex-1 flex-col">
+        {profiles.length ? (
+          <Table
+            className="table-fixed text-xs"
+            containerClassName="gutter-scroller min-h-0 flex-1 overflow-y-auto"
+            aria-label={t(
+              search
+                ? "builtinTools.searchServices"
+                : "builtinTools.imageServices",
+            )}
+          >
+            <TableHeader className="sticky top-0 z-10 bg-card">
+              <TableRow>
+                <TableHead className="pl-3">
+                  {t(
+                    search
+                      ? "builtinTools.searchServices"
+                      : "builtinTools.imageServices",
+                  )}{" "}
+                  <Badge className="ml-1 tabular-nums" variant="secondary">
+                    {profiles.length}
+                  </Badge>
+                </TableHead>
+                <TableHead className="hidden w-[23%] @2xl/tools:table-cell">
+                  {t("builtinTools.executionHelp")}
+                </TableHead>
+                <TableHead className="hidden w-[18%] @xl/tools:table-cell">
+                  {t(
+                    search
+                      ? "builtinTools.credential"
+                      : "builtinTools.modelColumn",
+                  )}
+                </TableHead>
+                <TableHead className="w-44 pr-3 text-right @lg/tools:w-48">
+                  {t("builtinTools.actions")}
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {profiles.map((profile) => {
+                const provider = services.find(
+                  (s) => s.id === profile.service_id,
+                );
+                const isExternal = profile.backend === "external";
+                const method =
+                  profile.backend === "upstream"
+                    ? "Responses"
+                    : isExternal
+                      ? t(
+                          search
+                            ? "builtinTools.externalSearch"
+                            : "builtinTools.imagesApi",
+                        )
+                      : t(
+                          search
+                            ? "builtinTools.serviceSearch"
+                            : "builtinTools.serviceImages",
+                        );
+                const status = keys[profile.id];
+                const keyText = !isExternal
+                  ? t("builtinTools.providerKey")
+                  : status === null
+                    ? t("builtinTools.keyStatusFailed")
+                    : status === undefined
+                      ? "…"
+                      : status
+                        ? t("builtinTools.savedKey")
+                        : t("builtinTools.missingKey");
+                const detail = search ? keyText : profile.model;
+                const source = isExternal
+                  ? profile.base_url
+                  : [
+                      provider?.name ?? profile.service_id,
+                      search ? profile.model : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ");
+                const selected = profile.id === activeID;
+                return (
+                  <TableRow key={profile.id}>
+                    <TableCell className="pl-3 py-3">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span className="hidden size-8 shrink-0 items-center justify-center rounded-md bg-muted text-text-secondary @sm/tools:flex">
+                          {provider ? (
+                            <ServiceKindIcon kind={provider.kind} size={18} />
+                          ) : (
+                            <ExternalToolIcon
+                              kind={kind}
+                              base={profile.base_url}
+                            />
+                          )}
+                        </span>
+                        <div className="grid min-w-0 gap-0.5">
+                          <span
+                            className="truncate text-sm font-medium"
+                            title={profile.name}
+                          >
+                            {profile.name}
+                          </span>
+                          <span
+                            className="truncate text-muted-foreground"
+                            title={source}
+                          >
+                            {source}
+                          </span>
+                          <span className="truncate text-muted-foreground @2xl/tools:hidden">
+                            {method}
+                            <span className="@xl/tools:hidden">
+                              {" "}
+                              · {detail}
+                            </span>
+                          </span>
+                          {!search && isExternal && status !== true ? (
+                            <span className="text-warning-foreground">
+                              {keyText}
+                            </span>
+                          ) : null}
+                          {running === profile.id ? (
+                            <span role="status">
+                              {t("builtinTools.testing")}
+                            </span>
+                          ) : result?.id === profile.id ? (
+                            <span
+                              role="status"
+                              className={
+                                result.error
+                                  ? "break-words whitespace-normal text-destructive"
+                                  : "whitespace-normal text-success-foreground"
+                              }
+                            >
+                              {result.message}
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+                    </TableCell>
+                    <TableCell
+                      className="hidden truncate @2xl/tools:table-cell"
+                      title={method}
+                    >
+                      {method}
+                    </TableCell>
+                    <TableCell
+                      className="hidden truncate @xl/tools:table-cell"
+                      title={detail}
+                    >
+                      {detail}
+                    </TableCell>
+                    <TableCell className="pr-3">
+                      <div className="flex items-center justify-end gap-0.5">
+                        {selected ? (
+                          <StatusBadge
+                            className="mr-2"
+                            tone={tool.enabled ? "positive" : "neutral"}
+                          >
+                            {t(
+                              tool.enabled
+                                ? "builtinTools.inUse"
+                                : "builtinTools.selected",
+                            )}
+                          </StatusBadge>
+                        ) : (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="mr-1"
+                            disabled={
+                              disabled || (tool.enabled && missingKey(profile))
+                            }
+                            onClick={() =>
+                              onChange({
+                                ...tools,
+                                [kind]: { ...tool, profile_id: profile.id },
+                              })
+                            }
+                          >
+                            {t("builtinTools.select")}
+                          </Button>
+                        )}
+                        <IconButton
+                          label={t("builtinTools.testNamed", {
+                            name: profile.name,
+                          })}
+                          disabled={
+                            disabled || !!running || missingKey(profile)
+                          }
+                          onClick={() => setTesting(profile)}
+                        >
+                          <Connect />
+                        </IconButton>
+                        <IconButton
+                          label={t("builtinTools.editNamed", {
+                            name: profile.name,
+                          })}
+                          disabled={disabled}
+                          onClick={() => setEditing(profile)}
+                        >
+                          <SquarePen />
+                        </IconButton>
+                        <IconButton
+                          label={t("builtinTools.deleteNamed", {
+                            name: profile.name,
+                          })}
+                          disabled={disabled}
+                          onClick={() => setDeleting(profile)}
+                        >
+                          <Shredder />
+                        </IconButton>
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        ) : (
+          <EmptyState
+            className="flex-1"
+            variant="page"
+            illustration={<Icon className="size-6 text-muted-foreground" />}
+            title={t("builtinTools.empty", { tool: title })}
+            description={t(
+              search ? "builtinTools.emptySearch" : "builtinTools.emptyImages",
+            )}
           />
-        ))}
-      </div>
+        )}
+      </Panel>
+      {editing ? (
+        <BuiltinToolDialog
+          kind={kind}
+          services={services}
+          disabled={disabled || !!saving}
+          initial={editing === "new" ? undefined : editing}
+          configured={editing === "new" ? false : keys[editing.id] === true}
+          profiles={profiles}
+          activeID={activeID}
+          onSave={save}
+          onClose={() => setEditing(undefined)}
+        />
+      ) : null}
+      <ConfirmDialog
+        open={!!deleting}
+        destructive
+        disabled={disabled}
+        title={t("builtinTools.deleteTitle", { name: deleting?.name })}
+        description={t(
+          tool.enabled && activeID === deleting?.id
+            ? "builtinTools.deleteActive"
+            : "builtinTools.deleteHint",
+        )}
+        confirmLabel={t("builtinTools.deleteService")}
+        onCancel={() => setDeleting(undefined)}
+        onConfirm={remove}
+      />
+      <ConfirmDialog
+        open={!!testing}
+        disabled={disabled}
+        title={t("builtinTools.testNamed", { name: testing?.name })}
+        description={t("builtinTools.testHint")}
+        confirmLabel={t("builtinTools.test")}
+        onCancel={() => setTesting(undefined)}
+        onConfirm={() => {
+          if (testing) void test(testing);
+        }}
+      />
     </section>
   );
 }

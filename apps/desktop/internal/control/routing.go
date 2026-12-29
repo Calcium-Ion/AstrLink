@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/QuantumNous/astrlink/core/contract"
 )
 
 const (
@@ -417,58 +419,13 @@ func validateBuiltinTools(value any) error {
 }
 
 func validateBuiltinTool(kind string, value any) error {
-	if kind != "web_search" && kind != "image_generation" {
-		return errors.New("invalid builtin tool kind")
+	data, err := json.Marshal(value)
+	if err != nil {
+		return err
 	}
-	config, ok := asObject(value)
-	if !ok {
-		return errors.New("invalid builtin tool")
+	var tool contract.BuiltinTool
+	if err = json.Unmarshal(data, &tool); err != nil {
+		return err
 	}
-	enabled, ok := asBool(config["enabled"])
-	if !ok {
-		return errors.New("enabled must be a boolean")
-	}
-	for key, value := range config {
-		if key == "enabled" {
-			continue
-		}
-		if _, ok := asString(value); !ok || (key != "backend" && key != "service_id" && key != "model" && key != "base_url") {
-			return errors.New("invalid builtin tool field")
-		}
-	}
-	text := func(key string) string {
-		value, _ := stringField(config, key)
-		return value
-	}
-	if _, ok := config["backend"]; !ok {
-		return errors.New("backend is required")
-	}
-	if text("service_id") != "" {
-		if err := recoveryPathID(text("service_id")); err != nil {
-			return err
-		}
-	}
-	backend := text("backend")
-	switch {
-	case !slices.Contains([]string{"", "upstream", "external", "service_images", "service_search"}, backend),
-		backend == "service_images" && kind != "image_generation",
-		backend == "service_search" && kind != "web_search":
-		return errors.New("invalid builtin backend")
-	}
-	if runeCount(text("model")) > 256 || hasControl(text("model")) {
-		return errors.New("invalid tool model")
-	}
-	if baseURL := text("base_url"); baseURL != "" {
-		parsed, err := url.Parse(baseURL)
-		if err != nil || len(baseURL) > 2048 || (parsed.Scheme != "http" && parsed.Scheme != "https") ||
-			parsed.Hostname() == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || strings.HasSuffix(baseURL, "?") {
-			return errors.New("invalid tool API URL")
-		}
-	}
-	if enabled && (backend == "" ||
-		((backend == "upstream" || backend == "service_images" || backend == "service_search") && (text("service_id") == "" || text("model") == "")) ||
-		(backend == "external" && (text("base_url") == "" || (kind == "image_generation" && text("model") == "")))) {
-		return errors.New("tool configuration is incomplete")
-	}
-	return nil
+	return tool.Validate(kind)
 }

@@ -49,6 +49,7 @@ type searchSettings struct {
 		BlockedDomains []string `json:"blocked_domains"`
 	} `json:"filters"`
 	ExternalWebAccess json.RawMessage `json:"external_web_access"`
+	IndexedWebAccess  json.RawMessage `json:"indexed_web_access"`
 }
 
 type searchResponse struct {
@@ -101,7 +102,7 @@ func (handler *Handler) serveSearch(writer http.ResponseWriter, request *http.Re
 	}
 	var config contract.BuiltinTool
 	if settings.BuiltinTools != nil {
-		config = settings.BuiltinTools.WebSearch
+		config = settings.BuiltinTools.For("web_search")
 	}
 	ref := codexTurnFromHeader(request.Header)
 	if ref.sessionID == "" {
@@ -505,8 +506,8 @@ func searchPages(result builtintools.Result) ([]searchPage, string) {
 }
 
 // searchOptions maps web.run settings onto the hosted web_search options the
-// built-in executor understands. A search API searches the live web even when
-// Codex asks for cached results only.
+// built-in executor understands. Preserve cache requests for APIs that can
+// restrict their searches or page reads to the index.
 func searchOptions(settings searchSettings) builtintools.Object {
 	options := builtintools.Object{}
 	switch settings.SearchContextSize {
@@ -523,9 +524,13 @@ func searchOptions(settings searchSettings) builtintools.Object {
 	if len(filters) != 0 {
 		options["filters"] = filters
 	}
-	var live bool
-	if json.Unmarshal(settings.ExternalWebAccess, &live) == nil {
-		options["external_web_access"] = live
+	var access any
+	_ = json.Unmarshal(settings.ExternalWebAccess, &access)
+	switch {
+	case string(settings.IndexedWebAccess) == "true" || access == "cached" || access == false:
+		options["external_web_access"] = false
+	case access == true:
+		options["external_web_access"] = true
 	}
 	return options
 }

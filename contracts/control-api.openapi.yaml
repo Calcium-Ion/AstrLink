@@ -2669,6 +2669,10 @@ paths:
         in: path
         required: true
         schema: { type: string, enum: [web_search, image_generation] }
+      - name: profile_id
+        in: query
+        description: Select a service within this tool. Omit or use legacy for the original single-service key.
+        schema: { $ref: "#/components/schemas/BuiltinToolProfileID" }
     get:
       x-astrlink-role: operator
       operationId: getBuiltinToolCredentialStatus
@@ -2684,7 +2688,7 @@ paths:
     put:
       x-astrlink-role: operator
       operationId: putBuiltinToolCredential
-      summary: Save a tool API key independently of routing settings.
+      summary: Save a tool key on its own or atomically with a profile update.
       requestBody:
         required: true
         content:
@@ -2694,6 +2698,9 @@ paths:
               additionalProperties: false
               required: [secret]
               properties:
+                tool:
+                  $ref: "#/components/schemas/BuiltinTool"
+                  description: Optionally replace the settings of this kind in the same transaction. The profile_id query parameter must identify an external service in profiles.
                 secret:
                   {
                     type: string,
@@ -5574,12 +5581,37 @@ components:
           items:
             $ref: "#/components/schemas/ChannelBindingEvent"
         has_more: { type: boolean }
+    BuiltinToolProfileID:
+      type: string
+      pattern: "^[a-z][a-z0-9_-]{2,95}$"
+    BuiltinToolProfile:
+      type: object
+      additionalProperties: false
+      required: [id, name, backend]
+      properties:
+        id: { $ref: "#/components/schemas/BuiltinToolProfileID" }
+        name: { type: string, minLength: 1, maxLength: 96 }
+        backend:
+          {
+            type: string,
+            enum: [upstream, external, service_images, service_search],
+          }
+        service_id: { type: string }
+        model: { type: string, maxLength: 256 }
+        base_url: { type: string, maxLength: 2048, format: uri }
     BuiltinTool:
       type: object
       additionalProperties: false
       required: [enabled, backend]
       properties:
         enabled: { type: boolean, default: false }
+        profile_id: { $ref: "#/components/schemas/BuiltinToolProfileID" }
+        profiles:
+          type: array
+          minItems: 1
+          maxItems: 100
+          description: Complete services with unique IDs. Select one by profile_id even while disabled. Leave backend empty and omit service_id, model and base_url at the top level. A single test may specify a backend and profile_id without profiles.
+          items: { $ref: "#/components/schemas/BuiltinToolProfile" }
         backend:
           {
             type: string,
@@ -5588,7 +5620,7 @@ components:
         service_id: { type: string }
         model: { type: string, maxLength: 256 }
         base_url: { type: string, maxLength: 2048, format: uri }
-      description: Upstream execution requires an enabled native Responses provider and an executor model that supports the hosted tool; the executor chooses the image model. service_images (image generation only) calls the OpenAI Images API of an enabled newapi, openai or openai_compatible provider with its own credential; model is the image model. service_search (web search only) calls the /alpha/search API of an enabled codex_subscription or newapi provider with its own credential; model names the search model. External search uses Tavily, and a DeepSeek base URL switches to its search and fetch endpoints automatically; external images use OpenAI Images with a configured model. Credentials are stored separately. Enabled configurations require the selected backend's fields.
+      description: Upstream execution requires an enabled native Responses provider and an executor model that supports the hosted tool; the executor chooses the image model. service_images (image generation only) calls the OpenAI Images API of an enabled newapi, openai or openai_compatible provider with its own credential; model is the image model. service_search (web search only) calls the /alpha/search API of an enabled codex_subscription or newapi provider with its own credential; model names the search model. External search recognizes api.exa.ai and api.eu.exa.ai for Exa search and contents, api.deepseek.com for DeepSeek search and fetch, and api.keenable.ai for authenticated Keenable /v1/search and /v1/fetch. Other URLs use the Tavily-compatible API. External images use OpenAI Images with a configured model. Credentials are stored separately. Enabled configurations require the selected backend's fields.
     BuiltinTools:
       type: object
       additionalProperties: false

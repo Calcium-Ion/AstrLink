@@ -40,7 +40,13 @@ func (store *Store) GetRoutingSettings(ctx context.Context) (contract.RoutingSet
 	return settings, nil
 }
 
-func (store *Store) UpdateRoutingSettings(ctx context.Context, settings contract.RoutingSettings) (err error) {
+func (store *Store) UpdateRoutingSettings(ctx context.Context, settings contract.RoutingSettings) error {
+	return store.UpdateRoutingSettingsWithToolKey(ctx, settings, "", nil)
+}
+
+// UpdateRoutingSettingsWithToolKey commits the profile and its separately
+// sealed credential in the same transaction, including removal of old keys.
+func (store *Store) UpdateRoutingSettingsWithToolKey(ctx context.Context, settings contract.RoutingSettings, credentialID string, secret []byte) (err error) {
 	tx, err := store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -51,6 +57,17 @@ func (store *Store) UpdateRoutingSettings(ctx context.Context, settings contract
 	}
 	document, err := json.Marshal(settings)
 	if err != nil {
+		return err
+	}
+	if credentialID != "" {
+		if !toolCredentialIDs(settings.BuiltinTools)[credentialID] {
+			return fmt.Errorf("%w: credential belongs to no external tool", storage.ErrInvalidArgument)
+		}
+		if err = store.putToolCredential(ctx, tx, credentialID, secret); err != nil {
+			return err
+		}
+	}
+	if err = removeUnusedToolCredentials(ctx, tx, settings.BuiltinTools); err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE routing_settings SET document_json = ? WHERE id = 1`, string(document))

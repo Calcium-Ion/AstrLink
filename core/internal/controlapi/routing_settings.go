@@ -43,6 +43,11 @@ func (handler *Handler) routingSettingsResource(writer http.ResponseWriter, requ
 			writeError(writer, http.StatusUnprocessableEntity, "invalid_routing_settings", "patch must change at least one field")
 			return
 		}
+		// A stale provider in an unchanged tool must not block switching the other.
+		var previous contract.BuiltinTools
+		if settings.BuiltinTools != nil {
+			previous = *settings.BuiltinTools
+		}
 		for key, raw := range patch {
 			var destination any
 			switch key {
@@ -123,7 +128,7 @@ func (handler *Handler) routingSettingsResource(writer http.ResponseWriter, requ
 			writeError(writer, http.StatusUnprocessableEntity, "invalid_routing_settings", err.Error())
 			return
 		}
-		if _, ok := patch["builtin_tools"]; ok && !handler.toolProvidersUsable(writer, request, settings.BuiltinTools) {
+		if _, ok := patch["builtin_tools"]; ok && !handler.toolProvidersUsable(writer, request, previous, settings.BuiltinTools) {
 			return
 		}
 		if err := handler.routingSettings.UpdateRoutingSettings(request.Context(), settings); err != nil {
@@ -145,7 +150,7 @@ func (handler *Handler) routingSettingsResource(writer http.ResponseWriter, requ
 // always be turned off. Whether the provider is enabled and connected is left
 // to each call. Each refusal has its own code, which the desktop shows in the
 // operator's language.
-func (handler *Handler) toolProvidersUsable(writer http.ResponseWriter, request *http.Request, tools *contract.BuiltinTools) bool {
+func (handler *Handler) toolProvidersUsable(writer http.ResponseWriter, request *http.Request, previous contract.BuiltinTools, tools *contract.BuiltinTools) bool {
 	if tools == nil {
 		return true
 	}
@@ -154,10 +159,14 @@ func (handler *Handler) toolProvidersUsable(writer http.ResponseWriter, request 
 		tool                             contract.BuiltinTool
 		serves                           func(contract.ServiceKind) bool
 	}{
-		{"image_generation", "image", "service_images", "the selected provider has no Images API. Pick an OpenAI, OpenAI-compatible, New API or MiniMax provider, or use the upstream backend with a Codex subscription.", tools.ImageGeneration, contract.BuiltinImagesServiceKind},
-		{"web_search", "search", "service_search", "the selected provider has no search API. Pick a Codex subscription or New API provider.", tools.WebSearch, contract.BuiltinSearchServiceKind},
+		{"image_generation", "image", "service_images", "the selected provider has no Images API. Pick an OpenAI, OpenAI-compatible, New API or MiniMax provider, or use the upstream backend with a Codex subscription.", tools.For("image_generation"), contract.BuiltinImagesServiceKind},
+		{"web_search", "search", "service_search", "the selected provider has no search API. Pick a Codex subscription or New API provider.", tools.For("web_search"), contract.BuiltinSearchServiceKind},
 	} {
 		if !check.tool.Enabled || check.tool.Backend != check.backend {
+			continue
+		}
+		before := previous.For(check.kind)
+		if before.Enabled && before.Backend == check.backend && before.ServiceID == check.tool.ServiceID && before.ProfileID == check.tool.ProfileID && before.Model == check.tool.Model {
 			continue
 		}
 		record, err := handler.serviceStore.GetService(request.Context(), check.tool.ServiceID)

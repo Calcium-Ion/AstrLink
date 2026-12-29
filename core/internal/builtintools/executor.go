@@ -43,9 +43,10 @@ type Result struct {
 }
 
 type Executor struct {
-	Secrets secretstore.SecretStore
-	Client  *http.Client
-	Native  func(context.Context, contract.BuiltinTool, Object) (Object, error)
+	profileID string // Set on the per-invocation copy in Execute.
+	Secrets   secretstore.SecretStore
+	Client    *http.Client
+	Native    func(context.Context, contract.BuiltinTool, Object) (Object, error)
 	// Images posts to a configured provider's Images API path with that
 	// provider's own credential, proxy and header policy.
 	Images func(ctx context.Context, config contract.BuiltinTool, path, contentType string, body io.Reader) (Object, error)
@@ -79,6 +80,8 @@ func (executor Executor) Execute(ctx context.Context, config contract.BuiltinToo
 	if err := config.Validate(call.Kind); err != nil {
 		return Result{}, err
 	}
+	config = config.Selected()
+	executor.profileID = config.ProfileID
 	if !config.Enabled {
 		return Result{}, fmt.Errorf("tool is disabled")
 	}
@@ -124,16 +127,20 @@ func (executor Executor) request(ctx context.Context, kind, base, path, contentT
 	if executor.Secrets == nil {
 		return nil, fmt.Errorf("tool credential store is unavailable")
 	}
-	secret, err := executor.Secrets.Get(ctx, secretstore.Ref("local://builtin-tool/"+kind))
-	if err != nil {
+	secret, err := executor.Secrets.Get(ctx, secretstore.Ref("local://builtin-tool/"+contract.BuiltinToolCredentialID(kind, executor.profileID)))
+	defer clear(secret)
+	if err != nil || len(bytes.TrimSpace(secret)) == 0 {
 		return nil, fmt.Errorf("tool API key is unavailable")
 	}
-	defer clear(secret)
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(base, "/")+path, body)
 	if err != nil {
 		return nil, fmt.Errorf("invalid tool API URL")
 	}
-	request.Header.Set("Authorization", "Bearer "+string(secret))
+	if kind == "web_search" && strings.EqualFold(request.URL.Hostname(), keenableHost) {
+		request.Header.Set("X-API-Key", string(secret))
+	} else {
+		request.Header.Set("Authorization", "Bearer "+string(secret))
+	}
 	request.Header.Set("Content-Type", contentType)
 	request.Header.Set("User-Agent", "")
 	client := executor.Client
@@ -164,10 +171,6 @@ func (executor Executor) request(ctx context.Context, kind, base, path, contentT
 	return result, nil
 }
 
-func (executor Executor) jsonRequest(ctx context.Context, kind string, config contract.BuiltinTool, path string, body Object) (Object, error) {
-	return executor.request(ctx, kind, config.BaseURL, path, "application/json", strings.NewReader(Text(body)))
-}
-
 func (executor Executor) imageRequest(ctx context.Context, config contract.BuiltinTool, path, contentType string, body io.Reader) (Object, error) {
 	if config.Backend != "service_images" {
 		return executor.request(ctx, "image_generation", config.BaseURL, path, contentType, body)
@@ -190,183 +193,6 @@ func checkOptions(options Object, allowed string) error {
 func publicURL(raw string) bool {
 	u, err := url.Parse(raw)
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" && u.User == nil
-}
-
-// deepSeekSearchBase reports whether the external search backend is DeepSeek's tools API.
-func deepSeekSearchBase(base string) bool {
-	u, err := url.Parse(strings.TrimRight(base, "/"))
-	if err != nil {
-		return false
-	}
-	host := strings.ToLower(u.Hostname())
-	return host == "api.deepseek.com" || strings.HasSuffix(host, ".api.deepseek.com")
-}
-
-// deepSeekDomainQuery folds domain filters into query using site: syntax,
-// which is the only form DeepSeek honours.
-func deepSeekDomainQuery(query string, filters Object) string {
-	add := func(raw any) {
-		if domain := strings.TrimSpace(String(raw)); domain != "" {
-			query += " " + domain
-		}
-	}
-	if allowed := Array(filters["allowed_domains"]); len(allowed) > 0 {
-		sites := make([]string, 0, len(allowed))
-		for _, raw := range allowed {
-			if domain := strings.TrimSpace(String(raw)); domain != "" {
-				sites = append(sites, "site:"+domain)
-			}
-		}
-		if len(sites) > 0 {
-			add(strings.Join(sites, " OR "))
-		}
-	}
-	for _, raw := range Array(filters["blocked_domains"]) {
-		if domain := strings.TrimSpace(String(raw)); domain != "" {
-			add("-site:" + domain)
-		}
-	}
-	return query
-}
-
-// deepSeekSearchURL completes an API or version root with /v1/tools.
-func deepSeekSearchURL(base string) string {
-	u, err := url.Parse(strings.TrimRight(base, "/"))
-	if err != nil {
-		return base
-	}
-	switch strings.TrimRight(u.Path, "/") {
-	case "", "/v1":
-		u.Path = "/v1/tools"
-	default:
-		return base
-	}
-	return u.String()
-}
-
-func (executor Executor) search(ctx context.Context, config contract.BuiltinTool, call Invocation) (Result, error) {
-	// Codex declares search_content_types for image-capable models and
-	// indexed_web_access in its indexed mode. Tavily searches the live web
-	// for every request, including Codex's default cached-only mode.
-	if err := checkOptions(call.Options, "type search_context_size filters external_web_access indexed_web_access search_content_types user_location"); err != nil {
-		return Result{}, err
-	}
-	if call.Options["user_location"] != nil {
-		return Result{}, fmt.Errorf("Tavily backend does not support precise user_location")
-	}
-	deepSeek := deepSeekSearchBase(config.BaseURL)
-	if deepSeek {
-		config.BaseURL = deepSeekSearchURL(config.BaseURL)
-	}
-	action := String(call.Arguments["action"])
-	if action == "" {
-		action = "search"
-	}
-	payload := Object{}
-	path := "/search"
-	switch action {
-	case "search":
-		query := String(call.Arguments["query"])
-		if strings.TrimSpace(query) == "" {
-			return Result{}, fmt.Errorf("search query is required")
-		}
-		payload = Object{"query": query, "max_results": 5, "include_raw_content": true, "include_answer": false, "search_depth": "basic"}
-		if call.Options["search_context_size"] == "high" {
-			payload["max_results"] = 10
-			payload["search_depth"] = "advanced"
-		}
-		filters := Map(call.Options["filters"])
-		if err := checkOptions(filters, "allowed_domains blocked_domains"); err != nil {
-			return Result{}, err
-		}
-		if deepSeek {
-			// DeepSeek takes domain filters in the query, not as fields.
-			query = deepSeekDomainQuery(query, filters)
-			payload = Object{"query": query, "count": 5, "need_content": true}
-			if call.Options["search_context_size"] == "high" {
-				payload["count"] = 10
-			}
-		} else {
-			if value := filters["allowed_domains"]; value != nil {
-				payload["include_domains"] = value
-			}
-			if value := filters["blocked_domains"]; value != nil {
-				payload["exclude_domains"] = value
-			}
-		}
-	case "open", "find":
-		raw := String(call.Arguments["url"])
-		if !publicURL(raw) {
-			return Result{}, fmt.Errorf("a public HTTP(S) page URL is required")
-		}
-		path = "/extract"
-		payload = Object{"urls": []string{raw}, "format": "text"}
-		if deepSeek {
-			path = "/fetch"
-			payload = Object{"url": raw}
-		}
-	default:
-		return Result{}, fmt.Errorf("unsupported search action")
-	}
-	response, err := executor.jsonRequest(ctx, "web_search", config, path, payload)
-	if err != nil {
-		return Result{}, err
-	}
-	if deepSeek && action != "search" {
-		// DeepSeek returns one page; present it as a result list.
-		content := String(response["content"])
-		if content == "" {
-			return Result{}, fmt.Errorf("page extraction returned no usable content")
-		}
-		response = Object{"results": []any{Object{"url": call.Arguments["url"], "title": String(response["title"]), "content": content}}}
-	}
-	if _, ok := response["results"].([]any); !ok {
-		return Result{}, fmt.Errorf("search backend returned invalid results")
-	}
-	sources := []Object{}
-	records := []Object{}
-	for _, raw := range Array(response["results"]) {
-		item := Map(raw)
-		address := String(item["url"])
-		if !publicURL(address) {
-			continue
-		}
-		content := String(item["raw_content"])
-		if content == "" {
-			content = String(item["content"])
-		}
-		if action == "find" {
-			pattern := String(call.Arguments["pattern"])
-			if pattern == "" {
-				return Result{}, fmt.Errorf("find pattern is required")
-			}
-			at := strings.Index(strings.ToLower(content), strings.ToLower(pattern))
-			if at < 0 {
-				content = "Pattern not found in retrieved page."
-			} else {
-				start := max(0, at-250)
-				end := min(len(content), at+len(pattern)+500)
-				content = content[start:end]
-			}
-		}
-		if len(content) > 32000 {
-			content = string([]rune(content)[:min(len([]rune(content)), 8000)])
-		}
-		sources = append(sources, Object{"type": "url", "url": address, "title": String(item["title"])})
-		records = append(records, Object{"url": address, "title": String(item["title"]), "content": content})
-	}
-	if action != "search" && len(records) == 0 {
-		return Result{}, fmt.Errorf("page extraction returned no usable content")
-	}
-	wireAction := Object{"type": "search", "query": call.Arguments["query"], "sources": sources}
-	if action == "open" {
-		wireAction = Object{"type": "open_page", "url": call.Arguments["url"]}
-	}
-	if action == "find" {
-		wireAction = Object{"type": "find_in_page", "url": call.Arguments["url"], "pattern": call.Arguments["pattern"]}
-	}
-	item := Object{"id": ID("ws_"), "type": "web_search_call", "status": "completed", "action": wireAction}
-	return Result{Items: []Object{item}, Output: Text(Object{"results": records, "citation_instruction": "Cite sources using their exact URL in Markdown links."}), Sources: sources, Usage: Map(response["usage"])}, nil
 }
 
 // serviceSearch runs one search, open or find through a provider's own search

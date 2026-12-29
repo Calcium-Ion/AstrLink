@@ -13,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/QuantumNous/astrlink/core/contract"
 	desktopbridge "github.com/QuantumNous/astrlink/desktop/internal/bridge"
 )
 
@@ -1010,8 +1011,33 @@ func (r Routing) BuiltinToolAction(ctx context.Context, kind, action string, inp
 		}
 	}
 	var body any
-	if present(input) {
+	if action == "test" {
 		body = input
+	} else if present(input) {
+		var credential struct {
+			ProfileID string                `json:"profile_id"`
+			Secret    string                `json:"secret"`
+			Tool      *contract.BuiltinTool `json:"tool,omitempty"`
+		}
+		if err := json.Unmarshal(input, &credential); err != nil {
+			return nil, err
+		}
+		if credential.ProfileID != "" {
+			if !contract.ValidBuiltinToolCredentialID(contract.BuiltinToolCredentialID(kind, credential.ProfileID)) {
+				return nil, errors.New("invalid tool profile ID")
+			}
+			suffix += "?profile_id=" + credential.ProfileID
+		}
+		if action == "save_key" {
+			payload := map[string]any{"secret": credential.Secret}
+			if credential.Tool != nil {
+				if err := credential.Tool.Validate(kind); err != nil {
+					return nil, err
+				}
+				payload["tool"] = credential.Tool
+			}
+			body = payload
+		}
 	}
 	response, err := r.send(ctx, method, "/control/v1/builtin-tools/"+kind+"/"+suffix, body, "")
 	if err != nil {

@@ -376,6 +376,59 @@ describe("web command transport", () => {
       { language: "ja" },
     ],
     [
+      "builtin_tool_action",
+      {
+        kind: "web_search",
+        action: "save_key",
+        input: {
+          profile_id: "search_one",
+          secret: "test-key",
+          tool: {
+            enabled: true,
+            backend: "",
+            profile_id: "search_one",
+            profiles: [
+              {
+                id: "search_one",
+                name: "Exa",
+                backend: "external",
+                base_url: "https://api.exa.ai",
+              },
+            ],
+          },
+        },
+      },
+      "PUT",
+      "/control/v1/builtin-tools/web_search/credential?profile_id=search_one",
+      {
+        secret: "test-key",
+        tool: {
+          enabled: true,
+          backend: "",
+          profile_id: "search_one",
+          profiles: [
+            {
+              id: "search_one",
+              name: "Exa",
+              backend: "external",
+              base_url: "https://api.exa.ai",
+            },
+          ],
+        },
+      },
+    ],
+    [
+      "builtin_tool_action",
+      {
+        kind: "image_generation",
+        action: "status",
+        input: { profile_id: "search_one" },
+      },
+      "GET",
+      "/control/v1/builtin-tools/image_generation/credential?profile_id=search_one",
+      undefined,
+    ],
+    [
       "plugin_action",
       { action: "stats", key: "powercontext", input: { days: 7 } },
       "GET",
