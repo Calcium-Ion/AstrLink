@@ -172,11 +172,63 @@ async function add(name: string, search: boolean) {
   const title = search ? "网页搜索" : "图片生成";
   await click("添加服务");
   await enter("服务名称", name);
-  if (search) await choose("网页搜索提供商", name);
-  else await enter("图片生成绘图模型", name);
+  if (search) {
+    await click(name === "Exa (EU)" ? "Exa" : name);
+    if (name === "Exa (EU)") await click("欧盟");
+  } else await enter("图片生成绘图模型", name);
   await enter(title + " API 密钥", "key-" + name);
   await close("保存服务");
 }
+it("offers five direct provider choices and keeps the region, custom address and edited name in the draft", async () => {
+  const { changed } = await renderTools();
+  await click("添加服务");
+  const picker = document.querySelector(
+    '[role="radiogroup"][aria-label="网页搜索提供商"]',
+  )!;
+  expect(
+    [...picker.querySelectorAll('[role="radio"]')].map((el) =>
+      el.getAttribute("aria-label"),
+    ),
+  ).toEqual(["Tavily", "Exa", "DeepSeek", "Keenable", "自定义"]);
+  expect(field("服务名称")?.value).toBe("Tavily");
+  await click("Exa", picker);
+  expect(field("网页搜索 API 地址")?.value).toBe("https://api.exa.ai");
+  await enter("网页搜索 API 密钥", "draft-key");
+  await click("欧盟");
+  expect(field("网页搜索 API 密钥")?.value).toBe("");
+  expect(field("网页搜索 API 地址")?.value).toBe("https://api.eu.exa.ai");
+  expect(field("服务名称")?.value).toBe("Exa (EU)");
+  await enter("服务名称", "工作搜索");
+  await click("自定义", picker);
+  await enter("网页搜索 API 地址", "https://search.example/web");
+  await click("Exa", picker);
+  expect(field("网页搜索 API 地址")?.value).toBe("https://api.eu.exa.ai");
+  await click("默认");
+  expect(field("网页搜索 API 地址")?.value).toBe("https://api.exa.ai");
+  await click("自定义", picker);
+  expect(field("网页搜索 API 地址")?.value).toBe("https://search.example/web");
+  expect(field("服务名称")?.value).toBe("工作搜索");
+  await close("取消");
+  expect(changed).not.toHaveBeenCalled();
+  expect(action).not.toHaveBeenCalled();
+});
+it("suggests distinct names without renaming an existing service", async () => {
+  await renderTools({
+    ...defaultBuiltinTools(),
+    web_search: {
+      enabled: false,
+      backend: "external",
+      base_url: "https://api.tavily.com",
+    },
+  });
+  await click("添加服务");
+  expect(field("服务名称")?.value).toBe("Tavily 2");
+  await close("取消");
+  await click("编辑 Tavily");
+  await click("DeepSeek");
+  expect(field("服务名称")?.value).toBe("Tavily");
+  await close("取消");
+});
 it("keeps named external credentials separate across switches, enablement and reloads", async () => {
   const { changed, latest, credentials } = await renderTools();
   expect(container.textContent).toContain("还没有网页搜索服务");
@@ -244,7 +296,7 @@ it("migrates legacy search on edit and never uses an existing key at a new addre
   expect(latest().web_search.profile_id).toBe("legacy");
   expect(credentials).not.toHaveBeenCalled();
   await click("编辑 Exa 1");
-  await choose("网页搜索提供商", "DeepSeek");
+  await click("DeepSeek");
   await click("保存服务");
   expect(document.body.textContent).toContain("请为此地址填写 API 密钥");
   expect(changed).toHaveBeenCalledTimes(1);
@@ -321,14 +373,14 @@ it("filters Codex and New API providers, keeps per-backend drafts and discards u
   await click("添加服务");
   await enter("服务名称", "团队");
   await enter("网页搜索 API 密钥", "unsaved");
-  await choose("网页搜索执行方", "提供商的搜索 API");
+  await click("提供商接口");
   const options = await choose("网页搜索提供商", "CodexCodex 团队");
   expect(options.join(" ")).toContain("主站");
   expect(options.join(" ")).not.toContain("Claude");
   await enter("网页搜索执行模型", "gpt-5.6-sol");
-  await choose("网页搜索执行方", "外部搜索 API");
+  await click("外部 API");
   expect(field("网页搜索 API 密钥")?.value).toBe("unsaved");
-  await choose("网页搜索执行方", "提供商的搜索 API");
+  await click("提供商接口");
   expect(field("网页搜索执行模型")?.value).toBe("gpt-5.6-sol");
   expect(changed).not.toHaveBeenCalled();
   await close("保存服务");
@@ -352,14 +404,14 @@ it("keeps chat and image models separate, including the MiniMax suggestions", as
   await click("图片生成");
   await click("编辑 newapi_main");
   expect(field("图片生成执行模型")?.value).toBe("gpt-5");
-  await choose("图片生成执行方", "提供商的 Images API");
+  await click("提供商接口");
   const options = await choose("图片生成提供商", "主站");
   expect(options.join(" ")).toContain("绘图站");
   expect(options.join(" ")).not.toContain("Claude");
   await enter("图片生成绘图模型", "gpt-image-1");
-  await choose("图片生成执行方", "Responses · image_generation");
+  await click("Responses");
   expect(field("图片生成执行模型")?.value).toBe("gpt-5");
-  await choose("图片生成执行方", "提供商的 Images API");
+  await click("提供商接口");
   expect(field("图片生成绘图模型")?.value).toBe("gpt-image-1");
   expect(changed).not.toHaveBeenCalled();
   await close("保存服务");

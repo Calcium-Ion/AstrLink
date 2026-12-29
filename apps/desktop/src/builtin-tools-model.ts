@@ -192,20 +192,32 @@ function validateBackend(
     throw Error("builtin tool configuration is incomplete");
 }
 
+export const exaDefault = {
+  id: "exa",
+  label: "Exa",
+  value: "https://api.exa.ai",
+} as const;
 export const searchPresets = [
-  { label: "Tavily", value: "https://api.tavily.com" },
-  { label: "Exa", value: "https://api.exa.ai" },
-  { label: "Exa (EU)", value: "https://api.eu.exa.ai" },
-  { label: "DeepSeek", value: "https://api.deepseek.com" },
-  { label: "Keenable", value: "https://api.keenable.ai" },
-];
+  { id: "tavily", label: "Tavily", value: "https://api.tavily.com" },
+  exaDefault,
+  { id: "deepseek", label: "DeepSeek", value: "https://api.deepseek.com" },
+  { id: "keenable", label: "Keenable", value: "https://api.keenable.ai" },
+] as const;
+export const exaEurope = {
+  id: "exa",
+  label: "Exa (EU)",
+  value: "https://api.eu.exa.ai",
+} as const;
 
+// The endpoint is the source of truth, including hand-edited URLs and
+// settings saved before the provider picker existed.
 export function searchPreset(base?: string) {
   if (!base) return undefined;
   try {
     const host = new URL(base).hostname;
+    if ("https://" + host === exaEurope.value) return exaEurope;
     if (host.endsWith(".api.deepseek.com"))
-      return searchPresets.find((p) => p.label === "DeepSeek");
+      return searchPresets.find((p) => p.id === "deepseek");
     return searchPresets.find((p) => p.value === "https://" + host);
   } catch {
     return undefined;

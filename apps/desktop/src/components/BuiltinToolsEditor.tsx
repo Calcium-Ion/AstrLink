@@ -5,19 +5,13 @@ import {
   parseBuiltinTools,
   profileSelection,
   toolProfiles,
-  searchPreset,
   type BuiltinToolProfile,
   type BuiltinToolKind,
   type BuiltinTools,
 } from "@/builtin-tools-model";
 import type { RoutableService } from "@/service-model";
 import { useT } from "@/i18n";
-import {
-  DeepSeekColor,
-  ExaColor,
-  TavilyColor,
-  OpenAIMono,
-} from "./brand-icons";
+import { ExternalToolIcon } from "./ExternalToolIcon";
 import { BuiltinToolDialog } from "./BuiltinToolDialog";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { EmptyState } from "./EmptyState";
@@ -40,31 +34,6 @@ import {
   TableRow,
 } from "./ui/table";
 
-function ExternalToolIcon({
-  kind,
-  base,
-}: {
-  kind: BuiltinToolKind;
-  base?: string;
-}) {
-  if (kind === "image_generation")
-    return base && new URL(base).hostname === "api.openai.com" ? (
-      <OpenAIMono size={18} />
-    ) : (
-      <ImageDown className="size-4" />
-    );
-  switch (searchPreset(base)?.label) {
-    case "DeepSeek":
-      return <DeepSeekColor size={18} />;
-    case "Exa":
-    case "Exa (EU)":
-      return <ExaColor size={18} />;
-    case "Tavily":
-      return <TavilyColor size={18} />;
-    default:
-      return <Search className="size-4" />;
-  }
-}
 interface Props {
   value?: BuiltinTools;
   services: readonly RoutableService[];
