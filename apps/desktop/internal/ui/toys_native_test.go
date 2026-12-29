@@ -92,7 +92,10 @@ func TestImportLegacyPetMemoBeforeStartToys(t *testing.T) {
 		t.Fatal("expected foreground window before pet startup")
 	}
 	ctx := bridge.ContextWithCaller(t.Context(), bridge.Caller{Label: host.MainLabel})
-	today := time.Now().Format(time.DateOnly)
+	// Global pointer samples and local clicks must use the same clock.
+	// Otherwise an early sample can make the right click look stale.
+	m.Clock.SetWallTime(time.Now())
+	today := m.Clock.WallTime().Format(time.DateOnly)
 	raw := `{"day":"` + today + `","client":"codex","quiet":true,"pats":4,"replies":5,"spot":{"x":0.25,"y":0.5}}`
 	if ok, err := (Toys{a}).ImportLegacyPetMemo(ctx, raw); !ok || err != nil {
 		t.Fatal(ok, err)
@@ -102,7 +105,7 @@ func TestImportLegacyPetMemoBeforeStartToys(t *testing.T) {
 		t.Fatal(memo, err)
 	}
 	run(func() {
-		a.startToys(shell.Context())
+		a.startToys(shell.Context(), m.Clock.WallTime)
 		a.toys.Load().Apply()
 	})
 	panel := m.Surface("id:toy-root")

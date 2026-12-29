@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/QuantumNous/astrlink/desktop/internal/buildinfo"
 	"github.com/QuantumNous/astrlink/desktop/internal/control"
@@ -142,7 +143,7 @@ func (a *App) startBackground() {
 	shell.Current().Observe(a.watchResetCredits)
 	shell.Current().Observe(a.watchACPPermissions)
 	// The native pet can run at silent login without creating any WebView.
-	a.startToys(ctx)
+	a.startToys(ctx, time.Now)
 	lock := a.sessionLock()
 	watch := a.watchSession
 	if watch == nil {

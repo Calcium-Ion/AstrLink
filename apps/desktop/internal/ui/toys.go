@@ -26,9 +26,10 @@ func toysPreload() string { return toys.InitializationScript(toys.Available()) }
 var toyStartupMu sync.Mutex
 
 // startToys runs the desktop pet once the host started.
-func (a *App) startToys(ctx context.Context) {
+func (a *App) startToys(ctx context.Context, now func() time.Time) {
 	api := &control.API{Caller: a.h}
 	runtime := toys.New(ctx, toys.Deps{
+		Now:   now,
 		Prefs: a.toyPrefs,
 		Activity: func(ctx context.Context, since string) (json.RawMessage, bool) {
 			if manager := a.h.CoreManager(); manager == nil {
@@ -40,7 +41,7 @@ func (a *App) startToys(ctx context.Context) {
 			return activity, err == nil
 		},
 		Today: func(ctx context.Context) (*toys.Today, bool) {
-			windows := localWindowsAt(time.Now(), localTimeZone())
+			windows := localWindowsAt(now(), localTimeZone())
 			raw, err := control.Usage{API: api}.GetUsageSummary(ctx, windows.todayFrom, windows.todayTo, windows.timeZone, "hour")
 			if err != nil {
 				return nil, false
