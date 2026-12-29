@@ -36,7 +36,6 @@ function Harness({
   return (
     <ServiceModelsEditor
       addRequest={addRequest}
-      compact={kind === "vertex"}
       builtinProtocol={(model) => serviceBuiltinModelProtocol(kind, model)}
       formats={serviceModelFormats(kind)}
       modelEditor=""
@@ -109,8 +108,8 @@ function formatMenu(model: string): HTMLButtonElement {
   return trigger;
 }
 
-/** The tag beside a model's name, which only a model with its own format has. */
-function formatTag(model: string): string | undefined {
+/** Only a pinned model has an explicit value in the format trigger. */
+function pinnedFormat(model: string): string | undefined {
   const row = [
     ...document.querySelectorAll('[data-testid="service-model-row"]'),
   ].find((candidate) => candidate.querySelector("code")?.textContent === model);
@@ -191,13 +190,72 @@ describe("ServiceModelsEditor upstream formats", () => {
 
   afterEach(async () => {
     await act(async () => root.unmount());
+    vi.restoreAllMocks();
     container.remove();
   });
 
-  it("pins a model to a format from its row and tags only pinned models", async () => {
+  it("keeps IDs intact and copy, format and delete available without hovering", async () => {
+    const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+    const model = "claude-haiku-4-5-20251001";
+    await render("newapi", [model, "claude-opus-5"]);
+    expect(container.textContent).toContain("2 组 · 2 个模型");
+    const groups = [
+      ...container.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="service-model-group-toggle"]',
+      ),
+    ];
+    expect(
+      groups.map((group) => group.querySelector("strong")?.textContent),
+    ).toEqual(["haiku", "opus"]);
+    const row = container.querySelector<HTMLElement>(
+      '[data-testid="service-model-row"]',
+    )!;
+    expect(row.querySelector("code")?.textContent).toBe(model);
+    const buttons = [...row.querySelectorAll("button")];
+    expect(buttons.map((item) => item.getAttribute("aria-label"))).toEqual([
+      `复制${model}`,
+      `指定 ${model} 发给上游的格式`,
+      `删除 ${model}`,
+    ]);
+    for (const item of buttons) {
+      expect(item.classList.contains("opacity-0")).toBe(false);
+    }
+    expect(textOf(formatMenu(model))).toBe("跟随入口");
+    await click(buttons[0]);
+    expect(copy).toHaveBeenCalledWith(model);
+    expect(
+      buttons[0].querySelector('[data-animated-icon="check"]'),
+    ).not.toBeNull();
+    expect(removals).not.toHaveBeenCalled();
+    await click(buttons[2]);
+    expect(removals).toHaveBeenCalledWith([model]);
+    expect(container.querySelector("code")?.textContent).toBe("claude-opus-5");
+  });
+
+  it("keeps the full family key for confirmation and only removes that family", async () => {
+    const opus = ["claude-opus-5", "claude-opus-5-1"];
+    await render("newapi", [...opus, "claude-haiku-5-5"]);
+    await click(
+      container.querySelector<HTMLButtonElement>(
+        'button[aria-label="删除分组 claude-opus"]',
+      )!,
+    );
+    const dialog = document.querySelector<HTMLElement>('[role="alertdialog"]')!;
+    expect(dialog.textContent).toContain("claude-opus");
+    expect(removals).not.toHaveBeenCalled();
+    await click(button("确认删除", dialog));
+    await settleClosedLayer();
+    expect(removals).toHaveBeenCalledWith(opus);
+    expect(container.querySelector("code")?.textContent).toBe(
+      "claude-haiku-5-5",
+    );
+  });
+
+  it("shows the current format in the row and distinguishes pins from defaults", async () => {
     await render("opencode_go", ["gemini-4-argon-contributor", "glm-5.3"]);
-    expect(formatTag("gemini-4-argon-contributor")).toBeUndefined();
-    expect(formatTag("glm-5.3")).toBeUndefined();
+    expect(textOf(formatMenu("glm-5.3"))).toBe("默认（Chat）");
+    expect(pinnedFormat("gemini-4-argon-contributor")).toBeUndefined();
+    expect(pinnedFormat("glm-5.3")).toBeUndefined();
 
     // The default choice names the format the kind's table gives the model.
     await press(formatMenu("glm-5.3"));
@@ -219,14 +277,14 @@ describe("ServiceModelsEditor upstream formats", () => {
       ["glm-5.3"],
       "anthropic.messages",
     );
-    expect(formatTag("glm-5.3")).toBe("Messages 格式");
+    expect(pinnedFormat("glm-5.3")).toBe("Messages");
 
     await chooseFormat("glm-5.3", "默认（Chat）");
     expect(protocolChanges).toHaveBeenLastCalledWith(["glm-5.3"], null);
-    expect(formatTag("glm-5.3")).toBeUndefined();
+    expect(pinnedFormat("glm-5.3")).toBeUndefined();
 
     await chooseFormat("gemini-4-argon-contributor", "Chat");
-    expect(formatTag("gemini-4-argon-contributor")).toBe("Chat 格式");
+    expect(pinnedFormat("gemini-4-argon-contributor")).toBe("Chat");
     await press(formatMenu("gemini-4-argon-contributor"));
     expect(formatChoices().map(textOf)[0]).toBe("默认（Gemini）");
   });
@@ -240,13 +298,13 @@ describe("ServiceModelsEditor upstream formats", () => {
         ["gemini-3.1-pro"],
         "google.generate_content",
       );
-      expect(formatTag("gemini-3.1-pro")).toBe("Gemini 格式");
+      expect(pinnedFormat("gemini-3.1-pro")).toBe("Gemini");
       await chooseFormat("gemini-3.1-pro", "按入口协议设置");
       expect(protocolChanges).toHaveBeenLastCalledWith(
         ["gemini-3.1-pro"],
         null,
       );
-      expect(formatTag("gemini-3.1-pro")).toBeUndefined();
+      expect(pinnedFormat("gemini-3.1-pro")).toBeUndefined();
     },
   );
 
@@ -275,8 +333,8 @@ describe("ServiceModelsEditor upstream formats", () => {
         format === "Messages" ? "anthropic.messages" : null,
       );
       for (const model of models)
-        expect(formatTag(model)).toBe(
-          format === "Messages" ? "Messages 格式" : undefined,
+        expect(pinnedFormat(model)).toBe(
+          format === "Messages" ? "Messages" : undefined,
         );
     }
   });
@@ -335,9 +393,9 @@ describe("ServiceModelsEditor upstream formats", () => {
     expect(selection()).toBeNull();
     expect(headerActions().className).not.toContain("invisible");
     expect(document.activeElement).toBe(button("多选", headerActions()));
-    expect(formatTag("claude-opus-5-5")).toBe("Chat 格式");
-    expect(formatTag("gpt-5.5")).toBe("Chat 格式");
-    expect(formatTag("gemini-3.1-pro")).toBe("Gemini 格式");
+    expect(pinnedFormat("claude-opus-5-5")).toBe("Chat");
+    expect(pinnedFormat("gpt-5.5")).toBe("Chat");
+    expect(pinnedFormat("gemini-3.1-pro")).toBe("Gemini");
   });
 
   it("checks every model the search shows, collapsed groups included", async () => {
@@ -442,7 +500,7 @@ describe("ServiceModelsEditor upstream formats", () => {
     expect(document.activeElement).toBe(addInput());
   });
 
-  it("keeps only deletion for a kind with one format", async () => {
+  it("omits row and bulk format controls for a kind with one format", async () => {
     await render("codex_subscription", ["gpt-5.5", "gpt-5.5-mini"]);
     expect(
       container.querySelector('button[aria-label$="发给上游的格式"]'),

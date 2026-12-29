@@ -2420,7 +2420,7 @@
     "deleteGroup": "删除分组 {{group}}",
     "deleteCategory": "删除大类 {{category}}",
     "searchConfigured": "搜索已配置模型",
-    "searchPlaceholder": "搜索模型…",
+    "searchPlaceholder": "搜索模型 ID…",
     "fetching": "获取中…",
     "fetchList": "获取模型列表",
     "addModel": "添加模型",
@@ -2472,6 +2472,7 @@
     "formatTag": "{{format}} 格式",
     "formatTagTitle": "请求会先转成 {{format}} 格式再发给上游",
     "formatFollowEntry": "按入口协议设置",
+    "formatEntryLabel": "跟随入口",
     "formatDefaultBuiltin": "默认（{{format}}）",
     "formatResetBuiltin": "恢复默认"
   },

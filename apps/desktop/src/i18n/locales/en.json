@@ -2420,7 +2420,7 @@
     "deleteGroup": "Delete group {{group}}",
     "deleteCategory": "Delete category {{category}}",
     "searchConfigured": "Search configured models",
-    "searchPlaceholder": "Search models…",
+    "searchPlaceholder": "Search model IDs…",
     "fetching": "Fetching…",
     "fetchList": "Fetch model list",
     "addModel": "Add model",
@@ -2472,6 +2472,7 @@
     "formatTag": "{{format}} format",
     "formatTagTitle": "Requests are converted to {{format}} format before they go upstream",
     "formatFollowEntry": "As set in Entry protocols",
+    "formatEntryLabel": "Follow entry",
     "formatDefaultBuiltin": "Default ({{format}})",
     "formatResetBuiltin": "Restore default"
   },

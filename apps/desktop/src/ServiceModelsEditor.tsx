@@ -7,10 +7,19 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { ChevronDown, Plus, X } from "@/components/icons";
+import {
+  ChevronDown,
+  ChevronUp,
+  Plus,
+  RefreshCw,
+  Trash,
+  X,
+} from "@/components/icons";
 import { useT } from "./i18n";
 
+import { ActionGroup } from "@/components/ActionGroup";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { CopyValueButton } from "@/components/CopyableValue";
 import { DataRow } from "@/components/DataRow";
 import { FormMessage } from "@/components/FormMessage";
 import { ModelBrandIcon } from "@/components/ModelBrandIcon";
@@ -31,6 +40,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Separator } from "@/components/ui/separator";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 
@@ -55,8 +65,6 @@ export type UpstreamModelSnapshot = {
 };
 
 export type ServiceModelsEditorProps = {
-  /** Use one toolbar when the surrounding tab already names the editor. */
-  compact?: boolean;
   models: string[];
   modelEditor: string;
   probingModels: boolean;
@@ -142,30 +150,8 @@ function countMissing(
   );
 }
 
-const LIST_INSET = "px-3";
-const LIST_GAP = "gap-2";
-
-function CollapseChevron({ collapsed }: { collapsed: boolean }) {
-  return (
-    <ChevronDown
-      aria-hidden="true"
-      className={cn(
-        "size-4 shrink-0 text-muted-foreground transition-transform",
-        collapsed && "-rotate-90",
-      )}
-    />
-  );
-}
-
-function ModelListLead({ children }: { children: ReactNode }) {
-  return (
-    <span className="flex size-4 shrink-0 items-center justify-center">
-      {children}
-    </span>
-  );
-}
-
 function ModelListHeader({
+  actions,
   brandModel,
   collapsed,
   countLabel,
@@ -175,73 +161,98 @@ function ModelListHeader({
   removeLabel,
   testId,
   title,
-  tone,
+  parent,
 }: {
+  actions?: ReactNode;
   brandModel?: string;
   collapsed: boolean;
   countLabel: string;
   missingCount: number;
   onRemove: () => void;
-  onToggle: () => void;
+  onToggle?: () => void;
   removeLabel: string;
   testId: "service-model-category-toggle" | "service-model-group-toggle";
   title: string;
-  tone: "card" | "section";
+  parent?: string;
 }) {
   const t = useT();
+  const name =
+    parent && title.startsWith(`${parent}-`)
+      ? title.slice(parent.length + 1)
+      : title;
   return (
     <div
       className={cn(
-        "group flex items-center",
-        LIST_GAP,
-        LIST_INSET,
-        "py-1.5",
-        tone === "card" && "bg-muted/70",
-        tone === "card" && !collapsed && "border-b",
+        "flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 self-start px-2",
+        parent
+          ? "min-h-9 py-1 @[520px]/models:sticky @[520px]/models:top-0 [@media(max-height:680px)]:min-h-8 [@media(max-height:680px)]:py-0.5"
+          : "min-h-10 bg-muted/70 py-1.5",
+        !parent && !collapsed && "border-b",
       )}
     >
-      <Button
-        aria-expanded={!collapsed}
-        className="h-auto min-w-0 flex-1 justify-start gap-2 rounded-sm p-0 text-left text-sm text-text-secondary"
-        data-testid={testId}
-        onClick={onToggle}
-        type="button"
-        variant="ghost"
-      >
-        <ModelListLead>
-          <CollapseChevron collapsed={collapsed} />
-        </ModelListLead>
-        {brandModel ? <ModelBrandIcon model={brandModel} size={16} /> : null}
-        <strong
-          className={cn(
-            "min-w-0 overflow-hidden font-medium text-foreground text-ellipsis whitespace-nowrap",
-            tone === "section" ? "text-xs" : "text-sm",
+      <div className="flex min-w-0 items-center gap-1">
+        <Button
+          aria-expanded={onToggle ? !collapsed : undefined}
+          aria-disabled={!onToggle || undefined}
+          className="h-7 min-w-0 shrink justify-start gap-1.5 rounded-sm px-1 text-left text-sm has-[>svg]:px-1 aria-disabled:pointer-events-none"
+          data-testid={testId}
+          onClick={onToggle}
+          title={title}
+          type="button"
+          variant="ghost"
+        >
+          {onToggle ? (
+            <ChevronDown
+              aria-hidden="true"
+              className={cn(
+                "size-4 text-muted-foreground transition-transform",
+                collapsed && "-rotate-90",
+              )}
+            />
+          ) : null}
+          {brandModel ? <ModelBrandIcon model={brandModel} size={16} /> : null}
+          <strong
+            className={cn(
+              "min-w-0 truncate font-semibold",
+              name === "gpt" ? "uppercase" : "first-letter:uppercase",
+            )}
+          >
+            {name}
+          </strong>
+          {parent ? (
+            <Badge
+              className="px-1.5 py-0 text-micro tabular-nums"
+              variant="secondary"
+            >
+              {countLabel}
+            </Badge>
+          ) : (
+            <span className="ml-1 shrink-0 text-xs font-normal text-muted-foreground tabular-nums">
+              {countLabel}
+            </span>
           )}
-        >
-          {title}
-        </strong>
-        <Badge
-          className="px-1.5 py-0 text-micro tabular-nums"
-          variant="secondary"
-        >
-          {countLabel}
-        </Badge>
-        {missingCount > 0 ? (
-          <StatusBadge className="py-0" tone="pending">
-            {t("models.missingCount", { count: missingCount })}
-          </StatusBadge>
+        </Button>
+        {/* The only top-level block already has Clear in its list actions. */}
+        {!actions ? (
+          <Button
+            aria-label={removeLabel}
+            title={removeLabel}
+            className="size-6 text-muted-foreground hover:bg-danger-wash hover:text-danger-foreground focus-visible:text-danger-foreground"
+            onClick={onRemove}
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+          >
+            <X aria-hidden="true" className="size-3.5" />
+          </Button>
         ) : null}
-      </Button>
-      <Button
-        aria-label={removeLabel}
-        className="size-6 shrink-0 text-sm text-danger-foreground opacity-0 hover:bg-danger-wash group-hover:opacity-100 group-focus-within:opacity-100"
-        onClick={onRemove}
-        type="button"
-        size="icon-xs"
-        variant="ghost"
-      >
-        <X className="size-3" />
-      </Button>
+      </div>
+      {missingCount > 0 ? (
+        <StatusBadge className="py-0" tone="pending">
+          {t("models.missingCount", { count: missingCount })}
+        </StatusBadge>
+      ) : null}
+      {actions}
     </div>
   );
 }
@@ -317,28 +328,40 @@ function ModelFormatMenu({
   value: ModelFormat | undefined;
 }) {
   const t = useT();
+  const fallback = builtin
+    ? t("models.formatDefaultBuiltin", { format: modelFormatLabels[builtin] })
+    : t("models.formatFollowEntry");
+  const format = value && modelFormatLabels[value];
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button
           aria-label={t("models.formatFor", { label })}
-          className="h-6 shrink-0 px-1.5 text-xs text-muted-foreground opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100 data-[state=open]:opacity-100"
-          size="xs"
+          aria-description={
+            format ? t("models.formatTag", { format }) : fallback
+          }
+          className={cn(
+            "min-w-20 justify-between gap-1 has-[>svg]:px-1 @[580px]/models:min-w-24 @[580px]/models:has-[>svg]:px-1.5",
+            format ? "text-primary" : "text-muted-foreground",
+          )}
+          title={format ? t("models.formatTagTitle", { format }) : fallback}
+          size="sm"
           type="button"
           variant="ghost"
         >
-          {t("models.setFormat")}
+          {format ? (
+            <span data-testid="service-model-format">{format}</span>
+          ) : builtin ? (
+            fallback
+          ) : (
+            t("models.formatEntryLabel")
+          )}
+          <ChevronDown aria-hidden="true" className="size-3.5" />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         <ModelFormatMenuItems
-          defaultLabel={
-            builtin
-              ? t("models.formatDefaultBuiltin", {
-                  format: modelFormatLabels[builtin],
-                })
-              : t("models.formatFollowEntry")
-          }
+          defaultLabel={fallback}
           formats={formats}
           onChange={onChange}
           value={value ?? DEFAULT_FORMAT}
@@ -358,125 +381,138 @@ function ModelRow({
   const t = useT();
   const checkboxID = useId();
   const label = encodeModelEditorValue(model);
-  const format = controls.protocols.get(model);
+  const removeLabel = t("models.deleteNamed", { label });
   const name = (
-    <span className="flex min-w-0 flex-1 items-center gap-2">
-      <code
-        className="min-w-0 overflow-hidden text-sm text-ellipsis whitespace-nowrap"
-        title={label}
-      >
-        {label}
-      </code>
-      {format ? (
-        <Badge
-          className="shrink-0 px-1.5 py-0 text-micro font-normal"
-          data-testid="service-model-format"
-          title={t("models.formatTagTitle", {
-            format: modelFormatLabels[format],
-          })}
-          variant="secondary"
-        >
-          {t("models.formatTag", { format: modelFormatLabels[format] })}
-        </Badge>
-      ) : null}
-    </span>
+    <code
+      className="min-w-0 select-text whitespace-pre-wrap text-sm [overflow-wrap:anywhere]"
+      title={label}
+    >
+      {label}
+    </code>
   );
   return (
     <DataRow
-      className={cn("group/row py-2", LIST_GAP, LIST_INSET)}
+      className="min-h-9 gap-1.5 px-2 py-1 hover:bg-muted/40 focus-within:bg-muted/40 @[580px]/models:px-3 [@media(max-height:680px)]:min-h-8 [@media(max-height:680px)]:py-0.5"
       data-testid="service-model-row"
     >
-      {/* In selection mode the brand mark's cell holds the checkbox, so nothing moves. */}
-      <ModelListLead>
-        {controls.checked ? (
-          <Checkbox
-            aria-label={t("models.selectModel", { label })}
-            checked={controls.checked.has(model)}
-            id={checkboxID}
-            onCheckedChange={(checked) =>
-              controls.onCheckedChange(model, checked === true)
-            }
-          />
-        ) : (
-          <ModelBrandIcon model={model} size={16} />
-        )}
-      </ModelListLead>
       {controls.checked ? (
-        <Label
-          className="min-w-0 flex-1 cursor-pointer font-normal"
-          htmlFor={checkboxID}
-        >
-          {name}
-        </Label>
-      ) : (
-        name
-      )}
-      {controls.missing.has(model) ? (
-        <StatusBadge tone="pending">{t("models.missingUpstream")}</StatusBadge>
-      ) : null}
-      {controls.formats.length > 1 ? (
-        <ModelFormatMenu
-          builtin={controls.builtinProtocol(model)}
-          formats={controls.formats}
-          label={label}
-          onChange={(protocol) => controls.onProtocolChange(model, protocol)}
-          value={format}
+        <Checkbox
+          aria-label={t("models.selectModel", { label })}
+          checked={controls.checked.has(model)}
+          id={checkboxID}
+          onCheckedChange={(checked) =>
+            controls.onCheckedChange(model, checked === true)
+          }
         />
       ) : null}
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+        <div className="flex min-w-0 max-w-full items-center gap-1">
+          {controls.checked ? (
+            <Label
+              className="min-w-0 cursor-pointer font-normal"
+              htmlFor={checkboxID}
+            >
+              {name}
+            </Label>
+          ) : (
+            name
+          )}
+          <CopyValueButton
+            className="size-6 text-muted-foreground hover:text-primary"
+            copyLabel={t("copy.copyNamed", { label })}
+            label={label}
+            value={model}
+          />
+        </div>
+        {controls.missing.has(model) ? (
+          <StatusBadge tone="pending">
+            {t("models.missingUpstream")}
+          </StatusBadge>
+        ) : null}
+      </div>
+      {controls.formats.length > 1 ? (
+        <>
+          <ModelFormatMenu
+            builtin={controls.builtinProtocol(model)}
+            formats={controls.formats}
+            label={label}
+            onChange={(protocol) => controls.onProtocolChange(model, protocol)}
+            value={controls.protocols.get(model)}
+          />
+          <Separator
+            orientation="vertical"
+            className="data-[orientation=vertical]:h-4"
+          />
+        </>
+      ) : null}
       <Button
-        aria-label={t("models.deleteNamed", { label })}
-        className="size-6 shrink-0 rounded text-sm text-danger-foreground opacity-0 hover:bg-danger-wash group-hover/row:opacity-100 group-focus-within/row:opacity-100"
+        aria-label={removeLabel}
+        title={removeLabel}
+        className="text-muted-foreground hover:bg-danger-wash hover:text-danger-foreground focus-visible:text-danger-foreground"
         onClick={() => controls.onRemove(model)}
         type="button"
-        size="icon-xs"
+        size="icon-sm"
         variant="ghost"
       >
-        <X className="size-3" />
+        <Trash aria-hidden="true" className="size-4" />
       </Button>
     </DataRow>
   );
 }
 
 function ModelGroupSection({
+  actions,
   collapsed,
   controls,
   group,
-  nested = false,
+  parent,
   onRemove,
   onToggle,
 }: {
+  actions?: ReactNode;
   collapsed: boolean;
   controls: ModelRowControls;
   group: ModelGroup;
-  nested?: boolean;
+  parent?: string;
   onRemove: () => void;
-  onToggle: () => void;
+  onToggle?: () => void;
 }) {
   const t = useT();
   const body = (
     <>
       <ModelListHeader
-        brandModel={nested ? undefined : group.models[0]}
+        actions={actions}
+        brandModel={parent ? undefined : group.models[0]}
         collapsed={collapsed}
-        countLabel={`${group.models.length}`}
+        countLabel={
+          parent
+            ? String(group.models.length)
+            : t("models.count", { count: group.models.length })
+        }
         missingCount={countMissing(group.models, controls.missing)}
         onRemove={onRemove}
         onToggle={onToggle}
         removeLabel={t("models.deleteGroup", { group: group.key })}
         testId="service-model-group-toggle"
         title={group.key}
-        tone={nested ? "section" : "card"}
+        parent={parent}
       />
-      {collapsed
-        ? null
-        : group.models.map((model) => (
+      {collapsed ? null : (
+        <div className="min-w-0">
+          {group.models.map((model) => (
             <ModelRow controls={controls} key={model} model={model} />
           ))}
+        </div>
+      )}
     </>
   );
 
-  if (nested) {
-    return <section className="min-w-0">{body}</section>;
+  if (parent) {
+    return (
+      <section className="grid min-w-0 grid-cols-1 @[520px]/models:grid-cols-[clamp(9rem,23%,14rem)_minmax(0,1fr)]">
+        {body}
+      </section>
+    );
   }
 
   return (
@@ -487,7 +523,6 @@ function ModelGroupSection({
 }
 
 export function ServiceModelsEditor({
-  compact = false,
   models,
   modelEditor,
   probingModels,
@@ -509,7 +544,7 @@ export function ServiceModelsEditor({
   const [confirm, setConfirm] = useState<ModelsConfirm>(null);
   const [adding, setAdding] = useState(false);
   const [bulkPaste, setBulkPaste] = useState(false);
-  // Selection mode, started from the select button, makes each row's mark a checkbox.
+  // Selection is independent of the row's copy, format and delete actions.
   const [selecting, setSelecting] = useState(false);
   const [checked, setChecked] = useState<ReadonlySet<string>>(() => new Set());
   const addInputRef = useRef<HTMLInputElement | null>(null);
@@ -589,10 +624,6 @@ export function ServiceModelsEditor({
       categories.reduce((count, category) => count + category.groups.length, 0),
     [categories],
   );
-  const nestedCategoryCount = useMemo(
-    () => categories.filter((category) => category.groups.length > 1).length,
-    [categories],
-  );
   const allCollapseKeys = useMemo(() => collapseKeysFor(catalog), [catalog]);
   const hasQuery = query.trim().length > 0;
   const allCollapsed =
@@ -600,19 +631,19 @@ export function ServiceModelsEditor({
     allCollapseKeys.length > 0 &&
     allCollapseKeys.every((key) => collapsed.has(key));
 
-  const isGroupCollapsed = (key: string) => {
-    if (hasQuery) return false;
-    return collapsed.has(key);
-  };
-
-  const toggleGroup = (key: string) => {
-    if (hasQuery) return;
-    setCollapsed((current) => {
-      const next = new Set(current);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
+  // Search reveals all matching groups without changing the user's fold state.
+  const disclosure = (key: string) => {
+    if (hasQuery) return { collapsed: false };
+    return {
+      collapsed: collapsed.has(key),
+      onToggle: () =>
+        setCollapsed((current) => {
+          const next = new Set(current);
+          if (next.has(key)) next.delete(key);
+          else next.add(key);
+          return next;
+        }),
+    };
   };
 
   const expandAll = () => setCollapsed(new Set());
@@ -680,55 +711,177 @@ export function ServiceModelsEditor({
     setConfirm(null);
   };
 
-  const submitAdd = () => {
-    onAddModels();
-  };
+  // Only a single, unfiltered block can share its header with list-wide actions.
+  const inlineActions = !hasQuery && categories.length === 1;
+  const actions = (
+    <div className="ml-auto grid min-w-0 max-w-full items-center">
+      <ActionGroup
+        className={cn(
+          "col-start-1 row-start-1 gap-2",
+          selecting && "invisible",
+        )}
+        data-testid="service-models-actions"
+      >
+        {hasQuery ? (
+          <Button
+            className="h-auto px-0 text-xs text-danger-foreground"
+            disabled={filtered.length === 0}
+            onClick={() =>
+              setConfirm({
+                kind: "remove_filtered",
+                models: filtered,
+              })
+            }
+            type="button"
+            variant="link"
+          >
+            {t("models.deleteMatches", { count: filtered.length })}
+          </Button>
+        ) : (
+          <Button
+            className="gap-1 text-xs"
+            size="sm"
+            onClick={allCollapsed ? expandAll : collapseAll}
+            type="button"
+            variant="ghost"
+          >
+            {allCollapsed ? (
+              <ChevronDown aria-hidden="true" />
+            ) : (
+              <ChevronUp aria-hidden="true" />
+            )}
+            {allCollapsed ? t("models.expandAll") : t("models.collapseAll")}
+          </Button>
+        )}
+        <Separator
+          orientation="vertical"
+          className="data-[orientation=vertical]:h-4"
+        />
+        <span className="inline-flex items-center">
+          <Button
+            ref={selectButtonRef}
+            className="px-1.5 text-xs"
+            size="sm"
+            disabled={filtered.length === 0}
+            onClick={startSelection}
+            type="button"
+            variant="ghost"
+          >
+            {t("models.select")}
+          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                ref={moreButtonRef}
+                aria-label={t("models.moreActions")}
+                className="text-muted-foreground hover:text-foreground"
+                size="icon-xs"
+                type="button"
+                variant="ghost"
+              >
+                <ChevronDown aria-hidden="true" className="size-3.5" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem
+                onSelect={() => setConfirm({ kind: "clear" })}
+                variant="destructive"
+              >
+                {t("models.clear")}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </span>
+      </ActionGroup>
+      {selecting ? (
+        <div
+          className="col-start-1 row-start-1 flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1"
+          data-testid="service-models-selection"
+        >
+          <span
+            className="min-w-0 truncate text-xs font-semibold text-muted-foreground tabular-nums"
+            role="status"
+          >
+            {t("models.selectedCount", { count: checkedModels.length })}
+          </span>
+          <div className="flex flex-wrap items-center justify-end gap-2.5">
+            <Label className="inline-flex cursor-pointer gap-1.5 font-normal text-text-secondary">
+              <Checkbox
+                ref={selectAllRef}
+                checked={allChecked}
+                disabled={filtered.length === 0}
+                onCheckedChange={toggleAllChecked}
+              />
+              {t("services.selectAll")}
+            </Label>
+            <Button
+              ref={cancelSelectionRef}
+              className="h-auto px-0 text-xs"
+              onClick={exitSelection}
+              type="button"
+              variant="link"
+            >
+              {t("common.cancel")}
+            </Button>
+            {formats.length > 1 ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    className="h-auto gap-0.5 px-0 text-xs has-[>svg]:px-0"
+                    disabled={checkedModels.length === 0}
+                    type="button"
+                    variant="link"
+                  >
+                    {t("models.setFormat")}
+                    <ChevronDown aria-hidden="true" className="size-3.5" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <ModelFormatMenuItems
+                    defaultLabel={
+                      checkedModels.some((model) => builtinProtocol(model))
+                        ? t("models.formatResetBuiltin")
+                        : t("models.formatFollowEntry")
+                    }
+                    formats={formats}
+                    onChange={applyFormat}
+                  />
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : null}
+            <Button
+              className="h-auto px-0 text-xs text-danger-foreground"
+              disabled={checkedModels.length === 0}
+              onClick={() =>
+                setConfirm({
+                  kind: "remove_selected",
+                  models: checkedModels,
+                })
+              }
+              type="button"
+              variant="link"
+            >
+              {t("common.delete")}
+            </Button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
 
   return (
-    <fieldset
-      aria-labelledby="service-models-editor-heading"
-      className={cn(
-        "min-w-0 border-0 bg-transparent px-0 pb-0.5",
-        compact
-          ? "grid grid-cols-[minmax(0,1fr)_auto] items-start gap-2"
-          : "border-t pt-3",
-      )}
-    >
-      <div
-        className={
-          compact ? "sr-only" : "flex items-start justify-between gap-3"
-        }
-      >
-        <div className="grid min-w-0 gap-0.5">
-          <strong
-            className="text-sm font-semibold"
-            id="service-models-editor-heading"
-          >
-            {t("models.title")}
-          </strong>
-          <p className="text-xs text-muted-foreground">{t("models.hint")}</p>
-        </div>
-        <Badge
-          className="mt-px shrink-0 tabular-nums"
-          aria-live="polite"
-          variant="secondary"
-        >
+    <fieldset className="@container/models min-w-0 border-0 p-0">
+      <legend className="sr-only">
+        {t("models.title")}
+        <span aria-live="polite">
           {t("models.count", { count: catalog.length })}
-        </Badge>
-      </div>
-
-      <div
-        className={cn(
-          "flex min-w-0 flex-wrap items-center gap-2",
-          compact ? "col-start-1 row-start-1" : "mt-2.5",
-          compact && (selecting || catalog.length === 0) && "col-span-2",
-          compact && selecting && "invisible",
-        )}
-      >
+        </span>
+      </legend>
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
         <ModelSelect
           options={catalog}
           aria-label={t("models.searchConfigured")}
-          className="min-w-0 flex-[1_1_160px]"
+          className="min-w-0 flex-[1_1_9rem]"
           placeholder={t("models.searchPlaceholder")}
           value={query}
           onValueChange={setQuery}
@@ -741,33 +894,39 @@ export function ServiceModelsEditor({
             type="button"
             variant="outline"
           >
+            <RefreshCw
+              aria-hidden="true"
+              className={cn(
+                probingModels && "animate-spin motion-reduce:animate-none",
+              )}
+              animateOnHover={!probingModels}
+            />
             {probingModels ? t("models.fetching") : t("models.fetchList")}
           </Button>
         ) : null}
         <Button
           aria-expanded={adding}
           aria-label={t("models.addModel")}
-          className="size-8 shrink-0 p-0 text-base font-semibold"
+          className="bg-accent text-primary hover:bg-primary/15"
           onClick={() => {
-            setAdding((open) => {
-              const next = !open;
-              if (!next) {
-                setBulkPaste(false);
-                onModelEditorChange("");
-              }
-              return next;
-            });
+            if (adding) {
+              setBulkPaste(false);
+              onModelEditorChange("");
+            }
+            setAdding(!adding);
           }}
           type="button"
-          size="icon-sm"
-          variant="outline"
+          variant="secondary"
         >
           {adding ? <X className="size-4" /> : <Plus className="size-4" />}
+          <span className="hidden @[410px]/models:inline">
+            {t("models.addModel")}
+          </span>
         </Button>
       </div>
 
       {adding ? (
-        <div className="col-span-full mt-2 grid gap-2 rounded-md border bg-muted p-2.5">
+        <div className="mt-2 grid gap-2 rounded-md border bg-muted p-2.5">
           {bulkPaste ? (
             <Textarea
               ref={addTextareaRef}
@@ -789,7 +948,7 @@ export function ServiceModelsEditor({
               onKeyDown={(event) => {
                 if (event.key === "Enter") {
                   event.preventDefault();
-                  submitAdd();
+                  onAddModels();
                 }
               }}
             />
@@ -803,7 +962,7 @@ export function ServiceModelsEditor({
             >
               {bulkPaste ? t("models.singleMode") : t("models.bulkMode")}
             </Button>
-            <Button variant="outline" onClick={submitAdd} type="button">
+            <Button variant="outline" onClick={onAddModels} type="button">
               {t("models.add")}
             </Button>
           </div>
@@ -812,7 +971,7 @@ export function ServiceModelsEditor({
 
       {catalog.length === 0 ? (
         <p
-          className="col-span-full mt-2.5 rounded-md border border-dashed bg-muted/70 p-3 text-center text-xs text-muted-foreground"
+          className="mt-2.5 rounded-md border border-dashed bg-muted/70 p-3 text-center text-xs text-muted-foreground"
           role="status"
         >
           {t("models.empty")}
@@ -821,7 +980,7 @@ export function ServiceModelsEditor({
         <>
           {missing.length > 0 ? (
             <FormMessage
-              className="col-span-full mt-2 flex flex-wrap items-center gap-x-3 gap-y-1"
+              className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1"
               data-testid="service-models-missing"
               tone="warning"
             >
@@ -845,195 +1004,41 @@ export function ServiceModelsEditor({
               </Button>
             </FormMessage>
           ) : null}
-          {/* Selection covers this row without changing its size, so the list below stays put. */}
-          <div
-            className={cn(
-              "relative flex items-center justify-between gap-2.5",
-              compact ? "row-start-1 min-h-8" : "my-1.5 mt-2 min-h-4",
-              compact && (selecting ? "col-span-2 col-start-1" : "col-start-2"),
-            )}
-          >
-            <span
-              className={cn(
-                "text-xs font-semibold text-muted-foreground tabular-nums",
-                selecting && "invisible",
-                compact && "sr-only",
-              )}
-            >
-              {hasQuery
-                ? t("models.matchCount", {
-                    shown: filtered.length,
-                    total: catalog.length,
-                  })
-                : nestedCategoryCount > 0
-                  ? t("models.nestedSummary", {
-                      categories: nestedCategoryCount,
-                      groups: groupCount,
-                      count: catalog.length,
+          {!inlineActions ? (
+            <div className="mt-1 flex min-h-7 flex-wrap items-center justify-between gap-x-3 gap-y-1">
+              <span className="text-xs font-medium text-muted-foreground tabular-nums">
+                {hasQuery
+                  ? t("models.matchCount", {
+                      shown: filtered.length,
+                      total: catalog.length,
                     })
-                  : t("models.groupSummary", {
-                      groups: groupCount,
-                      count: catalog.length,
-                    })}
-            </span>
-            <div
-              className={cn(
-                "flex flex-wrap items-center justify-end gap-2.5",
-                selecting && "invisible",
-              )}
-              data-testid="service-models-actions"
-            >
-              {hasQuery ? (
-                <Button
-                  className="h-auto px-0 text-xs text-danger-foreground"
-                  disabled={filtered.length === 0}
-                  onClick={() =>
-                    setConfirm({
-                      kind: "remove_filtered",
-                      models: filtered,
-                    })
-                  }
-                  type="button"
-                  variant="link"
-                >
-                  {t("models.deleteMatches", { count: filtered.length })}
-                </Button>
-              ) : (
-                <Button
-                  className="h-auto px-0 text-xs"
-                  onClick={allCollapsed ? expandAll : collapseAll}
-                  type="button"
-                  variant="link"
-                >
-                  {allCollapsed
-                    ? t("models.expandAll")
-                    : t("models.collapseAll")}
-                </Button>
-              )}
-              <span className="inline-flex items-center gap-0.5">
-                <Button
-                  ref={selectButtonRef}
-                  className="h-auto px-0 text-xs"
-                  disabled={filtered.length === 0}
-                  onClick={startSelection}
-                  type="button"
-                  variant="link"
-                >
-                  {t("models.select")}
-                </Button>
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button
-                      ref={moreButtonRef}
-                      aria-label={t("models.moreActions")}
-                      className="h-auto px-0 text-muted-foreground hover:text-foreground has-[>svg]:px-0"
-                      type="button"
-                      variant="link"
-                    >
-                      <ChevronDown aria-hidden="true" className="size-3.5" />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    <DropdownMenuItem
-                      onSelect={() => setConfirm({ kind: "clear" })}
-                      variant="destructive"
-                    >
-                      {t("models.clear")}
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </span>
-            </div>
-            {selecting ? (
-              <div
-                className="absolute inset-0 flex items-center justify-between gap-2.5 whitespace-nowrap"
-                data-testid="service-models-selection"
-              >
-                <span
-                  className="min-w-0 truncate text-xs font-semibold text-muted-foreground tabular-nums"
-                  role="status"
-                >
-                  {t("models.selectedCount", { count: checkedModels.length })}
-                </span>
-                <div className="flex shrink-0 items-center gap-2.5">
-                  <Label className="inline-flex cursor-pointer gap-1.5 font-normal text-text-secondary">
-                    <Checkbox
-                      ref={selectAllRef}
-                      checked={allChecked}
-                      disabled={filtered.length === 0}
-                      onCheckedChange={toggleAllChecked}
-                    />
-                    {t("services.selectAll")}
-                  </Label>
-                  <Button
-                    ref={cancelSelectionRef}
-                    className="h-auto px-0 text-xs"
-                    onClick={exitSelection}
-                    type="button"
-                    variant="link"
-                  >
-                    {t("common.cancel")}
-                  </Button>
-                  {formats.length > 1 ? (
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <Button
-                          className="h-auto gap-0.5 px-0 text-xs has-[>svg]:px-0"
-                          disabled={checkedModels.length === 0}
-                          type="button"
-                          variant="link"
-                        >
-                          {t("models.setFormat")}
-                          <ChevronDown
-                            aria-hidden="true"
-                            className="size-3.5"
-                          />
-                        </Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end">
-                        <ModelFormatMenuItems
-                          defaultLabel={
-                            checkedModels.some((model) =>
-                              builtinProtocol(model),
-                            )
-                              ? t("models.formatResetBuiltin")
-                              : t("models.formatFollowEntry")
-                          }
-                          formats={formats}
-                          onChange={applyFormat}
-                        />
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  ) : null}
-                  <Button
-                    className="h-auto px-0 text-xs text-danger-foreground"
-                    disabled={checkedModels.length === 0}
-                    onClick={() =>
-                      setConfirm({
-                        kind: "remove_selected",
-                        models: checkedModels,
+                  : groupCount > categories.length
+                    ? t("models.nestedSummary", {
+                        categories: categories.length,
+                        groups: groupCount,
+                        count: catalog.length,
                       })
-                    }
-                    type="button"
-                    variant="link"
-                  >
-                    {t("common.delete")}
-                  </Button>
-                </div>
-              </div>
-            ) : null}
-          </div>
-
+                    : t("models.groupSummary", {
+                        groups: groupCount,
+                        count: catalog.length,
+                      })}
+              </span>
+              {actions}
+            </div>
+          ) : null}
           {filtered.length === 0 ? (
             <p
-              className="col-span-full mt-1.5 rounded-md border border-dashed p-2.5 text-xs text-muted-foreground"
+              className="mt-1.5 rounded-md border border-dashed p-2.5 text-xs text-muted-foreground"
               role="status"
             >
               {t("models.noMatch", { query: query.trim() })}
             </p>
           ) : (
             <div
-              className="col-span-full grid gap-2"
+              className={cn(
+                "grid min-w-0 grid-cols-1 gap-2",
+                inlineActions ? "mt-3" : "mt-0.5",
+              )}
               aria-label={t("models.configured")}
             >
               {categories.map((category) => {
@@ -1042,7 +1047,8 @@ export function ServiceModelsEditor({
                   return (
                     <ModelGroupSection
                       key={group.key}
-                      collapsed={isGroupCollapsed(groupCollapseKey(group.key))}
+                      actions={inlineActions ? actions : null}
+                      {...disclosure(groupCollapseKey(group.key))}
                       controls={rowControls}
                       group={group}
                       onRemove={() =>
@@ -1052,22 +1058,25 @@ export function ServiceModelsEditor({
                           models: group.models,
                         })
                       }
-                      onToggle={() => toggleGroup(groupCollapseKey(group.key))}
                     />
                   );
                 }
 
                 const models = categoryModels(category);
-                const collapsedCategory = isGroupCollapsed(
+                const categoryDisclosure = disclosure(
                   categoryCollapseKey(category.key),
                 );
                 return (
-                  <Panel asChild key={category.key}>
+                  <Panel asChild className="overflow-clip" key={category.key}>
                     <section>
                       <ModelListHeader
+                        actions={inlineActions ? actions : null}
                         brandModel={models[0]}
-                        collapsed={collapsedCategory}
-                        countLabel={`${models.length}`}
+                        {...categoryDisclosure}
+                        countLabel={t("models.groupSummary", {
+                          groups: category.groups.length,
+                          count: models.length,
+                        })}
                         missingCount={countMissing(models, missingSet)}
                         onRemove={() =>
                           setConfirm({
@@ -1076,36 +1085,27 @@ export function ServiceModelsEditor({
                             models,
                           })
                         }
-                        onToggle={() =>
-                          toggleGroup(categoryCollapseKey(category.key))
-                        }
                         removeLabel={t("models.deleteCategory", {
                           category: category.key,
                         })}
                         testId="service-model-category-toggle"
                         title={category.key}
-                        tone="card"
                       />
-                      {collapsedCategory ? null : (
+                      {categoryDisclosure.collapsed ? null : (
                         <div className="[&>section+section]:border-t">
                           {category.groups.map((group) => (
                             <ModelGroupSection
                               key={group.key}
-                              collapsed={isGroupCollapsed(
-                                groupCollapseKey(group.key),
-                              )}
+                              {...disclosure(groupCollapseKey(group.key))}
                               controls={rowControls}
                               group={group}
-                              nested
+                              parent={category.key}
                               onRemove={() =>
                                 setConfirm({
                                   kind: "remove_group",
                                   group: group.key,
                                   models: group.models,
                                 })
-                              }
-                              onToggle={() =>
-                                toggleGroup(groupCollapseKey(group.key))
                               }
                             />
                           ))}

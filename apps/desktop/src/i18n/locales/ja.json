@@ -2420,7 +2420,7 @@
     "deleteGroup": "グループ {{group}} を削除",
     "deleteCategory": "カテゴリ {{category}} を削除",
     "searchConfigured": "設定済みモデルを検索",
-    "searchPlaceholder": "モデルを検索…",
+    "searchPlaceholder": "モデル ID を検索…",
     "fetching": "取得中…",
     "fetchList": "モデル一覧を取得",
     "addModel": "モデルを追加",
@@ -2472,6 +2472,7 @@
     "formatTag": "{{format}} 形式",
     "formatTagTitle": "リクエストは {{format}} 形式に変換してから上流に送信します",
     "formatFollowEntry": "入口プロトコルの設定に従う",
+    "formatEntryLabel": "入口に従う",
     "formatDefaultBuiltin": "デフォルト（{{format}}）",
     "formatResetBuiltin": "デフォルトに戻す"
   },

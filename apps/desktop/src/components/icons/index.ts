@@ -63,6 +63,7 @@ export { Smile } from "./smile";
 export { SquarePen } from "./square-pen";
 export { SquareStack } from "./square-stack";
 export { Terminal } from "./terminal";
+export { Trash } from "./trash";
 export { UnfoldHorizontal } from "./unfold-horizontal";
 export { Waypoints } from "./waypoints";
 export { X } from "./x";

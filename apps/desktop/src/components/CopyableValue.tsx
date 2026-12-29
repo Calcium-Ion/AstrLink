@@ -3,22 +3,23 @@ import { useEffect, useRef, useState } from "react";
 import { Check, Copy } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { i18n } from "@/i18n";
+import { cn } from "@/lib/utils";
 import { notify } from "@/notify";
 
-/** A selectable value with a compact copy action and clipboard feedback. */
-export function CopyableValue({
-  label,
-  value,
-  placeholder,
-  copyLabel,
-  variant = "inline",
-}: {
+type CopyActionProps = {
   label: string;
   value: string;
-  placeholder: string;
   copyLabel: string;
   variant?: "inline" | "block";
-}) {
+};
+
+export function CopyValueButton({
+  label,
+  value,
+  copyLabel,
+  variant = "inline",
+  className,
+}: CopyActionProps & { className?: string }) {
   const [copiedValue, setCopiedValue] = useState<string | null>(null);
   const feedbackTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copied = Boolean(value) && copiedValue === value;
@@ -44,10 +45,10 @@ export function CopyableValue({
     }
   };
 
-  const copyButton = (
+  return (
     <Button
       aria-label={copyLabel}
-      className={copied ? "shrink-0 text-success-foreground" : "shrink-0"}
+      className={cn("shrink-0", className, copied && "text-success-foreground")}
       disabled={!value}
       onClick={() => void copy()}
       size={variant === "block" ? "sm" : "icon-sm"}
@@ -63,6 +64,15 @@ export function CopyableValue({
         : null}
     </Button>
   );
+}
+
+/** A selectable value with a compact copy action and clipboard feedback. */
+export function CopyableValue({
+  placeholder,
+  ...action
+}: CopyActionProps & { placeholder: string }) {
+  const { label, value, variant } = action;
+  const copyButton = <CopyValueButton {...action} />;
 
   if (variant === "block") {
     return (

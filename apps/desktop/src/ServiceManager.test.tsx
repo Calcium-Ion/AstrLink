@@ -5771,7 +5771,7 @@ describe("ServiceManager", () => {
     expect(container.textContent).toContain("claude-opus");
     expect(container.textContent).toContain("claude-sonnet");
     expect(container.textContent).toContain("4 个模型");
-    expect(container.textContent).toContain("1 类 · 3 组 · 4 个模型");
+    expect(container.textContent).toContain("2 类 · 3 组 · 4 个模型");
     expect(
       container.querySelectorAll('[data-testid="service-model-row"]'),
     ).toHaveLength(4);
@@ -6110,7 +6110,7 @@ describe("ServiceManager", () => {
     await settleClosedLayer();
   }
 
-  /** The tag a model with a format of its own shows beside its name. */
+  /** The explicit format shown in a pinned model’s selector. */
   function formatShown(model: string): string | undefined {
     const row = [
       ...container.querySelectorAll('[data-testid="service-model-row"]'),
@@ -6291,7 +6291,7 @@ describe("ServiceManager", () => {
     ).toContain("原样转发");
     await openEditorTab("models");
     expect(formatShown("gemini-test")).toBeUndefined();
-    expect(formatShown("claude-test")).toBe("Messages 格式");
+    expect(formatShown("claude-test")).toBe("Messages");
     await clickButton("获取模型列表");
     await act(async () => applySelectedButton().click());
     await settleClosedLayer();
@@ -6913,7 +6913,7 @@ describe("ServiceManager", () => {
       await Promise.resolve();
     });
     await openEditorTab("models");
-    expect(formatShown("claude-opus-5-5")).toBe("Messages 格式");
+    expect(formatShown("claude-opus-5-5")).toBe("Messages");
     expect(formatShown("gpt-5.5")).toBeUndefined();
     if (change) await chooseFormat(change[0], change[1]);
     await submitServiceForm();
@@ -6966,8 +6966,8 @@ describe("ServiceManager", () => {
     await clickButton("全选");
     await act(async () => applySelectedButton().click());
 
-    expect(formatShown("claude-opus-5-5")).toBe("Messages 格式");
-    expect(formatShown("gpt-5.5")).toBe("Chat 格式");
+    expect(formatShown("claude-opus-5-5")).toBe("Messages");
+    expect(formatShown("gpt-5.5")).toBe("Chat");
     expect(formatShown("gemini-3.1-pro")).toBeUndefined();
     await submitServiceForm();
     expect(bridgeMocks.updateService.mock.calls[0]?.[2]).toMatchObject({
@@ -7511,7 +7511,7 @@ describe("ServiceManager", () => {
 
     expect(container.textContent).toContain("claude");
     expect(container.textContent).toContain("12 个模型");
-    expect(container.textContent).toContain("1 类 · 2 组 · 12 个模型");
+    expect(container.textContent).toContain("2 组 · 12 个模型");
     expect(container.textContent).toContain("展开全部");
     expect(container.textContent).not.toContain("claude-opus");
     expect(container.textContent).not.toContain("claude-opus-4-0");
@@ -7525,7 +7525,8 @@ describe("ServiceManager", () => {
         button.textContent?.includes("claude"),
     );
     await act(async () => expandClaude?.click());
-    expect(container.textContent).toContain("claude-opus");
+    expect(container.textContent).toContain("opus");
+    expect(container.textContent).not.toContain("claude-opus");
     expect(
       container.querySelectorAll('[data-testid="service-model-row"]'),
     ).toHaveLength(0);
@@ -7533,7 +7534,7 @@ describe("ServiceManager", () => {
     const expandOpus = [...container.querySelectorAll("button")].find(
       (button) =>
         button.dataset.testid === "service-model-group-toggle" &&
-        button.textContent?.includes("claude-opus"),
+        button.title === "claude-opus",
     );
     await act(async () => expandOpus?.click());
     expect(container.textContent).toContain("claude-opus-4-0");

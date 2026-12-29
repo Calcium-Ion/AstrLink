@@ -4260,7 +4260,6 @@ export function ServiceManager({
     <>
       <ServiceModelsEditor
         key={editingServiceID ?? "create"}
-        compact={draft.kind === "vertex"}
         builtinProtocol={(model) =>
           serviceBuiltinModelProtocol(draft.kind, model)
         }
@@ -5572,7 +5571,7 @@ export function ServiceManager({
         title={view.kind === "edit" ? t("services.edit") : t("services.add")}
         titleId="service-editor-heading"
         variant="compact"
-        className="[@media(max-height:680px)]:mb-1"
+        className="[@media(max-height:680px)]:mb-1 [@media(max-height:680px)]:py-1.5"
       />
       {riskConfirm}
       {authorizationModal}
@@ -5607,7 +5606,7 @@ export function ServiceManager({
             disabled={!isReady || saving || fetchingOnSave}
           >
             <Tabs
-              className="min-h-0 flex-1 gap-3"
+              className="min-h-0 flex-1 gap-3 [@media(max-height:680px)]:gap-2"
               onValueChange={(value) => setEditorTab(value as EditorTab)}
               value={editorTab}
             >
