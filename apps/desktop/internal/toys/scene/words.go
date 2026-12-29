@@ -123,7 +123,9 @@ func (e *PetEngine) words(b bubble) Speech {
 	case SpeechMilestone:
 		s.Title = e.tr("milestone", "amount", e.compact(b.tokens))
 	case SpeechCompanion:
-		if b.line == "care.again" {
+		if b.line == "care.wishMiss" {
+			s.Title = e.tr("pet."+b.line, "drink", e.tr("pet.care."+string(dailyWish(e.memo.Date, e.client))))
+		} else if b.line == "care.again" || b.line == "care.wishHit" {
 			s.Title = e.tr("pet."+b.line, "drink", e.tr("pet.care."+string(b.drink)))
 		} else {
 			s.Title = e.tr("pet." + b.line)

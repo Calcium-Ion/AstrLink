@@ -11,6 +11,15 @@ type particle struct {
 	vx, vy, age, life, scale float64
 }
 
+func (e *PetEngine) sparkle() {
+	if e.motion().fx == 0 {
+		return
+	}
+	half, tall := e.shape()
+	e.puff(EffectSpark, Point{e.pos.X - half, e.top() + .34*tall}, 1, "yellow", "", 38, 55, 1.5, 3, false)
+	e.puff(EffectSpark, Point{e.pos.X + half, e.top() + .17*tall}, 1, "yellow", "", 38, 55, 1.5, 2, false)
+}
+
 func (e *PetEngine) stepHearts(dt float64) {
 	target := 0.0
 	if e.pat > 0 {
@@ -23,7 +32,7 @@ func (e *PetEngine) stepHearts(dt float64) {
 		e.blush = target
 	}
 	e.heartAt -= dt
-	enjoying := e.drink == favorite(e.client) && e.sipTime >= 2.26 && e.sipTime < 3.5 && e.motion().fx > 0
+	enjoying := e.drink != "" && e.enjoyedTea() && e.sipTime >= 2.26 && e.sipTime < 3.5 && e.motion().fx > 0
 	if (e.pat > 0 || enjoying) && e.heartAt <= 0 {
 		e.heartAt = .32
 		x, y := e.pos.X, e.top()+10

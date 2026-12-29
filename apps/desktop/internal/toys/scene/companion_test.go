@@ -43,84 +43,70 @@ func TestCompanionshipCountsDaysAndRealReplies(t *testing.T) {
 	}
 }
 
-func TestWardrobeReadOnlyByDefault(t *testing.T) {
+func TestHeadwearFollowsTastingsNotDays(t *testing.T) {
 	e := setup()
+	for d := range 15 {
+		e.Step(0, start.AddDate(0, 0, d))
+		e.countPat()
+	}
 	e.menu = &Point{}
-	e.memo.Companionship.Days = 3
-	e.memo.Companionship.DeepSeek.Outfit = "star"
+	e.chooseCompanion(MenuWardrobe)
 	before := e.Memo().Companionship
-	selectItem := func(id MenuID) {
-		e.Apply(Input{Gesture: &Gesture{Kind: GestureMenuSelect, Item: id}})
-	}
-	selectItem(MenuWardrobe)
-	for _, id := range []MenuID{"flower", "crown", MenuPlain, MenuAuto} {
-		selectItem(id)
-		m := e.companionMenu()
-		if e.menu == nil || m.Page != MenuWardrobe || m.WardrobeEditable || m.Trial != "" || m.Wearing != "star" || e.Memo().Companionship != before {
-			t.Fatal("read-only wardrobe accepted a change", id, m)
+	for _, piece := range Headpieces() {
+		if piece.ID == "star" {
+			continue
+		}
+		e.chooseCompanion(piece.ID)
+		if e.trial != piece.ID || e.pose().GearStage != piece.Stage || e.Memo().Companionship != before {
+			t.Fatal("trial or day unlock changed progress", piece)
 		}
 	}
-	selectItem(MenuTea)
-	if e.companionMenu().Page != MenuTea {
-		t.Fatal("cannot leave the wardrobe")
+	e.chooseCompanion(MenuBook)
+	if e.pose().GearStage != 1 || e.trial != "" {
+		t.Fatal("trial persisted after leaving wardrobe")
 	}
-}
-
-func TestWardrobeUsesSharedDaysAndRemembersEachPet(t *testing.T) {
-	e := setup()
-	WithWardrobeEditing(true)(e)
-	e.menuPage = MenuWardrobe
-	for day := 1; day <= 14; day++ {
-		date := start.AddDate(0, 0, day*2)
-		e.Step(0, date)
-		e.countPat()
-		e.countPat()
-		f := advance(e, 0)
-		want := 1
-		switch {
-		case day >= 14:
-			want = 7
-		case day >= 7:
-			want = 5
-		case day >= 3:
-			want = 3
-		}
-		if got := e.Memo().Companionship; got.Days != day || got.DeepSeek.Affinity != day || f.Pose.GearStage != want {
-			t.Fatalf("day %d, stage %d, progress %+v", day, f.Pose.GearStage, got)
-		}
-		if day == 1 {
-			before := e.Memo().Companionship
-			e.chooseCompanion("crown")
-			if e.pose().GearStage != 7 || e.Memo().Companionship != before {
-				t.Fatal("locked trial changed equipped item")
-			}
-			e.closeMenu()
-			if e.pose().GearStage != 1 {
-				t.Fatal("trial survived dismissal")
-			}
-		}
-		if day == 3 {
-			e.client = prefs.PetCodex
-			if e.pose().GearStage != 3 {
-				t.Fatal("unlocks not shared")
-			}
-			e.chooseCompanion("star")
-			e.client = prefs.PetDeepseekHarness
-		}
+	e.serve(Peach)
+	if e.pose().GearStage != 3 {
+		t.Fatal("first peach did not unlock flower")
 	}
-	e.client = prefs.PetCodex
-	e.usage(&Today{Tokens: 1e9})
+	advance(e, 4.1)
+	e.chooseCompanion(MenuWardrobe)
+	e.chooseCompanion("star")
+	e.memo.Companionship.Shelf.Balance.Turns = 60
+	e.serve(WhitePeach)
 	if e.pose().GearStage != 1 {
-		t.Fatal("lost pinned star")
+		t.Fatal("explicit choice changed")
 	}
+	e.chooseCompanion(MenuAuto)
+	if e.pose().GearStage != Piece("peachpin").Stage {
+		t.Fatal("auto did not choose latest")
+	}
+	e.chooseCompanion(MenuAuto)
+	if e.companionMenu().Auto || e.companionMenu().Wearing != "peachpin" {
+		t.Fatal("turning off auto changed the worn item")
+	}
+	e.client = prefs.PetGeminiCLI
+	e.chooseCompanion("peachpin")
+	if e.trial != "peachpin" || e.companionMenu().Wearing == "peachpin" {
+		t.Fatal("another pet inherited gear")
+	}
+	e.closeMenu()
+	e.client = prefs.PetDeepseekHarness
+	if e.pose().GearStage != Piece("peachpin").Stage {
+		t.Fatal("lost selection")
+	}
+	e.chooseCompanion(MenuWardrobe)
 	e.chooseCompanion(MenuPlain)
 	if e.pose().GearStage != 0 {
 		t.Fatal("headpiece not removed")
 	}
-	e.chooseCompanion(MenuAuto)
-	if e.pose().GearStage != 7 {
-		t.Fatal("automatic outfit did not resume")
+}
+
+func wishBonus(m TeaMenu) int {
+	if m.Matched {
+		return 1
 	}
+	return 0
 }
 
 func TestTeaAndPersonalReactions(t *testing.T) {
@@ -132,25 +118,24 @@ func TestTeaAndPersonalReactions(t *testing.T) {
 			e.client = id
 			e.menuPage = MenuTea
 			e.memo.Companionship.Shelf.Cups = [4]int{1, 1, 1, 1}
-			for _, recipe := range TeaRecipes() {
-				drink := recipe.Drink
+			for _, drink := range stockOrder {
 				if drink == want {
 					continue
 				}
 				if e.teaMenu().FedToday == DailyFeedingLimit {
 					e.Step(0, start.AddDate(0, 0, 1))
 				}
-				e.chooseCompanion(drink)
+				e.serve(drink)
 				m := e.companionMenu()
-				if m.Favorite != "" || m.LastDrink != drink || m.Affinity != m.Days {
+				if m.Favorite != "" || m.LastDrink != drink || m.Affinity != m.Days+wishBonus(m.Tea) {
 					t.Fatal("early favorite or farmed points", m)
 				}
 				advance(e, 4.1)
 			}
-			e.chooseCompanion(want)
-			e.chooseCompanion(want)
+			e.serve(want)
+			e.serve(want)
 			m := e.companionMenu()
-			if m.Favorite != want || m.LastDrink != want || m.Affinity != 3 || m.Days != 2 {
+			if m.Favorite != want || m.LastDrink != want || m.Affinity != 3+wishBonus(m.Tea) || m.Days != 2 {
 				t.Fatal("favorite was not remembered", m)
 			}
 			for _, locale := range []prefs.Locale{prefs.LocaleEn, prefs.LocaleJa, prefs.LocaleZhCN} {
@@ -195,7 +180,7 @@ func TestTeaDoesNotLoseWorkOrSwitchCharacterMidSip(t *testing.T) {
 	e.crew.auto = prefs.PetGeminiCLI
 	e.crew.members = []*member{{step: step{act: "write"}}}
 	e.chooseCompanion(MenuTea)
-	e.chooseCompanion(SeaSalt)
+	e.serve(SeaSalt)
 	e.closeMenu()
 	e.showReply(&member{id: "r", client: "codex"})
 	if f := advance(e, 1); f.Pose.KitID != prefs.PetDeepseekHarness || f.Speech.Kind != SpeechReply || !f.Speech.Clickable {

@@ -42,7 +42,7 @@ func (e *PetEngine) dismiss() {
 // prior local day so yesterday's usage cannot surface after midnight.
 func (e *PetEngine) dropDayBubbles() {
 	e.dropBubbles(func(b bubble) bool {
-		return b.kind == SpeechGreet || b.kind == SpeechMilestone
+		return b.kind == SpeechGreet || b.kind == SpeechMilestone || b.kind == SpeechCompanion
 	})
 }
 
@@ -96,7 +96,7 @@ func (e *PetEngine) say(b bubble) {
 func (e *PetEngine) quiet(on bool) {
 	if e.memo.Quiet != on {
 		e.memo.QuietTouched = true
-		e.dirty = true
+		e.markDirty()
 	}
 	e.cfg.Quiet, e.memo.Quiet = on, on
 	if on {
@@ -135,6 +135,11 @@ func (e *PetEngine) selectItem(item MenuID) {
 	}
 }
 
+// Reserve the expanded height when positioning the shorter play menu.
+// Switching tabs at the bottom of the screen must not put a paid drink
+// under the pointer that opened the tea panel.
+const CompanionHeight = 502
+
 func (e *PetEngine) menuRect() Rect {
 	g, r := e.geometry, e.layout.Menu
 	if e.menu == nil || r.W <= 0 || r.H <= 0 {
@@ -149,15 +154,17 @@ func (e *PetEngine) menuRect() Rect {
 		x = min(e.pos.X, g.W-gap) - gap - r.W
 	}
 	r.X = clamp(round(x), 4, g.W-r.W-4)
-	y := e.pos.Y - (tall+r.H)/2
+	height := max(r.H, CompanionHeight)
+	y := e.pos.Y - (tall+height)/2
 	if r.X < e.pos.X+half+8 && r.X+r.W > e.pos.X-half-8 {
 		// A narrow screen may only have room above or below the pet.
+		height = r.H
 		y = e.pos.Y + 12 + 62 + 8
 		if e.top()-g.Top > g.H-e.pos.Y {
 			y = e.top() - 34 - 62 - 8 - r.H
 		}
 	}
-	r.Y = clamp(round(y), g.Top+4, max(g.Top+4, g.H-r.H-4))
+	r.Y = clamp(round(y), g.Top+4, max(g.Top+4, g.H-height-4))
 	return r
 }
 
@@ -168,8 +175,10 @@ func (e *PetEngine) overlays(f *Frame) {
 	e.menuBounds, e.bubbleBounds = Rect{}, Rect{}
 	if e.menu != nil {
 		f.Menu = Menu{Open: true, Anchor: *e.menu, Companion: e.companionMenu()}
-		for _, id := range []MenuID{MenuPat, MenuGreet, MenuQuiet, MenuOpen, MenuSettings} {
-			f.Menu.Items = append(f.Menu.Items, MenuItem{ID: id, Label: e.tr("pet.menu." + string(id)), Checked: id == MenuQuiet && e.memo.Quiet, SeparatorBefore: id == MenuOpen || id == MenuQuiet})
+		if e.menuPage == MenuPlay {
+			for _, id := range []MenuID{MenuPat, MenuGreet, MenuQuiet, MenuOpen, MenuSettings} {
+				f.Menu.Items = append(f.Menu.Items, MenuItem{ID: id, Label: e.tr("pet.menu." + string(id)), Checked: id == MenuQuiet && e.memo.Quiet, SeparatorBefore: id == MenuOpen || id == MenuQuiet})
+			}
 		}
 		e.menuBounds = e.menuRect()
 		f.HitRects.Menu = e.menuBounds
