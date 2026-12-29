@@ -148,8 +148,8 @@ export function testDesktop(
       env: { ...env, ASTRLINK_NSGO_PATCHED: "1" },
     });
 
-    // These packages also contain native display tests. Only run the
-    // in-memory models, protocol checks and stubbed platform regressions.
+    // Keep tests that display windows out of this run. Native checks use
+    // hidden windows or stub out the platform's ordering and activation.
     const tests = [
       "TestShowInactiveNeedsGTKConfirmation",
       "TestWebViewConfiguresLoadsAndReports",
@@ -167,7 +167,13 @@ export function testDesktop(
       "./internal/driver",
       "./internal/engine",
     ];
-    if (platform.startsWith("linux-")) {
+    if (platform.startsWith("darwin-")) {
+      modules.push("./internal/platform/macos");
+      tests.push(
+        "TestOrderFrontKeepsTheDockAnimation",
+        "TestNonactivatingWindowPanel",
+      );
+    } else if (platform.startsWith("linux-")) {
       modules.push("./internal/platform/linux");
       tests.push(
         "TestShowInactiveRefusesWithoutX11",

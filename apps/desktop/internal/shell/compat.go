@@ -13,6 +13,7 @@ type dragView interface{ SetWebDragRegions([]core.Bounds) }
 type secondaryTray interface{ OnSecondaryClick(func()) }
 type doubleClickTray interface{ OnDoubleClick(func()) }
 type inactiveWindow interface{ ShowInactive() }
+type nonactivatingWindow interface{ SetNonactivatingPanel(bool) }
 type closeRequester interface{ RequestClose() }
 
 // OnWindowBlur observes key-window switches within the same application.

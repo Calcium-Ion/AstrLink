@@ -33,6 +33,7 @@ func requirePatchedNSGo(t *testing.T) {
 	check((*desktop.Tray)(nil), reflect.TypeFor[secondaryTray]())
 	check((*desktop.Tray)(nil), reflect.TypeFor[doubleClickTray]())
 	check((*desktop.Window)(nil), reflect.TypeFor[inactiveWindow]())
+	check((*desktop.WindowOptions)(nil), reflect.TypeFor[nonactivatingWindow]())
 	check((*desktop.Window)(nil), reflect.TypeFor[closeRequester]())
 	check((*nsgotest.Surface)(nil), reflect.TypeFor[patchedWebHost]())
 }

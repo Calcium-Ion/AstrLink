@@ -106,8 +106,8 @@ func (s *credentialSession) finish() {
 	if s.window == nil || s.window.IsClosing() {
 		return
 	}
-	// Closing the key window while AstrLink is active can raise the
-	// main window. A superseded review must never move the focus.
+	// The panel normally leaves the other app active. Keep the handoff
+	// for system activation (e.g. a notification) and stock NSGo windows.
 	if current && s.window.IsFocused() {
 		if pid := int(s.returnTo.Swap(0)); pid > 0 && s.a.returnForeground(s.window, pid) {
 			s.window.CloseAfterBlur(popoverHandoffTimeout)
@@ -205,7 +205,7 @@ func (s *credentialSession) show(focus bool) {
 		s.window = shell.NewNativeWindow(s.label, shell.NativeWindowOptions{
 			Title: prefs.T(s.a.locale(), "host.window.credentialApproval"),
 			Width: width, Height: height, MinWidth: 380, MinHeight: 360,
-			AlwaysOnTop: true, Resizable: true,
+			AlwaysOnTop: true, Resizable: true, NonactivatingPanel: true,
 		}, s.mount)
 		if s.window == nil {
 			s.review.Dismiss()

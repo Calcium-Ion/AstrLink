@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
+	"github.com/QuantumNous/astrlink/desktop/internal/agentinput"
 	"github.com/QuantumNous/astrlink/desktop/internal/bridge"
 	"github.com/QuantumNous/astrlink/desktop/internal/credentialbroker"
 	"github.com/QuantumNous/astrlink/desktop/internal/nativeui"
@@ -45,6 +47,11 @@ func credentialRequest(id string) credentialbroker.BrokerApproval {
 
 func (f *credentialFixture) present(t *testing.T, id string, inactive bool) (context.Context, context.CancelFunc, <-chan credentialbroker.BrokerAnswer) {
 	t.Helper()
+	return f.presentRequest(t, credentialRequest(id), inactive)
+}
+
+func (f *credentialFixture) presentRequest(t *testing.T, request credentialbroker.BrokerApproval, inactive bool) (context.Context, context.CancelFunc, <-chan credentialbroker.BrokerAnswer) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	answers := make(chan credentialbroker.BrokerAnswer, 2)
@@ -53,9 +60,9 @@ func (f *credentialFixture) present(t *testing.T, id string, inactive bool) (con
 		cancel()
 		return nil
 	}}
-	shell.Enqueue(func() { f.a.presentCredentialApproval(ctx, credentialRequest(id), review, inactive) })
+	shell.Enqueue(func() { f.a.presentCredentialApproval(ctx, request, review, inactive) })
 	f.m.WaitUntil(time.Second, func() bool {
-		return f.m.Badge == 1 && len(f.m.Notifications) == 1 && f.m.Notifications[0].ID == CredentialApprovalPrefix+id
+		return f.m.Badge == 1 && len(f.m.Notifications) == 1 && f.m.Notifications[0].ID == CredentialApprovalPrefix+request.ID
 	})
 	return ctx, cancel, answers
 }
@@ -71,11 +78,25 @@ func (f *credentialFixture) cleared(t *testing.T) {
 	}
 }
 
+// The published NSGo model predates the macOS window option. Development
+// and release builds must both record it in the patched surface config.
+func checkCredentialPanel(t *testing.T, w *nsgotest.Surface, want bool) {
+	t.Helper()
+	panel := reflect.ValueOf(w.Config()).FieldByName("NonactivatingPanel")
+	if !panel.IsValid() && os.Getenv("ASTRLINK_NSGO_PATCHED") != "1" {
+		return
+	}
+	if !panel.IsValid() || panel.Bool() != want {
+		t.Fatalf("expected NonactivatingPanel=%t, got %+v", want, w.Config())
+	}
+}
+
 func TestCredentialApprovalNativeWindow(t *testing.T) {
 	f := newCredentialFixture(t)
 	m, a := f.m, f.a
 	_, _, answers := f.present(t, "first", true)
 	w := m.Surface("id:credential.root")
+	checkCredentialPanel(t, w, false)
 	cfg := w.Config()
 	r := credentialRequest("first")
 	wantW, wantH := credentialBaseSize(r)
@@ -144,6 +165,80 @@ func TestCredentialApprovalNativeWindow(t *testing.T) {
 	}
 	if got := <-answers; got.Source != "manual" || !got.Remember || got.Secret != "test-key" {
 		t.Fatal("incorrect approval")
+	}
+}
+
+func TestCredentialApprovalKeepsMainWindowBehind(t *testing.T) {
+	input, err := agentinput.Parse([]byte(`{
+		"reason":"Check backup",
+		"fields":[{"id":"user","label":"User","type":"text"},{"id":"key","label":"Key","type":"secret"}],
+		"target":{"type":"process","program":"backupctl","args":[{"field":"user"}],"stdin":{"field":"key"}}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := credentialbroker.BrokerApproval{
+		ID: "panel", Scheme: "fields", Input: input, Fields: input.Fields, Reason: input.Reason,
+		Resource: "macOS", Host: "/usr/bin/backupctl", Sources: []string{"manual"},
+	}
+	for _, via := range []string{"click", "tray", "notification"} {
+		t.Run(via, func(t *testing.T) {
+			f := newCredentialFixture(t)
+			m := f.m
+			env := core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, CanReadFrontmostApp: true}
+			env.FrontmostApp.PID = os.Getpid()
+			m.SetEnvironment(env)
+			f.a.h.OnMainWindowOpened(func(w *shell.Surface) { w.Show() })
+			f.run(func() { f.a.h.OpenMainWindow() })
+			main := f.a.h.MainWindow()
+			page := m.Surface("index:0")
+			checkCredentialPanel(t, page, false)
+			before := len(page.Window())
+
+			// Leave the main window open and unminimized behind another app.
+			env.Lifecycle, env.FrontmostApp.PID = core.LifecycleInactive, os.Getpid()+1
+			m.SetEnvironment(env)
+			_, _, answers := f.presentRequest(t, request, true)
+			w := m.Surface("id:credential.root")
+			checkCredentialPanel(t, w, true)
+			if ordered(w) || w.Config().NoActivate {
+				t.Fatal("the prompt must wait for the user but accept keyboard input")
+			}
+			// Changing apps while the prompt is pending invalidates the old
+			// handoff target. Input must still leave the current app in front.
+			if via != "click" {
+				env.FrontmostApp.PID++
+				m.SetEnvironment(env)
+			}
+			switch via {
+			case "tray":
+				f.a.FocusCredentialApproval()
+			case "notification":
+				m.PressNotification(CredentialApprovalPrefix + "panel")
+			}
+			if via != "click" {
+				m.WaitUntil(time.Second, func() bool { return ordered(w) })
+			}
+			w.Type("id:credential.field.0", "tester")
+			w.Type("id:credential.field.1", "test-key")
+			w.Press("id:credential.trust")
+			w.Press("id:credential.allow")
+			m.WaitUntil(time.Second, func() bool { return len(m.Surfaces()) == 1 })
+			if len(answers) != 1 || !slices.Equal((<-answers).Values, []string{"tester", "test-key"}) || main != f.a.h.MainWindow() {
+				t.Fatal("input did not complete independently of the main window")
+			}
+			f.run(func() {
+				if !main.IsVisible() || main.IsMinimized() || main.IsFocused() {
+					t.Error("the main window should stay open in the background")
+				}
+			})
+			if slices.ContainsFunc(page.Window()[before:], func(r nsgotest.WindowRequest) bool {
+				return r.Action == nsgotest.WindowShow || r.Action == nsgotest.WindowOrderFront ||
+					r.Action == nsgotest.WindowHide || r.Action == nsgotest.WindowMinimize
+			}) {
+				t.Fatal("the prompt changed the main window's visibility or ordering")
+			}
+		})
 	}
 }
 

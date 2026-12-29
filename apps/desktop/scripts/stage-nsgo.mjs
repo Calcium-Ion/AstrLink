@@ -88,6 +88,7 @@ const expectedPatches = [
   "nsgo-v0.8.0-3-secondary-tray-click.patch",
   "nsgo-v0.8.0-4-linux-inactive-show.patch",
   "nsgo-v0.8.0-6-windows-close-and-login.patch",
+  "nsgo-v0.8.0-7-macos-nonactivating-panel.patch",
 ];
 
 export function patchFiles(root) {
@@ -119,6 +120,7 @@ var _ interface{ SetWebDragRegions([]core.Bounds) } = (*core.Ref)(nil)
 var _ interface{ OnSecondaryClick(func()) } = (*desktop.Tray)(nil)
 var _ interface{ OnDoubleClick(func()) } = (*desktop.Tray)(nil)
 var _ interface{ ShowInactive() } = (*desktop.Window)(nil)
+var _ interface{ SetNonactivatingPanel(bool) } = (*desktop.WindowOptions)(nil)
 var _ interface{ Focused() bool } = (*desktop.Window)(nil)
 var _ interface{ RequestClose() } = (*desktop.Window)(nil)
 `;

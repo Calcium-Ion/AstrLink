@@ -1,0 +1,277 @@
+diff --git a/core/window.go b/core/window.go
+index fcd95ab..6b8befd 100644
+--- a/core/window.go
++++ b/core/window.go
+@@ -77,6 +77,13 @@ type WindowOptions struct {
+ 	// bar when the window is inactive. By default, a window that shows Liquid
+ 	// Glass keeps both looking active. Only macOS 26 and later use this option.
+ 	NativeInactiveAppearance bool
++	nonactivatingPanel       bool
++}
++
++// SetNonactivatingPanel lets a macOS window take keyboard input without
++// activating its application. Show still leaves the keyboard alone.
++func (o *WindowOptions) SetNonactivatingPanel(on bool) {
++	o.nonactivatingPanel = on
+ }
+ 
+ // PanelDock is the core's part of desktop.PanelDock, which apps use to keep a panel centered along a display's usable edge. Its zero value is undocked.
+@@ -228,7 +235,8 @@ func (cx *Scope) openWindow(opts WindowOptions, content func(cx *Scope) Node, ma
+ 		parent = nil
+ 	}
+ 	w := rt.openSurface(cx, parent, driver.SurfaceConfig{Kind: driver.SurfaceWindow, Title: opts.Title,
+-		Width: size.Width, Height: size.Height, Frame: opts.Frame, Hidden: opts.Hidden, Material: opts.Material, Constraints: limits,
++		NonactivatingPanel: opts.nonactivatingPanel && !main,
++		Width:              size.Width, Height: size.Height, Frame: opts.Frame, Hidden: opts.Hidden, Material: opts.Material, Constraints: limits,
+ 		Workspaces: opts.Workspaces, PointerEvents: cx.windowPointer(opts.PointerEvents),
+ 		Transparent: opts.Transparent, NoShadow: opts.NoShadow, SkipTaskbar: opts.SkipTaskbar, ExcludeFromCapture: opts.ExcludeFromCapture, Maximized: opts.Maximized && !limits.NoMaximize,
+ 		TitleBar: opts.TitleBar, TitleBarHeight: titleBarHeight(opts.TitleBarHeight), NativeInactiveAppearance: opts.NativeInactiveAppearance, Main: main}, content)
+diff --git a/internal/driver/services.go b/internal/driver/services.go
+index 49848e1..b7dcaac 100644
+--- a/internal/driver/services.go
++++ b/internal/driver/services.go
+@@ -360,6 +360,8 @@ type SurfaceConfig struct {
+ 	TitleBarHeight Points
+ 	// NativeInactiveAppearance lets macOS draw inactive chrome and Liquid Glass normally.
+ 	NativeInactiveAppearance bool
++	// NonactivatingPanel lets a macOS window become key without activating the app.
++	NonactivatingPanel bool
+ 	// Tray is the tray icon a SurfaceTrayIcon draws.
+ 	Tray uint32
+ 	// Scene is the platform's number for the scene a SurfaceScene shows in, EventOpenScene's Count.
+diff --git a/internal/platform/macos/app.go b/internal/platform/macos/app.go
+index 19bc2a4..098fa87 100644
+--- a/internal/platform/macos/app.go
++++ b/internal/platform/macos/app.go
+@@ -128,11 +128,20 @@ func (o *surface) openSurface(cfg driver.SurfaceConfig) {
+ 			style = styleMiniaturizable | styleResizable
+ 		}
+ 		class := classWindow
+-		if o.test != nil {
++		if cfg.NonactivatingPanel {
++			// Set the nonactivating mask at creation, before AppKit registers
++			// the window with the window server.
++			class = classWindowPanel
++			style |= styleNonactivating
++		} else if o.test != nil {
+ 			class = unconstrainedTestWindow()
+ 		}
+ 		window = objc.ID(class).Send(selAlloc).Send(sel("initWithContentRect:styleMask:backing:defer:"),
+ 			apple.Rect(0, 0, float64(cfg.Width), float64(cfg.Height)), style, uint(2), false)
++		if cfg.NonactivatingPanel {
++			window.Send(sel("setFloatingPanel:"), true)
++			window.Send(sel("setHidesOnDeactivate:"), false)
++		}
+ 		title := cfg.Title
+ 		if title == "" {
+ 			title = opts.Title
+@@ -146,6 +155,7 @@ func (o *surface) openSurface(cfg driver.SurfaceConfig) {
+ 	s.id, s.kind, s.hideOnBlur, s.noActivate = cfg.ID, cfg.Kind, cfg.HideOnBlur, cfg.NoActivate
+ 	s.floating = cfg.Floating && cfg.Dock.Edge == driver.WindowPlaceDefault
+ 	s.nativeInactiveAppearance = cfg.NativeInactiveAppearance
++	s.nonactivatingPanel = cfg.NonactivatingPanel
+ 	// The engine pins the environment of every surface it attaches, so a window reads its reduced motion as the app does: a test's pin, not the machine's setting.
+ 	s.envPin = o.envPin
+ 	s.dock = cfg.Dock
+diff --git a/internal/platform/macos/desktop.go b/internal/platform/macos/desktop.go
+index 90a4952..0b2c87e 100644
+--- a/internal/platform/macos/desktop.go
++++ b/internal/platform/macos/desktop.go
+@@ -1628,7 +1628,7 @@ func panelSendEvent(self objc.ID, cmd objc.SEL, event objc.ID) {
+ // non-activating key panel to the matching enabled item in NSApp.mainMenu while
+ // another app owns the menu bar, returning whether an item handled it.
+ func (s *surface) performPanelMenuKeyEquivalent(event objc.ID) bool {
+-	if s == nil || s.closed || event == 0 || s.window == 0 || s.kind != driver.SurfacePanel || s.noActivate {
++	if s == nil || s.closed || event == 0 || s.window == 0 || (s.kind != driver.SurfacePanel && !s.nonactivatingPanel) || s.noActivate {
+ 		return false
+ 	}
+ 	kind := objc.Send[uint](event, sel("type"))
+@@ -1637,7 +1637,7 @@ func (s *surface) performPanelMenuKeyEquivalent(event objc.ID) bool {
+ 	}
+ 	mods := objc.Send[uint](event, sel("modifierFlags"))
+ 	state := panelMenuKeyState{
+-		isPanel:    s.kind == driver.SurfacePanel,
++		isPanel:    true,
+ 		noActivate: s.noActivate,
+ 		closed:     s.closed,
+ 		eventType:  kind,
+diff --git a/internal/platform/macos/macos.go b/internal/platform/macos/macos.go
+index 5c3dca9..03b6e4a 100644
+--- a/internal/platform/macos/macos.go
++++ b/internal/platform/macos/macos.go
+@@ -309,6 +309,8 @@ type surface struct {
+ 	embedded bool
+ 	// nativeInactiveAppearance leaves the window's appearance to AppKit even when it shows Liquid Glass.
+ 	nativeInactiveAppearance bool
++	// A titled nonactivating panel keeps the ordinary window's layout and controls.
++	nonactivatingPanel bool
+ 	// glassActive is set once the window keeps its glass active.
+ 	glassActive bool
+ 	// rtl is the app's direction (driver.ItemDirection), which AppKit's
+@@ -611,6 +613,7 @@ var (
+ 	classOverlay, classGlassContent     objc.Class
+ 	classObserver, classMenuTarget      objc.Class
+ 	classMaterial, classWindow          objc.Class
++	classWindowPanel                    objc.Class
+ )
+ 
+ // loadAppKit loads AppKit and registers NSGo's classes, once.
+@@ -670,11 +673,9 @@ func loadAppKit() {
+ 	// pass: macOS 27's AppKit puts them back whenever it lays the title
+ 	// bar out, which no notification tells.
+ 	yes := func(objc.ID, objc.SEL) bool { return true }
+-	classWindow = register("NsgoWindow", apple.Class("NSWindow"), nil, []objc.MethodDef{{
++	windowMethods := []objc.MethodDef{{
+ 		// A transparent window is borderless, which AppKit otherwise keeps from the keyboard.
+ 		Cmd: sel("canBecomeKeyWindow"), Fn: yes,
+-	}, {
+-		Cmd: sel("canBecomeMainWindow"), Fn: yes,
+ 	}, {
+ 		// AppKit's performClose: only beeps in a window without a close button, as a transparent one is: the app's close and Cmd+W ask the app instead.
+ 		Cmd: sel("performClose:"),
+@@ -700,6 +701,9 @@ func loadAppKit() {
+ 			if inputAllowed(event) {
+ 				s := windowSurface(self)
+ 				if s != nil {
++					if s.nonactivatingPanel && s.performPanelMenuKeyEquivalent(event) {
++						return
++					}
+ 					event = s.restartClicks(event)
+ 					// WKWebView consumes mouseDown: before its host view sees it.
+ 					if objc.Send[uint](event, sel("type")) == evLeftDown && s.webDragWindow(event) {
+@@ -770,7 +774,11 @@ func loadAppKit() {
+ 				v.surface.layoutTrafficLights()
+ 			}
+ 		},
+-	}})
++	}}
++	classWindow = register("NsgoWindow", apple.Class("NSWindow"), nil, append(windowMethods,
++		objc.MethodDef{Cmd: sel("canBecomeMainWindow"), Fn: yes}))
++	// Keep NSPanel's canBecomeMainWindow and the window's input/focus handling.
++	classWindowPanel = register("NsgoWindowPanel", apple.Class("NSPanel"), nil, windowMethods)
+ 	// The material sits behind the app's views and takes no press.
+ 	classMaterial = register("NsgoMaterialView", apple.Class("NSVisualEffectView"), nil, []objc.MethodDef{{
+ 		Cmd: sel("hitTest:"),
+@@ -5026,7 +5034,7 @@ func cursorUpdate(self objc.ID, _ objc.SEL, _ objc.ID) {
+ // Panels can be nonactivating. Tests drive their own pointer, and embedded
+ // views leave window activation to their host.
+ func (s *surface) tracksAppActivation() bool {
+-	return s.ownWindow() && s.test == nil
++	return s.ownWindow() && !s.nonactivatingPanel && s.test == nil
+ }
+ 
+ // pick follows what is under the mouse at loc, a point of the window: the views hovered and the cursor. AppKit's tracking areas and cursor rects would find a view through the overlays above it; the hit test does not. moving is true when AppKit is about to deliver the mouse move itself.
+diff --git a/internal/platform/macos/orderfront_test.go b/internal/platform/macos/orderfront_test.go
+index 945b725..d5e559e 100644
+--- a/internal/platform/macos/orderfront_test.go
++++ b/internal/platform/macos/orderfront_test.go
+@@ -8,6 +8,9 @@ import (
+ 
+ 	"github.com/ebitengine/purego/objc"
+ 
++	"github.com/nsgo-dev/nsgo/core"
++	"github.com/nsgo-dev/nsgo/internal/driver"
++	"github.com/nsgo-dev/nsgo/internal/engine"
+ 	"github.com/nsgo-dev/nsgo/internal/platform/apple"
+ )
+ 
+@@ -52,5 +55,52 @@ func TestOrderFrontKeepsTheDockAnimation(t *testing.T) {
+ 		s.orderFront()
+ 		minimized = false
+ 		step("the end of a hidden window's animation", s.restored)
++
++		s.nonactivatingPanel = true
++		minimized, visible = false, true
++		step("focusing the panel", s.orderFront, "makeKeyAndOrderFront:")
++		minimized = true
++		step("restoring the panel", s.orderFront, "deminiaturize:")
++		minimized = false
++		step("the end of the panel's animation", s.restored, "makeKeyAndOrderFront:")
++	})
++}
++
++// Inspect the actual AppKit window without putting it on the user's screen.
++func TestNonactivatingWindowPanel(t *testing.T) {
++	onMain(func() {
++		loadAppKit()
++		pool := objc.ID(apple.Class("NSAutoreleasePool")).Send(selNew)
++		defer pool.Send(sel("drain"))
++		app := newSurface(Options{}, false)
++		app.engine = engine.Start(app, func(*core.Scope) core.Node { return core.View{} }, engine.Options{})
++		defer app.destroy()
++		app.openSurface(driver.SurfaceConfig{
++			ID: 1, Kind: driver.SurfaceWindow, Title: t.Name(), Width: 496, Height: 420,
++			Hidden: true, NonactivatingPanel: true,
++		})
++		for s := range surfaces {
++			if s.windowOwner != app || s.id != 1 {
++				continue
++			}
++			defer s.destroy()
++			w := s.window
++			const mask = styleNonactivating | styleTitled | styleClosable | styleResizable
++			if !objc.Send[bool](w, sel("isKindOfClass:"), apple.Class("NSPanel")) ||
++				objc.Send[uint](w, selStyleMask)&mask != mask || objc.Send[bool](w, sel("isVisible")) ||
++				!objc.Send[bool](w, sel("canBecomeKeyWindow")) || objc.Send[bool](w, sel("canBecomeMainWindow")) ||
++				objc.Send[bool](w, sel("hidesOnDeactivate")) || s.tracksAppActivation() {
++				t.Fatal("expected a hidden, keyboard-capable nonactivating panel with system controls")
++			}
++			field := objc.ID(apple.Class("NSSecureTextField")).Send(selAlloc).Send(sel("initWithFrame:"), apple.Rect(16, 16, 160, 28))
++			defer field.Send(selRelease)
++			w.Send(sel("contentView")).Send(sel("addSubview:"), field)
++			if !objc.Send[bool](w, sel("makeFirstResponder:"), field) || field.Send(sel("currentEditor")) == 0 {
++				t.Fatal("a secure text field could not begin editing in the panel")
++			}
++			w.Send(sel("makeFirstResponder:"), objc.ID(0))
++			return
++		}
++		t.Fatal("missing panel")
+ 	})
+ }
+diff --git a/internal/platform/macos/services.go b/internal/platform/macos/services.go
+index 3968f07..233d067 100644
+--- a/internal/platform/macos/services.go
++++ b/internal/platform/macos/services.go
+@@ -830,7 +830,7 @@ func (s *surface) orderFrontWindow(focus bool) {
+ 	app := nsApp()
+ 	active := objc.Send[bool](app, sel("isActive"))
+ 	launching := !focus && launchLeftToSystem(active)
+-	if !launching {
++	if !launching && !s.nonactivatingPanel {
+ 		app.Send(sel("unhide:"), objc.ID(0))
+ 		activateApp()
+ 	}
+@@ -856,7 +856,9 @@ func (s *surface) restored() {
+ 	if s.closed || !objc.Send[bool](s.window, sel("isVisible")) {
+ 		return
+ 	}
+-	activateApp()
++	if !s.nonactivatingPanel {
++		activateApp()
++	}
+ 	s.window.Send(sel("makeKeyAndOrderFront:"), objc.ID(0))
+ }
+ 
+diff --git a/nsgotest/surface_records.go b/nsgotest/surface_records.go
+index 43cbce7..ecd5bef 100644
+--- a/nsgotest/surface_records.go
++++ b/nsgotest/surface_records.go
+@@ -41,6 +41,8 @@ type SurfaceConfig struct {
+ 	// TitleBar and TitleBarHeight report a window opened with its title bar so (core.WindowOptions.TitleBar, core.WindowOptions.TitleBarHeight).
+ 	TitleBar       core.TitleBarStyle
+ 	TitleBarHeight core.Points
++	// NonactivatingPanel reports a window that can take input without activating its app.
++	NonactivatingPanel bool
+ 	// Tray and Scene identify an existing tray icon or system scene,
+ 	// when the surface was opened for one.
+ 	Tray, Scene uint32
+@@ -59,7 +61,8 @@ var surfaceKinds = map[driver.SurfaceKind]SurfaceKind{
+ func surfaceRecord(c *driver.SurfaceConfig) SurfaceConfig {
+ 	return SurfaceConfig{
+ 		ID: c.ID, Kind: surfaceKinds[c.Kind], Title: c.Title,
+-		Width: c.Width, Height: c.Height, Frame: c.Frame, Hidden: c.Hidden,
++		NonactivatingPanel: c.NonactivatingPanel,
++		Width:              c.Width, Height: c.Height, Frame: c.Frame, Hidden: c.Hidden,
+ 		Focusable: c.Focusable, Passive: c.Passive, Accessible: c.Accessible,
+ 		Material: c.Material, Constraints: c.Constraints, HideOnBlur: c.HideOnBlur, NoActivate: c.NoActivate, Floating: c.Floating, NoAnimation: c.NoAnimation,
+ 		Dock:          core.PanelDock{Edge: dockEdge(c.Dock.Edge), Display: c.Dock.Display, Margin: c.Dock.Margin},

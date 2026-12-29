@@ -23,11 +23,14 @@ const names = [
   "nsgo-v0.8.0-3-secondary-tray-click.patch",
   "nsgo-v0.8.0-4-linux-inactive-show.patch",
   "nsgo-v0.8.0-6-windows-close-and-login.patch",
+  "nsgo-v0.8.0-7-macos-nonactivating-panel.patch",
 ];
 
 const windowMethods = `package desktop
 type Window struct{}
+type WindowOptions struct{}
 type Tray struct{}
+func (*WindowOptions) SetNonactivatingPanel(bool) {}
 func (*Tray) OnSecondaryClick(func()) {}
 func (*Tray) OnDoubleClick(func()) {}
 func (*Window) ShowInactive() {}
@@ -69,7 +72,7 @@ func (*Ref) SetWebDragRegions([]Bounds) {}
   return { root, info: { Dir, Sum: "h1:fixture" }, patches, patch };
 }
 
-it("requires exactly the four patches before downloading, staging or verifying", () => {
+it("requires the exact patch set before downloading, staging or verifying", () => {
   const { root, patches, patch } = fixture();
   expect(patchFiles(root).map((file) => path.basename(file))).toEqual(names);
   for (const [i, name] of names.entries()) {
@@ -128,6 +131,7 @@ it("compiles the patch interfaces on a fresh copy and every cache hit", () => {
     "OnSecondaryClick(func())",
     "OnDoubleClick(func())",
     "ShowInactive()",
+    "SetNonactivatingPanel(bool)",
     "Focused() bool",
     "RequestClose()",
   ])
