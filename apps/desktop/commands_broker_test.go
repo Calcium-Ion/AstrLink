@@ -29,13 +29,13 @@ func TestCredentialCommandsRespectWindowRoles(t *testing.T) {
 	if err := r.Bind(c); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(r.Methods(), []string{"CredentialBroker.Revoke", "CredentialBroker.State"}) {
+	if !slices.Equal(r.Methods(), []string{"CredentialBroker.OpenPending", "CredentialBroker.Revoke", "CredentialBroker.State"}) {
 		t.Fatalf("unexpected broker IPC: %v", r.Methods())
 	}
 	for _, label := range []string{"", host.MainLabel, "inspector", "plugin-approval", ui.CredentialApprovalPrefix + "stale"} {
 		ctx := bridge.ContextWithCaller(t.Context(), bridge.Caller{Label: label})
 		_, read := c.State(ctx)
-		for _, err := range []error{read, c.Revoke(ctx, "x")} {
+		for _, err := range []error{read, c.Revoke(ctx, "x"), c.OpenPending(ctx)} {
 			if label == host.MainLabel {
 				if err != nil {
 					t.Fatal(err)

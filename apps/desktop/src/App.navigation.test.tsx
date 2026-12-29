@@ -2254,13 +2254,13 @@ describe("App workspace navigation", () => {
     });
     await renderApp();
     eventMocks.listen.mockResolvedValue(() => {});
-    await act(async () => button("凭据代理").click());
+    await act(async () => button("隐私输入").click());
     const open = async () => {
       await act(async () => button("安装「私密输入」Skill").click());
       const dialog = document.querySelector<HTMLElement>(
         '[role="alertdialog"]',
       )!;
-      expect(workspaceHeading().textContent).toBe("凭据代理");
+      expect(workspaceHeading().textContent).toBe("隐私输入");
       expect(dialog.querySelector("[id^='agent-skill-']")).toBeNull();
       expect(
         dialog.querySelector("#agent-install-codex")?.closest("label")
@@ -2286,7 +2286,7 @@ describe("App workspace navigation", () => {
       ["astrlink-private-input"],
       [{ id: "codex", wsl: null }],
     );
-    expect(workspaceHeading().textContent).toBe("凭据代理");
+    expect(workspaceHeading().textContent).toBe("隐私输入");
   });
 
   it("opens the credential broker directly from the sidebar and from agent tools", async () => {
@@ -2294,19 +2294,19 @@ describe("App workspace navigation", () => {
     eventMocks.listen.mockResolvedValue(() => {});
     const reads = bridgeMocks.getPrivacyPolicy.mock.calls.length;
     const nav = container.querySelector('[data-slot="sidebar-navigation"]')!;
-    expect(nav.querySelector('button[aria-label="凭据代理"]')).not.toBeNull();
-    await act(async () => button("凭据代理").click());
-    expect(workspaceHeading().textContent).toBe("凭据代理");
+    expect(nav.querySelector('button[aria-label="隐私输入"]')).not.toBeNull();
+    await act(async () => button("隐私输入").click());
+    expect(workspaceHeading().textContent).toBe("隐私输入");
     expect(bridgeMocks.getPrivacyPolicy).toHaveBeenCalledTimes(reads);
     await act(async () => button("Agent 工具").click());
     const shortcut = [
       ...container.querySelectorAll<HTMLButtonElement>(
         '[data-slot="workspace"] button',
       ),
-    ].find((b) => b.textContent === "凭据代理");
+    ].find((b) => b.textContent === "隐私输入");
     expect(shortcut).toBeDefined();
     await act(async () => shortcut?.click());
-    expect(workspaceHeading().textContent).toBe("凭据代理");
+    expect(workspaceHeading().textContent).toBe("隐私输入");
   });
 
   it.each(["updated", "available", "modified", "renamed"])(

@@ -52,6 +52,11 @@ func (t *trayController) projection() trayProjection {
 	defer t.mu.Unlock()
 	s.digest, s.digestAt, s.refreshing = t.digest, t.digestAt, t.refreshing
 	s.pending = traypanel.ACPPending{TurnCount: t.acpTurns, ConfigCount: t.acpConfigs}
+	if t.credentialPending != nil {
+		cp := *t.credentialPending
+		cp.ExpiresAt = cloneTime(cp.ExpiresAt)
+		s.credentialPending = &cp
+	}
 	s.copied, s.copyFailed = t.copyFeedback, t.copyError
 	// Other updates can project the new Core count before refreshGrants runs.
 	if s.view.ActiveRawGrants != t.grants.count {
@@ -86,6 +91,19 @@ func (t *trayController) setACPPending(turns, configs int) {
 	if changed {
 		t.pushNative()
 	}
+}
+
+func (t *trayController) setCredentialPending(p *traypanel.PendingCredential) {
+	t.mu.Lock()
+	if p == nil {
+		t.credentialPending = nil
+	} else {
+		cp := *p
+		cp.ExpiresAt = cloneTime(cp.ExpiresAt)
+		t.credentialPending = &cp
+	}
+	t.mu.Unlock()
+	t.pushNative()
 }
 
 // The display containing the click, text scale and effective material are
@@ -207,10 +225,12 @@ func (t *trayController) nativeActions(s *trayNativeSession, enqueue func(func()
 		OpenPrivacy: worker(func() {
 			_ = t.perform(TrayAction{Kind: TrayNavigate, Page: t.privacyNavigationPage()})
 		}),
-		OpenRawAccess:   action(TrayAction{Kind: TrayRawAccess}),
-		OpenACPActivity: navigate(acpActivityPage),
-		OpenACPChanges:  navigate("acpChanges"),
-		RevokeRawGrant:  func(id string) { worker(func() { t.revokeGrant(id) })() },
+		OpenRawAccess:          action(TrayAction{Kind: TrayRawAccess}),
+		OpenACPActivity:        navigate(acpActivityPage),
+		OpenACPChanges:         navigate("acpChanges"),
+		OpenCredentialApproval: worker(func() { t.hide(); t.a.FocusCredentialApproval() }),
+		DenyCredentialApproval: worker(func() { t.hide(); t.a.denyCurrentCredentialApproval() }),
+		RevokeRawGrant:         func(id string) { worker(func() { t.revokeGrant(id) })() },
 	}
 }
 

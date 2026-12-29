@@ -157,12 +157,12 @@ func TestVaultRequiresUserAction(t *testing.T) {
 	app.Press("id:credential.source.onepassword")
 	app.WaitUntil(time.Second, func() bool { return calls.Load() == 1 })
 	if !app.Find("id:credential.allow").Props.Disabled || app.Find("id:credential.deny").Props.Disabled ||
-		app.Exists("id:credential.secret") || !app.Exists("text:"+prefs.T(prefs.LocaleEn, "common.loading")) {
+		app.Exists("id:credential.secret") || !app.Exists("text:"+prefs.T(prefs.LocaleEn, "broker.onepasswordLoading")) {
 		t.Fatal("unsafe lookup state")
 	}
 	close(release)
 	app.WaitUntil(time.Second, func() bool { return app.Exists("id:credential.choice") })
-	if !app.Exists("text:Demo · Work · Matching host") {
+	if !app.Exists("text:Demo") || !app.Exists("text:Work · Matching host") || !app.Find("id:credential.choice.0").Props.Selected {
 		t.Fatal("unique host match was not selected")
 	}
 	app.Press("id:credential.allow")
@@ -199,8 +199,10 @@ func TestVaultRetryAndUnlinkedSelection(t *testing.T) {
 	if !app.Find("id:credential.allow").Props.Disabled {
 		t.Fatal("unlinked item selected by default")
 	}
-	app.Press("id:credential.choice")
-	app.Press("role:option API Key · Personal · No website, verify first")
+	app.Press("id:credential.choice.0")
+	if !app.Exists("id:credential.unlinkedWarning") {
+		t.Fatal("missing unlinked-item warning")
+	}
 	app.Press("id:credential.allow")
 	if got := decision(t, app, answers); got.Choice != "selected" || got.Secret != "" {
 		t.Fatal("wrong selection")
@@ -253,8 +255,7 @@ func TestCredentialApprovalLayout(t *testing.T) {
 				t.Logf("body %.1f of %.1f pt, footer %.1f pt", body.Frame.Size.Height, size.h, footer.Size.Height)
 				if body.Frame.Size.Height < .6*size.h || body.Content.Height <= body.Frame.Size.Height || footer.Origin.Y+footer.Size.Height != size.h ||
 					w.Find("id:credential.root").Style.Background != nativeui.Theme(true).Background || len(w.QueryMounted("id:credential.switchAccount")) != 1 ||
-					len(w.QueryMounted("text:GET "+r.Resource)) != 1 ||
-					len(w.QueryMounted("text:"+r.Session+"\n"+prefs.T(locale, "broker.exactScope", "path", strings.Split(r.Resource, "?")[0]))) != 1 {
+					len(w.QueryMounted("text:GET "+r.Resource)) != 1 || !w.Exists("id:credential.remember") || !w.Exists("id:credential.scopeInfo") {
 					t.Fatal("incorrect layout or missing request metadata")
 				}
 				w.Scroll("id:credential.scroll", body.Content.Height)
@@ -328,21 +329,15 @@ func TestSelectKeyboardEnterAndEscape(t *testing.T) {
 		t.Fatal("Enter did not confirm custom select field option")
 	}
 
-	// Vault item select keeps Enter after a theme/locale update too.
+	// Inline 1Password option list survives theme/locale updates and supports keyboard selection.
 	app.Press("id:credential.source.onepassword")
-	app.WaitUntil(time.Second, func() bool { return app.Exists("id:credential.choice") })
+	app.WaitUntil(time.Second, func() bool { return app.Exists("id:credential.choice.1") })
 	app.Post(func() { update(prefs.Preferences{Locale: prefs.LocaleEn, Theme: prefs.ThemeDark}) })
 	app.Settle()
-	app.Focus("id:credential.choice")
-	app.Key("Enter")
-	if !app.Exists("role:option Alpha · Work · No website, verify first") {
-		t.Fatal("Enter did not open 1Password choice selector")
-	}
-	app.Key("Down")
-	app.Key("Enter")
-	if app.Exists("role:option Alpha · Work · No website, verify first") ||
-		!app.Exists("text:Beta · Work · No website, verify first") {
-		t.Fatal("Enter did not confirm 1Password choice")
+	app.Focus("id:credential.choice.1")
+	app.Key("Space")
+	if !app.Find("id:credential.choice.1").Props.Selected {
+		t.Fatal("Space did not select 1Password choice")
 	}
 
 	// Guarded controls still refuse Enter.
@@ -410,8 +405,7 @@ func TestVaultDecisionFailureRemainsRecoverable(t *testing.T) {
 	app.WaitUntil(time.Second, func() bool {
 		return app.Exists("text:" + prefs.T(prefs.LocaleEn, "broker.errors.invalid_input"))
 	})
-	app.Press("id:credential.choice")
-	app.Press("role:option Backup · Work · No website, verify first")
+	app.Press("id:credential.choice.1")
 	if app.Exists("id:credential.error") {
 		t.Fatal("changing 1Password choice did not clear invalid_input feedback")
 	}
@@ -421,5 +415,70 @@ func TestVaultDecisionFailureRemainsRecoverable(t *testing.T) {
 	got := decision(t, app, answers)
 	if got.Source != "onepassword" || got.Choice != "second" || !slices.Equal(got.Values, []string{"acme-2"}) {
 		t.Fatalf("unexpected retried 1Password answer: %+v", got)
+	}
+}
+
+func TestPasswordRevealAndPasteCleanup(t *testing.T) {
+	r := request("bearer")
+	r.Agent = "Claude Code"
+	r.Fields = fields()[:1]
+	app, answers := fixture(t, r, credentialbroker.Review{})
+	if app.Exists("id:credential.unknownAgent") {
+		t.Fatal("recognized agent showed unknown-caller warning")
+	}
+	if !app.Find("id:credential.secret").Input.Masked {
+		t.Fatal("secret started unmasked")
+	}
+	app.Type("id:credential.secret", "Bearer sk_test_123 ")
+	if !app.Exists("id:credential.secret.issue") || !app.Exists("id:credential.secret.fix") {
+		t.Fatal("missing inline bearer/whitespace cleanup")
+	}
+	app.Press("id:credential.secret.reveal")
+	if app.Find("id:credential.secret").Input.Masked {
+		t.Fatal("reveal toggle did not unmask secret")
+	}
+	app.Press("id:credential.secret.fix")
+	if app.Find("id:credential.secret").Text != "sk_test_123" || app.Exists("id:credential.secret.issue") {
+		t.Fatal("one-click cleanup did not normalize bearer secret")
+	}
+	app.Type("id:credential.field.0", " acct_1 ")
+	if !app.Exists("id:credential.field.0.fix") {
+		t.Fatal("missing inline whitespace cleanup for custom field")
+	}
+	app.Press("id:credential.field.0.fix")
+	if app.Find("id:credential.field.0").Text != "acct_1" {
+		t.Fatal("custom field cleanup failed")
+	}
+	app.Press("id:credential.allow")
+	got := decision(t, app, answers)
+	if got.Secret != "sk_test_123" || !slices.Equal(got.Values, []string{"acct_1"}) {
+		t.Fatalf("unexpected cleaned approval: %+v", got)
+	}
+	if !app.Find("id:credential.secret").Input.Masked {
+		t.Fatal("secret stayed unmasked after clearing")
+	}
+}
+
+func TestVaultSearchAndUnknownCallerAlert(t *testing.T) {
+	r := request("bearer", "onepassword")
+	r.Expires = time.Now().Add(20 * time.Second).UnixMilli()
+	app, _ := fixture(t, r, credentialbroker.Review{Choices: func() ([]credentialbroker.BrokerChoice, error) {
+		return []credentialbroker.BrokerChoice{
+			{ID: "a", Title: "Stripe Prod", Vault: "Work", Matched: true},
+			{ID: "b", Title: "GitHub Billing", Vault: "Personal", Matched: false},
+		}, nil
+	}})
+	if !app.Exists("id:credential.unknownAgent") || !app.Exists("id:credential.timer") {
+		t.Fatal("missing unknown-caller warning or countdown timer")
+	}
+	app.Press("id:credential.source.onepassword")
+	app.WaitUntil(time.Second, func() bool { return app.Exists("id:credential.choice.search") })
+	app.Type("id:credential.choice.search", "github")
+	if app.Exists("text:Stripe Prod") || !app.Exists("text:GitHub Billing") {
+		t.Fatal("search did not filter 1Password items")
+	}
+	app.Press("id:credential.choice.0")
+	if !app.Exists("id:credential.unlinkedWarning") {
+		t.Fatal("missing warning after selecting unlinked filtered item")
 	}
 }

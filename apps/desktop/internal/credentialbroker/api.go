@@ -187,10 +187,11 @@ func (b *Broker) serveAPI(ctx context.Context, w http.ResponseWriter, raw []byte
 		BodyPreview: string(a.Body), BodyPaths: a.paths, Reason: a.Reason,
 		Fields: a.Fields, Scheme: a.scheme, Sources: b.sources.names(a.scheme),
 	}
+	agent := agentName(ctx)
 	d, ok := b.review(ctx, cacheScope{}, view)
 	defer d.clearInputs()
 	if !ok || ctx.Err() != nil {
-		b.record(a.dest.Host, 403, "denied", false)
+		b.record(agent, a.dest.Host, a.dest.Path, 403, "denied", false)
 		reject(403, "denied")
 		return
 	}
@@ -211,7 +212,7 @@ func (b *Broker) serveAPI(ctx context.Context, w http.ResponseWriter, raw []byte
 		d.fields = append(d.fields, fieldBinding{Header: f.Header, Type: f.Type, input: i})
 	}
 	status, body, result := b.forward(ctx, a.dest, a.scheme, d, w.Header())
-	b.record(a.dest.Host, status, result, false)
+	b.record(agent, a.dest.Host, a.dest.Path, status, result, false)
 	if body == nil {
 		reject(status, result)
 		return

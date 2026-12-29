@@ -33,7 +33,7 @@ func TestDesktopContract(t *testing.T) {
 	services := names(client, `(?m)^export const ([A-Z]\w*)\s*=\s*\{`)
 	methods := names(client, `\bcall\(\s*["']([^"']+)["']`)
 	checkNames(t, "service groups", 31, frozen.Services, services)
-	checkNames(t, "RPC methods", 165, frozen.Methods, methods)
+	checkNames(t, "RPC methods", 166, frozen.Methods, methods)
 	groups := make(map[string]bool)
 	for _, name := range frozen.Methods {
 		service, method, ok := strings.Cut(name, ".")
@@ -46,7 +46,7 @@ func TestDesktopContract(t *testing.T) {
 		t.Error("some service groups have no methods")
 	}
 
-	checkNames(t, "commands", 162, frozen.Commands, commandNames(t))
+	checkNames(t, "commands", 163, frozen.Commands, commandNames(t))
 
 	host := readSource(t, "../host/events.go")
 	checkNames(t, "host events", 15, frozen.Events, names(host, `(?m)^\s*\w+\s*=\s*[^"\n]*"([^"]+)"`))

@@ -227,3 +227,107 @@ func KeyValueRow[T string | Tone](p Palette, label, value string, idOrTone T) co
 func Divider(p Palette) core.View {
 	return core.View{Style: core.Style{Background: p.Border, Height: core.Pt(1), FlexShrink: core.Shrink(0)}}
 }
+
+type SegmentedOption struct {
+	Value, Label, TestID string
+}
+
+type SegmentedControlProps struct {
+	TestID, Label string
+	Options       []SegmentedOption
+	Value         func() string
+	Disabled      func() bool
+	OnChange      func(string)
+}
+
+// SegmentedControl renders a compact single-choice pill bar for switching
+// between mutually exclusive input modes without crowding the form.
+func SegmentedControl(_ *core.Scope, p Palette, props SegmentedControlProps) core.View {
+	children := make([]core.Node, 0, len(props.Options))
+	for _, opt := range props.Options {
+		value := opt.Value
+		selected := func() bool { return props.Value != nil && props.Value() == value }
+		b := base.Button{
+			TestID:   opt.TestID,
+			Label:    opt.Label,
+			Disabled: props.Disabled,
+			Selected: selected,
+			OnPress: func(core.PressEvent) {
+				if props.Disabled != nil && props.Disabled() {
+					return
+				}
+				if props.OnChange != nil {
+					props.OnChange(value)
+				}
+			},
+			StyleFunc: func() core.Style {
+				s := core.Style{
+					Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
+					CornerRadius: p.Radii.SM, Padding: core.Symmetric(3, 8), MinHeight: core.Pt(22),
+					Color:        p.MutedForeground,
+					Hover:        &core.Style{Color: p.Foreground},
+					Disabled:     &core.Style{Opacity: core.Alpha(.45)},
+					FocusVisible: &core.Style{OutlineColor: p.Ring, OutlineWidth: 2, OutlineOffset: -2},
+				}
+				if selected() {
+					s.Background = p.Card
+					s.Color = p.Foreground
+					s.BorderWidth = 1
+					s.BorderColor = p.Border
+				}
+				return s
+			},
+			Children: []core.Node{core.Text{
+				Content: opt.Label,
+				Style:   core.Style{FontSize: p.Font.Micro, FontWeight: core.FontWeightMedium},
+			}},
+		}
+		children = append(children, b)
+	}
+	return core.View{
+		TestID: props.TestID, Role: core.RoleGroup, Label: props.Label,
+		Style: core.Style{
+			Direction: core.Row, AlignItems: core.AlignCenter, Gap: 2, Padding: core.All(2),
+			CornerRadius: p.Radii.MD, Background: p.Muted, BorderWidth: 1, BorderColor: p.Border,
+			FlexShrink: core.Shrink(0),
+		},
+		Children: children,
+	}
+}
+
+type HelpPopoverProps struct {
+	TestID, Label string
+	Icon          func() *core.SVG
+	Placement     core.Placement
+	Content       []core.Node
+}
+
+// HelpPopover shows supporting guidance on demand so routine windows stay quiet.
+func HelpPopover(_ *core.Scope, p Palette, props HelpPopoverProps) core.Node {
+	icon := props.Icon
+	if icon == nil {
+		icon = lucide.CircleQuestionMark
+	}
+	placement := props.Placement
+	if placement == 0 {
+		placement = core.PlaceBottom
+	}
+	return base.Popover{
+		TestID: props.TestID, Label: props.Label, Placement: placement, Margin: 8, Offset: 4,
+		Tooltip: Tooltip(p, props.Label),
+		Style: core.Style{
+			Width: core.Pt(24), Height: core.Pt(24), FlexShrink: core.Shrink(0),
+			CornerRadius: p.Radii.SM, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
+			Color:        p.MutedForeground,
+			Hover:        &core.Style{Background: p.Muted, Color: p.Foreground},
+			FocusVisible: &core.Style{OutlineColor: p.Ring, OutlineWidth: 2, OutlineOffset: -2},
+		},
+		PopupStyle: core.Style{
+			Background: p.Popover, Color: p.Foreground, CornerRadius: p.Radii.LG,
+			BorderWidth: 1, BorderColor: p.Border, Padding: core.Symmetric(10, 12),
+			Gap: 6, MaxWidth: core.Pt(300),
+		},
+		Trigger:  core.Icon{SVGFunc: icon, Style: core.Style{Width: core.Pt(14), Height: core.Pt(14)}},
+		Children: props.Content,
+	}
+}

@@ -51,8 +51,9 @@ describe("desktop client compatibility", () => {
     expect(source.match(/^export type /gm)).toHaveLength(38);
   });
 
-  it("exposes only credential history and revocation to WebViews", () => {
+  it("exposes only credential history, pending focus and revocation to WebViews", () => {
     expect(Object.keys(bindings.CredentialBroker).sort()).toEqual([
+      "openPending",
       "revoke",
       "state",
     ]);
@@ -60,7 +61,11 @@ describe("desktop client compatibility", () => {
       Object.keys(commandTable)
         .filter((name) => name.startsWith("credential_broker_"))
         .sort(),
-    ).toEqual(["credential_broker_revoke", "credential_broker_state"]);
+    ).toEqual([
+      "credential_broker_open_pending",
+      "credential_broker_revoke",
+      "credential_broker_state",
+    ]);
   });
 
   it("passes the one-time download source and leaves normal retries on the saved source", async () => {

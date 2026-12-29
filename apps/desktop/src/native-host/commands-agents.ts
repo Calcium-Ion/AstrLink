@@ -18,6 +18,7 @@ import type { CommandTable } from "./types";
 // provider imports, local client updates and service terminals. Optional
 // arguments the frontend leaves out arrive as null.
 export const agentsCommands = {
+  credential_broker_open_pending: () => CredentialBroker.openPending(),
   credential_broker_revoke: (a: { id: string }) =>
     CredentialBroker.revoke(a.id),
   credential_broker_state: () => CredentialBroker.state(),

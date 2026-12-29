@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"sync/atomic"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
@@ -14,6 +15,7 @@ import (
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
 	"github.com/QuantumNous/astrlink/desktop/internal/shell"
 	"github.com/QuantumNous/astrlink/desktop/internal/ui/credentialapproval"
+	"github.com/QuantumNous/astrlink/desktop/internal/ui/traypanel"
 )
 
 // The same opaque, host-generated ID routes both the window and its notice.
@@ -50,6 +52,20 @@ func (a *App) presentCredentialApproval(ctx context.Context, request credentialb
 	// have ended before that request's cleanup reached this worker.
 	a.credentialApproval = s
 	a.badges.setCredential(1)
+	if a.tray != nil {
+		var expiresAt *time.Time
+		if request.Expires > 0 {
+			t := time.UnixMilli(request.Expires)
+			expiresAt = &t
+		}
+		kind := ""
+		if request.Input != nil {
+			kind = request.Input.Kind
+		}
+		a.tray.setCredentialPending(&traypanel.PendingCredential{
+			ID: request.ID, Agent: request.Agent, Host: request.Host, Kind: kind, Scheme: request.Scheme, ExpiresAt: expiresAt,
+		})
+	}
 	context.AfterFunc(ctx, func() { shell.Enqueue(s.finish) })
 
 	// On Wayland, wait for an explicit notification press before even
@@ -82,6 +98,9 @@ func (s *credentialSession) finish() {
 	if current {
 		s.a.credentialApproval = nil
 		s.a.badges.setCredential(0)
+		if s.a.tray != nil {
+			s.a.tray.setCredentialPending(nil)
+		}
 	}
 	shell.CloseNotification(s.label)
 	if s.window == nil || s.window.IsClosing() {
@@ -98,6 +117,34 @@ func (s *credentialSession) finish() {
 	s.window.Close()
 }
 
+// FocusCredentialApproval brings the active native privacy input window to
+// front when triggered explicitly by the operator from the tray or main UI.
+func (a *App) FocusCredentialApproval() {
+	shell.Enqueue(func() {
+		s := a.credentialApproval
+		if s == nil || s.ctx.Err() != nil {
+			return
+		}
+		s.cancelNotice()
+		shell.CloseNotification(s.label)
+		s.show(true)
+	})
+}
+
+func (a *App) denyCurrentCredentialApproval() {
+	shell.Enqueue(func() {
+		s := a.credentialApproval
+		if s == nil || s.ctx.Err() != nil {
+			return
+		}
+		s.cancelNotice()
+		shell.CloseNotification(s.label)
+		if s.review.Dismiss != nil {
+			s.review.Dismiss()
+		}
+	})
+}
+
 func (a *App) openCredentialApproval(label string) {
 	s := a.credentialApproval
 	if s == nil || s.label != label || s.ctx.Err() != nil {
@@ -108,16 +155,48 @@ func (a *App) openCredentialApproval(label string) {
 	s.show(true)
 }
 
+func credentialBaseSize(request credentialbroker.BrokerApproval) (int, int) {
+	if request.IsProcess() || request.Method != "" {
+		// Keep the command, highlighted destinations and decision controls together
+		// on a laptop while leaving space for native window chrome.
+		height := 720
+		if request.IsProcess() && len(request.Fields) == 1 && !request.Input.FilteredOutput {
+			height = 560
+		}
+		return 560, height
+	}
+	height := 396
+	if request.Input != nil {
+		height += 80
+	} else if request.Agent == "" {
+		height += 64
+	}
+	if request.SwitchAccount && request.Session != "" {
+		height += 54
+	}
+	if request.Scheme == "basic" {
+		height += 68
+	}
+	if request.Scheme == "fields" {
+		height -= 72
+	}
+	height += len(request.Fields) * 76
+	if request.Session != "" {
+		height += 48
+	}
+	for _, src := range request.Sources {
+		if src != "manual" && src != "onepassword" && src != "keychain" {
+			height += 28
+			break
+		}
+	}
+	return 496, min(620, max(400, height))
+}
+
 func (s *credentialSession) show(focus bool) {
 	if s.window == nil {
-		width, height := 496, 540
+		width, height := credentialBaseSize(s.request)
 		if s.request.IsProcess() || s.request.Method != "" {
-			// Keep the command, highlighted destinations and decision controls together
-			// on a laptop while leaving space for native window chrome.
-			width, height = 560, 720
-			if s.request.IsProcess() && len(s.request.Fields) == 1 && !s.request.Input.FilteredOutput {
-				height = 560
-			}
 			if work := shell.PrimaryDisplay().WorkArea; work.Width > 0 && work.Height > 0 {
 				width = min(width, max(380, work.Width-32))
 				height = min(height, max(360, work.Height-64))

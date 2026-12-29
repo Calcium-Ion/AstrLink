@@ -16,20 +16,36 @@ export interface BrokerState {
     id: string;
     session: string;
     host: string;
+    reuse_path?: string;
     scheme: "bearer" | "basic" | "api-key" | "fields" | "placeholder";
     expires: number;
   }[];
   enabled: boolean;
+  pending?: {
+    id: string;
+    agent?: string;
+    kind?: string;
+    host: string;
+    method?: string;
+    scheme: "bearer" | "basic" | "api-key" | "fields" | "placeholder";
+    field_count?: number;
+    expires: number;
+  };
   sources: string[];
   receipts: {
     reused: boolean;
     time: number;
+    agent?: string;
     host: string;
+    path?: string;
     status: number;
     result: string;
   }[];
 }
 export const CredentialBroker = {
+  openPending(): Promise<void> {
+    return call("CredentialBroker.OpenPending");
+  },
   revoke(id: string): Promise<void> {
     return call("CredentialBroker.Revoke", id);
   },

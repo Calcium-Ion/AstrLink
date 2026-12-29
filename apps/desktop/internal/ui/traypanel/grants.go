@@ -11,7 +11,7 @@ import (
 )
 
 func hasNotices(m *Model) bool {
-	return len(m.Notices) > 0 || m.ErrorText != "" ||
+	return len(m.Notices) > 0 || m.ErrorText != "" || m.PendingCredential != nil ||
 		m.Phase == PhaseReady && (m.ACPPending.TurnCount > 0 || m.ACPPending.ConfigCount > 0)
 }
 
@@ -22,7 +22,7 @@ func (v panel) notices(cx *core.Scope, a appearance) core.Node {
 			return v.notice(cx, a, get)
 		})
 	errorText := func() string { return v.model.Get().ErrorText }
-	nodes := []core.Node{rows, core.Show{
+	nodes := []core.Node{v.pendingCredential(cx, a), rows, core.Show{
 		When: func() bool { return errorText() != "" },
 		Then: func(*core.Scope) core.Node {
 			err := line("", p.Font.XS, p.DangerForeground)
@@ -50,6 +50,86 @@ func (v panel) notices(cx *core.Scope, a appearance) core.Node {
 		})
 	}
 	return core.View{Style: core.Style{Padding: core.Edges{Left: 16, Right: 16, Bottom: 10}, Gap: 5}, Children: nodes}
+}
+
+func (v panel) pendingCredential(cx *core.Scope, a appearance) core.Node {
+	p := a.Palette
+	return core.Show{
+		When: func() bool { return v.model.Get().PendingCredential != nil },
+		Then: func(cx *core.Scope) core.Node {
+			header := core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
+				Children: []core.Node{
+					core.Icon{SVGFunc: lucide.Lock, Style: core.Style{Width: core.Pt(12), Height: core.Pt(12), Color: p.AccentForeground, FlexShrink: core.Shrink(0)}},
+					core.Text{
+						Content: a.t("tray.credentialPendingTitle"),
+						Style:   core.Style{FontSize: p.Font.XS, FontWeight: core.FontWeightSemibold, Color: p.AccentForeground, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
+					},
+					core.Show{
+						When: func() bool {
+							c := v.model.Get().PendingCredential
+							return c != nil && c.ExpiresAt != nil
+						},
+						Then: func(*core.Scope) core.Node {
+							return core.Text{
+								TestID: "tray.credential.timer",
+								ContentFunc: func() string {
+									c := v.model.Get().PendingCredential
+									if c == nil || c.ExpiresAt == nil {
+										return ""
+									}
+									return nativeui.FormatCountdown(c.ExpiresAt.Sub(v.now.Get()))
+								},
+								Style: core.Style{FontSize: p.Font.Micro, FontWeight: core.FontWeightMedium, Color: p.AccentForeground},
+							}
+						},
+					},
+				},
+			}
+			summary := core.Text{
+				MaxLines: 1,
+				ContentFunc: func() string {
+					c := v.model.Get().PendingCredential
+					if c == nil {
+						return ""
+					}
+					caller := c.Agent
+					if caller == "" {
+						caller = a.t("broker.unknownCaller")
+					}
+					target := c.Host
+					if target == "" && c.Kind != "" {
+						target = a.t("broker." + c.Kind)
+					} else if target == "placeholder" || target == "process" || target == "terminal" {
+						target = a.t("broker." + target)
+					}
+					return caller + " → " + target
+				},
+				Style: core.Style{FontSize: p.Font.XS, FontWeight: core.FontWeightMedium, Color: p.Foreground},
+			}
+			openBtn := nativeui.ActionButton(cx, p, nativeui.ActionButtonProps{
+				TestID: "tray.credential.open", Label: a.t("tray.credentialOpen"), Variant: nativeui.Primary,
+				OnPress: v.actions.OpenCredentialApproval,
+			})
+			openBtn.Style.FlexGrow = 1
+			openBtn.Style.FlexBasis = core.Pt(0)
+			denyBtn := nativeui.ActionButton(cx, p, nativeui.ActionButtonProps{
+				TestID: "tray.credential.deny", Label: a.t("tray.credentialDeny"), Variant: nativeui.Outline,
+				OnPress: v.actions.DenyCredentialApproval,
+			})
+			return core.View{
+				TestID: "tray.credential.pending",
+				Style: core.Style{
+					Padding: core.Symmetric(9, 10), Gap: 6, CornerRadius: p.Radii.LG,
+					Background: p.Accent, BorderWidth: 1, BorderColor: p.Border,
+				},
+				Children: []core.Node{
+					header, summary,
+					core.View{Style: core.Style{Direction: core.Row, Gap: 6}, Children: []core.Node{openBtn, denyBtn}},
+				},
+			}
+		},
+	}
 }
 
 func (v panel) notice(cx *core.Scope, a appearance, get func() Notice) core.Node {

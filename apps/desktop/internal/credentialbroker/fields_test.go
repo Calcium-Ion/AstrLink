@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/QuantumNous/astrlink/desktop/internal/agentinput"
 )
 
 const testFields = `[{"label":"公司编号","type":"text","header":"X-Company-ID","hint":"选择账单所属公司"},{"label":"校验码","type":"secret","header":"X-Check"},{"label":"月份","type":"number","header":"X-Month"},{"label":"地区","type":"select","header":"X-Region","options":["eu","us"]}]`
@@ -233,5 +235,41 @@ func TestFieldReflection(t *testing.T) {
 		if status != 502 || body != nil || result != "response_blocked" || !bytes.Equal(value, make([]byte, len(value))) {
 			t.Fatal("reflected or retained custom input")
 		}
+	}
+}
+
+func TestInputDiagnosticsAndCleanup(t *testing.T) {
+	if got := DiagnoseSecret("bearer", "Bearer sk_test_123 "); got != IssueBearerPrefixAndWhitespace || !got.CanFix() {
+		t.Fatalf("DiagnoseSecret(bearer prefix+ws) = %q", got)
+	}
+	if got := CleanSecret("bearer", "Bearer sk_test_123 \n"); got != "sk_test_123" || DiagnoseSecret("bearer", got) != IssueNone {
+		t.Fatalf("CleanSecret(bearer) = %q", got)
+	}
+	if got := DiagnoseSecret("api-key", " key_123\n"); got != IssueWhitespace || CleanSecret("api-key", " key_123\n") != "key_123" {
+		t.Fatalf("api-key whitespace diagnosis failed: %q", got)
+	}
+	if got := DiagnoseUsername("bad:user"); got != IssueInvalidChars {
+		t.Fatalf("DiagnoseUsername(colon) = %q", got)
+	}
+	num := InputField{Label: "Amount", Type: "number", Header: "X-Amount"}
+	if got := DiagnoseField(nil, 0, num, "1,200"); got != IssueInvalidNumber || got.CanFix() {
+		t.Fatalf("DiagnoseField(bad number) = %q", got)
+	}
+	if got := DiagnoseField(nil, 0, num, " 42.5 "); got != IssueWhitespace || CleanFieldValue(nil, 0, num, " 42.5 ") != "42.5" {
+		t.Fatalf("DiagnoseField(ws number) = %q", got)
+	}
+	req, err := agentinput.Parse([]byte(`{"reason":"Run","fields":[{"id":"arg","label":"Arg","type":"text"},{"id":"pw","label":"Password","type":"secret"}],"target":{"type":"process","program":"example","args":[{"field":"arg"}],"stdin":{"field":"pw"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := DiagnoseField(req, 0, req.Fields[0], "--flag"); got != IssueLeadingDash {
+		t.Fatalf("DiagnoseField(leading dash arg) = %q", got)
+	}
+	// Stdin secrets preserve surrounding spaces as valid password characters.
+	if got := DiagnoseField(req, 1, req.Fields[1], " pass "); got != IssueNone {
+		t.Fatalf("DiagnoseField(stdin secret spaces) = %q", got)
+	}
+	if got := DiagnoseField(req, 1, req.Fields[1], " pass \n"); got != IssueWhitespace || CleanFieldValue(req, 1, req.Fields[1], " pass \n") != " pass " {
+		t.Fatalf("DiagnoseField(stdin secret newline) = %q", got)
 	}
 }

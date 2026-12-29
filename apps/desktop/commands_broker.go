@@ -18,12 +18,13 @@ import (
 // CredentialBroker exposes only management commands to the main window.
 // Approval callbacks stay on the host, scoped to one broker request.
 type CredentialBroker struct {
-	present credentialbroker.Present
-	host    *host.Host
-	mu      sync.Mutex
-	broker  *credentialbroker.Broker
-	failed  error
-	closed  bool
+	present     credentialbroker.Present
+	openPending func()
+	host        *host.Host
+	mu          sync.Mutex
+	broker      *credentialbroker.Broker
+	failed      error
+	closed      bool
 }
 
 func (c *CredentialBroker) closeOnExit(ctx context.Context) {
@@ -105,6 +106,16 @@ func (c *CredentialBroker) State(ctx context.Context) (credentialbroker.BrokerSt
 		return credentialbroker.IdleState(), err
 	}
 	return b.State(), nil
+}
+
+func (c *CredentialBroker) OpenPending(ctx context.Context) error {
+	if _, err := c.current(ctx); err != nil {
+		return err
+	}
+	if c.openPending != nil {
+		c.openPending()
+	}
+	return nil
 }
 
 func (c *CredentialBroker) Revoke(ctx context.Context, id string) error {

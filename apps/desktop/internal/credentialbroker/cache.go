@@ -22,23 +22,25 @@ const (
 // ID is for revocation in the main window. The calling tool receives a
 // separate, session-bound selector that never appears in desktop state.
 type GrantView struct {
-	ID      string `json:"id"`
-	Session string `json:"session"`
-	Host    string `json:"host"`
-	Scheme  string `json:"scheme"`
-	Expires int64  `json:"expires"`
+	ID        string `json:"id"`
+	Session   string `json:"session"`
+	Host      string `json:"host"`
+	ReusePath string `json:"reuse_path,omitempty"`
+	Scheme    string `json:"scheme"`
+	Expires   int64  `json:"expires"`
 }
 
 // Per-grant keys and ciphertext exist only in the desktop process. Encryption
 // limits incidental exposure of idle values, not compromise of the process.
 type grant struct {
-	ref     string
-	id      string
-	expires time.Time
-	key     [32]byte
-	sealed  []byte
-	timer   *time.Timer
-	cancel  context.CancelFunc
+	ref       string
+	id        string
+	reusePath string
+	expires   time.Time
+	key       [32]byte
+	sealed    []byte
+	timer     *time.Timer
+	cancel    context.CancelFunc
 }
 
 func (scope cacheScope) associatedData(expires time.Time) []byte {
@@ -87,14 +89,22 @@ func (b *Broker) discardLocked(scope cacheScope) {
 // Retain a credential only after an approved request succeeds and passes
 // response inspection. A hit never extends the original expiry.
 func (b *Broker) remember(scope cacheScope, until time.Time, username string, secret []byte, values ...[]byte) string {
-	return b.rememberWithRef(scope, until, "alr_"+rand.Text(), username, secret, values...)
+	return b.rememberWithRefAndPath(scope, "", until, "alr_"+rand.Text(), username, secret, values...)
+}
+
+func (b *Broker) rememberPath(scope cacheScope, reusePath string, until time.Time, username string, secret []byte, values ...[]byte) string {
+	return b.rememberWithRefAndPath(scope, reusePath, until, "alr_"+rand.Text(), username, secret, values...)
 }
 
 func (b *Broker) rememberWithRef(scope cacheScope, until time.Time, ref, username string, secret []byte, values ...[]byte) string {
+	return b.rememberWithRefAndPath(scope, "", until, ref, username, secret, values...)
+}
+
+func (b *Broker) rememberWithRefAndPath(scope cacheScope, reusePath string, until time.Time, ref, username string, secret []byte, values ...[]byte) string {
 	if scope.label() == "" || until.IsZero() {
 		return ""
 	}
-	g := &grant{id: rand.Text(), ref: ref, expires: until}
+	g := &grant{id: rand.Text(), ref: ref, reusePath: reusePath, expires: until}
 	rand.Read(g.key[:])
 	aead, err := g.aead()
 	if err != nil {
@@ -140,7 +150,7 @@ func (b *Broker) revoke(scope cacheScope, id string) {
 	}
 	b.mu.Unlock()
 	if changed {
-		b.changed()
+		b.notifyChanged()
 	}
 }
 
@@ -173,7 +183,7 @@ func (b *Broker) Revoke(id string) {
 		}
 	}
 	b.mu.Unlock()
-	b.changed()
+	b.notifyChanged()
 }
 
 func (b *Broker) activeLocked() []GrantView {
@@ -184,7 +194,7 @@ func (b *Broker) activeLocked() []GrantView {
 			b.discardLocked(scope)
 			continue
 		}
-		views = append(views, GrantView{ID: g.id, Session: scope.label(), Host: scope.host, Scheme: scope.scheme, Expires: g.expires.UnixMilli()})
+		views = append(views, GrantView{ID: g.id, Session: scope.label(), Host: scope.host, ReusePath: g.reusePath, Scheme: scope.scheme, Expires: g.expires.UnixMilli()})
 	}
 	slices.SortFunc(views, func(a, b GrantView) int { return strings.Compare(a.ID, b.ID) })
 	return views
