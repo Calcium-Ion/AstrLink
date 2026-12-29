@@ -637,6 +637,7 @@ func TestNativeRawApprovalCoalescedRestart(t *testing.T) {
 				closeOld = f.queuedDrain(t)
 			}
 			// The watcher has not run yet. Only the ready view changed.
+			oldGen := s.coreGeneration
 			f.r.pending.Store(false)
 			f.r.generation.Store(2)
 			switch when {
@@ -647,9 +648,16 @@ func TestNativeRawApprovalCoalescedRestart(t *testing.T) {
 			case "before close":
 				f.run(closeOld)
 			}
-			f.m.WaitUntil(time.Second, func() bool { return s.coreViewGen == 2 && s.model.Loaded && !s.reading && s.model.Grant.ID == "" })
+			// The drain worker can observe the restart before the window has
+			// reset its model. Wait for the window to reload the new generation.
+			f.m.WaitUntil(time.Second, func() bool {
+				return s.coreGeneration != oldGen && s.model.Loaded && !s.reading && s.model.Grant.ID == ""
+			})
 			f.m.Advance(rawFeedbackDelay)
-			if len(f.m.Surfaces()) != 1 || s.hadPending || s.closing || w.Exists("id:raw.feedback") || w.Exists("id:raw.once") {
+			f.a.rawApproval.Lock()
+			viewGen, hadPending, closing := s.coreViewGen, s.hadPending, s.closing
+			f.a.rawApproval.Unlock()
+			if viewGen != 2 || len(f.m.Surfaces()) != 1 || hadPending || closing || w.Exists("id:raw.feedback") || w.Exists("id:raw.once") {
 				t.Fatal("restarted Core inherited drain eligibility")
 			}
 		})
