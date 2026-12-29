@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -134,6 +135,34 @@ func exerciseInput(t *testing.T, shell, distro string) {
 		t.Fatal(err)
 	}
 	skill := profile.Join(".agents", "skills", "astrlink-private-input", "scripts")
+	mode := os.Getenv("INPUT_TIMING_MODE")
+	trace := filepath.Join(home, "startup.log")
+	if runtime.GOOS == "windows" && distro == "" && mode != "" {
+		path := filepath.Join(skill, "request.ps1")
+		content, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := string(content)
+		for _, mark := range [][2]string{
+			{"$ErrorActionPreference = ", "entry"},
+			{"$file = Join-Path ", "endpoint"},
+			{"$port = [uint16]", "config"},
+			{"$payload = ", "payload"},
+			{"$reply = @($payload", "curl"},
+			{"if ($LASTEXITCODE -ne 0) { throw \"Local request failed", "reply"},
+			{"$reply[($end + 1)", "return"},
+		} {
+			if !strings.Contains(body, mark[0]) {
+				t.Fatal(mark[1])
+			}
+			body = strings.Replace(body, mark[0], `[IO.File]::AppendAllText($env:INPUT_LOG, [string][DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + ' `+mark[1]+`' + [Environment]::NewLine)`+"\n"+mark[0], 1)
+		}
+		if err = os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("INPUT_PROBE mode=%s shell=%s modules=%d", mode, shell, len(filepath.SplitList(os.Getenv("PSModulePath"))))
+	}
 	prompts := make(chan BrokerApproval, 1)
 	service := apiTransport(func(r *http.Request) (*http.Response, error) {
 		data, err := io.ReadAll(r.Body)
@@ -150,8 +179,27 @@ func exerciseInput(t *testing.T, shell, distro string) {
 	}
 	defer b.Close()
 	b.SetWSL(agents.RecordedAuthorizationWSL(home))
+	round := 0
 	run := func(route, spec string, values []string, process bool) string {
 		t.Helper()
+		round++
+		start := time.Now()
+		var launched, decision time.Duration
+		if mode != "" {
+			if err := os.WriteFile(trace, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				data, _ := os.ReadFile(trace)
+				var stamps []string
+				for line := range strings.Lines(string(data)) {
+					raw, name, _ := strings.Cut(strings.TrimSpace(line), " ")
+					ms, _ := strconv.ParseInt(raw, 10, 64)
+					stamps = append(stamps, name+"="+strconv.FormatInt(ms-start.UnixMilli(), 10))
+				}
+				t.Logf("INPUT_PROBE mode=%s shell=%s n=%d start=%d create=%d %s decision=%d done=%d ms", mode, shell, round, start.UnixMilli(), launched.Milliseconds(), strings.Join(stamps, " "), decision.Milliseconds(), time.Since(start).Milliseconds())
+			}()
+		}
 		ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 		defer cancel()
 		args := []string{filepath.Join(skill, "request.sh"), route, spec}
@@ -167,11 +215,19 @@ func exerciseInput(t *testing.T, shell, distro string) {
 		}
 		cmd := exec.CommandContext(ctx, shell, args...)
 		cmd.Env = append(os.Environ(), "HOME="+home, "USERPROFILE="+home, "WSL_UTF8=1", "POWERSHELL_TELEMETRY_OPTOUT=1")
+		cmd.Env = append(cmd.Env, "INPUT_LOG="+trace)
+		if mode == "system" && runtime.GOOS == "windows" && distro == "" {
+			cmd.Env = append(cmd.Env, "PSModulePath="+filepath.Join(filepath.Dir(cmd.Path), "Modules"))
+		}
 		cmd.WaitDelay = time.Second
 		var out, meta bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &meta
 		done := make(chan error, 1)
-		go func() { done <- cmd.Run() }()
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		launched = time.Since(start)
+		go func() { done <- cmd.Wait() }()
 		approved := false
 		for {
 			select {
@@ -198,6 +254,7 @@ func exerciseInput(t *testing.T, shell, distro string) {
 					t.Fatal(err)
 				}
 				approved = true
+				decision = time.Since(start)
 			case err := <-done:
 				if !approved || err != nil || meta.Len() != 0 {
 					t.Fatalf("request failed %v, result %q, stderr %q", err, out.String(), meta.String())
