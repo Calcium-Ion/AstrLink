@@ -5139,7 +5139,7 @@
     "serviceSearch": "Provider’s search API",
     "imagesApi": "Custom Images API",
     "upstreamHint": "Uses the selected provider’s Responses API. The executor model calls the same type of built-in tool, and the result returns to the original request’s main model.",
-    "externalSearchHint": "Enter the service URL and save its API key separately. Exa (api.exa.ai or api.eu.exa.ai) and DeepSeek (api.deepseek.com) are detected automatically. Other URLs use the Tavily API format. When Codex requests cached results only, Exa uses its cache. Tavily and DeepSeek may still fetch live pages.",
+    "externalSearchHint": "Replace the saved API key when switching services. Exa (api.exa.ai or api.eu.exa.ai), DeepSeek (api.deepseek.com) and Keenable (api.keenable.ai) are detected automatically. Other URLs must support the Tavily API. Exa honors cache-only requests for searches and page reads. Keenable does so for page reads. Other operations may fetch live pages.",
     "externalImagesHint": "Uses an OpenAI Images-compatible API to generate or edit images. Connects through the API base URL and separately saved key below.",
     "serviceImagesHint": "Uses the selected provider’s own image API to generate or edit images, reusing that provider’s configured key and proxy. Given a reference image, MiniMax keeps the person in it and generates a new image.",
     "serviceSearchHint": "Uses the selected provider’s own web search API, /v1/alpha/search, reusing that provider’s configured key and proxy. The official Codex client calls this API when it searches. Searches from Codex go out with the model below. When another client calls web_search, the gateway sends the same search request for it.",

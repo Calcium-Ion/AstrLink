@@ -344,7 +344,7 @@ func TestExaFinalRequest(t *testing.T) {
 }
 
 func TestCustomSearchURLsKeepTavilyProtocol(t *testing.T) {
-	for _, base := range []string{"https://api.deepseek.com.example", "https://xapi.deepseek.com", "https://api.exa.ai.example", "https://xapi.exa.ai", "https://exa.ai", "https://proxy.example/api.exa.ai", "https://api.tavily.com"} {
+	for _, base := range []string{"https://api.keenable.ai.example", "https://proxy.example/api.keenable.ai", "https://api.deepseek.com.example", "https://xapi.deepseek.com", "https://api.exa.ai.example", "https://xapi.exa.ai", "https://exa.ai", "https://proxy.example/api.exa.ai", "https://api.tavily.com"} {
 		t.Run(base, func(t *testing.T) {
 			executor := Executor{Secrets: testSecrets{}, Client: testClient(t, func(r *http.Request) Object {
 				body := decode(t, readBody(t, r))

@@ -73,6 +73,9 @@ func (executor Executor) externalSearch(ctx context.Context, base string, req ex
 	if req.options["user_location"] != nil {
 		return nil, fmt.Errorf("external web search does not support user_location")
 	}
+	if host == keenableHost {
+		return executor.keenableSearch(ctx, httpsSearchRoot(u), req)
+	}
 	if deepSeekSearchHost(host) {
 		return executor.deepSeekSearch(ctx, deepSeekSearchURL(base), req)
 	}

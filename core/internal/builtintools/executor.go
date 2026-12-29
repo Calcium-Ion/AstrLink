@@ -125,15 +125,19 @@ func (executor Executor) request(ctx context.Context, kind, base, path, contentT
 		return nil, fmt.Errorf("tool credential store is unavailable")
 	}
 	secret, err := executor.Secrets.Get(ctx, secretstore.Ref("local://builtin-tool/"+kind))
-	if err != nil {
+	defer clear(secret)
+	if err != nil || len(bytes.TrimSpace(secret)) == 0 {
 		return nil, fmt.Errorf("tool API key is unavailable")
 	}
-	defer clear(secret)
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(base, "/")+path, body)
 	if err != nil {
 		return nil, fmt.Errorf("invalid tool API URL")
 	}
-	request.Header.Set("Authorization", "Bearer "+string(secret))
+	if kind == "web_search" && strings.EqualFold(request.URL.Hostname(), keenableHost) {
+		request.Header.Set("X-API-Key", string(secret))
+	} else {
+		request.Header.Set("Authorization", "Bearer "+string(secret))
+	}
 	request.Header.Set("Content-Type", contentType)
 	request.Header.Set("User-Agent", "")
 	client := executor.Client

@@ -162,6 +162,7 @@ it("shows the external search endpoints on demand without selecting one", async 
     "api.exa.ai",
     "api.eu.exa.ai",
     "api.deepseek.com",
+    "api.keenable.ai",
     "Tavily",
   ])
     expect(hint).toContain(name);

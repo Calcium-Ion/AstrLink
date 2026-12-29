@@ -5139,7 +5139,7 @@
     "serviceSearch": "APIプロバイダーの検索API",
     "imagesApi": "カスタムImages API",
     "upstreamHint": "選択したAPIプロバイダーのResponses APIを使います。実行モデルが同じ種類の組み込みツールを呼び出し、結果は元のリクエストのメインモデルに戻ります。",
-    "externalSearchHint": "サービスの URL を入力し、対応する API キーを別途保存します。Exa（api.exa.ai または api.eu.exa.ai）と DeepSeek（api.deepseek.com）を自動判別し、その他の URL は Tavily 互換として扱います。Codex がキャッシュのみを指定すると、Exa はキャッシュのみを使います。Tavily と DeepSeek は最新のページを取得することがあります。",
+    "externalSearchHint": "サービスを切り替える際は API キーも変更してください。Exa（api.exa.ai または api.eu.exa.ai）、DeepSeek（api.deepseek.com）、Keenable（api.keenable.ai）を自動判別し、その他の URL は Tavily 互換として扱います。キャッシュのみの指定は Exa の検索とページ取得、Keenable のページ取得に適用されます。その他の操作では最新のページを取得することがあります。",
     "externalImagesHint": "画像の生成または編集に、OpenAI Images互換APIを使います。下のAPIベースURLと、別に保存したキーで接続します。",
     "serviceImagesHint": "選択したAPIプロバイダー自身の画像APIで画像を生成または編集し、そのAPIプロバイダーに設定済みのキーとプロキシを再利用します。参照画像がある場合、MiniMaxはその人物を保ったまま新しい画像を生成します。",
     "serviceSearchHint": "選択したAPIプロバイダー自身のウェブ検索API /v1/alpha/search を使い、そのAPIプロバイダーに設定済みのキーとプロキシを再利用します。公式のCodexクライアントは、検索時にこのAPIを呼び出します。Codexからの検索は、下のモデルで送信されます。別のクライアントが web_search を呼び出すと、ゲートウェイが同じ検索リクエストを代わりに送ります。",
