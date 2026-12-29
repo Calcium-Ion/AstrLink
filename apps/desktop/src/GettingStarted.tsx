@@ -503,7 +503,7 @@ export function GettingStarted({
                         </>
                       ) : null}
                       <Button
-                        variant="outline"
+                        variant={onboarding.finished ? "outline" : "default"}
                         onClick={() => setImportOpen(true)}
                       >
                         <Cable aria-hidden="true" />
@@ -659,6 +659,7 @@ export function GettingStarted({
                         </Button>
                       ) : (
                         <Button
+                          variant="outline"
                           disabled={usage.status === "loading"}
                           onClick={onRefresh}
                         >

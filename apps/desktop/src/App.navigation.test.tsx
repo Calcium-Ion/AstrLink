@@ -1227,7 +1227,8 @@ describe("App workspace navigation", () => {
     expect(
       container.querySelector('[aria-current="step"]')?.textContent,
     ).toContain("连接客户端");
-    expect(button("配置客户端")).toBeTruthy();
+    expect(button("配置客户端").dataset.variant).toBe("default");
+    expect(button("检查连接结果").dataset.variant).toBe("outline");
     expect(
       container.querySelector('[data-slot="onboarding-token"]')?.textContent,
     ).toContain("My assistant");
@@ -1255,6 +1256,7 @@ describe("App workspace navigation", () => {
     expect(
       container.querySelector('[data-slot="onboarding-token"]')?.textContent,
     ).toContain("默认令牌");
+    expect(button("配置客户端").dataset.variant).toBe("default");
     expect(bridgeMocks.previewClientConfigSnippet).toHaveBeenLastCalledWith(
       expect.objectContaining({ tokenId: defaultToken.id, client: "claude" }),
     );
@@ -1413,6 +1415,8 @@ describe("App workspace navigation", () => {
     await settle();
     expect(workspaceHeading().textContent).toBe("开始使用 AstrLink");
     expect(container.textContent).toContain("已完成 3 / 3 步");
+    expect(button("配置客户端").dataset.variant).toBe("outline");
+    expect(button("进入运行概览").dataset.variant).toBe("default");
     expect(localStorage.getItem(ONBOARDING_STORAGE_KEY)).toBe("active");
     expect(success).not.toHaveBeenCalledWith("首次接入已完成");
 

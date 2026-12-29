@@ -104,6 +104,7 @@ export function ServiceEditorTour({
       body: (
         <>
           {t("services.editorTour.models")}
+          <span className="mt-1.5 block">{t("models.hint")}</span>
           {modelCount === 0 ? (
             <span className="mt-1.5 block font-medium text-foreground">
               {t("services.editorTour.modelsEmpty")}
