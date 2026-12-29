@@ -476,6 +476,69 @@ func TestSelectOptionMetadata(t *testing.T) {
 	}
 }
 
+// pi-acp publishes its thinking selector twice for old and new ACP clients.
+const piSession = `{
+	"sessionId":"s",
+	"configOptions":[
+		{"type":"select","id":"model","category":"model","currentValue":"a","options":[{"value":"a"},{"value":"b"}]},
+		{"type":"select","id":"thought_level","category":"thought_level","currentValue":"low","options":[
+			{"value":"low","name":"Thinking: low"},{"value":"xhigh","name":"Thinking: xhigh"}]}
+	],
+	"modes":{"currentModeId":"low","availableModes":[
+		{"id":"low","name":"Thinking: low"},{"id":"xhigh","name":"Thinking: xhigh"}]}
+}`
+
+func TestThinkingLevelsMirroredAsLegacyModes(t *testing.T) {
+	var sent bytes.Buffer
+	d := delegate{in: bufio.NewReader(strings.NewReader("")), out: json.NewEncoder(&sent)}
+	opts, err := d.configure("s", json.RawMessage(piSession), SessionSettings{})
+	if err != nil || opts.Current != (SessionSettings{Model: "a", Effort: "low"}) || len(opts.Modes) != 0 || len(opts.ModeOptions) != 0 ||
+		!slices.Equal(opts.Efforts, []string{"low", "xhigh"}) || opts.EffortOptions[1].Name != "Thinking: xhigh" {
+		t.Fatalf("unexpected Pi options: %+v %v", opts, err)
+	}
+	for _, mode := range []string{"low", "xhigh"} {
+		if _, err := d.configure("s", json.RawMessage(piSession), SessionSettings{Mode: mode}); err == nil || sent.Len() != 0 {
+			t.Fatalf("accepted thinking level as mode %q: %s", mode, sent.String())
+		}
+	}
+	// Model changes can replace the entire set of thinking levels without
+	// re-sending the legacy list. The old list must not resurface as modes.
+	const options = `[{"type":"select","id":"model","currentValue":"b"},{"type":"select","id":"thought_level","currentValue":"medium","options":[{"value":"medium"},{"value":"high"}]}]`
+	replies := `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"current_mode_update","currentModeId":"medium"}}}
+{"jsonrpc":"2.0","id":1,"result":{"configOptions":` + options + `}}
+{"jsonrpc":"2.0","id":2,"result":{"configOptions":` + strings.Replace(options, `"medium"`, `"high"`, 1) + `}}
+`
+	d.in.Reset(strings.NewReader(replies))
+	want := SessionSettings{Model: "b", Effort: "high"}
+	got, err := d.configure("s", json.RawMessage(piSession), want)
+	if err != nil || got.Current != want || len(got.Modes) != 0 || len(got.ModeOptions) != 0 ||
+		!strings.Contains(sent.String(), `"configId":"thought_level"`) || strings.Contains(sent.String(), "session/set_mode") {
+		t.Fatalf("thinking change: %+v %v, sent %s", got, err, sent.String())
+	}
+}
+
+func TestIndependentSessionModesAlongsideThinking(t *testing.T) {
+	for name, raw := range map[string]string{
+		"distinct labels": strings.Replace(piSession, `"id":"low","name":"Thinking: low"`, `"id":"low","name":"Limited access"`, 1),
+		"partial overlap": strings.Replace(piSession, `"id":"xhigh"`, `"id":"write"`, 1),
+		"explicit mode":   strings.Replace(piSession, `"configOptions":[`, `"configOptions":[{"id":"sandbox","category":"mode","type":"select","currentValue":"low","options":[{"value":"low"},{"value":"xhigh"}]},`, 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := newConfiguration("s", json.RawMessage(raw), SessionSettings{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := cfg.cfg.capabilities()
+			if got.Current.Mode != "low" || len(got.Modes) != 2 || got.Current.Effort != "low" {
+				t.Fatalf("lost independent mode: %+v", got)
+			}
+			if name == "explicit mode" && got.ModeOptions[0].Name != "" {
+				t.Fatalf("used thinking metadata for a separate mode: %+v", got.ModeOptions)
+			}
+		})
+	}
+}
+
 func TestLegacyModeConfiguration(t *testing.T) {
 	const modes = `{"currentModeId":"plan","availableModes":[{"id":"plan","name":"Plan"},{"id":"read","name":" Read ","description":"Review\nfiles"}]}`
 	initial := json.RawMessage(`{"modes":` + modes + `}`)

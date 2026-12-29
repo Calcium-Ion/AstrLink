@@ -36,7 +36,7 @@ type stdioRole struct {
 	run          RoleRun
 	instructions string
 	pinned       map[string]string
-	modernMode   bool
+	mode         modeSource
 }
 
 type roleSetup struct {
@@ -109,6 +109,10 @@ func (s *stdioRoles) beforeClient(c *connection, f *frame) error {
 		}
 		want, value := role.run.Requested.Mode, ojson.GetBytes(m.Params, "modeId").Str
 		switch m.Method {
+		case "session/set_mode":
+			if role.mode == effortAlias {
+				want = role.run.Requested.Effort
+			}
 		case "session/set_model":
 			want, value = role.run.Requested.Model, ojson.GetBytes(m.Params, "modelId").Str
 		case "session/set_config_option":
@@ -130,7 +134,11 @@ func (r *stdioRole) matches() bool {
 func (r *stdioRole) settings(cfg sessionConfig) {
 	// A legacy mode can be reported separately from the select list.
 	previous := r.run.Reported.Mode
-	r.modernMode = r.modernMode || cfg.modernMode
+	if r.mode == selectMode || r.mode == effortAlias && (cfg.Modes == nil || cfg.Modes.AvailableModes == nil) {
+		cfg.mode = r.mode
+	}
+	cfg.classifyMode()
+	r.mode = cfg.mode
 	r.pinned = make(map[string]string, 3)
 	want := r.run.Requested
 	for _, o := range cfg.ConfigOptions {
@@ -139,14 +147,12 @@ func (r *stdioRole) settings(cfg sessionConfig) {
 			r.pinned[o.ID] = want.Model
 		case o.matches("mode"):
 			r.pinned[o.ID] = want.Mode
-			r.modernMode = true
 		case o.matches("thought_level") && want.Effort != "":
 			r.pinned[o.ID] = want.Effort
 		}
 	}
-	cfg.modernMode = r.modernMode
 	r.run.Reported = cfg.capabilities().Current
-	if !r.modernMode && cfg.Modes == nil {
+	if r.mode == legacyMode && cfg.Modes == nil {
 		r.run.Reported.Mode = previous
 	}
 }
@@ -164,12 +170,15 @@ func (r *stdioRole) changed(raw json.RawMessage) {
 	if update.ConfigOptions != nil {
 		r.settings(update.sessionConfig)
 	}
-	if !r.modernMode {
-		if update.Modes != nil {
-			r.run.Reported.Mode = update.Modes.CurrentModeID
-		} else if update.CurrentModeID != "" {
-			r.run.Reported.Mode = update.CurrentModeID
-		}
+	if update.Modes != nil {
+		update.CurrentModeID = update.Modes.CurrentModeID
+	}
+	if r.mode == legacyMode && (update.Modes != nil || update.CurrentModeID != "") {
+		r.run.Reported.Mode = update.CurrentModeID
+	} else if r.mode == effortAlias && update.ConfigOptions == nil && update.CurrentModeID != "" && update.CurrentModeID != r.run.Requested.Effort {
+		// A legacy update can signal drift, but only the thought_level
+		// select can confirm a pinned value after it went missing.
+		r.run.Reported.Effort = update.CurrentModeID
 	}
 }
 
@@ -292,8 +301,12 @@ func (p *roleSetup) finish(f *frame) error {
 	if p.options != nil {
 		f.raw, err = jsonedit.SetRaw(f.raw, "result.configOptions", p.options)
 	}
-	if err == nil && p.cfg.Modes != nil && p.role.run.Reported.Mode != "" {
-		f.raw, err = jsonedit.Set(f.raw, "result.modes.currentModeId", p.role.run.Reported.Mode)
+	modeID := p.role.run.Reported.Mode
+	if p.role.mode == effortAlias {
+		modeID = p.role.run.Reported.Effort
+	}
+	if err == nil && p.cfg.Modes != nil && modeID != "" {
+		f.raw, err = jsonedit.Set(f.raw, "result.modes.currentModeId", modeID)
 	}
 	if err == nil && p.role.run.Reported.Model != "" && ojson.GetBytes(f.m.Result, "models.currentModelId").Exists() {
 		f.raw, err = jsonedit.Set(f.raw, "result.models.currentModelId", p.role.run.Reported.Model)

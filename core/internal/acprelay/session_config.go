@@ -71,10 +71,19 @@ type sessionModes struct {
 	CurrentModeID  string
 	AvailableModes []struct{ ID, Name, Description string }
 }
+
+type modeSource uint8
+
+const (
+	legacyMode modeSource = iota
+	effortAlias
+	selectMode
+)
+
 type sessionConfig struct {
 	ConfigOptions []sessionOption
 	Modes         *sessionModes
-	modernMode    bool
+	mode          modeSource
 }
 type Capabilities struct {
 	RequestedModel string          `json:"requestedModel,omitempty"`
@@ -110,14 +119,49 @@ func (o sessionOption) matches(category string) bool {
 	return o.ID == category || category == "thought_level" && (o.ID == "reasoning_effort" || o.ID == "effort")
 }
 
-// Once a select owns the mode, removal must invalidate it. The companion
-// modes list may still describe an older configuration.
-func (c *sessionConfig) replaceOptions(options []sessionOption) {
-	c.ConfigOptions = options
-	c.modernMode = c.modernMode || slices.ContainsFunc(options, func(o sessionOption) bool { return o.matches("mode") })
+// A mode select stays authoritative even if a subsequent update removes it.
+// pi-acp also publishes its thought_level select as legacy modes. Remember
+// that alias across model changes, which may replace only configOptions.
+func (c *sessionConfig) classifyMode() {
+	if c.mode == selectMode || slices.ContainsFunc(c.ConfigOptions, func(o sessionOption) bool { return o.matches("mode") }) {
+		c.mode = selectMode
+	} else if c.modesMirrorEffort() {
+		c.mode = effortAlias
+	}
+}
+
+// Check the whole selector, not a list of known levels or a shared ID.
+func (c sessionConfig) modesMirrorEffort() bool {
+	if c.mode == effortAlias {
+		return true
+	}
+	if c.Modes == nil || len(c.Modes.AvailableModes) == 0 {
+		return false
+	}
+	_, current, efforts := c.selection("thought_level")
+	if current == "" || current != c.Modes.CurrentModeID || len(efforts) != len(c.Modes.AvailableModes) {
+		return false
+	}
+	byID := make(map[string]SelectOption, len(efforts))
+	for _, effort := range efforts {
+		byID[effort.Value] = effort
+	}
+	for _, m := range c.Modes.AvailableModes {
+		effort, ok := byID[m.ID]
+		if !ok || effort.Name != optionText(m.Name, optionNameBytes) || effort.Description != optionText(m.Description, optionDescriptionBytes) {
+			return false
+		}
+		delete(byID, m.ID)
+	}
+	return true
 }
 
 func (c sessionConfig) selection(category string) (string, string, []SelectOption) {
+	// The legacy list cannot supply labels for an independent mode select
+	// either, even if some of their IDs coincide.
+	if category == "mode" && c.modesMirrorEffort() {
+		c.Modes = nil
+	}
 	var choices []SelectOption
 	seen := make(map[string]bool)
 	add := func(o SelectOption) {
@@ -147,7 +191,7 @@ func (c sessionConfig) selection(category string) (string, string, []SelectOptio
 		}
 		return o.ID, current, choices
 	}
-	if category == "mode" && !c.modernMode && c.Modes != nil && validSetting(c.Modes.CurrentModeID) {
+	if category == "mode" && c.mode == legacyMode && c.Modes != nil && validSetting(c.Modes.CurrentModeID) {
 		for _, m := range c.Modes.AvailableModes {
 			add(SelectOption{Value: m.ID, Name: m.Name, Description: m.Description})
 		}
@@ -208,7 +252,7 @@ func newConfiguration(session string, initial json.RawMessage, want SessionSetti
 	if json.Unmarshal(initial, &c.cfg) != nil {
 		return nil, errors.New("invalid session configuration")
 	}
-	c.cfg.replaceOptions(c.cfg.ConfigOptions)
+	c.cfg.classifyMode()
 	return c, nil
 }
 
@@ -227,7 +271,7 @@ func (c *sessionConfiguration) next() (string, map[string]string, error) {
 			continue
 		}
 		id, current, values := c.cfg.get(q.k)
-		c.legacy = q.k == "mode" && id == "" && !c.cfg.modernMode && c.cfg.Modes != nil
+		c.legacy = q.k == "mode" && id == "" && c.cfg.mode == legacyMode && c.cfg.Modes != nil
 		if id == "" && !c.legacy {
 			return "", nil, fmt.Errorf("executor did not report %s; task not sent", q.k)
 		}
@@ -268,7 +312,8 @@ func (c *sessionConfiguration) observe(raw json.RawMessage) {
 	case "current_mode_update":
 		c.reportedMode = p.Update.CurrentModeID
 	case "config_option_update":
-		c.cfg.replaceOptions(p.Update.ConfigOptions)
+		c.cfg.ConfigOptions = p.Update.ConfigOptions
+		c.cfg.classifyMode()
 		c.optionsUpdated = true
 	}
 }
@@ -285,11 +330,13 @@ func (c *sessionConfiguration) apply(data json.RawMessage) error {
 	// independent and can also change via notifications during that call.
 	cfg := &c.cfg
 	if result.ConfigOptions != nil || !c.legacy && !c.optionsUpdated {
-		cfg.replaceOptions(result.ConfigOptions)
+		cfg.ConfigOptions = result.ConfigOptions
 	}
 	if result.Modes != nil {
 		if result.Modes.AvailableModes == nil && cfg.Modes != nil {
 			result.Modes.AvailableModes = cfg.Modes.AvailableModes
+		} else if cfg.mode == effortAlias {
+			cfg.mode = legacyMode
 		}
 		cfg.Modes = result.Modes
 	} else if cfg.Modes != nil {
@@ -300,6 +347,7 @@ func (c *sessionConfiguration) apply(data json.RawMessage) error {
 			cfg.Modes.CurrentModeID = c.reportedMode
 		}
 	}
+	cfg.classifyMode()
 	return nil
 }
 

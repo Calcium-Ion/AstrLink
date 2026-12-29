@@ -493,6 +493,13 @@ export function ACPRoles({
   const modeDescription = probedCaps?.modeOptions?.find(
     (option) => option.value === (item?.mode || probedCaps.current.mode),
   )?.description;
+  const modeUnsupported =
+    !optionFailed &&
+    probedCaps?.modes.length === 0 &&
+    !probedCaps.modeOptions?.length;
+  // A role may still have a mode from a previous adapter. Never silently
+  // discard it or present it as an active file access setting.
+  const staleMode = modeUnsupported && !probedCaps.current.mode && !!item?.mode;
   const conflict =
     !!draft?.revision &&
     roles.find((r) => r.id === draft.id)?.revision !== draft.revision;
@@ -548,6 +555,7 @@ export function ACPRoles({
   const canSave =
     !!draft &&
     !conflict &&
+    !staleMode &&
     (isGroup
       ? members.length >= 2 &&
         members.length <= 8 &&
@@ -921,12 +929,10 @@ export function ACPRoles({
                   <div className={pair}>
                     <Setting
                       label={t("acpRelay.roles.mode")}
-                      value={item.mode}
+                      value={staleMode ? "" : item.mode}
                       disabled={busy}
                       loading={probing && !probedCaps}
-                      unsupported={
-                        !optionFailed && probedCaps?.modes.length === 0
-                      }
+                      unsupported={modeUnsupported}
                       options={probedCaps?.modes}
                       richOptions={probedCaps?.modeOptions}
                       onChange={(mode) => change({ mode })}
@@ -948,6 +954,25 @@ export function ACPRoles({
                       }
                     />
                   </div>
+                  {staleMode && (
+                    <FormMessage
+                      tone="warning"
+                      className="flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <span className="min-w-0 [overflow-wrap:anywhere]">
+                        {t("acpRelay.roles.staleMode", { mode: item.mode })}
+                      </span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() => change({ mode: "" })}
+                      >
+                        {t("acpRelay.roles.clearMode")}
+                      </Button>
+                    </FormMessage>
+                  )}
                   <p className={sub}>
                     {modeDescription && (
                       <span className="block [overflow-wrap:anywhere]">

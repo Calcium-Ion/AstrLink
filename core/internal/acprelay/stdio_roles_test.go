@@ -196,6 +196,56 @@ func TestStdioRoleRequiresOneLocalUnrestrictedExecutor(t *testing.T) {
 	}
 }
 
+func TestStdioRoleMirroredThinkingLevel(t *testing.T) {
+	want := SessionSettings{Effort: "xhigh"}
+	cfg, err := newConfiguration("s", json.RawMessage(piSession), want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	role := &stdioRole{run: RoleRun{Requested: want}}
+	setup := roleSetup{sessionConfiguration: cfg, role: role}
+	const update = `{"configOptions":[{"type":"select","id":"thought_level","currentValue":"xhigh"}]}`
+	if err := setup.apply(json.RawMessage(update)); err != nil {
+		t.Fatal(err)
+	}
+	setup.rememberOptions([]byte(update))
+	reply := frame{raw: []byte(`{"jsonrpc":"2.0","id":1,"result":` + piSession + `}`)}
+	if err := setup.finish(&reply); err != nil {
+		t.Fatal(err)
+	}
+	if role.run.Reported != want || ojson.GetBytes(reply.raw, "result.modes.currentModeId").Str != "xhigh" {
+		t.Fatalf("wrong receipt or legacy client response: %+v %s", role.run.Reported, reply.raw)
+	}
+	roles := newStdioRoles()
+	roles.ready["s"] = role
+	role.changed(json.RawMessage(update))
+	for _, raw := range []string{
+		`{"id":2,"method":"session/set_mode","params":{"sessionId":"s","modeId":"low"}}`,
+		`{"id":3,"method":"session/set_config_option","params":{"sessionId":"s","configId":"thought_level","value":"low"}}`,
+	} {
+		var f frame
+		if err := json.Unmarshal([]byte(raw), &f.m); err != nil {
+			t.Fatal(err)
+		}
+		if err := roles.beforeClient(&connection{}, &f); err == nil {
+			t.Fatalf("overrode the role's effort: %s", raw)
+		}
+	}
+	role.changed(json.RawMessage(`{"currentModeId":"low"}`))
+	if role.matches() || role.run.Reported != (SessionSettings{Effort: "low"}) {
+		t.Fatalf("unexpected mode update: %+v", role.run.Reported)
+	}
+	role.changed(json.RawMessage(`{"configOptions":[]}`))
+	role.changed(json.RawMessage(`{"currentModeId":"xhigh"}`))
+	if role.matches() {
+		t.Fatal("legacy notification confirmed a missing thinking selector")
+	}
+	role.changed(json.RawMessage(update))
+	if !role.matches() {
+		t.Fatal("restored thinking selector did not confirm the role")
+	}
+}
+
 func TestStdioRoleInterleavedSetupsAndUpdates(t *testing.T) {
 	r, _ := roleRelay(t)
 	v := r.Snapshot().Roles[0].Role

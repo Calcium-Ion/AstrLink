@@ -2191,6 +2191,61 @@ it("disables unsupported settings but lets the user clear previously configured 
   expect(settingInput("Thinking level").disabled).toBe(false);
 });
 
+it("clears a saved Pi thinking level from mode only on explicit edit", async () => {
+  const role = {
+    ...reviewRole,
+    executor: piRoute.id,
+    effort: "xhigh",
+    mode: "xhigh",
+    approval: "caller" as const,
+  };
+  const status = relay({
+    agents: [piRoute],
+    roles: [role],
+    sessionOptions: {
+      [piRoute.id]: {
+        current: { model: role.model, effort: "xhigh", mode: "" },
+        models: [role.model],
+        efforts: ["low", "xhigh"],
+        effortOptions: [
+          { value: "low", name: "Thinking: low" },
+          { value: "xhigh", name: "Thinking: xhigh" },
+        ],
+        modes: [],
+      },
+    },
+  });
+  bridge.getRelayStatus.mockResolvedValue(status);
+  bridge.changeRelay.mockResolvedValue({
+    ...status,
+    roles: [{ ...role, mode: "", revision: "next" }],
+  });
+  await render(true, "roles");
+  const mode = "Session mode / file access";
+  expect(roleSelect(mode)).toBeNull();
+  expect(settingInput(mode).disabled).toBe(true);
+  expect(settingInput(mode).value).toBe("");
+  expect(roleSelect("Thinking level")?.textContent).toBe("Thinking: xhigh");
+  await selectRoleOption("Thinking level", "Thinking: low");
+  expect(buttonIn(roleEditor(), "Save").disabled).toBe(true);
+  await act(async () => buttonIn(roleEditor(), "Clear mode").click());
+  await act(async () => buttonIn(roleEditor(), "Cancel").click());
+  expect(bridge.changeRelay).not.toHaveBeenCalled();
+  await act(async () => buttonIn(roleEditor(), "Clear mode").click());
+  await act(async () => buttonIn(roleEditor(), "Save").click());
+  expect(bridge.changeRelay).toHaveBeenCalledExactlyOnceWith({
+    action: "saveRole",
+    revision: role.revision,
+    role: expect.objectContaining({
+      mode: "",
+      effort: "xhigh",
+      approval: "caller",
+    }),
+  });
+  expect(settingInput(mode).disabled).toBe(true);
+  expect(roleEditor().textContent).not.toContain("Clear mode");
+});
+
 it("debounces custom models, avoids repeated attempts and surfaces manual refresh errors", async () => {
   bridge.getRelayStatus.mockResolvedValue(relay({ roles: [reviewRole] }));
   bridge.changeRelay.mockRejectedValue(new Error("Probe unavailable"));
