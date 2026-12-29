@@ -218,6 +218,12 @@ func runContext(ctx context.Context, env *Environment, spec commandSpec, deadlin
 		stderr.Close()
 		return "", newError("command", err.Error())
 	}
+	return waitCommand(ctx, cmd.Process, kill, stdout, stderr, deadline)
+}
+
+// waitCommand keeps cancellation and the deadline live through the last
+// pipe read, even if the process that started the command already exited.
+func waitCommand(ctx context.Context, process *os.Process, kill func(), stdout, stderr io.ReadCloser, deadline time.Duration) (string, *clientError) {
 	var out, errOut tail
 	var readers sync.WaitGroup
 	readers.Add(2)
@@ -228,43 +234,45 @@ func runContext(ctx context.Context, env *Environment, spec commandSpec, deadlin
 		go func() {
 			defer readers.Done()
 			_, _ = io.Copy(stream.to, stream.from)
-			stream.from.Close()
 		}()
 	}
 	type exit struct {
 		state *os.ProcessState
 		err   error
 	}
-	exited := make(chan exit, 1)
+	// A successful installer can leave children holding its pipes. Kill
+	// the group before waiting for EOF. On Windows this closes a job
+	// handle, so the wait and cancellation paths must share one close.
+	stop := sync.OnceFunc(func() {
+		kill()
+		_ = process.Kill()
+	})
+	done := make(chan exit, 1)
 	go func() {
-		state, err := cmd.Process.Wait()
-		exited <- exit{state, err}
+		state, err := process.Wait()
+		stop()
+		readers.Wait()
+		done <- exit{state, err}
 	}()
 	timer := time.NewTimer(deadline)
 	defer timer.Stop()
 	var result exit
-	timedOut := false
-	canceled := false
+	var failure *clientError
 	select {
-	case result = <-exited:
+	case result = <-done:
 	case <-timer.C:
-		timedOut = true
+		failure = newError("timeout", "Command timed out")
 	case <-ctx.Done():
-		canceled = true
+		failure = newError("command", ctx.Err().Error())
 	}
-	// The process tree goes either way: a successful installer may leave
-	// a child behind.
-	kill()
-	_ = cmd.Process.Kill()
-	if timedOut || canceled {
-		<-exited
-	}
-	readers.Wait()
-	if canceled {
-		return "", newError("command", ctx.Err().Error())
-	}
-	if timedOut {
-		return "", newError("timeout", "Command timed out")
+	// A writer outside the group can keep either pipe open. On failure
+	// no output is returned, so interrupt the reads before joining them.
+	stop()
+	stdout.Close()
+	stderr.Close()
+	if failure != nil {
+		<-done
+		return "", failure
 	}
 	if result.err != nil {
 		return "", newError("command", result.err.Error())

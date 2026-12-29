@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 type fixture struct {
@@ -605,6 +606,55 @@ func TestLookupsSkipWindowsDrivesAndRepeatedDirectories(t *testing.T) {
 	// Drives mount at the root when wsl.conf sets `root = /`.
 	if got := candidates("/c/tools:/usr/bin:/", "", "pi"); !slices.Equal(got, []string{"/usr/bin/pi", "/pi"}) {
 		t.Fatal(got)
+	}
+}
+
+func TestCancelWhileDrainingInheritedOutput(t *testing.T) {
+	// Keep a second writer open after the command exits, like a
+	// descendant that inherited a pipe and left the process group.
+	stdout, inherited, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inherited.Close()
+	cmd := exec.Command("/bin/sh", "-c", "echo done")
+	if runtime.GOOS == "windows" {
+		cmd = exec.Command(os.Getenv("ComSpec"), "/d", "/c", "echo done")
+	}
+	configure(cmd)
+	cmd.Stdout = inherited
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		stdout.Close()
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		stdout.Close()
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stopped := make(chan struct{})
+	done := make(chan *clientError, 1)
+	go func() {
+		_, failure := waitCommand(ctx, cmd.Process, func() { close(stopped) }, stdout, stderr, 10*time.Second)
+		done <- failure
+	}()
+	select {
+	case <-stopped:
+	case failure := <-done:
+		t.Fatalf("returned before cancellation: %v", failure)
+	case <-time.After(3 * time.Second):
+		t.Fatal("command did not exit")
+	}
+	cancel()
+	select {
+	case failure := <-done:
+		if failure == nil || failure.detail != context.Canceled.Error() {
+			t.Fatalf("cancellation: %v", failure)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("an inherited writer blocked cancellation after command exit")
 	}
 }
 
