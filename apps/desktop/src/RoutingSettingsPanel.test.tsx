@@ -50,6 +50,9 @@ describe("shared global recovery settings", () => {
       globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }
     ).IS_REACT_ACT_ENVIRONMENT = true;
     bridge.getRoutingSettings.mockReset().mockResolvedValue(settings());
+    bridge.builtinToolAction
+      .mockReset()
+      .mockResolvedValue({ configured: true });
     bridge.getImageCompressionTotals
       .mockReset()
       .mockRejectedValue(new Error("desktop only"));
@@ -101,7 +104,7 @@ describe("shared global recovery settings", () => {
           <RoutingSettingsPanel services={[]} ready onDirtyChange={dirty} />,
         ),
       );
-      await selectTab("转发身份");
+      await selectTab("会话与身份");
       const toggles = [
         ...container.querySelectorAll<HTMLButtonElement>(
           '[data-testid="upstream-identity-settings"] [role="switch"]',
@@ -116,8 +119,8 @@ describe("shared global recovery settings", () => {
       await act(async () => toggle.click());
       expect(dirty).toHaveBeenLastCalledWith(true);
       expect(bridge.updateRoutingSettings).not.toHaveBeenCalled();
-      await selectTab("会话粘性");
-      await selectTab("转发身份");
+      await selectTab("请求处理");
+      await selectTab("会话与身份");
       expect(
         container
           .querySelector(`[aria-label="统一 ${provider} 客户端身份"]`)
@@ -151,7 +154,7 @@ describe("shared global recovery settings", () => {
           <RoutingSettingsPanel services={[]} ready onDirtyChange={dirty} />,
         ),
       );
-      await selectTab("转发身份");
+      await selectTab("会话与身份");
       const toggles = [
         ...container.querySelectorAll<HTMLButtonElement>(
           '[data-testid="subscription-protection-settings"] [role="switch"]',
@@ -184,7 +187,7 @@ describe("shared global recovery settings", () => {
         <RoutingSettingsPanel services={[]} ready onDirtyChange={dirty} />,
       ),
     );
-    await selectTab("转发身份");
+    await selectTab("会话与身份");
     const toggles = [
       ...container.querySelectorAll<HTMLButtonElement>(
         '[data-testid="identity-learning-settings"] [role="switch"]',
@@ -216,7 +219,7 @@ describe("shared global recovery settings", () => {
         <RoutingSettingsPanel services={[]} ready onDirtyChange={vi.fn()} />,
       ),
     );
-    await selectTab("转发身份");
+    await selectTab("会话与身份");
     const status = (label: string) => {
       const toggle = container.querySelector(`[aria-label="${label}"]`)!;
       const [, id] = toggle.getAttribute("aria-describedby")!.split(" ");
@@ -248,7 +251,7 @@ describe("shared global recovery settings", () => {
           <RoutingSettingsPanel services={[]} ready onDirtyChange={dirty} />,
         ),
       );
-      await selectTab("转发身份");
+      await selectTab("会话与身份");
       const input = [...container.querySelectorAll("label")]
         .find(
           (element) =>
@@ -322,8 +325,10 @@ describe("shared global recovery settings", () => {
         <RoutingSettingsPanel services={[]} ready onDirtyChange={dirty} />,
       ),
     );
-    await selectTab("转发身份");
-    const toggles = container.querySelectorAll('[role="switch"]');
+    await selectTab("会话与身份");
+    const [stickiness, ...toggles] =
+      container.querySelectorAll('[role="switch"]');
+    expect(stickiness.getAttribute("aria-checked")).toBe("true");
     expect(toggles).toHaveLength(
       identitySettingKeys.length +
         subscriptionProtectionKeys.length +
@@ -362,7 +367,7 @@ describe("shared global recovery settings", () => {
           <RoutingSettingsPanel services={[]} ready onDirtyChange={dirty} />,
         ),
       );
-      await selectTab("请求改写");
+      await selectTab("请求处理");
       return dirty;
     }
 
@@ -1028,12 +1033,12 @@ describe("shared global recovery settings", () => {
       const suffix = "改代码之前，\n先说明打算怎么改。";
       // Switching tabs removes the field; WebKit sends no blur for it.
       await typePrompt(promptField("加在末尾"), suffix);
-      await selectTab("恢复与重试");
+      await selectTab("故障处理");
       await flushAutosave();
       expect(bridge.updateRoutingSettings).toHaveBeenCalledExactlyOnceWith({
         system_prompt_suffix: suffix,
       });
-      await selectTab("请求改写");
+      await selectTab("请求处理");
       expect(promptField("加在末尾").value).toBe(suffix);
     });
 
@@ -1086,7 +1091,7 @@ describe("shared global recovery settings", () => {
         <RoutingSettingsPanel services={[]} ready onDirtyChange={dirty} />,
       );
     });
-    await selectTab("恢复与重试");
+    await selectTab("故障处理");
     expect(container.textContent).toContain("在这里配置一次");
     const input = retryInput();
     expect(input.value).toBe("3");
@@ -1123,7 +1128,7 @@ describe("shared global recovery settings", () => {
           <RoutingSettingsPanel services={[]} ready onDirtyChange={dirty} />,
         ),
       );
-      await selectTab("会话粘性");
+      await selectTab("会话与身份");
       const heading = [...container.querySelectorAll("h2")].find(
         (h) => h.textContent === "同一会话优先复用 API 提供商",
       )!;
@@ -1163,7 +1168,7 @@ describe("shared global recovery settings", () => {
         .find((button) => button.textContent === "重试")!
         .click(),
     );
-    await selectTab("恢复与重试");
+    await selectTab("故障处理");
     const input = retryInput();
     await act(async () => {
       Object.getOwnPropertyDescriptor(
@@ -1190,12 +1195,17 @@ describe("shared global recovery settings", () => {
         <RoutingSettingsPanel services={[]} ready onDirtyChange={() => {}} />,
       ),
     );
-    await selectTab("恢复与重试");
+    await selectTab("故障处理");
     expect(
       [...container.querySelectorAll("h2")].map(
         (element) => element.textContent,
       ),
-    ).toEqual(["失败恢复与切换", "重试次数与等待时间", "推理内容修复"]);
+    ).toEqual([
+      "失败恢复与切换",
+      "重试次数与等待时间",
+      "推理内容修复",
+      "重试规则",
+    ]);
     await act(async () =>
       container
         .querySelector<HTMLButtonElement>(
@@ -1215,7 +1225,7 @@ describe("shared global recovery settings", () => {
         <RoutingSettingsPanel services={[]} ready onDirtyChange={vi.fn()} />,
       );
     });
-    await selectTab("恢复与重试");
+    await selectTab("故障处理");
     const toggle = container.querySelector<HTMLButtonElement>(
       '[role="switch"][aria-label="思考签名修复重试"]',
     )!;
@@ -1249,7 +1259,7 @@ describe("shared global recovery settings", () => {
         <RoutingSettingsPanel services={[]} ready onDirtyChange={vi.fn()} />,
       );
     });
-    await selectTab("恢复与重试");
+    await selectTab("故障处理");
     const toggle = container.querySelector<HTMLButtonElement>(
       '[role="switch"][aria-label="Codex / OpenAI 推理修复重试"]',
     )!;
@@ -1300,7 +1310,7 @@ describe("shared global recovery settings", () => {
         <RoutingSettingsPanel services={[]} ready onDirtyChange={vi.fn()} />,
       );
     });
-    await selectTab("恢复与重试");
+    await selectTab("故障处理");
     const toggle = container.querySelector<HTMLButtonElement>(
       '[role="switch"][aria-label="允许修复函数输出密文"]',
     )!;
@@ -1355,9 +1365,9 @@ describe("shared global recovery settings", () => {
         <RoutingSettingsPanel services={[]} ready onDirtyChange={vi.fn()} />,
       ),
     );
-    await selectTab("恢复与重试");
+    await selectTab("故障处理");
     expect(container.textContent).toContain(unlimitedHint);
-    await selectTab("错误规则");
+    await selectTab("故障处理");
     expect(container.textContent).toContain(inactiveRule);
     await act(async () =>
       container
@@ -1378,7 +1388,7 @@ describe("shared global recovery settings", () => {
         <RoutingSettingsPanel services={[]} ready onDirtyChange={vi.fn()} />,
       ),
     );
-    await selectTab("恢复与重试");
+    await selectTab("故障处理");
     expect(container.textContent).toContain("设置中当前为 90 秒。");
     await act(async () => inheritTimeoutSwitch().click());
     expect(container.textContent).not.toContain("设置中当前为");
@@ -1396,7 +1406,7 @@ describe("shared global recovery settings", () => {
       )!.set!.call(input, "0");
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    await selectTab("错误规则");
+    await selectTab("故障处理");
     expect(container.textContent).toContain(inactiveRule);
   });
 
@@ -1406,10 +1416,10 @@ describe("shared global recovery settings", () => {
         <RoutingSettingsPanel services={[]} ready onDirtyChange={vi.fn()} />,
       ),
     );
-    await selectTab("恢复与重试");
+    await selectTab("故障处理");
     expect(inheritTimeoutSwitch().getAttribute("aria-checked")).toBe("true");
     expect(container.textContent).not.toContain("设置中当前为");
-    await selectTab("错误规则");
+    await selectTab("故障处理");
     expect(container.textContent).not.toContain(inactiveRule);
   });
 
@@ -1424,15 +1434,8 @@ describe("shared global recovery settings", () => {
       [...container.querySelectorAll('[role="tab"]')].map(
         (tab) => tab.textContent,
       ),
-    ).toEqual([
-      "请求改写",
-      "重定向",
-      "恢复与重试",
-      "错误规则",
-      "会话粘性",
-      "转发身份",
-    ]);
-    await selectTab("恢复与重试");
+    ).toEqual(["请求处理", "工具映射", "故障处理", "会话与身份"]);
+    await selectTab("故障处理");
     await act(async () =>
       container.querySelector<HTMLButtonElement>('[role="switch"]')!.click(),
     );
@@ -1444,7 +1447,7 @@ describe("shared global recovery settings", () => {
       )!.set!.call(input, "4");
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    await selectTab("恢复与重试");
+    await selectTab("故障处理");
     await act(async () =>
       container
         .querySelector<HTMLButtonElement>(
@@ -1452,8 +1455,8 @@ describe("shared global recovery settings", () => {
         )!
         .click(),
     );
-    await selectTab("错误规则");
-    await selectTab("恢复与重试");
+    await selectTab("请求处理");
+    await selectTab("故障处理");
     expect(retryInput().value).toBe("4");
     await act(async () =>
       [...container.querySelectorAll("button")]
@@ -1461,16 +1464,16 @@ describe("shared global recovery settings", () => {
         .click(),
     );
     expect(retryInput().value).toBe("1");
-    await selectTab("恢复与重试");
+    await selectTab("故障处理");
     expect(
       container
         .querySelector('[role="switch"][aria-label="思考签名修复重试"]')!
         .getAttribute("aria-checked"),
     ).toBe("false");
-    await selectTab("错误规则");
+    await selectTab("故障处理");
     expect(container.textContent).toContain("HTTP 429");
-    expect(container.textContent).not.toContain("最多重试几次");
-    await selectTab("恢复与重试");
+    expect(container.textContent).toContain("最多重试几次");
+    await selectTab("故障处理");
     expect(
       container.querySelector('[role="switch"]')!.getAttribute("aria-checked"),
     ).toBe("true");
@@ -1553,17 +1556,15 @@ describe("shared global recovery settings", () => {
       ),
     );
     const tabs = [...container.querySelectorAll('[role="tab"]')];
-    expect(tabs[0].textContent).toBe("请求改写");
+    expect(tabs[0].textContent).toBe("请求处理");
     expect(tabs[0].getAttribute("aria-selected")).toBe("true");
     expect(
       [...container.querySelectorAll('[role="tabpanel"] h2')].map(
         (element) => element.textContent,
       ),
-    ).toEqual(["请求图片压缩", "思考强度", "全局提示词"]);
-    expect(container.textContent).not.toContain("Codex 自动审查");
-    await selectTab("重定向");
+    ).toEqual(["请求图片压缩", "思考强度", "全局提示词", "重定向规则"]);
     expect(container.textContent).toContain("Codex 自动审查");
-    expect(container.textContent).not.toContain("请求图片压缩");
+    expect(container.textContent).toContain("请求图片压缩");
     // A document without model_redirects is not a pending change.
     expect(dirty).toHaveBeenLastCalledWith(false);
     expect(button("保存默认策略")).toBeUndefined();
@@ -1604,7 +1605,7 @@ describe("shared global recovery settings", () => {
     );
     expect(dirty).toHaveBeenLastCalledWith(false);
     expect(bridge.updateRoutingSettings).not.toHaveBeenCalled();
-    await selectTab("重定向");
+    await selectTab("请求处理");
     const toggle = () =>
       container.querySelector<HTMLButtonElement>(
         '[aria-label="启用 codex-auto-review 的重定向"]',
@@ -1845,7 +1846,7 @@ describe("shared global recovery settings", () => {
         />,
       ),
     );
-    await selectTab("重定向");
+    await selectTab("请求处理");
     const input = redirectField("Codex 自动审查的目标模型");
     await act(async () => {
       Object.getOwnPropertyDescriptor(
@@ -1884,7 +1885,7 @@ describe("shared global recovery settings", () => {
         />,
       ),
     );
-    await selectTab("重定向");
+    await selectTab("请求处理");
     const toggle = () =>
       container.querySelector<HTMLButtonElement>(
         '[aria-label="启用 codex-auto-review 的重定向"]',
@@ -1933,7 +1934,7 @@ describe("shared global recovery settings", () => {
         />,
       ),
     );
-    await selectTab("重定向");
+    await selectTab("请求处理");
     await typeRedirect("Codex 自动审查的目标模型", "gpt-5");
     await flushAutosave();
     expect(container.textContent).toContain("自动保存失败，修改已保留。");
@@ -1961,7 +1962,7 @@ describe("shared global recovery settings", () => {
         />,
       ),
     );
-    await selectTab("重定向");
+    await selectTab("请求处理");
     await typeRedirect("Codex 自动审查的目标模型", "gpt-5");
     await flushAutosave();
     expect(container.textContent).toContain(
@@ -1970,315 +1971,214 @@ describe("shared global recovery settings", () => {
     expect(container.textContent).not.toContain("returned 422");
   });
 
-  it("never autosaves a half-typed built-in tool model", async () => {
-    const webSearch = {
+  it("autosaves independent tool selections and keeps the displayed kind across group changes", async () => {
+    const profiles = ["one", "two"].map((id) => ({
+      id,
+      name: id,
+      backend: "external",
+      base_url: "https://" + id + ".example",
+      model: "model-" + id,
+    }));
+    const search = { enabled: true, backend: "", profile_id: "one", profiles };
+    const images = { enabled: false, backend: "", profile_id: "two", profiles };
+    bridge.getRoutingSettings.mockResolvedValue({
+      ...settings(),
+      builtin_tools: { web_search: search, image_generation: images },
+    });
+    await act(async () =>
+      root.render(
+        <RoutingSettingsPanel services={[]} ready onDirtyChange={vi.fn()} />,
+      ),
+    );
+    await selectTab("工具映射");
+    await act(async () => button("设为当前").click());
+    await act(async () => button("图片生成").click());
+    await act(async () => button("设为当前").click());
+    await selectTab("会话与身份");
+    await flushAutosave();
+    expect(bridge.updateRoutingSettings).toHaveBeenCalledExactlyOnceWith({
+      builtin_tools: {
+        web_search: { ...search, profile_id: "two" },
+        image_generation: { ...images, profile_id: "one" },
+      },
+    });
+    await selectTab("工具映射");
+    expect(container.textContent).toContain("生图服务");
+    expect(container.querySelector("tbody tr")?.textContent).toContain(
+      "已选中",
+    );
+    await act(async () => button("网页搜索").click());
+    expect(container.querySelectorAll("tbody tr")[1]?.textContent).toContain(
+      "使用中",
+    );
+  });
+
+  it("commits a new key with just its service, preserving unsaved edits to the other tool", async () => {
+    const images = {
       enabled: true,
-      backend: "upstream" as const,
-      service_id: "service_r",
-      model: "gpt-5.6-sol",
+      backend: "external",
+      model: "image-01",
+      base_url: "https://img.example",
     };
     bridge.getRoutingSettings.mockResolvedValue({
       ...settings(),
       builtin_tools: {
-        web_search: webSearch,
-        image_generation: { enabled: false, backend: "upstream" },
+        web_search: { enabled: false, backend: "upstream" },
+        image_generation: images,
       },
     });
+    bridge.builtinToolAction
+      .mockReset()
+      .mockResolvedValue({ configured: true });
     await act(async () =>
       root.render(
-        <RoutingSettingsPanel
-          services={[
-            {
-              id: "service_r",
-              name: "R",
-              kind: "openai",
-              enabled: true,
-              models: ["gpt-5.6-sol", "gpt-5.6-luna"],
-              capabilities: [
-                {
-                  protocol: "openai.responses",
-                  mode: "native",
-                  streaming: true,
-                },
-              ],
-            },
-          ]}
-          ready
-          onDirtyChange={vi.fn()}
-        />,
+        <RoutingSettingsPanel services={[]} ready onDirtyChange={vi.fn()} />,
       ),
     );
-    await selectTab("重定向");
-    const input = redirectField("网页搜索执行模型");
-    expect(input.value).toBe("gpt-5.6-sol");
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(
-        HTMLInputElement.prototype,
-        "value",
-      )!.set!.call(input, "gpt-5.6-l");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await selectTab("工具映射");
+    await act(async () => button("图片生成").click());
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="启用图片生成接管"]')!
+        .click(),
+    );
+    await act(async () => button("网页搜索").click());
+    await act(async () => button("添加服务").click());
+    for (const [label, value] of [
+      ["服务名称", "My Search"],
+      ["网页搜索 API 密钥", "example-key"],
+    ]) {
+      const input = document.querySelector<HTMLInputElement>(
+        `[aria-label="${label}"]`,
+      )!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          "value",
+        )!.set!.call(input, value);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    }
+    const save = async () =>
+      act(async () =>
+        [...document.querySelectorAll("button")]
+          .find((b) => b.textContent === "保存服务")!
+          .click(),
+      );
+    bridge.builtinToolAction.mockRejectedValueOnce(new Error("write refused"));
+    await save();
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+      "write refused",
+    );
+    expect(container.textContent).toContain("还没有网页搜索服务");
+    await save();
+    const write = bridge.builtinToolAction.mock.calls
+      .filter(([, op]) => op === "save_key")
+      .at(-1)!;
+    expect(write).toEqual([
+      "web_search",
+      "save_key",
+      {
+        profile_id: expect.any(String),
+        secret: "example-key",
+        tool: {
+          enabled: false,
+          backend: "",
+          profile_id: write[2].profile_id,
+          profiles: [
+            {
+              id: write[2].profile_id,
+              name: "My Search",
+              backend: "external",
+              base_url: "https://api.tavily.com",
+            },
+          ],
+        },
+      },
+    ]);
     await flushAutosave();
-    expect(bridge.updateRoutingSettings).not.toHaveBeenCalled();
-    await typeRedirect("网页搜索执行模型", "gpt-5.6-luna");
-    await flushAutosave();
+    vi.useRealTimers();
+    await settleClosedLayer();
     expect(bridge.updateRoutingSettings).toHaveBeenCalledExactlyOnceWith({
       builtin_tools: {
-        web_search: { ...webSearch, model: "gpt-5.6-luna" },
-        image_generation: { enabled: false, backend: "upstream" },
-      },
-    });
-  });
-
-  it("saves other settings while a built-in tool is incomplete", async () => {
-    const search = {
-      enabled: false,
-      backend: "upstream" as const,
-      service_id: "service_r",
-    };
-    const images = {
-      enabled: true,
-      backend: "service_images" as const,
-      service_id: "service_r",
-      model: "gpt-image-1",
-    };
-    let stored: Record<string, unknown> = {
-      ...settings(),
-      builtin_tools: { web_search: search, image_generation: images },
-    };
-    bridge.getRoutingSettings.mockResolvedValue(stored);
-    bridge.updateRoutingSettings.mockImplementation(
-      async (patch) => (stored = { ...stored, ...patch }),
-    );
-    await act(async () =>
-      root.render(
-        <RoutingSettingsPanel
-          services={[
-            {
-              id: "service_r",
-              name: "R",
-              kind: "openai",
-              enabled: true,
-              models: ["gpt-5.6-sol", "gpt-image-1"],
-              capabilities: [
-                {
-                  protocol: "openai.responses",
-                  mode: "native",
-                  streaming: true,
-                },
-              ],
-            },
-          ]}
-          ready
-          onDirtyChange={vi.fn()}
-        />,
-      ),
-    );
-    const status = () =>
-      container.querySelector('[role="status"][aria-live="polite"]')
-        ?.textContent;
-    const toggle = (label: string) =>
-      container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!;
-    const notice =
-      "「重定向」中有未填完的设置，填完后会自动保存。其他修改照常保存。";
-
-    await selectTab("重定向");
-    await act(async () => toggle("启用网页搜索接管").click());
-    await flushAutosave();
-    expect(bridge.updateRoutingSettings).not.toHaveBeenCalled();
-    expect(status()).toBe("未填完的设置未保存");
-
-    // The other tool in the same document still saves on its own.
-    await act(async () => toggle("启用图片生成接管").click());
-    await flushAutosave();
-    expect(bridge.updateRoutingSettings).toHaveBeenLastCalledWith({
-      builtin_tools: {
-        web_search: search,
+        web_search: write[2].tool,
         image_generation: { ...images, enabled: false },
       },
     });
-    expect(toggle("启用网页搜索接管").getAttribute("aria-checked")).toBe(
-      "true",
-    );
-    expect(container.textContent).not.toContain(notice);
-
-    await selectTab("转发身份");
-    expect(container.textContent).toContain(notice);
-    await act(async () => toggle("统一 Codex 客户端身份").click());
-    await flushAutosave();
-    expect(bridge.updateRoutingSettings).toHaveBeenLastCalledWith({
-      codex_identity_enforcement: false,
-    });
-    expect(status()).toBe("未填完的设置未保存");
-
-    await selectTab("重定向");
-    expect(toggle("启用网页搜索接管").getAttribute("aria-checked")).toBe(
-      "true",
-    );
-    await typeRedirect("网页搜索执行模型", "gpt-5.6-sol");
-    await flushAutosave();
-    expect(bridge.updateRoutingSettings).toHaveBeenLastCalledWith({
-      builtin_tools: {
-        web_search: { ...search, enabled: true, model: "gpt-5.6-sol" },
-        image_generation: { ...images, enabled: false },
-      },
-    });
-    expect(bridge.updateRoutingSettings).toHaveBeenCalledTimes(3);
-    expect(status()).toBe("已自动保存，新请求立即生效");
-  });
-
-  it("retains backend drafts across tabs and saves only the complete active backend", async () => {
-    const search = {
-      enabled: true,
-      backend: "upstream" as const,
-      service_id: "newapi_main",
-      model: "gpt-5.5",
-    };
-    const images = { enabled: false, backend: "upstream" as const };
-    let stored = {
-      ...settings(),
-      builtin_tools: { web_search: search, image_generation: images },
-    };
-    bridge.getRoutingSettings.mockResolvedValue(stored);
-    bridge.updateRoutingSettings.mockImplementation(
-      async (patch) => (stored = { ...stored, ...patch }),
-    );
-    const services = [
-      {
-        id: "newapi_main",
-        name: "主站",
-        kind: "newapi" as const,
-        enabled: true,
-        models: ["gpt-5.5", "search-model"],
-        capabilities: [
-          {
-            protocol: "openai.responses",
-            mode: "native" as const,
-            streaming: true,
-          },
-        ],
-      },
-    ];
-    async function choose(label: string, option: string) {
-      await act(async () => {
-        container
-          .querySelector<HTMLButtonElement>(
-            `button[role="combobox"][aria-label="${label}"]`,
-          )!
-          .dispatchEvent(
-            new PointerEvent("pointerdown", {
-              bubbles: true,
-              button: 0,
-              pointerType: "mouse",
-            }),
-          );
-      });
-      await act(async () => {
-        const item = [
-          ...document.querySelectorAll<HTMLElement>('[role="option"]'),
-        ].find((candidate) => candidate.textContent?.trim() === option);
-        expect(item).toBeDefined();
-        item!.click();
-      });
-      const settled = settleClosedLayer();
-      await vi.advanceTimersByTimeAsync(0);
-      await settled;
-    }
-    await act(async () =>
-      root.render(
-        <RoutingSettingsPanel
-          services={services}
-          ready
-          onDirtyChange={vi.fn()}
-        />,
-      ),
-    );
-    await selectTab("重定向");
-    await choose("网页搜索执行方", "提供商的搜索 API");
-    expect(redirectField("网页搜索执行模型").value).toBe("");
-    await flushAutosave();
-    expect(bridge.updateRoutingSettings).not.toHaveBeenCalled();
-    expect(container.textContent).not.toContain("自动保存失败");
-
-    await choose("网页搜索提供商", "主站");
-    await typeRedirect("网页搜索执行模型", "search-model");
-    await flushAutosave();
-    const providerSearch = {
-      ...search,
-      backend: "service_search",
-      model: "search-model",
-    };
-    expect(bridge.updateRoutingSettings).toHaveBeenLastCalledWith({
-      builtin_tools: { web_search: providerSearch, image_generation: images },
-    });
-    // An invalid URL stays in its own draft and cannot block another backend.
-    await choose("网页搜索执行方", "外部搜索 API");
-    const invalidUrl = container.querySelector<HTMLInputElement>(
-      'input[aria-label="网页搜索 API 地址"]',
-    )!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(
-        HTMLInputElement.prototype,
-        "value",
-      )!.set!.call(invalidUrl, "https://");
-      invalidUrl.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await act(async () =>
-      invalidUrl.dispatchEvent(new FocusEvent("focusout", { bubbles: true })),
-    );
-    const savedCount = bridge.updateRoutingSettings.mock.calls.length;
-    await flushAutosave();
-    expect(bridge.updateRoutingSettings).toHaveBeenCalledTimes(savedCount);
-    await choose("网页搜索执行方", "Responses · web_search");
-    await flushAutosave();
-    expect(bridge.updateRoutingSettings).toHaveBeenLastCalledWith({
-      builtin_tools: { web_search: search, image_generation: images },
-    });
-    await choose("网页搜索执行方", "外部搜索 API");
     expect(
-      container.querySelector<HTMLInputElement>(
-        'input[aria-label="网页搜索 API 地址"]',
-      )!.value,
-    ).toBe("https://");
+      JSON.stringify(bridge.updateRoutingSettings.mock.calls),
+    ).not.toContain("example-key");
+  });
 
-    await choose("网页搜索执行方", "外部搜索 API");
-    const url = container.querySelector<HTMLInputElement>(
-      'input[aria-label="网页搜索 API 地址"]',
-    )!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(
-        HTMLInputElement.prototype,
-        "value",
-      )!.set!.call(url, "https://search.example");
-      url.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await act(async () =>
-      url.dispatchEvent(new FocusEvent("focusout", { bubbles: true })),
-    );
-    await flushAutosave();
-    expect(bridge.updateRoutingSettings).toHaveBeenLastCalledWith({
+  it("keeps a partial tool edit out of autosave and only commits a complete service", async () => {
+    const other = { enabled: false, backend: "upstream" };
+    bridge.getRoutingSettings.mockResolvedValue({
+      ...settings(),
       builtin_tools: {
         web_search: {
           enabled: true,
           backend: "external",
-          base_url: "https://search.example",
+          base_url: "https://api.exa.ai",
         },
-        image_generation: images,
+        image_generation: other,
       },
     });
-    await selectTab("会话粘性");
-    await selectTab("重定向");
-    await choose("网页搜索执行方", "Responses · web_search");
-    expect(redirectField("网页搜索执行模型").value).toBe("gpt-5.5");
+    await act(async () =>
+      root.render(
+        <RoutingSettingsPanel services={[]} ready onDirtyChange={vi.fn()} />,
+      ),
+    );
+    await selectTab("工具映射");
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="编辑 Exa"]')!
+        .click(),
+    );
+    const input = document.querySelector<HTMLInputElement>(
+      '[aria-label="服务名称"]',
+    )!;
+    const edit = async (value: string) =>
+      act(async () => {
+        Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          "value",
+        )!.set!.call(input, value);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    const save = async () =>
+      act(async () =>
+        [...document.querySelectorAll("button")]
+          .find((b) => b.textContent === "保存服务")!
+          .click(),
+      );
+    await edit("");
+    await save();
     await flushAutosave();
-    expect(bridge.updateRoutingSettings).toHaveBeenLastCalledWith({
-      builtin_tools: { web_search: search, image_generation: images },
-    });
-    await choose("网页搜索执行方", "提供商的搜索 API");
-    expect(redirectField("网页搜索执行模型").value).toBe("search-model");
+    expect(bridge.updateRoutingSettings).not.toHaveBeenCalled();
+    await edit("Exa 新");
     await flushAutosave();
-    expect(bridge.updateRoutingSettings).toHaveBeenLastCalledWith({
-      builtin_tools: { web_search: providerSearch, image_generation: images },
+    expect(bridge.updateRoutingSettings).not.toHaveBeenCalled();
+    await save();
+    await flushAutosave();
+    vi.useRealTimers();
+    await settleClosedLayer();
+    expect(bridge.updateRoutingSettings).toHaveBeenCalledExactlyOnceWith({
+      builtin_tools: {
+        web_search: {
+          enabled: true,
+          backend: "",
+          profile_id: "legacy",
+          profiles: [
+            {
+              id: "legacy",
+              backend: "external",
+              name: "Exa 新",
+              base_url: "https://api.exa.ai",
+            },
+          ],
+        },
+        image_generation: other,
+      },
     });
   });
 
@@ -2298,17 +2198,17 @@ describe("shared global recovery settings", () => {
       ),
     );
     expect(dirty).toHaveBeenLastCalledWith(false);
-    await selectTab("重定向");
+    await selectTab("请求处理");
     await act(async () => button("添加重定向").click());
     expect(container.querySelector('[role="alert"]')).toBeNull();
-    await selectTab("恢复与重试");
+    await selectTab("故障处理");
     await flushAutosave();
     expect(bridge.updateRoutingSettings).not.toHaveBeenCalled();
     expect(
       container.querySelector('[role="tab"][aria-selected="true"]')
         ?.textContent,
-    ).toBe("恢复与重试");
-    await selectTab("重定向");
+    ).toBe("故障处理");
+    await selectTab("请求处理");
     expect(
       [...container.querySelectorAll('[role="alert"]')].map(
         (element) => element.textContent,
@@ -2348,7 +2248,7 @@ describe("shared global recovery settings", () => {
         <RoutingSettingsPanel services={[]} ready onDirtyChange={dirty} />,
       ),
     );
-    await selectTab("恢复与重试");
+    await selectTab("故障处理");
     await act(async () =>
       [...container.querySelectorAll("button")]
         .find((button) => button.textContent === "重置此组设置")!
@@ -2378,12 +2278,13 @@ describe("shared global recovery settings", () => {
         <RoutingSettingsPanel services={[]} ready onDirtyChange={dirty} />,
       ),
     );
-    await selectTab("错误规则");
+    await selectTab("故障处理");
     const retrySwitch = (error: string) =>
       [
         ...container.querySelectorAll<HTMLButtonElement>('[role="switch"]'),
       ].find((button) => button.getAttribute("aria-label")?.startsWith(error))!;
-    expect(container.querySelectorAll('[role="combobox"]')).toHaveLength(0);
+    const rules = retrySwitch("HTTP 401").closest("section")!;
+    expect(rules.querySelectorAll('[role="combobox"]')).toHaveLength(0);
     for (const code of ["401", "418", "429"]) {
       expect(retrySwitch(`HTTP ${code}`).getAttribute("aria-checked")).toBe(
         "true",
@@ -2394,8 +2295,8 @@ describe("shared global recovery settings", () => {
     await act(async () => retrySwitch("HTTP 401").click());
     await act(async () => retrySwitch("HTTP 500").click());
     await act(async () => retrySwitch("无法连接").click());
-    await selectTab("恢复与重试");
-    await selectTab("错误规则");
+    await selectTab("请求处理");
+    await selectTab("故障处理");
     expect(retrySwitch("HTTP 401").getAttribute("aria-checked")).toBe("false");
     await flushAutosave();
     expect(bridge.updateRoutingSettings).toHaveBeenCalledWith({
@@ -2417,7 +2318,7 @@ describe("shared global recovery settings", () => {
         <RoutingSettingsPanel services={[]} ready onDirtyChange={() => {}} />,
       ),
     );
-    await selectTab("错误规则");
+    await selectTab("故障处理");
     const input = container.querySelector<HTMLInputElement>(
       'input[aria-label="添加错误状态码（400–599）"]',
     )!;
@@ -2460,7 +2361,8 @@ describe("shared global recovery settings", () => {
     expect(saved.http_status).not.toHaveProperty("401");
     await act(async () =>
       [...container.querySelectorAll("button")]
-        .find((button) => button.textContent === "重置此组设置")!
+        .filter((button) => button.textContent === "重置此组设置")
+        .at(-1)!
         .click(),
     );
     await flushAutosave();

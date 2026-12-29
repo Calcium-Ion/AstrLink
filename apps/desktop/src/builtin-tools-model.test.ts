@@ -3,6 +3,8 @@ import {
   defaultBuiltinTools,
   isImageGenerationModel,
   parseBuiltinTools,
+  toolProfiles,
+  profileSelection,
   runsImageGenerationTool,
 } from "./builtin-tools-model";
 
@@ -22,6 +24,53 @@ describe("builtin tools configuration", () => {
       model: "conversation-model",
     };
     expect(parseBuiltinTools(tools)).toEqual(tools);
+  });
+  it("promotes a legacy service without copying the active backend or sharing credentials", () => {
+    const current = toolProfiles({
+      enabled: true,
+      backend: "external",
+      base_url: "https://api.exa.ai",
+    });
+    const profiles = [
+      ...current,
+      {
+        id: "other",
+        name: "Tavily",
+        backend: "external" as const,
+        base_url: "https://api.tavily.com",
+      },
+    ];
+    const tools = {
+      ...defaultBuiltinTools(),
+      web_search: profileSelection(profiles, "other", true),
+    };
+    expect(parseBuiltinTools(tools).web_search.profiles?.[0]).toEqual({
+      id: "legacy",
+      name: "Exa",
+      backend: "external",
+      base_url: "https://api.exa.ai",
+    });
+    const old = current[0];
+    for (const invalid of [
+      { ...old, secret: "key" },
+      { ...old, name: " " },
+      { ...old, id: "bad/id" },
+      { ...old, id: "other" },
+      { ...old, base_url: "" },
+      { ...old, backend: "service_images" as const },
+    ])
+      expect(() =>
+        parseBuiltinTools({
+          ...tools,
+          web_search: profileSelection([invalid, profiles[1]], "other", false),
+        }),
+      ).toThrow();
+    expect(() =>
+      parseBuiltinTools({
+        ...tools,
+        web_search: { ...tools.web_search, profile_id: "nonexistent" },
+      }),
+    ).toThrow();
   });
   it("rejects incomplete enabled tools, embedded credentials and unknown fields", () => {
     const tools = defaultBuiltinTools();

@@ -102,7 +102,7 @@ func (handler *Handler) serveSearch(writer http.ResponseWriter, request *http.Re
 	}
 	var config contract.BuiltinTool
 	if settings.BuiltinTools != nil {
-		config = settings.BuiltinTools.WebSearch
+		config = settings.BuiltinTools.For("web_search")
 	}
 	ref := codexTurnFromHeader(request.Header)
 	if ref.sessionID == "" {

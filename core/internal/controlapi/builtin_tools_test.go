@@ -92,6 +92,10 @@ func TestImageGenerationNeedsAProviderWithAnImagesAPI(t *testing.T) {
 	if code, body := patch(`{"allow_unmatched_failover":false}`); code != http.StatusOK {
 		t.Fatalf("unrelated change => %d %s", code, body)
 	}
+	changedSearch := strings.Replace(images("true", "service_codex"), `"enabled":false,"backend":"upstream"`, `"enabled":true,"backend":"external","base_url":"https://search.example"`, 1)
+	if code, body := patch(changedSearch); code != http.StatusOK {
+		t.Fatalf("switching search with an unchanged stale image provider => %d %s", code, body)
+	}
 	if code, body := patch(images("false", "service_codex")); code != http.StatusOK {
 		t.Fatalf("turn off => %d %s", code, body)
 	}
@@ -136,4 +140,79 @@ func TestWebSearchNeedsAProviderWithASearchAPI(t *testing.T) {
 	if w := controlRequest(t, handler, http.MethodPatch, RoutingSettingsPath, "application/merge-patch+json", body, ""); w.Code != http.StatusUnprocessableEntity {
 		t.Fatal(w.Code, w.Body.String())
 	}
+}
+
+func TestBuiltinToolProfilesPersistAndIsolateCredentials(t *testing.T) {
+	store, handler := newRouteHandler(t)
+	call := func(method, path, body string, want int) string {
+		t.Helper()
+		media := "application/json"
+		if method == http.MethodPatch {
+			media = "application/merge-patch+json"
+		}
+		w := controlRequest(t, handler, method, path, media, body, "")
+		if w.Code != want || strings.Contains(w.Body.String(), "private-key") {
+			t.Fatalf("%s %s: %d %s", method, path, w.Code, w.Body.String())
+		}
+		return w.Body.String()
+	}
+	search := BuiltinToolsPath + "web_search/credential"
+	image := BuiltinToolsPath + "image_generation/credential"
+	for _, path := range []string{search, search + "?profile_id=alt", image + "?profile_id=alt"} {
+		call("PUT", path, `{"secret":"private-key"}`, 200)
+	}
+	call("GET", search+"?profile_id=bad%2Fid", "", 422)
+	if !strings.Contains(call("GET", search+"?profile_id=new", "", 200), `"configured":false`) {
+		t.Fatal("new profile inherited a credential")
+	}
+	legacy := `{"builtin_tools":{"web_search":{"enabled":true,"backend":"external","base_url":"https://old.example"},"image_generation":{"enabled":false,"backend":"upstream"}}}`
+	call("PATCH", RoutingSettingsPath, legacy, 200)
+	old := `{"id":"legacy","name":"Old","backend":"external","base_url":"https://old.example"}`
+	other := `{"id":"alt","name":"Other","backend":"external","base_url":"https://other.example"}`
+	document := func(enabled, id, profiles string) string {
+		return `{"builtin_tools":{"web_search":{"enabled":` + enabled + `,"backend":"","profile_id":"` + id + `","profiles":[` + profiles + `]},"image_generation":{"enabled":true,"backend":"","profile_id":"alt","profiles":[{"id":"alt","name":"Images","backend":"external","model":"image-01","base_url":"https://images.example"}]}}}`
+	}
+	for _, id := range []string{"legacy", "alt", "legacy"} {
+		call("PATCH", RoutingSettingsPath, document("true", id, old+","+other), 200)
+		settings, err := store.GetRoutingSettings(t.Context())
+		if err != nil || settings.BuiltinTools.For("web_search").ProfileID != id || settings.BuiltinTools.For("image_generation").BaseURL != "https://images.example" {
+			t.Fatalf("routing settings: %v %+v", err, settings.BuiltinTools)
+		}
+	}
+	call("PATCH", RoutingSettingsPath, document("false", "alt", old+","+other), 200)
+	for _, doc := range []string{document("true", "missing", old), document("false", "legacy", old+","+old), document("false", "legacy", old+`,{"id":"bad","name":"Bad","backend":"external"}`), document("true", "alt", strings.Replace(other, `"id"`, `"secret":"no","id"`, 1)), document("true", "alt", old+`,{"id":"alt","name":"Alt","backend":"service_search","service_id":"svc_missing","model":"gpt-5"}`)} {
+		call("PATCH", RoutingSettingsPath, doc, 422)
+	}
+	status := func(path string, configured bool) {
+		t.Helper()
+		if strings.Contains(call("GET", path, "", 200), `"configured":true`) != configured {
+			t.Fatalf("wrong credential status for %s", path)
+		}
+	}
+	status(search+"?profile_id=legacy", true)
+	status(search+"?profile_id=alt", true)
+	call("PATCH", RoutingSettingsPath, document("true", "legacy", old), 200)
+	status(search+"?profile_id=alt", false)
+	status(search, true)
+	status(image+"?profile_id=alt", true)
+	call("DELETE", image+"?profile_id=alt", "", 200)
+	status(image+"?profile_id=alt", false)
+	status(search, true)
+	// A dialog sends a key only when committing an external profile. A
+	// rejected replacement must preserve the old choice and old credential.
+	save := func(profile, profiles string, want int) {
+		call("PUT", search+"?profile_id="+profile, `{"secret":"private-key-replaced","tool":{"enabled":true,"backend":"","profile_id":"alt","profiles":[`+profiles+`]}}`, want)
+	}
+	save("alt", old, 422)
+	save("missing", other, 422)
+	status(search+"?profile_id=alt", false)
+	status(search, true)
+	save("alt", other, 200)
+	status(search, false)
+	status(search+"?profile_id=alt", true)
+	settings, err := store.GetRoutingSettings(t.Context())
+	if err != nil || settings.BuiltinTools.For("web_search").ProfileID != "alt" || settings.BuiltinTools.For("image_generation").Model != "image-01" {
+		t.Fatalf("save changed the wrong settings: %+v %v", settings, err)
+	}
+	call("GET", RoutingSettingsPath, "", 200)
 }

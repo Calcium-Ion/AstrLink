@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/astrlink/core/contract"
+	"github.com/QuantumNous/astrlink/core/internal/secretstore"
 )
 
 func TestExaSearchBackend(t *testing.T) {
@@ -392,5 +393,59 @@ func TestExternalSearchValidatesFindBeforeFetching(t *testing.T) {
 	_, err := executor.Execute(t.Context(), toolConfig(), Invocation{Kind: "web_search", Arguments: Object{"action": "find", "url": "https://example.com/page"}})
 	if err == nil || !strings.Contains(err.Error(), "pattern") {
 		t.Fatalf("missing pattern: %v", err)
+	}
+}
+
+type profileSecrets struct{ testSecrets }
+
+func (profileSecrets) Get(_ context.Context, ref secretstore.Ref) ([]byte, error) {
+	return []byte(strings.TrimPrefix(string(ref), "local://builtin-tool/")), nil
+}
+
+func TestToolProfileSelectionUsesOnlyItsOwnEndpointAndKey(t *testing.T) {
+	profiles := func(tool string) contract.BuiltinTool {
+		cfg := contract.BuiltinTool{Enabled: true, ProfileID: "one"}
+		for _, id := range []string{"one", "two"} {
+			cfg.Profiles = append(cfg.Profiles, contract.BuiltinToolProfile{ID: id, Name: id, Backend: "external", BaseURL: "https://" + tool + "-" + id + ".example", Model: "model-" + id})
+		}
+		return cfg
+	}
+	settings := contract.BuiltinTools{WebSearch: profiles("search"), ImageGeneration: profiles("image")}
+	encoded := pngData(t)
+	var observed string
+	executor := Executor{Secrets: profileSecrets{}, Client: &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		body := readBody(t, r)
+		observed = r.URL.Host + " " + r.Header.Get("Authorization")
+		if strings.Contains(strings.ToLower(body+Text(r.Header)), "astrlink") || strings.Contains(body, "profile_id") {
+			t.Fatal("local metadata forwarded")
+		}
+		response := Object{"results": []any{Object{"title": "Example", "url": "https://example.com", "content": "fact"}}}
+		if strings.HasPrefix(r.URL.Host, "image-") {
+			observed += " " + String(decode(t, body)["model"])
+			response = Object{"data": []any{Object{"b64_json": encoded}}}
+		}
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(Text(response)))}, nil
+	})}}
+	for _, pair := range [][2]string{{"one", "one"}, {"two", "one"}, {"two", "two"}, {"one", "two"}} {
+		settings.WebSearch.ProfileID, settings.ImageGeneration.ProfileID = pair[0], pair[1]
+		if err := settings.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		for _, step := range []struct {
+			kind string
+			args Object
+			want string
+		}{
+			{"web_search", Object{"query": "fact"}, "search-" + pair[0] + ".example Bearer web_search/" + pair[0]},
+			{"image_generation", Object{"prompt": "circle"}, "image-" + pair[1] + ".example Bearer image_generation/" + pair[1] + " model-" + pair[1]},
+		} {
+			observed = ""
+			if _, err := executor.Execute(t.Context(), settings.For(step.kind), Invocation{Kind: step.kind, Arguments: step.args}); err != nil {
+				t.Fatal(err)
+			}
+			if observed != step.want {
+				t.Fatalf("got %q, want %q", observed, step.want)
+			}
+		}
 	}
 }

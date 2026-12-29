@@ -40,7 +40,7 @@ func (handler *Handler) builtinToolResource(writer http.ResponseWriter, request 
 			writeError(writer, 422, "invalid_builtin_tool", err.Error())
 			return
 		}
-		result, err := handler.builtinToolTester.TestBuiltinTool(request.Context(), kind, config)
+		result, err := handler.builtinToolTester.TestBuiltinTool(request.Context(), kind, config.Selected())
 		if err != nil {
 			writeError(writer, 502, "builtin_tool_test_failed", err.Error())
 			return
@@ -57,7 +57,13 @@ func (handler *Handler) builtinToolResource(writer http.ResponseWriter, request 
 		writeError(writer, 503, "unavailable", "credential store is unavailable")
 		return
 	}
-	ref := secretstore.Ref("local://builtin-tool/" + kind)
+	profileID := request.URL.Query().Get("profile_id")
+	id := contract.BuiltinToolCredentialID(kind, profileID)
+	if !contract.ValidBuiltinToolCredentialID(id) {
+		writeError(writer, 422, "invalid_builtin_tool", "invalid tool profile ID")
+		return
+	}
+	ref := secretstore.Ref("local://builtin-tool/" + id)
 	switch request.Method {
 	case http.MethodGet:
 		value, err := secrets.Get(request.Context(), ref)
@@ -69,7 +75,8 @@ func (handler *Handler) builtinToolResource(writer http.ResponseWriter, request 
 		writeJSON(writer, 200, map[string]bool{"configured": err == nil})
 	case http.MethodPut:
 		var input struct {
-			Secret string `json:"secret"`
+			Secret string                `json:"secret"`
+			Tool   *contract.BuiltinTool `json:"tool,omitempty"`
 		}
 		if !decodeControlJSON(writer, request, &input) {
 			return
@@ -80,7 +87,11 @@ func (handler *Handler) builtinToolResource(writer http.ResponseWriter, request 
 		}
 		value := []byte(input.Secret)
 		defer clear(value)
-		if err := secrets.Put(request.Context(), ref, value); err != nil {
+		if input.Tool != nil {
+			if !handler.saveToolWithKey(writer, request, kind, profileID, *input.Tool, value) {
+				return
+			}
+		} else if err := secrets.Put(request.Context(), ref, value); err != nil {
 			writeError(writer, 500, "credential_unavailable", "could not save tool credential")
 			return
 		}
@@ -95,4 +106,55 @@ func (handler *Handler) builtinToolResource(writer http.ResponseWriter, request 
 		writer.Header().Set("Allow", "GET, PUT, DELETE")
 		writeError(writer, 405, "method_not_allowed", "use GET, PUT or DELETE")
 	}
+}
+
+// A dialog save can change both a profile and its key. Keep the write-only
+// key on the credential endpoint, never in a routing patch or response.
+func (handler *Handler) saveToolWithKey(w http.ResponseWriter, r *http.Request, kind, profileID string, tool contract.BuiltinTool, key []byte) bool {
+	store, ok := handler.routingSettings.(interface {
+		UpdateRoutingSettingsWithToolKey(context.Context, contract.RoutingSettings, string, []byte) error
+	})
+	if !ok {
+		writeError(w, 503, "unavailable", "saving tool profiles is unavailable")
+		return false
+	}
+	if err := tool.Validate(kind); err != nil {
+		writeError(w, 422, "invalid_builtin_tool", err.Error())
+		return false
+	}
+	found := false
+	for _, profile := range tool.Profiles {
+		if profile.ID == profileID && profile.Backend == "external" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		writeError(w, 422, "invalid_builtin_tool", "credential must belong to an external profile")
+		return false
+	}
+	handler.routingSettingsMu.Lock()
+	defer handler.routingSettingsMu.Unlock()
+	settings, err := handler.routingSettings.GetRoutingSettings(r.Context())
+	if err != nil {
+		handler.writeStoreError(w, err)
+		return false
+	}
+	if settings.BuiltinTools == nil {
+		settings.BuiltinTools = &contract.BuiltinTools{WebSearch: contract.BuiltinTool{Backend: "upstream"}, ImageGeneration: contract.BuiltinTool{Backend: "upstream"}}
+	}
+	previous := *settings.BuiltinTools
+	if kind == "web_search" {
+		settings.BuiltinTools.WebSearch = tool
+	} else {
+		settings.BuiltinTools.ImageGeneration = tool
+	}
+	if !handler.toolProvidersUsable(w, r, previous, settings.BuiltinTools) {
+		return false
+	}
+	if err := store.UpdateRoutingSettingsWithToolKey(r.Context(), settings, contract.BuiltinToolCredentialID(kind, profileID), key); err != nil {
+		handler.writeStoreError(w, err)
+		return false
+	}
+	return true
 }

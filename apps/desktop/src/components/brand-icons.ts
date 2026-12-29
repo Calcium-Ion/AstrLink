@@ -19,6 +19,7 @@ export { default as DeepSeekColor } from "@lobehub/icons/es/DeepSeek/components/
 export { DeepSeekHarnessMono } from "./DeepSeekHarnessMono";
 export { DimAgentMono } from "./DimAgentMono";
 export { default as DoubaoColor } from "@lobehub/icons/es/Doubao/components/Color";
+export { default as ExaColor } from "@lobehub/icons/es/Exa/components/Color";
 export { default as GeminiColor } from "@lobehub/icons/es/Gemini/components/Color";
 export { default as GemmaColor } from "@lobehub/icons/es/Gemma/components/Color";
 export { default as GithubCopilotMono } from "@lobehub/icons/es/GithubCopilot/components/Mono";
@@ -45,6 +46,7 @@ export { default as QwenColor } from "@lobehub/icons/es/Qwen/components/Color";
 export { default as RooCodeMono } from "@lobehub/icons/es/RooCode/components/Mono";
 export { default as StepfunMono } from "@lobehub/icons/es/Stepfun/components/Mono";
 export { T3CodeMono } from "./T3CodeMono";
+export { default as TavilyColor } from "@lobehub/icons/es/Tavily/components/Color";
 export { default as TencentColor } from "@lobehub/icons/es/Tencent/components/Color";
 export { default as TraeColor } from "@lobehub/icons/es/Trae/components/Color";
 export { default as VertexAIColor } from "@lobehub/icons/es/VertexAI/components/Color";

@@ -166,7 +166,7 @@ func ValidateCredentialRef(value string) error {
 	}
 	switch parsed.Scheme {
 	case "local":
-		if parsed.Host == "builtin-tool" && BuiltinToolKind(strings.TrimPrefix(parsed.Path, "/")) {
+		if parsed.Host == "builtin-tool" && ValidBuiltinToolCredentialID(strings.TrimPrefix(parsed.Path, "/")) {
 			return nil
 		}
 		if parsed.Host == "plugin" && validPluginCredentialRef(value) {

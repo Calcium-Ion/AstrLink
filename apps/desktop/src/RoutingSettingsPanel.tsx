@@ -1,10 +1,8 @@
-import {
-  BuiltinToolsEditor,
-  type BuiltinToolDrafts,
-} from "./components/BuiltinToolsEditor";
+import { BuiltinToolsEditor } from "./components/BuiltinToolsEditor";
 import { useWorkspaceSnapshot } from "./workspace-snapshots";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  builtinToolAction,
   getImageCompressionTotals,
   getRoutingSettings,
   updateRoutingSettings,
@@ -24,6 +22,7 @@ import { Button } from "./components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./components/ui/tabs";
 import {
   Boxes,
+  Repeat,
   Fingerprint,
   SquarePen,
   type AnimatedIcon,
@@ -76,15 +75,16 @@ const routingTabs: ReadonlyArray<{
   {
     value: "rewrite",
     icon: SquarePen,
-    keys: ["image_compression", ...thinkingPromptKeys],
+    keys: ["image_compression", ...thinkingPromptKeys, "model_redirects"],
   },
   {
-    value: "redirects",
+    value: "tools",
     icon: Boxes,
-    keys: ["model_redirects", "builtin_tools"],
+    keys: ["builtin_tools"],
   },
   {
     value: "recovery",
+    icon: Repeat,
     keys: [
       "default_failure_policy",
       "allow_unmatched_failover",
@@ -92,12 +92,11 @@ const routingTabs: ReadonlyArray<{
       "max_attempts",
     ],
   },
-  { value: "rules", keys: ["default_failure_policy"] },
-  { value: "session", keys: ["channel_stickiness"] },
   {
     value: "identity",
     icon: Fingerprint,
     keys: [
+      "channel_stickiness",
       ...identitySettingKeys,
       ...subscriptionProtectionKeys,
       ...identityLearningKeys,
@@ -202,7 +201,9 @@ export function RoutingSettingsPanel({
   const [saving, setSaving] = useState(false);
   const [savedOnce, setSavedOnce] = useState(false);
   const [editingRedirect, setEditingRedirect] = useState(false);
-  const [builtinToolDrafts] = useState<BuiltinToolDrafts>(() => new Map());
+  const [toolKind, setToolKind] = useState<"web_search" | "image_generation">(
+    "web_search",
+  );
   const draftRef = useRef(draft);
   draftRef.current = draft;
   const [reload, setReload] = useState(0);
@@ -333,96 +334,104 @@ export function RoutingSettingsPanel({
 
   return (
     <div
-      className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-y-clip"
+      className="@container/routing flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
       data-testid="routing-defaults-panel"
     >
-      <PageHeader
-        variant="compact"
-        className="mb-0"
-        title={t("nav.routing")}
-        titleId={titleId}
-        actions={
-          <span
-            role="status"
-            className="shrink-0 text-xs text-muted-foreground"
-            aria-live="polite"
-          >
-            {error
-              ? t("routing.notSaved")
-              : !ready && dirty
-                ? t("routing.waitingConnection")
-                : editingRedirect && dirty
-                  ? t("routing.editing")
-                  : saving
-                    ? t("common.saving")
-                    : pending.length
-                      ? t("routing.incomplete")
-                      : dirty
-                        ? t("common.saving")
-                        : savedOnce
-                          ? t("routing.autoSaved")
-                          : t("routing.autosave")}
-          </span>
-        }
-      />
-      {loadError ? (
-        <FormMessage tone="error">
-          {loadError}
-          <Button
-            type="button"
-            variant="ghost"
-            onClick={() => setReload((value) => value + 1)}
-          >
-            {t("common.retry")}
-          </Button>
-        </FormMessage>
-      ) : null}
-      {error ? (
-        <FormMessage tone="error">
-          {t("routing.autosaveFailed")} {error}
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            disabled={!ready}
-            onClick={() => setError(null)}
-          >
-            {t("common.retry")}
-          </Button>
-        </FormMessage>
-      ) : null}
-      {incompleteTabs.length ? (
-        <FormMessage tone="warning">
-          {t("routing.autosaveInvalid", {
-            tabs: new Intl.ListFormat(currentLocale()).format(
-              incompleteTabs.map(({ value }) =>
-                t("routing.tabMention", { tab: t(`routing.tabs.${value}`) }),
-              ),
-            ),
-          })}
-        </FormMessage>
-      ) : null}
       <Tabs
         value={tab}
         onValueChange={setTab}
-        className="min-h-0 min-w-0 flex-1 gap-3 overflow-y-clip"
+        className="min-h-0 min-w-0 flex-1 gap-3 overflow-hidden"
       >
-        <TabsList
-          scrollable
-          aria-label={t("nav.routing")}
-          className="min-w-0 shrink-0"
-        >
-          {routingTabs.map(({ value, icon: Icon }) => (
-            <TabsTrigger
-              key={value}
-              value={value}
-              onClick={() => setTab(value)}
+        <PageHeader
+          variant="compact"
+          className="mb-0"
+          title={t("nav.routing")}
+          titleId={titleId}
+          titleGroupClassName="gap-3 [&>h1]:shrink-0"
+          titleSuffix={
+            <TabsList
+              scrollable
+              aria-label={t("nav.routing")}
+              className="min-w-0"
             >
-              {Icon ? <Icon aria-hidden="true" /> : null}
-              {t(`routing.tabs.${value}`)}
-            </TabsTrigger>
-          ))}
-        </TabsList>
+              {routingTabs.map(({ value, icon: Icon }) => (
+                <TabsTrigger
+                  key={value}
+                  value={value}
+                  onClick={() => setTab(value)}
+                >
+                  {Icon ? (
+                    <Icon
+                      aria-hidden="true"
+                      className="hidden @2xl/routing:block"
+                    />
+                  ) : null}
+                  {t(`routing.tabs.${value}`)}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          }
+          actions={
+            <span
+              role="status"
+              className="shrink-0 text-xs text-muted-foreground @max-xl/routing:sr-only"
+              aria-live="polite"
+            >
+              {error
+                ? t("routing.notSaved")
+                : !ready && dirty
+                  ? t("routing.waitingConnection")
+                  : editingRedirect && dirty
+                    ? t("routing.editing")
+                    : saving
+                      ? t("common.saving")
+                      : pending.length
+                        ? t("routing.incomplete")
+                        : dirty
+                          ? t("common.saving")
+                          : savedOnce
+                            ? t("routing.autoSaved")
+                            : t("routing.autosave")}
+            </span>
+          }
+        />
+        {loadError ? (
+          <FormMessage tone="error">
+            {loadError}
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => setReload((value) => value + 1)}
+            >
+              {t("common.retry")}
+            </Button>
+          </FormMessage>
+        ) : null}
+        {error ? (
+          <FormMessage tone="error">
+            {t("routing.autosaveFailed")} {error}
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={!ready}
+              onClick={() => setError(null)}
+            >
+              {t("common.retry")}
+            </Button>
+          </FormMessage>
+        ) : null}
+        {incompleteTabs.length ? (
+          <FormMessage tone="warning">
+            {t("routing.autosaveInvalid", {
+              tabs: new Intl.ListFormat(currentLocale()).format(
+                incompleteTabs.map(({ value }) =>
+                  t("routing.tabMention", { tab: t(`routing.tabs.${value}`) }),
+                ),
+              ),
+            })}
+          </FormMessage>
+        ) : null}
         {draft ? (
           <>
             <TabsContent
@@ -441,15 +450,9 @@ export function RoutingSettingsPanel({
                 />
                 <ThinkingPromptSettings value={draft} onChange={changeDraft} />
               </fieldset>
-            </TabsContent>
-            <TabsContent
-              value="redirects"
-              className="gutter-scroller flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pb-1"
-              data-tab-scroller
-            >
               <fieldset
                 disabled={!ready}
-                className="flex max-h-96 min-h-0 min-w-0 shrink-0 flex-col"
+                className="mt-3 flex max-h-[75%] min-h-0 min-w-0 flex-col"
               >
                 <ModelRedirectEditor
                   value={draft.model_redirects ?? []}
@@ -462,14 +465,44 @@ export function RoutingSettingsPanel({
                   }
                 />
               </fieldset>
+            </TabsContent>
+            <TabsContent
+              value="tools"
+              className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden pb-1"
+            >
               <BuiltinToolsEditor
                 value={draft.builtin_tools}
-                backendDrafts={builtinToolDrafts}
+                kind={toolKind}
+                onKindChange={setToolKind}
                 services={services}
                 disabled={!ready}
-                onChange={(builtin_tools) =>
-                  changeDraft({ ...draft, builtin_tools })
-                }
+                saving={saving}
+                onChange={async (builtin_tools, key) => {
+                  if (key) {
+                    // Saving a credential commits only this kind. Acknowledge
+                    // that part without absorbing other pending routing edits.
+                    mutationVersion.current += 1;
+                    setSaving(true);
+                    try {
+                      const tool = builtin_tools[toolKind];
+                      await builtinToolAction(toolKind, "save_key", {
+                        ...key,
+                        tool,
+                      });
+                      const saved = JSON.parse(baseline) as RoutingSettings;
+                      saved.builtin_tools = {
+                        ...(saved.builtin_tools ?? defaultBuiltinTools()),
+                        [toolKind]: tool,
+                      };
+                      setSettings(saved);
+                      setBaseline(JSON.stringify(saved));
+                      setSavedOnce(true);
+                    } finally {
+                      setSaving(false);
+                    }
+                  }
+                  changeDraft({ ...draft, builtin_tools });
+                }}
               />
             </TabsContent>
             <TabsContent
@@ -527,15 +560,9 @@ export function RoutingSettingsPanel({
                   />
                 ))}
               </fieldset>
-            </TabsContent>
-            <TabsContent
-              value="rules"
-              className="gutter-scroller flex min-h-0 flex-1 flex-col overflow-hidden pb-1"
-              data-tab-scroller
-            >
               <fieldset
                 disabled={!ready}
-                className="flex min-h-0 min-w-0 flex-1 flex-col"
+                className="mt-3 flex max-h-full min-h-0 min-w-0 flex-col"
               >
                 <FailurePolicyEditor
                   section="rules"
@@ -551,11 +578,11 @@ export function RoutingSettingsPanel({
               </fieldset>
             </TabsContent>
             <TabsContent
-              value="session"
+              value="identity"
               className="gutter-scroller min-h-0 flex-1 overflow-y-auto pb-1"
               data-tab-scroller
             >
-              <fieldset disabled={!ready} className="min-w-0">
+              <fieldset disabled={!ready} className="grid min-w-0 gap-3">
                 <ChannelStickinessEditor
                   value={
                     draft.channel_stickiness ?? {
@@ -567,14 +594,6 @@ export function RoutingSettingsPanel({
                     changeDraft({ ...draft, channel_stickiness })
                   }
                 />
-              </fieldset>
-            </TabsContent>
-            <TabsContent
-              value="identity"
-              className="gutter-scroller min-h-0 flex-1 overflow-y-auto pb-1"
-              data-tab-scroller
-            >
-              <fieldset disabled={!ready} className="grid min-w-0 gap-3">
                 <UpstreamIdentitySettings
                   value={draft}
                   onChange={changeDraft}

@@ -2550,14 +2550,7 @@ describe("App workspace navigation", () => {
       [...container.querySelectorAll('[role="tab"]')].map(
         (tab) => tab.textContent,
       ),
-    ).toEqual([
-      "请求改写",
-      "重定向",
-      "恢复与重试",
-      "错误规则",
-      "会话粘性",
-      "转发身份",
-    ]);
+    ).toEqual(["请求处理", "工具映射", "故障处理", "会话与身份"]);
     expect(container.textContent).not.toContain("mmBERT");
     expect(bridgeMocks.listServices).toHaveBeenCalledTimes(serviceCalls);
     expect(bridgeMocks.getUsageSummary).toHaveBeenCalledTimes(requestCalls);
@@ -2848,7 +2841,7 @@ describe("App workspace navigation", () => {
     vi.useFakeTimers();
     await renderApp();
     await act(async () => button("路由").click());
-    await act(async () => button("恢复与重试").click());
+    await act(async () => button("故障处理").click());
     const label = "最多重试几次";
     const input = [...container.querySelectorAll("label")]
       .find(

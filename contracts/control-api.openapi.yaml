@@ -2669,6 +2669,10 @@ paths:
         in: path
         required: true
         schema: { type: string, enum: [web_search, image_generation] }
+      - name: profile_id
+        in: query
+        description: Select a service within this tool. Omit or use legacy for the original single-service key.
+        schema: { $ref: "#/components/schemas/BuiltinToolProfileID" }
     get:
       x-astrlink-role: operator
       operationId: getBuiltinToolCredentialStatus
@@ -2684,7 +2688,7 @@ paths:
     put:
       x-astrlink-role: operator
       operationId: putBuiltinToolCredential
-      summary: Save a tool API key independently of routing settings.
+      summary: Save a tool key on its own or atomically with a profile update.
       requestBody:
         required: true
         content:
@@ -2694,6 +2698,9 @@ paths:
               additionalProperties: false
               required: [secret]
               properties:
+                tool:
+                  $ref: "#/components/schemas/BuiltinTool"
+                  description: Optionally replace the settings of this kind in the same transaction. The profile_id query parameter must identify an external service in profiles.
                 secret:
                   {
                     type: string,
@@ -5574,12 +5581,37 @@ components:
           items:
             $ref: "#/components/schemas/ChannelBindingEvent"
         has_more: { type: boolean }
+    BuiltinToolProfileID:
+      type: string
+      pattern: "^[a-z][a-z0-9_-]{2,95}$"
+    BuiltinToolProfile:
+      type: object
+      additionalProperties: false
+      required: [id, name, backend]
+      properties:
+        id: { $ref: "#/components/schemas/BuiltinToolProfileID" }
+        name: { type: string, minLength: 1, maxLength: 96 }
+        backend:
+          {
+            type: string,
+            enum: [upstream, external, service_images, service_search],
+          }
+        service_id: { type: string }
+        model: { type: string, maxLength: 256 }
+        base_url: { type: string, maxLength: 2048, format: uri }
     BuiltinTool:
       type: object
       additionalProperties: false
       required: [enabled, backend]
       properties:
         enabled: { type: boolean, default: false }
+        profile_id: { $ref: "#/components/schemas/BuiltinToolProfileID" }
+        profiles:
+          type: array
+          minItems: 1
+          maxItems: 100
+          description: Complete services with unique IDs. Select one by profile_id even while disabled. Leave backend empty and omit service_id, model and base_url at the top level. A single test may specify a backend and profile_id without profiles.
+          items: { $ref: "#/components/schemas/BuiltinToolProfile" }
         backend:
           {
             type: string,

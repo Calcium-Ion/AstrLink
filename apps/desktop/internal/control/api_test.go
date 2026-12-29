@@ -420,6 +420,12 @@ func (b *bridge) cases() []bridgeCase {
 			return ro.BuiltinToolAction(ctx, "web_search", "test", raw(webSearchTool))
 		}, method: post, path: "/control/v1/builtin-tools/web_search/test", body: webSearchTool,
 			timeout: 45 * time.Second, limit: normal, reply: `{"ok":true}`},
+		{name: "builtin_tool_action scoped key", call: func(ctx context.Context) (any, error) {
+			return ro.BuiltinToolAction(ctx, "web_search", "save_key", raw(`{"profile_id":"tool_one","secret":"test-key","tool":{"profile_id":"tool_one","profiles":[{"id":"tool_one","name":"Exa","backend":"external","base_url":"https://api.exa.ai"}],"enabled":true,"backend":""}}`))
+		}, method: put, path: "/control/v1/builtin-tools/web_search/credential?profile_id=tool_one", body: `{"secret":"test-key","tool":{"profile_id":"tool_one","profiles":[{"id":"tool_one","name":"Exa","backend":"external","base_url":"https://api.exa.ai"}],"enabled":true,"backend":""}}`, timeout: short, limit: normal, reply: `{"configured":true}`},
+		{name: "builtin_tool_action scoped status", call: func(ctx context.Context) (any, error) {
+			return ro.BuiltinToolAction(ctx, "image_generation", "status", raw(`{"profile_id":"tool_one"}`))
+		}, method: get, path: "/control/v1/builtin-tools/image_generation/credential?profile_id=tool_one", timeout: short, limit: normal, reply: `{"configured":false}`},
 		{name: "builtin_tool_action status", call: func(ctx context.Context) (any, error) {
 			return ro.BuiltinToolAction(ctx, "image_generation", "status", nil)
 		}, method: get, path: "/control/v1/builtin-tools/image_generation/credential", timeout: short, limit: normal, reply: `{"configured":false}`},

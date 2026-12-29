@@ -43,9 +43,10 @@ type Result struct {
 }
 
 type Executor struct {
-	Secrets secretstore.SecretStore
-	Client  *http.Client
-	Native  func(context.Context, contract.BuiltinTool, Object) (Object, error)
+	profileID string // Set on the per-invocation copy in Execute.
+	Secrets   secretstore.SecretStore
+	Client    *http.Client
+	Native    func(context.Context, contract.BuiltinTool, Object) (Object, error)
 	// Images posts to a configured provider's Images API path with that
 	// provider's own credential, proxy and header policy.
 	Images func(ctx context.Context, config contract.BuiltinTool, path, contentType string, body io.Reader) (Object, error)
@@ -79,6 +80,8 @@ func (executor Executor) Execute(ctx context.Context, config contract.BuiltinToo
 	if err := config.Validate(call.Kind); err != nil {
 		return Result{}, err
 	}
+	config = config.Selected()
+	executor.profileID = config.ProfileID
 	if !config.Enabled {
 		return Result{}, fmt.Errorf("tool is disabled")
 	}
@@ -124,7 +127,7 @@ func (executor Executor) request(ctx context.Context, kind, base, path, contentT
 	if executor.Secrets == nil {
 		return nil, fmt.Errorf("tool credential store is unavailable")
 	}
-	secret, err := executor.Secrets.Get(ctx, secretstore.Ref("local://builtin-tool/"+kind))
+	secret, err := executor.Secrets.Get(ctx, secretstore.Ref("local://builtin-tool/"+contract.BuiltinToolCredentialID(kind, executor.profileID)))
 	defer clear(secret)
 	if err != nil || len(bytes.TrimSpace(secret)) == 0 {
 		return nil, fmt.Errorf("tool API key is unavailable")

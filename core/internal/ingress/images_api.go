@@ -74,7 +74,7 @@ func (handler *Handler) serveImages(writer http.ResponseWriter, request *http.Re
 	}
 	var config contract.BuiltinTool
 	if settings.BuiltinTools != nil {
-		config = settings.BuiltinTools.ImageGeneration
+		config = settings.BuiltinTools.For("image_generation")
 	}
 	var service contract.Service
 	if !config.Enabled || config.Validate("image_generation") != nil {

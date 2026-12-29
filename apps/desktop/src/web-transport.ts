@@ -695,10 +695,23 @@ const commands: Record<string, Command> = {
     };
     const method = methods[String(a.action)];
     if (!method) throw new Error("Invalid builtin tool action");
+    const base = `/builtin-tools/${a.kind}`;
+    if (a.action === "test") return route(`${base}/test`, method, input)(a);
+    const credential = a.input as
+      | { profile_id?: string; secret?: string; tool?: unknown }
+      | undefined;
+    const query = credential?.profile_id
+      ? `?profile_id=${encodeURIComponent(credential.profile_id)}`
+      : "";
     return route(
-      `/builtin-tools/${a.kind}/${a.action === "test" ? "test" : "credential"}`,
+      `${base}/credential${query}`,
       method,
-      input,
+      method === "PUT"
+        ? () => ({
+            secret: credential?.secret,
+            ...(credential?.tool ? { tool: credential.tool } : {}),
+          })
+        : undefined,
     )(a);
   },
   sync_config: (a) => {
