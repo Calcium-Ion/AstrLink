@@ -13,6 +13,7 @@ import {
   cheerPose,
   climbPose,
   coffeePose,
+  crewTypePose,
   hammerPose,
   lyingPose,
   penmarkPose,
@@ -22,18 +23,16 @@ import {
   seedOf,
   standPose,
   thinkPose,
-  typePose,
   walkPose,
   wrenchPose,
 } from "./live-crew-poses";
 import {
   drawGirl,
   hardHat,
-  isGirl,
   unitPx,
   type Pose as GirlPose,
 } from "./live-crew-rig";
-import { crownOf, spriteOf } from "./live-crew-sprites";
+import { crownOf, smallU, spriteClient, spriteOf } from "./live-crew-sprites";
 import type { ClientType } from "./request-record-model";
 import { clientSeriesSlot } from "./series-colors";
 
@@ -238,6 +237,28 @@ export const clamp = (value: number, low = 0, high = 1) =>
 /** Logical bounds of a stamp around its origin: left, top, right, bottom. */
 export type Box = readonly [number, number, number, number];
 
+/** Crop a stamp at its top or sides, or mask it with a path in art coordinates. */
+export type TraceClip = { top: number } | { halfWidth: number } | string;
+
+/** Artwork in its own coordinates. A width denotes an open brush stroke. */
+export interface TracePath {
+  ink: string;
+  d: string;
+  width?: number;
+}
+export type TracePalette = Readonly<
+  Record<
+    string,
+    | string
+    | {
+        top: number;
+        bottom: number;
+        colors: readonly string[];
+      }
+  >
+>;
+const paths = new WeakMap<TracePath, Path2D>();
+
 interface Stamp {
   canvas: HTMLCanvasElement | null;
   /** Device px from the bitmap's corner to the drawing origin. */
@@ -363,6 +384,59 @@ export class Pen {
       Math.max(1, this.dx(x + w) - x0),
       Math.max(1, this.dy(y + h) - y0),
     );
+  }
+
+  /** Keep the contours of a small drawing intact down to the final device pixel. */
+  trace(
+    part: readonly TracePath[],
+    palette: TracePalette,
+    transform: readonly [number, number, number, number, number, number],
+    clip?: TraceClip,
+  ) {
+    const g = this.g;
+    g.save();
+    if (clip && typeof clip !== "string") {
+      g.beginPath();
+      if ("top" in clip) {
+        g.rect(0, this.oy + clip.top * this.m, g.canvas.width, g.canvas.height);
+      } else {
+        const half = clip.halfWidth * this.m;
+        g.rect(this.ox - half, 0, 2 * half, g.canvas.height);
+      }
+      g.clip();
+    }
+    g.translate(this.ox, this.oy);
+    g.scale(this.m, this.m);
+    g.transform(...transform);
+    if (typeof clip === "string") g.clip(new Path2D(clip));
+    g.lineCap = "round";
+    g.lineJoin = "round";
+    for (const item of part) {
+      let path = paths.get(item);
+      if (!path) {
+        path = new Path2D(item.d);
+        paths.set(item, path);
+      }
+      const ink = palette[item.ink] ?? item.ink;
+      if (typeof ink === "string") {
+        g.fillStyle = ink;
+      } else {
+        const gradient = g.createLinearGradient(0, ink.top, 0, ink.bottom);
+        ink.colors.forEach((color, i) =>
+          gradient.addColorStop(i / (ink.colors.length - 1), color),
+        );
+        g.fillStyle = gradient;
+      }
+      if (!item.width) g.fill(path, "evenodd");
+      // Adjacent traced fills overlap by a fraction of a screen pixel to
+      // keep the underlying outline from showing through their shared edge.
+      if (item.width || item.ink !== "ink") {
+        g.strokeStyle = g.fillStyle;
+        g.lineWidth = item.width ?? 1.36;
+        g.stroke(path);
+      }
+    }
+    g.restore();
   }
 
   /** Many rects of one color as a single fill: `[x, y, w, h]` in logical px. */
@@ -854,6 +928,7 @@ export function tintOf(palette: CrewPalette, client: ClientType): Tint {
 /** What drawing needs of a character or a clone. */
 export type Figure = CrewWalker & {
   client: ClientType;
+  act?: CrewMember["act"];
   hat?: boolean;
   dx?: number;
   jump?: number;
@@ -873,10 +948,11 @@ export function figureOf(
 }
 
 const widthOf = (figure: Figure) => spriteOf(figure.client).w;
+const isGirl = (client: ClientType) => spriteOf(client).girl;
 
 /** Where an act's seed comes from: each clone on its own beat. */
 const seedFor = (ch: Figure) =>
-  seedOf(`${ch.client}${(ch as { id?: string }).id ?? ""}`);
+  seedOf(`${spriteClient(ch.client)}${(ch as { id?: string }).id ?? ""}`);
 
 /** Logical px of a girl's pose lift, given in fine cells. */
 const lifted = (ch: Figure, cells: number) => (cells * ch.u) / 1.5;
@@ -900,7 +976,7 @@ function girl(pen: Pen, ch: Figure, pose: GirlPose, lift = 0, lie = false) {
       : pose;
   return drawGirl(
     pen,
-    ch.client,
+    spriteClient(ch.client),
     ch.dx ?? ch.x,
     ch.fy - lift,
     ch.u,
@@ -1061,13 +1137,13 @@ export function arm(
  * `live-crew-poses`; a critter waves a stub arm.
  */
 export const Act = {
-  /** At a keyboard at her side. */
+  /** A laptop for writing, a keyboard for the station's monitor. */
   type(pen: Pen, ch: Figure) {
     if (isGirl(ch.client))
       return void girl(
         pen,
         ch,
-        typePose(ch.t, seedFor(ch), pen.palette, false),
+        crewTypePose(ch.t, seedFor(ch), ch.act === "write"),
       );
     body(pen, ch, { sit: true });
     const k = Math.floor(ch.t * 5) % 2;
@@ -1090,7 +1166,7 @@ export const Act = {
       onHit?.();
     };
     if (isGirl(ch.client)) {
-      const h = hammerPose(ch.t, seedFor(ch), pen.palette, low);
+      const h = hammerPose(ch.t, seedFor(ch), pen.palette, low, ch.hat);
       girl(pen, ch, h.pose);
       if (h.strike) strike(...girlAt(ch, h.head.x, h.head.y));
       return;
@@ -1559,15 +1635,32 @@ export function stepOrb(
 /** Vendor marks rasterised once, by mark; a missing one draws no orb yet. */
 export type CrewMarks = ReadonlyMap<string, CanvasImageSource>;
 
-function drawOrb(pen: Pen, member: CrewMember, marks: CrewMarks) {
+/** A station can draw someone away from their usual spot, e.g. in the cab. */
+interface StagePosition {
+  x: number;
+  nameX: number;
+  seatY?: number;
+}
+
+function drawOrb(
+  pen: Pen,
+  member: CrewMember,
+  marks: CrewMarks,
+  hat?: { x: number; seatY?: number },
+) {
   const o = member.orb;
   if (!o || member.alpha < 0.05) return;
   const markName = markOf(o.model);
   const mark = marks.get(markName);
   if (!mark) return;
   const p = pen.palette;
-  const x = Math.round(o.x);
-  const y = Math.round(o.y);
+  // Keep the mark outside the brim even as the carrier turns or the driver sits.
+  const seated = hat?.seatY !== undefined;
+  const u = seated ? smallU(member.u) : member.u;
+  const x = Math.round(hat ? hat.x - member.face * (9.6 * u + 16) : o.x);
+  const y = Math.round(
+    hat ? (hat.seatY ?? member.fy) - (seated ? 24 : 28) * u : o.y,
+  );
   pen.alpha(member.alpha * o.in * (o.dim ? 0.55 : 1));
   // Writing, a steady ring of its vendor's color shows round it.
   if (o.glow)
@@ -1593,7 +1686,7 @@ export interface CrewWords {
 /** How a scene draws a character at its station, and its hats. */
 export interface Stage {
   hat: boolean;
-  perform(pen: Pen, member: CrewMember): void;
+  perform(pen: Pen, member: CrewMember): StagePosition | void;
   fx: Pixel[];
 }
 
@@ -1616,6 +1709,7 @@ export function drawCrew(
 ) {
   const p = pen.palette;
   const sorted = [...crew.members].sort((a, b) => a.fy - b.fy || a.x - b.x);
+  const k = pen.m / pen.dpr;
   const tags: Array<{
     s: string;
     x: number;
@@ -1630,7 +1724,9 @@ export function drawCrew(
     if (member.x < -60 || member.x > pen.W + 60 || member.waiting) continue;
     const ch = figureOf(member, undefined, stage.hat);
     const tint = tintOf(p, member.client);
-    const above = crownOf(member, member.client) - 16;
+    const hat = stage.hat && isGirl(member.client);
+    // A chip extends 11 CSS pixels either side of its center.
+    const above = crownOf(member, member.client) - (hat ? 11 / k + 7 : 16);
     for (const clone of member.clones) {
       const small = figureOf(member, clone, stage.hat);
       if (clone.phase === "work" && clone.act === "bash") Act.type(pen, small);
@@ -1650,12 +1746,17 @@ export function drawCrew(
               : clone.walk,
         });
     }
+    let position: StagePosition | undefined;
     if (member.slip > 0) Act.slip(pen, ch);
     else if (member.jump > 0) Act.celebrate(pen, ch);
     else if (member.climb) Act.climb(pen, ch);
     else if (!member.arrived) body(pen, ch, { walk: member.walk });
-    else stage.perform(pen, member);
-    drawOrb(pen, member, marks);
+    else {
+      const at = stage.perform(pen, member);
+      if (hat && at) position = at;
+    }
+    const x = position?.x ?? member.x;
+    drawOrb(pen, member, marks, hat ? (position ?? member) : undefined);
     const working =
       !member.leaving && member.arrived && member.slip <= 0 && member.jump <= 0;
     if (working && member.act === "think") thought(pen, member);
@@ -1663,14 +1764,14 @@ export function drawCrew(
     if (working && member.act === "write" && Math.round(member.rate) > 0) {
       bubbles.push({
         s: `${Math.round(member.rate)} tok/s`,
-        x: member.x,
+        x,
         y: above,
         color: tint.o,
       });
     } else if (working && member.tool) {
       bubbles.push({
         s: member.count > 1 ? `${member.tool} ×${member.count}` : member.tool,
-        x: member.x,
+        x,
         y: above,
         color: tint.o,
       });
@@ -1685,9 +1786,16 @@ export function drawCrew(
     }
     // A name shows once its owner is in the scene.
     if (!member.climb && member.x >= 0 && member.x <= pen.W) {
+      const name = words.name(member.client);
+      // The cab is left of the station. Keep even a long driver name in view.
+      const inset = position ? (pen.measure(name, 11) / 2 + 2) / k : 0;
       tags.push({
-        s: words.name(member.client),
-        x: clamp(member.x, 44, pen.W - 54),
+        s: name,
+        x: clamp(
+          position?.nameX ?? member.x,
+          Math.max(44, inset),
+          pen.W - Math.max(54, inset),
+        ),
         y: member.fy + 15,
         a: member.alpha,
         first: member.arrived && !member.leaving,
@@ -1704,7 +1812,7 @@ export function drawCrew(
     list
       .sort((a, b) => Number(!a.first) - Number(!b.first) || a.x - b.x)
       .forEach((item) => {
-        const w = (pen.measure(item.s, size) + 16) / (pen.m / pen.dpr);
+        const w = (pen.measure(item.s, size) + 16) / k;
         let y = item.y;
         while (
           placed.some(
@@ -1718,7 +1826,6 @@ export function drawCrew(
         item.y = y;
       });
   };
-  const k = pen.m / pen.dpr;
   stack(bubbles, 11, -24 / k);
   stack(tags, 11, 14 / k);
   for (const bubble of bubbles)

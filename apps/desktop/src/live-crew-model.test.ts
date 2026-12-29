@@ -27,7 +27,14 @@ import {
   type CrewReading,
   type CrewStation,
 } from "./live-crew-model";
-import { markOf, stepOrb, type Pixel } from "./live-crew-draw";
+import {
+  drawCrew,
+  markOf,
+  stepOrb,
+  type Pen,
+  type Pixel,
+} from "./live-crew-draw";
+import { spriteOf } from "./live-crew-sprites";
 import {
   createScene,
   CREW_HEIGHT,
@@ -430,10 +437,9 @@ describe("the crew", () => {
     ];
     syncCrew(crew, reading(member("a", "bash", "Task", { clones })), layout);
     const [owner] = crew.members;
-    // Codex is drawn at 1.5 px a cell; its clones at half, never below 1.
-    expect(owner.u).toBe(1.5);
+    expect(owner.u).toBe(1.875);
     expect(owner.clones.map((clone) => [clone.id, clone.u])).toEqual(
-      clones.slice(0, CLONE_LIMIT).map((clone) => [clone.id, 1]),
+      clones.slice(0, CLONE_LIMIT).map((clone) => [clone.id, 1.25]),
     );
     run(crew, 4);
     expect(owner.clones[0]).toMatchObject({ phase: "work" });
@@ -793,8 +799,7 @@ describe("the model orb", () => {
     const model = "claude-opus-5-5";
     const crew = joined(model);
     const [owner] = crew.members;
-    // Codex stands 30 cells wide at 1.5 px: the orb flies 30.5 px aside.
-    const side = (30 * 1.5) / 2 + 8;
+    const side = (spriteOf(owner.client).w * owner.u) / 2 + 8;
     let walked = 0;
     const follow = () => {
       stepOrb(owner, 1 / 30, fx, crew.rand);
@@ -846,6 +851,87 @@ describe("the model orb", () => {
 describe("the scenes", () => {
   it("opens in the camp", () => {
     expect(DEFAULT_CREW_SCENE).toBe("camp");
+  });
+
+  it.each(CREW_SCENES)(
+    "uses Gemini's animations for Antigravity in %s without changing the client",
+    (id) => {
+      const scene = createScene(id, 1006);
+      const frames = (client: "antigravity" | "gemini_cli") => {
+        const crew = createCrew();
+        const act = id === "site" ? "edit" : "bash";
+        catchUpCrew(
+          crew,
+          reading(member("a", act, "", { client })),
+          scene.layout,
+        );
+        const [worker] = crew.members;
+        const keys: string[] = [];
+        const pen = {
+          m: 2,
+          dt: 0,
+          palette: new Proxy({}, { get: () => "#000000" }),
+          stamp: (key: string) => keys.push(key),
+        } as unknown as Pen;
+        for (const t of [0, 0.25, 0.5, 0.75]) {
+          worker.t = t;
+          scene.stage.perform(pen, worker);
+        }
+        expect(worker.client).toBe(client);
+        expect(keys).toHaveLength(4);
+        return keys;
+      };
+      expect(spriteOf("antigravity")).toBe(spriteOf("gemini_cli"));
+      expect(frames("antigravity")).toEqual(frames("gemini_cli"));
+    },
+  );
+
+  it("keeps the driver's model mark clear of her helmet at narrow widths", () => {
+    const crew = createCrew();
+    const scene = createScene("site", 840);
+    const model = "deepseek-v4";
+    catchUpCrew(
+      crew,
+      reading(
+        member("driver", "bash", "Bash", {
+          client: "deepseek_harness",
+          model,
+        }),
+      ),
+      scene.layout,
+    );
+    const [driver] = crew.members;
+    stepOrb(driver, 0, scene.stage.fx, crew.rand, true);
+    const stamp = vi.fn();
+    const chip = vi.fn();
+    const text = vi.fn();
+    const pen = {
+      W: 840,
+      H: scene.H,
+      m: 1.25,
+      dpr: 2,
+      palette: new Proxy({}, { get: () => "#000000" }),
+      stamp,
+      chip,
+      text,
+      measure: (s: string) => (s === "DeepSeek Harness" ? 96 : 25),
+      alpha: vi.fn(),
+      rectsOf: vi.fn(),
+    } as unknown as Pen;
+    drawCrew(
+      pen,
+      crew,
+      scene.stage,
+      { failover: "", name: () => "DeepSeek Harness" },
+      new Map([[markOf(model), {} as CanvasImageSource]]),
+    );
+    const cabX = driver.x - 26;
+    const mark = stamp.mock.calls.find(([key]) => key.startsWith("orb|"))!;
+    expect(mark[1] + 18).toBeLessThan(cabX - 12);
+    expect(chip.mock.calls[0][1]).toBe(cabX);
+    expect((text.mock.calls[0][1] * pen.m) / pen.dpr).toBeGreaterThanOrEqual(
+      48,
+    );
   });
 
   it.each(CREW_SCENES)("%s bakes again only when it grows", (id) => {

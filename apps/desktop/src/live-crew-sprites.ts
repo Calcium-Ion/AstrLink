@@ -1,4 +1,4 @@
-import { isGirl } from "./live-crew-rig";
+import { isGirl, PORTRAIT_PIXEL, PORTRAIT_UNIT } from "./live-crew-rig";
 import type { ClientType } from "./request-record-model";
 
 /**
@@ -54,16 +54,6 @@ const CRITTERS: Partial<Record<ClientType, readonly string[]>> = {
     "oooooooooooo",
     ".dddddddddd.",
   ],
-  gemini_cli: [
-    ".....oo.....",
-    "....oooo....",
-    "..oooooooo..",
-    "oooooooooooo",
-    "ooKKooooKKoo",
-    "oooooooooooo",
-    "..oooooooo..",
-    "...oooooo...",
-  ],
   qwen_code: [
     "...oooooo...",
     "..oooooooo..",
@@ -109,10 +99,16 @@ export interface Sprite {
 
 const sprites = new Map<ClientType, Sprite>();
 
-export function spriteOf(client: ClientType): Sprite {
+/** Share the crew artwork, keeping each conversation's actual client and name. */
+export const spriteClient = (client: ClientType): ClientType =>
+  client === "antigravity" ? "gemini_cli" : client;
+
+export function spriteOf(owner: ClientType): Sprite {
+  const client = spriteClient(owner);
   let sprite = sprites.get(client);
   if (!sprite) {
-    if (isGirl(client)) sprite = { rows: [], w: 28, h: 34, u: 1.5, girl: true };
+    if (isGirl(client))
+      sprite = { rows: [], w: 28, h: 34, u: PORTRAIT_UNIT, girl: true };
     else {
       const rows = CRITTERS[client] ?? GENERIC;
       sprite = {
@@ -128,8 +124,8 @@ export function spriteOf(client: ClientType): Sprite {
   return sprite;
 }
 
-/** A clone or the excavator's driver: the same sprite at half size. */
-export const smallU = (u: number) => Math.max(1, u / 2);
+/** Clones and the driver keep at least one portrait pixel per unit. */
+export const smallU = (u: number) => Math.max(PORTRAIT_PIXEL, u / 2);
 
 /** The top of a standing character's head, in logical px. */
 export function crownOf(

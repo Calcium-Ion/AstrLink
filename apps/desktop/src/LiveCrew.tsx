@@ -71,6 +71,9 @@ const SETTLE_S = 1;
 /** How long the milestone banner stays up without motion. */
 const STILL_BANNER_MS = 3500;
 
+const crewClientName: CrewWords["name"] = (client) =>
+  client === "deepseek_harness" ? "dsh" : clientTypeName(client);
+
 function readSceneChoice(): CrewSceneId {
   try {
     const saved = localStorage.getItem(LIVE_CREW_SCENE_STORAGE_KEY);
@@ -142,7 +145,7 @@ export class CrewEngine {
   private stale = true;
   private hasReading = false;
   private seen = "";
-  private words: CrewWords = { failover: "", name: clientTypeName };
+  private words: CrewWords = { failover: "", name: crewClientName };
   private running = false;
   private still = false;
   private frame = 0;
@@ -652,7 +655,7 @@ export const LiveCrew = memo(function LiveCrew({
   useEffect(() => {
     engine.setWords({
       failover: t("overview.liveCrew.failover"),
-      name: clientTypeName,
+      name: crewClientName,
     });
   }, [engine, t]);
 

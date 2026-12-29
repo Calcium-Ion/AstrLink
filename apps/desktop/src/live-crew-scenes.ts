@@ -1434,6 +1434,8 @@ function site(W: number): CrewScene {
   const jib = 44;
   const BX = at(622);
   const BW = 64;
+  const cabX = X.bash - 26;
+  const seatY = FLOOR - 19;
   const driver = (crew: Crew) =>
     crew.members.find(
       (member) =>
@@ -1468,7 +1470,8 @@ function site(W: number): CrewScene {
       perform(pen, member) {
         const ch = figureOf(member, undefined, true);
         const act = member.act;
-        if (act === "bash" && member.spot?.drive) return;
+        if (act === "bash" && member.spot?.drive)
+          return { x: cabX, nameX: X.bash - 15, seatY };
         if (act === "bash") Act.think(pen, ch, false);
         else if (act === "read") Act.blueprint(pen, ch);
         else if (act === "edit")
@@ -1476,7 +1479,7 @@ function site(W: number): CrewScene {
         else if (act === "search") Act.scope(pen, ch);
         else if (act === "think") Act.think(pen, ch);
         else if (act === "wait") Act.coffee(pen, ch, fx, rand);
-        else if (act === "write") carryBrick(pen, ch, member);
+        else if (act === "write") return carryBrick(pen, ch, member);
       },
     },
     grow(growth) {
@@ -1645,8 +1648,8 @@ function site(W: number): CrewScene {
       if (dig) {
         const seated: Figure = {
           ...figureOf(dig, undefined, true),
-          x: X0 - 26,
-          fy: FLOOR - 19,
+          x: cabX,
+          fy: seatY,
           u: smallU(dig.u),
           face: 1,
           dx: undefined,
@@ -1745,7 +1748,8 @@ function site(W: number): CrewScene {
           : ph < 0.92
             ? 1 - (ph - 0.5) / 0.42
             : 0;
-    ch.dx = near + (pile - near) * out;
+    const x = near + (pile - near) * out;
+    ch.dx = x;
     const carrying = ph >= 0.46 && ph < 0.96;
     const face = ch.face;
     if (ph < 0.42) ch.face = face > 0 ? -1 : 1;
@@ -1780,6 +1784,8 @@ function site(W: number): CrewScene {
         3,
       );
     }
+    // The model and chip travel with her. Keep the name centered on the route.
+    return { x, nameX: (near + pile) / 2 };
   }
 
   function note(x: number, y: number, min: number) {

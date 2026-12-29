@@ -1,422 +1,499 @@
 {
   "small": {
     "pal": {
-      "K": "#4e2414",
-      "k": "#a0532a",
-      "h": "#b5461c",
-      "H": "#e9743a",
-      "L": "#f6a067",
-      "i": "#ffc27a",
-      "S": "#fde5d2",
-      "s": "#f7a993",
-      "Z": "#f4cdb6",
-      "E": "#4a1d08",
-      "d": "#8f3e12",
-      "e": "#d9772a",
-      "l": "#ffbe6a",
-      "W": "#fbf4e8",
-      "Y": "#ffffff",
-      "w": "#e4d3bc",
-      "M": "#b9483e",
-      "Q": "#e8737a",
-      "B": "#2b2530",
-      "G": "#ebb84e",
-      "O": "#f08a30",
-      "o": "#c86a1e",
-      "b": "#efe6d8"
-    },
-    "rim": {
-      "H": "h",
-      "L": "h",
-      "i": "L"
-    },
-    "shade": {
-      "W": "w",
-      "O": "o",
-      "n": "m"
+      "S": "#ffe2d9",
+      "Z": "#f49c8c",
+      "K": "#400524",
+      "W": "#fff2e2",
+      "w": "#f9decb"
     },
     "arm": {
       "sleeve": "W",
       "shade": "w",
-      "cuff": "O",
-      "puff": 1.3,
-      "upper": 1,
-      "fore": 0.95,
-      "hand": 0.95,
-      "cuffFrom": 0.74
-    },
-    "legs": {
-      "stocking": "b",
-      "shoe": "B",
-      "trim": "G"
+      "cuff": "W",
+      "puff": 1.4,
+      "upper": 1.2,
+      "fore": 1.15,
+      "hand": 1.1,
+      "cuffFrom": 0.72
     },
     "idle": {
       "near": {
-        "x": 17.5,
-        "y": 26.4,
-        "back": true
+        "x": 20.38,
+        "y": 25.09
       },
       "far": {
-        "x": 13.5,
-        "y": 26.4,
-        "back": true
-      }
-    },
-    "grids": {
-      "1": {
-        "torso": {
-          "x": -8,
-          "y": -17,
-          "rows": [
-            ".......WWW",
-            ".....WWWWWWW",
-            "....WWWWWWWWW",
-            "....WWBBOBBWW",
-            "....WWWBWBWWW",
-            "....WBBBGBBBW",
-            "....WBBBGBBBW",
-            "...WWBBBBBBBWw",
-            "..WWWWWBOBWWWww",
-            "..WWWwWOOOWwWWw",
-            ".WWWWWBOOOBWWWWw",
-            "WWWWwWBOOOBWwWWWw",
-            "w..ww.BO.Ow..ww.ww"
-          ]
-        },
-        "back": {
-          "0": {
-            "x": -12,
-            "y": -33,
-            "rows": [
-              ".........HHHHHHH",
-              ".......HHHHHHHHHHH",
-              ".....HHHHHHHHHHHHHHH",
-              "....HHHHHHHHHHHHHHHHH",
-              "...HHHHHHHHHHHHHHHHHHH",
-              "...HHHHHHHHHHHHHHHHHHH",
-              "..HHHHHHHHHHHHHHHHHHHHH",
-              "..HHHHHHHHHHHHHHHHHHHHH",
-              "..HHHHHHHHHHHHHHHHHHHHH",
-              "..HHHHHHHHHHHHHHHHHHHHH",
-              ".HHHHHHHHHHHHHHHHHHHHHHH",
-              "..HHHHHHHHHHHHHHHHHHHHH",
-              "..HHhhhhhhhhhhhhhhhhhHH",
-              ".HHHhhhhhhhhhhhhhhhhhHHH",
-              "HHHHhhhhhhhhhhhhhhhhhHHHH",
-              "HHHHhhhhhhhhhhhhhhhhhHHHH",
-              ".HHHhhhhhhhhhhhhhhhhhHHH",
-              "..HHhhhhhhhhhhhhhhhhhHH",
-              "..HHHhhhhhhhhhhhhhhhHHH",
-              "..HHHhhhhhhhhhhhhhhhHHH",
-              "iiiiiihhhhhhhhhhhhhiiiiii",
-              "iiiiiihhhhhhhhhhhhhiiiiii",
-              "iiiiiihhhhhhhhhhhhhiiiiii",
-              ".iiih.hhh..hhh..hhh..iii",
-              "..ii...hh...hh..hhh..ii",
-              "............h....h....i"
-            ]
-          },
-          "1": {
-            "x": -12,
-            "y": -22,
-            "rows": [
-              "                       H",
-              "",
-              "                     h",
-              ".                    h",
-              ".                    h",
-              " .                   h",
-              "  .L                 h L",
-              "  .LhH              h  L",
-              "  .L H              h  L",
-              ".. L  i            h  hL i",
-              ".  L  i            h  hL ii",
-              ".    hi            h  h  i",
-              " .. ih.. hh.. hh.  hh.h i",
-              "  .Lih . h  . h .. h ..ii",
-              "    i    h  .    .    ."
-            ]
-          },
-          "-1": {
-            "x": -14,
-            "y": -22,
-            "rows": [
-              "   H",
-              "",
-              "     h",
-              "     h                    .",
-              "     h                    .",
-              "     h                   .",
-              "   L h                 L.",
-              "   L  h              Hh .",
-              "   L  h              H L.",
-              " i Lh  h            i  L ..",
-              "ii Lh  h            i  L  .",
-              " i  h  h            ih   ..",
-              "  i h..h  . h  . h  .hi  .",
-              "   ih. hh . hh.. h .. i .",
-              "   i    h    h.    .    ."
-            ]
-          }
-        },
-        "head": {
-          "0": {
-            "x": -10,
-            "y": -34,
-            "rows": [
-              ".............h",
-              "........HHHHh",
-              ".....HHHHHHhHHHH.h",
-              "....HHHHHHHHHHHHHWh",
-              "...HHHHLLHHHLLHHWOWh",
-              "..HHHLLHHHHHHHLLHWH",
-              ".HHHLLHHHHHHHHHLLhHH",
-              ".HHLLHHHHHHHHHHHLLHH",
-              "HHHHHHHHHHHHHHHHHHHHH",
-              "HhHHHHHHHHhHHHHHHHHhH",
-              "HHHHHhhHHHZHHHhhHHHHH",
-              "HHHHHZZHHHSHHHZZHHHHH",
-              "HHHHZSSZZZSZZZSSZHHHH",
-              "HHHHSSSSSSSSSSSSSHHHH",
-              "HHhHSSSSSSSSSSSSSHHHH",
-              "HHhHSSSSSSSSSSSSSHHHH",
-              "HHhHSSSSSSSSSSSSSHHHH",
-              "HHhHHSSSSSSSSSSSHHHHH",
-              "HHhH..SSSSSSSSS..HHHH",
-              "HHhH....SSSSS....HHHH",
-              "HHhH.............H.HH",
-              "..hH"
-            ]
-          },
-          "1": {
-            "x": -10,
-            "y": -20,
-            "rows": [
-              "                  h",
-              "                  h",
-              "  H H",
-              ". H             .",
-              ". H H                H",
-              ". HhH              h H",
-              ". HhH             H. H",
-              "  .hH"
-            ]
-          },
-          "-1": {
-            "x": -11,
-            "y": -20,
-            "rows": [
-              "                   h",
-              "                   h",
-              "   H             H",
-              "   H .               .",
-              "H  H             H   .",
-              "H hH             Hh  .",
-              "  hH             H.H .",
-              "  hH."
-            ]
-          }
-        }
+        "x": 10.85,
+        "y": 18.3
       },
-      "1.5": {
-        "torso": {
-          "x": -13,
-          "y": -25,
-          "rows": [
-            "..........WWWWWWW",
-            ".........WWWWWWWWW",
-            "........WWWWWWWWWWW",
-            ".......WWWWWWWWWWWWW",
-            ".......WWWBBBOBBBWWW",
-            ".......WWWBBBOBBBWWW",
-            ".......WWWWWWWWWWWWW",
-            ".......WBBBBBGBBBBBW",
-            ".......WBBBBBBBBBBBW",
-            ".......WBBBBBGBBBBBW",
-            "......WWWBBBBBBBBBWWw",
-            ".....WWWWWWBOOOBWWWWww",
-            "....WWWWWwWBOOOBWwWWWww",
-            "...WWWWWWWWBOOOBWWWWWWww",
-            "...WWWWWwWBBOOOBBWwWWWWw",
-            "..WWWWWWwWBOOOOOBWwWWWWww",
-            ".WWWWWWwWWBOOOOOBWWwWWWWww",
-            "wwwwwwwwwBBOOOOOBBwwwwwwwww",
-            ".w....w....w....w...ww...ww"
-          ]
+      "mouth": "wide"
+    },
+    "height": 718,
+    "bottom": 718,
+    "cx": 217,
+    "hardHat": {
+      "scaleX": 1,
+      "y": 12,
+      "front": "M299 139H348V147H356V158H375V171H386V210H378V232H275V213H266V174H277V166H297Z"
+    },
+    "paint": {
+      "amber": {
+        "top": 321,
+        "bottom": 340,
+        "colors": ["#ff8c12", "#ff9e11"]
+      },
+      "auburn": {
+        "top": 149,
+        "bottom": 552,
+        "colors": ["#ba423e", "#af353b", "#be3e3d"]
+      },
+      "bow": {
+        "top": 405,
+        "bottom": 695,
+        "colors": ["#63312c", "#67312b"]
+      },
+      "buttons": "#b3642c",
+      "cheeks": "#ffa5a9",
+      "cream": "#fff2e4",
+      "dress": {
+        "top": 493,
+        "bottom": 595,
+        "colors": ["#ff8c19", "#ff9825"]
+      },
+      "gold": "#ffb823",
+      "hair": {
+        "top": 84,
+        "bottom": 565,
+        "colors": ["#ff996c", "#ff9b6a", "#fd9468"]
+      },
+      "highlight": "#ffe6cf",
+      "ink": "#400524",
+      "iris": {
+        "top": 291,
+        "bottom": 321,
+        "colors": ["#732414", "#8b3410"]
+      },
+      "skin": "#ffe2d9",
+      "throat": "#fa9e93",
+      "white": "#fffafb"
+    },
+    "parts": {
+      "arms": [
+        {
+          "ink": "ink",
+          "d": "M83 348H149V364L157 371V400H168V475H97V425H83ZM267 400H294V422L352 536V555L286 554L267 497Z"
         },
-        "back": {
-          "0": {
-            "x": -19,
-            "y": -50,
-            "rows": [
-              "...................H",
-              ".............HHHHHHHHHHHHH",
-              "...........HHHHHHHHHHHHHHHHH",
-              "..........HHHHHHHHHHHHHHHHHHH",
-              "........HHHHHHHHHHHHHHHHHHHHHHH",
-              ".......HHHHHHHHHHHHHHHHHHHHHHHHH",
-              "......HHHHHHHHHHHHHHHHHHHHHHHHHHH",
-              "......HHHHHHHHHHHHHHHHHHHHHHHHHHH",
-              ".....HHHHHHHHHHHHHHHHHHHHHHHHHHHHH",
-              "....HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH",
-              "....HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH",
-              "....HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH",
-              "...HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH",
-              "...HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH",
-              "...HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH",
-              "...HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH",
-              "...HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH",
-              "...HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH",
-              "...HHHHhhhhhhhhhhhhhhhhhhhhhhhhhHHHH",
-              "...HHHhhhhhhhhhhhhhhhhhhhhhhhhhhhHHH",
-              "...HHHhhhhhhhhhhhhhhhhhhhhhhhhhhhHHH",
-              "..HHHHhhhhhhhhhhhhhhhhhhhhhhhhhhhHHHH",
-              ".HHHLHhhhhhhhhhhhhhhhhhhhhhhhhhhhHLHHH",
-              ".HHHLHhhhhhhhhhhhhhhhhhhhhhhhhhhhHLHHH",
-              "..HHLHhhhhhhhhhhhhhhhhhhhhhhhhhhhHLHH",
-              "...HLHhhhhhhhhhhhhhhhhhhhhhhhhhhhHLH",
-              "....LHhhhhhhhhhhhhhhhhhhhhhhhhhhhHL",
-              ".....HhHhhhhhhhhhhhhhhhhhhhhhhhHhH",
-              "....LHhHhhhhhhhhhhhhhhhhhhhhhhhHhHL",
-              "....LHhHhhhhhhhhhhhhhhhhhhhhhhhHhHL",
-              "..HHLHhHhhhhhhhhhhhhhhhhhhhhhhhHhHLHH",
-              ".iiiLihiiihhhhhhhhhhhhhhhhhhhiiihiLiii",
-              "iiiiLihiiihhhhhhhhhhhhhhhhhhhiiihiLiiii",
-              "iiiiLihiiihhhhhhhhhhhhhhhhhhhiiihiLiiii",
-              "..iiLihi..hhhhhh.hhhhhh.hhhhhi.ihiLii",
-              "...iLihi..hhhhh..hhhhh...hhhhh..hiLii",
-              "...iLih....hhhh...hhhh...hhhh...hiLi",
-              "....Lih....hhh....hhh.....hhh....iLi",
-              ".....i......h......h......hh......L"
-            ]
-          },
-          "1": {
-            "x": -19,
-            "y": -31,
-            "rows": [
-              "   .  H",
-              "                                    H",
-              "      H                              H",
-              " .  HLH                          hHL  H",
-              " .  HLH                          hHL",
-              "  . HLH                          hHL H",
-              "   .HLH                          hHLH",
-              "    .LH                          hHL",
-              "     .HhH                      hHhHH",
-              "    ..HhHH                     hHhHL",
-              "    .LH  H                     hHhHHH",
-              "  ..H L  H                     hHhh LH",
-              " .. i L h i                  hh i h L ii",
-              "..  i L h ii                 hh i h L  i",
-              "..  i L h ii                 hh i h L  ii",
-              "  ..i L hi..    h .    h .   hh . h Lii",
-              "   .. L hi..   hh..   hh ..   hh..h Lii",
-              "   .. Lih  ..  hh ..  hh ..  hh ..h Li",
-              "    ..Lih  .. hh  .. hh   .. hh  .. Li",
-              "     . i    . h    . hh   ..hh    . L"
-            ]
-          },
-          "-1": {
-            "x": -21,
-            "y": -31,
-            "rows": [
-              "                                  H  .",
-              "    H",
-              "   H                              H",
-              "  H  LHh                          HLH  .",
-              "     LHh                          HLH  .",
-              "   H LHh                          HLH .",
-              "    HLHh                          HLH.",
-              "     LHh                          HL.",
-              "     LHhHh                      HhH.",
-              "     LHhHh                     HHhH..",
-              "    HHHhHh                     H  HL.",
-              "   HL hhHh                     H  L H..",
-              " ii L h i hh                  i h L i ..",
-              " i  L h i hh                 ii h L i  ..",
-              "ii  L h i hh                 ii h L i  ..",
-              "  iiL h .hhh    . h    . h   i. h L i..",
-              "   iL h ..hh   ..hh   .. hh  ...hiL i..",
-              "   iL h..  hh ... hh  .. hh  .. hiL ..",
-              "    Lih..  hh ..  hh ..   hh...  iL...",
-              "     i .    h .    h .    hh..    L ."
-            ]
-          }
+        {
+          "ink": "auburn",
+          "d": "M86 410H95L101 412V417L98 419V450L109 453V464L111 466L120 467L121 475H97V425H85ZM83 348H104L103 356H96L94 358L93 367L86 368L85 370H83ZM277 400H294V422L288 421L287 409L278 408ZM298 430L316 466L308 465L307 454L299 453ZM131 348L138 349L132 353ZM318 470L322 478L318 476ZM329 492L336 505L329 504Z"
         },
-        "head": {
-          "0": {
-            "x": -15,
-            "y": -51,
-            "rows": [
-              "...................hh",
-              "..................hh",
-              "...........HHHHHHhhH",
-              "........HHHHHHHHHhHHHHH..h",
-              ".......HHHHHHHHHHHHHHHHHHWW",
-              ".....HHHHHHHHHHHHHHHHHHHWWWh",
-              "....HHHHHHHLLHHHHHLLHHHWWOOWW",
-              "...HHHHHHLLLLHHHHHLLLLHHWWWh",
-              "..HHHHHLLLHHHHHHHHHHHLLLHWwHH",
-              "..HHHHLLLHHHHHHHHHHHHHLLLHHHH",
-              ".HHHHLLLHHHHHHHHHHHHHHHLLLHHHH",
-              ".HHHHLLHHHHHHHHHHHHHHHHHLLHHHH",
-              "HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH",
-              "HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH",
-              "HHHHHHHHhHHHHHHhHHHHHHhHHHHHHHH",
-              "HhhHHHHHhhHHHHhZhHHHHhhHHHHHhhH",
-              "HHHHHHHHZZHHHHHShHHHHZZHHHHHHHH",
-              "HHHHHHHZSSHHHHZSZHHHHSSZHHHHHHH",
-              "HHHHHHZSSSZZZZSSSZZZZSSSZHHHHHH",
-              "HHHHHHSSSSSSSSSSSSSSSSSSSHHHHHH",
-              "HHHhHHSSSSSSSSSSSSSSSSSSSHHhHHH",
-              "HHHhHHSSSSSSSSSSSSSSSSSSSHHhHHH",
-              "HHHhHHSSSSSSSSSSSSSSSSSSSHHhHHH",
-              "HHHhHHSSSSSSSSSSSSSSSSSSSHHhHHH",
-              "HHHhHHSSSSSSSSSSSSSSSSSSSHHhHHH",
-              "HHHhHHSSSSSSSSSSSSSSSSSSSHHhHHH",
-              "HHHhHH.SSSSSSSSSSSSSSSSS.HHhHHH",
-              "HHHhHH..SSSSSSSSSSSSSSS..HHhHHH",
-              "HHHhHH....SSSSSSSSSSS....HHhHHH",
-              "HHHhHH......SSSSSSS......HHhHHH",
-              "HHHhHH...................HH.HHH",
-              "..HhHH........................H",
-              "...hH"
-            ]
-          },
-          "1": {
-            "x": -15,
-            "y": -28,
-            "rows": [
-              "      H",
-              "   H  H                    H   H",
-              "   Hh H                    Hh  H",
-              ".  Hh H                    Hh  H",
-              ".  Hh H                  . Hh  H",
-              ".  Hh H                  . Hh  H",
-              ".  Hh H                  . Hh  H",
-              ".  Hh H                  . H.  H",
-              "  .Hh HH                  H   .H",
-              "   .hHH"
-            ]
-          },
-          "-1": {
-            "x": -16,
-            "y": -28,
-            "rows": [
-              "                         H",
-              "H                        H  H",
-              "H  hH                    H hH",
-              "H  hH                    H hH  .",
-              "H  hH .                  H hH  .",
-              "H  hH .                  H hH  .",
-              "H  hH .                  H hH  .",
-              "H  hH .                  H .H  .",
-              " HHhH .                 H     H.",
-              "   hH."
-            ]
-          }
+        {
+          "ink": "hair",
+          "d": "M83 370L84 397L86 399L92 400L93 409L86 410L85 425H83ZM350 534L352 536V555H343V548L348 547L350 544ZM340 514L342 518L340 517Z"
+        },
+        {
+          "ink": "cream",
+          "d": "M157 402H162L164 407L168 409V449L165 450L164 458L160 459L156 465H128L126 460L120 459L119 448L110 446L109 444V425L139 424L141 417L149 416L151 409H155L157 407ZM269 415H276L277 426L287 429L288 458L297 460L298 470L300 472L306 473L307 480L309 482L317 483V504L305 505L302 511H286L285 496L276 493V467L272 463L267 465ZM267 493L270 498L277 500L278 516L288 520V536L290 540L294 541V549H298L299 553L304 555L286 554L267 497Z"
+        },
+        {
+          "ink": "skin",
+          "d": "M117 357H125L128 362L133 363V371L135 374H148V405L146 407L140 408L137 416H112L110 409L102 406L101 398L99 396H93L92 394V374L102 372L103 361L106 359L115 361ZM310 512L330 513L332 523L338 525L340 524L341 540L340 542L335 543L333 548H308L306 546L305 538L298 535V519L305 518L307 513ZM147 360H149V364L152 367L144 363Z"
+        },
+        {
+          "ink": "cheeks",
+          "d": "M138 348H149V360L144 362L141 358L133 356V352Z"
+        },
+        {
+          "ink": "cream",
+          "d": "M259 501H268V512H276V524H282V538H289V550H302V559H282V540H271V523H260Z"
+        },
+        {
+          "ink": "#ffb1a1",
+          "d": "M101 358H109V365H113V371H108V368H105V363H101ZM119 359H124V364H127V371H123V367H119ZM319 531H326V535H330V540H323V536H319Z"
+        },
+        {
+          "ink": "cream",
+          "d": "M262 522H276V535H286V551H278V535H262Z"
         }
-      }
+      ],
+      "body": [
+        {
+          "ink": "ink",
+          "d": "M16 355H83V425H97V475H168V400H157V396H291V372H356V355H409L408 362L397 363V374L394 377H379V397H386L389 400V409H397L398 416H406L408 418V430H419L420 432V473L418 475H408V491L406 493H400V501L397 504H379V513L384 514V519L395 520L398 523V550L395 553H387V559L385 561H379V569L377 572H340L338 570V564H332V580L330 582H319V591L317 592H299L298 604L295 606H289V601H139V606H133L131 604V595H122L120 593L119 584H100L98 582V573L95 571H92L91 573H49L48 562L41 561L40 555H32L28 552V524L31 521H43V514L46 512V506L44 504H23L21 502V493L14 492L12 490V475L1 474L2 430H12L14 417L22 416L23 410L30 409V401L32 399H40V380H30L28 378V366L17 365ZM268 400L267 497L286 554L352 555V536L294 422V400Z"
+        },
+        {
+          "ink": "auburn",
+          "d": "M309 376H316V386L308 388V402L329 403L330 396H337V419L344 420V432L346 434H355L357 436V463L356 465H346L343 467L342 486L335 487V502L329 492L328 479L322 478L318 467L316 466L298 430V424L294 422V400H277V396H291V387L302 386L304 377ZM85 425H97V475L150 477V484L144 485L142 487V493L132 495L131 501H123L121 503V512L112 515L109 518L108 526L103 528L102 512H109V494L107 492H96L95 479H83L81 477V472H71L69 470V437L71 435H80V427H84ZM89 536H95V538L93 544V555L87 556V537ZM62 355H83V370L78 369V362L62 363ZM43 472H52L53 483L44 484L41 487V474ZM374 472L384 473V491L380 490L378 485L374 486ZM59 501L68 502V517L66 519H58L60 517ZM356 355H366V381L365 366H356ZM342 372H350L349 387L342 386Z"
+        },
+        {
+          "ink": "hair",
+          "d": "M356 366H365L366 402L375 404L377 413L386 414L387 424L397 425L398 434L407 437V467L398 470L397 485L394 487L393 491H384V473L374 472V490L366 492L365 494V517L372 520V526L374 528L385 529V546L383 548L373 549L371 559L343 558V555H352V536L350 534L349 520L342 518L339 511V506L335 504V487L342 486L343 467L346 465H356L357 463V436L355 434H346L344 432V420L337 419V396H330L329 403H309L307 397L308 388L316 386V372H342V386L349 387L350 372H356ZM63 362H78V369L83 370V425L85 426L80 427V435H71L69 437V470L71 472H81V477L83 479H95L96 492H107L109 494V512H102V534L96 537H87L86 559H55L53 549L43 548L41 546V530L53 528L55 526L56 519H66L68 517V502L58 501V494L56 491H53V487L51 485L53 483L52 472H43L41 474V490L31 491L29 486L25 484L24 471L14 469V436L24 433L26 423L37 421L38 415L43 413L44 405L52 404L53 382L62 380ZM29 355H50V369L40 370L38 368V362L30 360ZM377 355L395 356L388 358L386 366H377Z"
+        },
+        {
+          "ink": "cream",
+          "d": "M157 489H176L178 497L201 498L202 500L201 511L198 514V525L197 527L188 529L187 557L177 561L176 591H139L137 579L123 578V574L119 570H106V545L114 542L116 529L123 526L124 520L133 518L135 509L142 508L147 499L154 498ZM258 489H267V497L286 554L312 555L319 557V569L312 572L311 578L293 579L291 582L290 591L260 590V563L258 559L250 557V532L248 527L240 525V515L238 509V499L256 497ZM168 433L170 443L172 445H178L180 461L186 464V468L172 467V450L168 449ZM215 444H222L223 457L226 461L231 463L230 468L205 467V462L211 460L214 456ZM266 441L267 466L252 467V463L257 460L258 445L264 444Z"
+        },
+        {
+          "ink": "bow",
+          "d": "M186 466L187 469H203L204 466L207 468L232 467L234 469H250L253 467L256 469V471H267V477L266 480L264 478V483H258L255 485L256 489L253 490V492H182L179 490L177 484H168L167 476L168 474L176 475L180 468H186ZM178 401L199 402L201 406H207L209 411L207 418L205 417V420L208 421V428L206 430H201L199 435L196 437H177L176 402ZM251 401H259L261 403V435L259 437H243L239 435L237 430H232L230 428V409L236 408L240 402ZM230 436L233 437L234 440L238 443H249L251 445V458L248 460L234 459L233 455L229 453ZM207 436L209 437V450L206 454L203 455V459L187 460L186 444H197ZM213 412H225L226 427L224 429L213 428Z"
+        },
+        {
+          "ink": "dress",
+          "d": "M210 500H229L231 528L234 531L241 532L242 560L251 564L252 579L251 591L249 592L186 591V565L195 561L196 534L207 531Z"
+        },
+        {
+          "ink": "throat",
+          "d": "M203 396L233 397L227 404H211L210 400L208 398H204Z"
+        },
+        {
+          "ink": "throat",
+          "d": "M205 386H231V398H205Z"
+        }
+      ],
+      "farEye": [
+        {
+          "ink": "ink",
+          "d": "M142 276H173L176 283H183L188 288V293H178L165 298H147V308H133V325H120V314H112V297H127V286H140Z"
+        },
+        {
+          "ink": "white",
+          "d": "M144 295H161V332H137L131 326V307H138V301Z"
+        },
+        {
+          "ink": "iris",
+          "d": "M154 291H179L187 298V324H146V298Z"
+        },
+        {
+          "ink": "amber",
+          "d": "M146 322H187V332L180 340H153L146 333Z"
+        },
+        {
+          "ink": "white",
+          "d": "M166 293H177V306H165V295Z"
+        }
+      ],
+      "farLeg": [
+        {
+          "ink": "ink",
+          "d": "M139 601H216V707L212 708V718L210 718H156L154 718V705H146L144 703V656L146 654L155 653L154 606H139Z"
+        },
+        {
+          "ink": "white",
+          "d": "M168 632L169 639L175 640H203V636L206 635L207 637L208 635V659H166V640L168 638ZM173 674H197L200 676V687L194 689H174L171 686V677Z"
+        },
+        {
+          "ink": "skin",
+          "d": "M169 604H208L209 639L208 635L207 637L204 635L203 640L169 639Z"
+        },
+        {
+          "ink": "bow",
+          "d": "M164 658L209 660L210 683L208 706H162L161 699L156 698V674L165 673ZM174 674L171 677L172 688L194 689L200 687L199 675Z"
+        },
+        {
+          "ink": "buttons",
+          "d": "M158 659H165V673L156 674V660Z"
+        }
+      ],
+      "head": [
+        {
+          "ink": "ink",
+          "d": "M232 0L253 1L255 12H265L267 14V23H276L278 25V64L276 66H254L252 64L251 50H225V57L221 59V90L227 91L228 96H274L276 98L277 107H303L305 109V118L307 121H320L322 123V132L327 133L328 137H348L350 140V146L356 147V156L358 159H372L374 171H384L386 174V206L384 209L378 210V213L380 214V232L389 233L391 252H409L411 254V287L409 290H402L401 296L389 297V319L390 321L408 322L409 355H356V372H291V396H157V371L149 364V348H83V355H16V324L19 322L34 321V297H26L23 295V284L12 283V254L14 252H28V221L30 219H40V207L48 205V182L50 180H60V161L63 158H70L71 150L73 148H82V138L90 137V129L92 127H106V117L109 114H130V106L132 103H157V99L160 97H175L174 88H163L161 85V34L164 32H172V22L175 20H181V14L183 11L195 10V3L197 1Z"
+        },
+        {
+          "ink": "auburn",
+          "d": "M168 202L173 203L174 208L173 251L183 255V267L186 270V274L195 275V287L198 291H207L208 299L210 301H224L225 292L227 290H235V279L238 277V270H245L247 268V254L248 252L255 251L256 205L261 206L262 215H264L265 227H268V240L277 241L279 243V250L287 252L288 261H299V256H307L308 292H306L305 285L298 282V274L289 273L286 264L278 263L277 254L269 252L268 243L266 244V242H263L261 244L260 266L257 270L251 271L248 276V284L250 285H248L245 291H240L238 293L237 300L230 302L226 311L210 312L206 310V303L196 301L195 293L191 291L188 293L187 288L183 285V281L180 278V272L171 269L170 254L167 252L151 254L150 263L148 265L142 266L141 273L138 275H132V285L128 288V295L120 296V254L122 252L129 253V264L140 263V255L142 252L148 251V243L150 241H158V217L160 215H166V205ZM357 267L366 268V283L389 285V290L378 292V317L377 306H366V328L364 330H359L360 340L366 341V355H356V366H350V372H342L341 358H338L333 362H317L316 357H307L305 353L297 351L296 339L298 336L305 334V325L313 321L314 335L311 338L308 337L306 339L307 349H334L336 340H344L346 338V325L348 323L357 322ZM66 273L73 274V323L84 325V337L86 340L96 341L97 348H83V355H62V341L69 340V330H65L63 328V297H48L47 285H63V276ZM84 204H90L91 213L84 215L83 233L74 235L73 244L63 245L60 255H40L41 249H51L52 243L62 242V235L66 231L75 229V215L83 213ZM233 136L257 137L258 145L269 146L271 149V156H275L277 161L268 162L266 156H256L254 154L255 150L252 147H232L230 139ZM174 137H200L201 147L178 148L176 156H167L163 165H155L154 159L160 158L161 148L172 146V139ZM120 324L130 325L128 326V334L130 336H137L139 340L138 348L113 347L128 346V340L121 339L119 336ZM201 104L207 105L209 116H219L220 110V121L222 124H203L200 121V112H198L203 110ZM290 390L291 396H277V393L290 392Z"
+        },
+        {
+          "ink": "hair",
+          "d": "M228 110H271L273 111L274 121L297 122L300 131L312 132V137L308 139L307 144L300 145L297 149V164L278 166L276 174L269 175L267 177V207L275 209L277 217L287 218L288 245L296 248L297 255H299V261H288L287 252L279 250V243L277 241L268 240V227H265L264 215H262L261 206L256 205L255 251L248 252L247 254V268L245 270H238V277L235 279V290H227L225 292L224 301H210L208 299L207 291H198L195 287V275L186 274V270L183 267V255L173 251L174 208L173 203L168 202L166 205V215H160L158 217V241H150L148 243V251L141 253L140 263L129 264V253L122 252L120 254V296L113 297L112 311L114 314L119 315V336L121 339L128 340V346L97 348L95 340L85 339L84 325L73 323V274H64L63 285L35 286L33 285L32 279L25 277V262L38 261L40 255H60L62 252V246L73 244L74 235L82 234L84 231V215L91 213L90 204H84L83 213L75 215V229L66 231L62 235L61 243H52L51 249L41 248V226L51 223L52 211L60 210L61 190L70 188L72 186V165L85 160L86 151L95 149L97 139H105L115 136L117 127L123 126L127 123H142L145 121L146 115L157 114L159 111H198L200 112V121L203 124H222L226 122V112ZM375 245L377 246L378 253L385 255L387 261L398 263V279L391 280L389 285L369 284L366 283V268L357 267V322L348 323L346 325V338L344 340H336L334 349H307L306 339L308 337L311 338L314 335V311L320 308L319 295L308 293L307 256L328 255L331 251H334L336 255L340 256H362L367 255L369 247ZM200 13H250L252 15V23L254 25L265 26L266 28L265 53L257 52V39L255 37L221 38L220 48L210 51L209 91L211 94H217V96H219V116H209L207 105L199 104L197 95L186 93V83L184 81L174 79V38L184 35L186 24L197 23L198 15ZM366 306H377L378 321L385 324V329L387 331H395L396 355H376L375 350H366V341L360 340L359 338V330H364L366 328ZM234 136L230 139L232 147H252L255 150L254 154L256 156H266L268 162L277 161L275 156H271V149L269 146L258 145L257 137ZM183 189L180 191V216L182 218H196L199 230H233L236 218L250 217L251 192L249 190H231L228 197H204L200 189ZM48 297H63V328L65 330H69V340H63L62 350H52L50 355H29V332L40 330L41 325L47 322ZM175 137L172 139V146L161 148L160 158L154 159L155 165H163L167 156H176L178 148L201 147L200 137ZM112 161L109 163V171L96 173L97 204H126L127 194H136L138 205L162 204V184L141 182L140 161ZM263 242H266V244L268 243L269 253H261V244ZM338 358H341L342 361V372H316L317 362H333ZM350 366H356V372H350Z"
+        },
+        {
+          "ink": "highlight",
+          "d": "M182 189H200L204 197H228L231 190H249L251 192L250 217L236 218L233 230H199L196 218H182L180 216V191ZM111 161H140L141 182L162 184V204L138 205L136 194H127L126 204H97L96 173L109 171V163Z"
+        },
+        {
+          "ink": "white",
+          "d": "M309 149H342L344 151V169L346 172L366 171L368 176L374 179V203L359 205L357 208L358 214L366 216L365 245H342L339 234H328L327 243L325 245L298 244V217L304 214V210L284 209L282 206L277 204V180L284 176L307 175ZM317 181L315 182V187L310 188L309 207L311 209H315L317 216L344 215L346 213V189L344 187H339L340 185L338 181Z"
+        },
+        {
+          "ink": "skin",
+          "d": "M163 252L170 254V267L171 269L180 272V278L183 281V285L187 288L188 293L189 291L195 293L196 301L206 303V310L210 312L226 311L228 309L229 303L237 300L238 293L247 289L248 285H250L248 284L249 273L251 271L257 270L260 266V253H276L278 263L286 264L289 273L298 274V282L305 285L306 292L319 295L320 308L314 311L313 322L305 325V334L298 336L296 343L271 344L269 347V358L271 360H299L305 358L304 364L298 365L297 371L287 373L284 379H272L264 385H248L233 388H202L201 386L167 385L166 381L158 379V371L149 364V360H165L166 346L139 345L137 336H130L128 334V326L130 325H121L119 322V315L113 313L112 299L113 297L117 296H127L128 288L132 285V275H138L141 273L142 266L148 265L150 263L151 254Z"
+        },
+        {
+          "ink": "cheeks",
+          "d": "M296 341L297 351L305 353L306 358L299 360H271L269 358V347L271 344L296 343ZM138 343L139 345H165L166 359L149 360V348H138Z"
+        },
+        {
+          "ink": "gold",
+          "d": "M316 181H338L340 185L339 187H344L346 189V213L344 215L317 216L315 209H311L309 207L310 188L315 187Z"
+        },
+        {
+          "ink": "throat",
+          "d": "M203 388H233V396H203Z"
+        },
+        {
+          "ink": "#ffcc54",
+          "d": "M317 188H339V208H317Z"
+        },
+        {
+          "ink": "#ffe394",
+          "d": "M318 190H324V195H318Z"
+        }
+      ],
+      "nearEye": [
+        {
+          "ink": "ink",
+          "d": "M261 276H289L293 283H305V294H319V311H313V324H300V311L287 296H268L257 293H245V288L250 283H257Z"
+        },
+        {
+          "ink": "white",
+          "d": "M278 294H289L293 301V305H300V326L295 333H278Z"
+        },
+        {
+          "ink": "iris",
+          "d": "M255 291H279L288 298V324H247V299Z"
+        },
+        {
+          "ink": "amber",
+          "d": "M247 321H288V331L281 340H255L247 331Z"
+        },
+        {
+          "ink": "white",
+          "d": "M257 293H268V305H257Z"
+        }
+      ],
+      "nearLeg": [
+        {
+          "ink": "ink",
+          "d": "M216 601H289V606H276V653L287 655V703L285 705H278L277 718L221 718V709L216 707Z"
+        },
+        {
+          "ink": "white",
+          "d": "M262 632L265 641V658L223 659V639H257L258 636L262 637ZM234 674H259L261 677V686L257 689L233 688L231 685V677Z"
+        },
+        {
+          "ink": "skin",
+          "d": "M224 604H262V637L258 636L257 639L249 640H224Z"
+        },
+        {
+          "ink": "bow",
+          "d": "M263 658L273 660L267 662V673L275 674L276 684L275 698L270 700V705L224 706L222 704V660ZM235 674L231 677V685L233 688H260L261 677L259 674Z"
+        },
+        {
+          "ink": "buttons",
+          "d": "M269 661H275V674L267 673V662Z"
+        }
+      ],
+      "wide": [
+        {
+          "ink": "#a22f3b",
+          "d": "M204 346H236Q241 346 241 352V358L238 366L231 374L225 377H211L203 371L199 363V352Q199 346 204 346Z"
+        },
+        {
+          "ink": "#ff827c",
+          "d": "M208 353H229L233 357V366L228 374L224 377H214L207 371L205 365V357Z"
+        }
+      ],
+      "smile": [
+        {
+          "ink": "#a23338",
+          "d": "M203 356Q218 373 234 356",
+          "width": 6
+        }
+      ],
+      "farClosed": [
+        {
+          "ink": "ink",
+          "d": "M122 303V311H132V317H168V314H180",
+          "width": 9
+        }
+      ],
+      "nearClosed": [
+        {
+          "ink": "ink",
+          "d": "M252 314H265V317H300V311H310V303",
+          "width": 9
+        }
+      ],
+      "farHappy": [
+        {
+          "ink": "ink",
+          "d": "M128 315V306H140V299H169V306H181V314",
+          "width": 9
+        }
+      ],
+      "nearHappy": [
+        {
+          "ink": "ink",
+          "d": "M252 314V306H263V299H293V306H305V315",
+          "width": 9
+        }
+      ],
+      "blush": [
+        {
+          "ink": "#ff929b",
+          "d": "M139 345H167V360H139ZM269 345H298V360H269Z"
+        }
+      ],
+      "farDizzy": [
+        {
+          "ink": "ink",
+          "d": "M149 295l34 34m0 -34l-34 34",
+          "width": 8
+        }
+      ],
+      "nearDizzy": [
+        {
+          "ink": "ink",
+          "d": "M250 295l34 34m0 -34l-34 34",
+          "width": 8
+        }
+      ],
+      "dot": [
+        {
+          "ink": "#a12e3b",
+          "d": "M218 360h2",
+          "width": 10
+        }
+      ],
+      "flat": [
+        {
+          "ink": "#a12e3b",
+          "d": "M209 360h20",
+          "width": 5
+        }
+      ],
+      "o": [
+        {
+          "ink": "#a12e3b",
+          "d": "M212 360a7 9 0 1 0 14 0a7 9 0 1 0 -14 0",
+          "width": 5
+        }
+      ],
+      "back": [
+        {
+          "ink": "ink",
+          "d": "M75 347H344V419H311V449H103V411H75Z M143 584H287V603H143Z"
+        },
+        {
+          "ink": "auburn",
+          "d": "M72 344H157V422H97V411H72Z M290 350H331V387H290Z"
+        }
+      ],
+      "work": [
+        {
+          "ink": "hair",
+          "d": "M60 358H100V414H89V432H60Z M300 435H341V483H355V557H323V504H300Z"
+        },
+        {
+          "ink": "auburn",
+          "d": "M78 359H170V478H97V455H79V405H89V385H78ZM267 397H301V419H319V459H332V511H323V533H289V492H267Z"
+        },
+        {
+          "ink": "ink",
+          "d": "M142 397H169V469H133V437H143ZM267 397H287V434H296V470H276V482H268V496H283V510H296V521H306V533H319V542H331V569H299V552H283V527H267V480H256V441H267Z"
+        },
+        {
+          "ink": "cream",
+          "d": "M154 407H168V466H146V441H154ZM268 413H277V441H286V460H273V467H253V451H260V441H268Z M258 491H269V502H279V513H288V524H299V535H310V547H319V569H301V558H277V542H265V530H253V511H258Z"
+        },
+        {
+          "ink": "ink",
+          "d": "M320 545H332V558H344V569H334V580H320Z M126 447H133V465H151V476H126Z"
+        },
+        {
+          "ink": "hair",
+          "d": "M324 487H343V506H357V555H342V542H333V530H324Z"
+        },
+        {
+          "ink": "cream",
+          "d": "M270 535H294V545H308V551H318V568H269Z"
+        },
+        {
+          "ink": "auburn",
+          "d": "M76 347H136V368H90V379H76Z"
+        }
+      ],
+      "sit": [
+        {
+          "ink": "ink",
+          "d": "M135 694v-24h10v-11h49v11h9v34h-10v9h-48v-9h-10Z"
+        },
+        {
+          "ink": "bow",
+          "d": "M146 673h46v30h-46Z"
+        },
+        {
+          "ink": "white",
+          "d": "M157 679h24v10h-24Z"
+        },
+        {
+          "ink": "ink",
+          "d": "M231 694v-24h10v-11h49v11h9v34h-10v9h-48v-9h-10Z"
+        },
+        {
+          "ink": "bow",
+          "d": "M242 673h46v30h-46Z"
+        },
+        {
+          "ink": "white",
+          "d": "M253 679h24v10h-24Z"
+        }
+      ],
+      "typeSleeves": [
+        {
+          "ink": "ink",
+          "d": "M168 399H137V407H124V415H115V450H121V462H156V434H168ZM266 399H297V407H310V415H319V450H313V462H278V434H266Z"
+        },
+        {
+          "ink": "cream",
+          "d": "M157 409H140V416H130V424H124V451H148V431H157ZM277 409H294V416H304V424H310V451H286V431H277Z"
+        }
+      ],
+      "farTap": [
+        {
+          "ink": "ink",
+          "d": "M152 434H118V443H109V474H118V483H142V495H153V505H187V498H199V465H189V455H167V445H152Z"
+        },
+        {
+          "ink": "cream",
+          "d": "M145 444H123V452H119V471H132V476H145V469H153V460H160V454H145Z"
+        },
+        {
+          "ink": "highlight",
+          "d": "M139 467H122V472H133V477H145V468Z"
+        },
+        {
+          "ink": "skin",
+          "d": "M186 467H178V461H163V468H153V492H163V497H185V491H190V474H186Z"
+        },
+        {
+          "ink": "#ffb1a2",
+          "d": "M185 488H171V495H185Z"
+        }
+      ],
+      "nearTap": [
+        {
+          "ink": "ink",
+          "d": "M282 434H316V443H325V474H316V483H292V495H281V505H247V498H235V465H245V455H267V445H282Z"
+        },
+        {
+          "ink": "cream",
+          "d": "M289 444H311V452H315V471H302V476H289V469H281V460H274V454H289Z"
+        },
+        {
+          "ink": "highlight",
+          "d": "M295 467H312V472H301V477H289V468Z"
+        },
+        {
+          "ink": "skin",
+          "d": "M248 467H256V461H271V468H281V492H271V497H249V491H244V474H248Z"
+        },
+        {
+          "ink": "#ffb1a2",
+          "d": "M249 488H263V495H249Z"
+        }
+      ]
     }
   },
   "big": {

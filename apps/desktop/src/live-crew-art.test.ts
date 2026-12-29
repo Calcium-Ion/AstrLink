@@ -1,13 +1,21 @@
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
+import { Resvg } from "@resvg/resvg-js";
 import { describe, expect, it } from "vitest";
-import type { CrewPalette, Pen } from "./live-crew-draw";
+import type {
+  CrewPalette,
+  Pen,
+  TraceClip,
+  TracePalette,
+  TracePath,
+} from "./live-crew-draw";
 import {
   blueprintPose,
   carryPose,
   cheerPose,
   climbPose,
   coffeePose,
+  crewTypePose,
   hammerPose,
   lensPose,
   lyingPose,
@@ -22,7 +30,8 @@ import {
   walkPose,
   wrenchPose,
 } from "./live-crew-poses";
-import { drawGirl, hardHat, type Pose } from "./live-crew-rig";
+import { drawGirl, hardHat, type GirlArt, type Pose } from "./live-crew-rig";
+import { smallU, spriteOf } from "./live-crew-sprites";
 import { gearOf } from "./toys/pet-gear";
 import {
   danglePose,
@@ -34,8 +43,7 @@ import {
 import type { ClientType } from "./request-record-model";
 
 // Every pose the scenes and the pet draw, at every grid, facing both ways,
-// standing and lying, hashed: the baked art must draw the same cells the
-// shape functions did.
+// standing and lying, hashed to catch changes to the cells and traced layers.
 
 const palette = new Proxy({} as CrewPalette, {
   get: (_, key) => {
@@ -43,6 +51,19 @@ const palette = new Proxy({} as CrewPalette, {
     return `#${h.slice(0, 6)}`;
   },
 });
+
+// Each layer is reused in many poses. Hash its geometry and paint just once.
+const layerHashes = new WeakMap<readonly TracePath[], string>();
+function layerHash(part: readonly TracePath[], paint: TracePalette) {
+  let hash = layerHashes.get(part);
+  if (!hash) {
+    hash = createHash("sha1")
+      .update(JSON.stringify(part.map((p) => [p, paint[p.ink]])))
+      .digest("hex");
+    layerHashes.set(part, hash);
+  }
+  return hash;
+}
 
 function capture(
   client: ClientType,
@@ -54,6 +75,7 @@ function capture(
   const out: string[] = [];
   const pen = {
     palette,
+    m: 1,
     stamp: (
       _k: string,
       _x: number,
@@ -63,6 +85,17 @@ function capture(
     ) => {
       out.push(box.map((v) => v.toFixed(3)).join(","));
       paint({
+        trace: (
+          part: readonly TracePath[],
+          inks: TracePalette,
+          matrix: readonly number[],
+          clip?: TraceClip,
+        ) => {
+          if (clip) out.push(JSON.stringify(clip));
+          out.push(
+            `${layerHash(part, inks)}:${matrix.map((v) => v.toFixed(6)).join(",")}`,
+          );
+        },
         rectsOf: (color: string, list: ReadonlyArray<readonly number[]>) =>
           out.push(`${color}:${list.map((r) => r.join(",")).join(";")}`),
       } as unknown as Pen);
@@ -82,7 +115,7 @@ function capture(
 const T = Array.from({ length: 160 }, (_, i) => i * 0.07);
 const SEEDS = [0, 13, 58];
 
-function poses(): Array<[string, Pose[]]> {
+function poses(): Array<[name: string, crew: Pose[], pet?: Pose[]]> {
   const p = palette;
   const each = (f: (t: number, s: number) => Pose) =>
     SEEDS.flatMap((s) => T.map((t) => f(t, s)));
@@ -91,12 +124,22 @@ function poses(): Array<[string, Pose[]]> {
     light: p.yellowLight,
     shade: p.shade,
   });
+  const wearing = (pose: Pose) => ({ ...pose, onHead: [hat], key: "hat" });
+  const standing = each((t, s) => wearing(standPose(t, s)));
   return [
     ["stand", each((t, s) => standPose(t, s))],
     ["sit", each((t, s) => standPose(t, s, true))],
     ["walk", each((t, s) => walkPose(t * 3, t, s).pose)],
-    ["type", each((t, s) => typePose(t, s, p, false))],
-    ["lap", each((t, s) => typePose(t, s, p, true))],
+    [
+      "type",
+      each((t, s) => crewTypePose(t, s, false)),
+      each((t, s) => typePose(t, s, p, false)),
+    ],
+    [
+      "lap",
+      each((t, s) => crewTypePose(t, s, true)),
+      each((t, s) => typePose(t, s, p, true)),
+    ],
     ["read", each((t, s) => readPose(t, s, p))],
     ["hammer", each((t, s) => hammerPose(t, s, p, false).pose)],
     ["hammerLow", each((t, s) => hammerPose(t, s, p, true).pose)],
@@ -123,7 +166,12 @@ function poses(): Array<[string, Pose[]]> {
     ],
     [
       "hat",
-      each((t, s) => ({ ...standPose(t, s), onHead: [hat], key: "hat" })),
+      [
+        ...standing,
+        ...each((t, s) => wearing(standPose(t, s, true))),
+        ...each((t, s) => wearing(hammerPose(t, s, p, false, true).pose)),
+      ],
+      standing,
     ],
     ["greet", T.map((t) => greetPose(t))],
     ["glad", [gladPose()]],
@@ -168,17 +216,24 @@ function unique(list: Pose[]): Pose[] {
   return [...seen.values()];
 }
 
-const CLIENTS: ClientType[] = ["claude_code", "codex", "deepseek_harness"];
-// Coarse, fine, the pet's grid, and big girls on the fine and coarse grids.
-const SCALES = [1, 1.5, 2, 3, 4.5, 5, 5.25];
+const CLIENTS: ClientType[] = [
+  "claude_code",
+  "codex",
+  "deepseek_harness",
+  "gemini_cli",
+];
+const CREW_SCALES = [1, 1.25, 1.5, 1.875, 2, 3];
+// Gemini only has a small rig. Her desktop pet uses its own sprite kit.
+const ALL_SCALES = [...CREW_SCALES, 4.5, 5, 5.25];
 const FIXTURE = new URL("./live-crew-art.fixture.json", import.meta.url);
 
 function hashes() {
   const out: Record<string, string> = {};
   for (const client of CLIENTS)
-    for (const [name, list] of poses())
-      for (const scale of SCALES) {
+    for (const [name, crew, pet = crew] of poses())
+      for (const scale of client === "gemini_cli" ? CREW_SCALES : ALL_SCALES) {
         const h = createHash("sha1");
+        const list = CREW_SCALES.includes(scale) ? crew : pet;
         for (const pose of unique(list))
           for (const face of [1, -1])
             for (const lie of [false, true])
@@ -189,20 +244,144 @@ function hashes() {
 }
 
 describe("baked girl art", () => {
-  it(
-    "draws every pose as the shape functions did",
-    { timeout: 120_000 },
-    () => {
-      const got = hashes();
-      if (process.env.BAKE_FIXTURE) {
-        writeFileSync(FIXTURE, JSON.stringify(got, null, 2) + "\n");
-        return;
+  it.each(CLIENTS)(
+    "keeps both %s hands above the keys and alternates presses",
+    (client) => {
+      const pen = { m: 1, palette, stamp: () => {} } as unknown as Pen;
+      for (const lap of [true, false]) {
+        for (const face of [1, -1]) {
+          const hands = [0, 1, 2].map((frame) =>
+            drawGirl(
+              pen,
+              client,
+              0,
+              0,
+              1,
+              face,
+              crewTypePose(frame / 12, 0, lap),
+            ),
+          );
+          for (const { far, near } of hands) {
+            expect(far[0] * face).toBeLessThan(0);
+            expect(near[0] * face).toBeGreaterThan(0);
+            expect(Math.max(far[1], near[1])).toBeLessThan(-6);
+          }
+          expect(hands[0].near[1]).toBeGreaterThan(hands[1].near[1]);
+          expect(hands[1].near[1]).toEqual(hands[1].far[1]);
+          expect(hands[2].far[1]).toBeGreaterThan(hands[1].far[1]);
+        }
       }
-      const want = JSON.parse(readFileSync(FIXTURE, "utf8")) as Record<
-        string,
-        string
-      >;
-      expect(got).toEqual(want);
     },
   );
+
+  // An upright transform alone cannot catch a tilt in the source drawing.
+  it.each(["claude", "codex", "deepseek", "gemini"])(
+    "aligns the eyes, mouth and shoes in the %s drawing",
+    (name) => {
+      const file = new URL(`./live-crew-art/${name}.json`, import.meta.url);
+      const { small: art } = JSON.parse(readFileSync(file, "utf8")) as GirlArt;
+      const bounds = (key: string) => {
+        const paths = art.parts[key]
+          .map(({ d }) => `<path d="${d}"/>`)
+          .join("");
+        const box = new Resvg(
+          `<svg xmlns="http://www.w3.org/2000/svg">${paths}</svg>`,
+          {
+            font: { loadSystemFonts: false },
+          },
+        ).getBBox()!;
+        return {
+          mid: box.x + box.width / 2,
+          top: box.y,
+          bottom: box.y + box.height,
+        };
+      };
+      const left = bounds("farEye");
+      const right = bounds("nearEye");
+      expect(left.top).toBe(right.top);
+      expect(left.bottom).toBe(right.bottom);
+      const far = bounds("farLeg");
+      const near = bounds("nearLeg");
+      expect(far.bottom).toBe(art.bottom);
+      expect(near.bottom).toBe(art.bottom);
+      for (const x of [
+        (left.mid + right.mid) / 2,
+        bounds(art.idle.mouth).mid,
+        (far.mid + near.mid) / 2,
+      ]) {
+        // Compare in the drawing's coordinates, independent of display size.
+        expect(Math.abs(x - art.cx)).toBeLessThanOrEqual(3);
+      }
+    },
+  );
+
+  it.each(CLIENTS)(
+    "keeps the %s portrait upright across sizes and poses",
+    (client) => {
+      const sprite = spriteOf(client);
+      expect(sprite.girl).toBe(true);
+      expect(sprite.h * sprite.u).toBe(51 * 1.25);
+      expect(sprite.h * smallU(sprite.u)).toBe(34 * 1.25);
+      const layers = (scale: number, m: number, face: number, pose: Pose) => {
+        const seen: string[] = [];
+        const pen = {
+          palette,
+          m,
+          stamp: (
+            _key: string,
+            _x: number,
+            _y: number,
+            _box: unknown,
+            paint: (p: Pen) => void,
+          ) => paint(pen),
+          trace: (
+            part: readonly TracePath[],
+            inks: TracePalette,
+            matrix: readonly number[],
+          ) => {
+            const [xx, yx, xy, yy, x, y] = matrix;
+            expect([yx, xy]).toEqual([0, 0]);
+            expect(xx).toBe(face * yy);
+            expect(yy).toBeGreaterThan(0);
+            // Steps can move the exact same shoe drawing to a different row.
+            seen.push(
+              layerHash(part, inks),
+              (x / xx).toFixed(4),
+              (y / yy).toFixed(4),
+            );
+          },
+          rectsOf: () => {},
+        } as unknown as Pen;
+        drawGirl(pen, client, 0, 0, scale, face, pose);
+        return seen;
+      };
+      const stand = standPose(0, 0);
+      const portrait = layers(sprite.u, 1, 1, stand);
+      expect(portrait.length).toBeGreaterThan(0);
+      expect(layers(sprite.u, 0.75, -1, stand)).toEqual(portrait);
+      expect(layers(smallU(sprite.u), 1, 1, stand)).toEqual(portrait);
+      expect(layers(sprite.u, 1, 1, { ...stand, lean: 1 })).toEqual(portrait);
+      for (const pose of [
+        walkPose(1, 0, 0).pose,
+        thinkPose(2, 0, false),
+        cheerPose(true),
+        readPose(1, 0, palette),
+      ]) {
+        expect(layers(sprite.u, 2, -1, pose)).not.toEqual(portrait);
+      }
+    },
+  );
+
+  it("draws every pose on each supported grid", { timeout: 120_000 }, () => {
+    const got = hashes();
+    if (process.env.BAKE_FIXTURE) {
+      writeFileSync(FIXTURE, JSON.stringify(got, null, 2) + "\n");
+      return;
+    }
+    const want = JSON.parse(readFileSync(FIXTURE, "utf8")) as Record<
+      string,
+      string
+    >;
+    expect(got).toEqual(want);
+  });
 });

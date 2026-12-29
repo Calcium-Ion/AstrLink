@@ -74,10 +74,28 @@ export function walkPose(
   };
 }
 
-/**
- * Typing: at a keyboard at her near side, or with a laptop on her lap, its
- * lid to you, her forearms going behind it.
- */
+// Front-facing sprites press alternate keys, lift both hands between taps,
+// and pause for a moment to read the screen at the end of a burst.
+const TAPS = [1, 0, -1, 0, 1, 0, -1, 0, 0, 1, 0, -1, 0, 0, 0] as const;
+
+export function crewTypePose(t: number, seed: number, lap: boolean): Pose {
+  const frame = (step(t, 12) + seed) % TAPS.length;
+  const tap = TAPS[frame];
+  const peek = frame >= TAPS.length - 3;
+  return {
+    sit: true,
+    nod: peek ? 0 : 1,
+    typing: { lap, tap },
+    key: `${lap ? "laptop" : "keyboard"}${tap}`,
+    look: look(t, seed, {
+      lx: peek && !lap ? 1 : 0,
+      ly: peek ? 0 : 1,
+      mouth: peek ? "smile" : "dot",
+    }),
+  };
+}
+
+/** The large rig reaches sideways or types behind the lid on her lap. */
 export function typePose(
   t: number,
   seed: number,
@@ -162,6 +180,7 @@ export function hammerPose(
   seed: number,
   p: CrewPalette,
   low: boolean,
+  hardHat = false,
 ): { pose: Pose; strike: boolean; head: { x: number; y: number } } {
   const f = step(t, 4) % 4;
   const swing: ReadonlyArray<readonly [number, number, number, number]> = low
@@ -172,8 +191,13 @@ export function hammerPose(
         [CX + 9.6, 19.6, 0.92, -0.38],
       ]
     : [
-        [CX + 7.2, 14.4, -0.35, -0.94],
-        [CX + 8.8, 15.4, 0.55, -0.84],
+        // Swing outside the brim on the way up.
+        hardHat
+          ? [CX + 9.6, 15.05, 0.42, -0.91]
+          : [CX + 7.2, 14.4, -0.35, -0.94],
+        hardHat
+          ? [CX + 9.8, 15.75, 0.73, -0.68]
+          : [CX + 8.8, 15.4, 0.55, -0.84],
         [CX + 9.6, 18.4, 0.85, 0.5],
         [CX + 9.4, 17.0, 0.92, -0.38],
       ];

@@ -1,16 +1,14 @@
-import type { Pen } from "./live-crew-draw";
+import type { Pen, TraceClip, TracePath, TracePalette } from "./live-crew-draw";
 import claudeArt from "./live-crew-art/claude.json";
 import codexArt from "./live-crew-art/codex.json";
 import deepseekArt from "./live-crew-art/deepseek.json";
+import geminiArt from "./live-crew-art/gemini.json";
+import hatArt from "./live-crew-art/hard-hat.json";
 import type { ClientType } from "./request-record-model";
 
 /**
- * The posable musume. Each girl's hair, head, dress and tail are pixel art in
- * `live-crew-art/<client>.json`, drawn for each cell grid over a 32 × 34 unit
- * space: 1.5 cells a unit where the cells land on whole device pixels, 1 cell
- * a unit where they would not, and the desktop pet's finer grid. A pose solves each arm from shoulder through elbow to hand, lays
- * every part and held prop on the grid and outlines them there, so a raised
- * arm or a held book keeps the art's dark edge. Faces are placed cell by cell.
+ * The crew draw their own traced parts at every size, with articulated arms
+ * and props on a pixel grid. The large rig keeps its original cell art.
  *
  * A girl's size is given as `scale`: logical px a unit, the critters' art
  * pixel size; she stands 34 units tall at any resolution.
@@ -21,6 +19,8 @@ export type Shape = (x: number, y: number) => string | null | undefined;
 export interface Prop {
   s: Shape;
   box: Box;
+  /** The small portraits have a fitted, traced version of this prop. */
+  kind?: "hardHat";
 }
 type Box = readonly [number, number, number, number];
 type P = { x: number; y: number };
@@ -127,6 +127,9 @@ class Grid {
 }
 
 const FINE = new Grid(1.5);
+/** Logical px per fine cell of a standing crew portrait. */
+export const PORTRAIT_PIXEL = 1.25;
+export const PORTRAIT_UNIT = FINE.k * PORTRAIT_PIXEL;
 const COARSE = new Grid(1);
 /** The desktop pet's own, finer still, for her hair and face up close. */
 const PET = new Grid(2.1);
@@ -137,9 +140,12 @@ const BIG = 4;
 const halves = (cell: number) =>
   Math.abs(cell * 2 - Math.round(cell * 2)) < 1e-6 && cell >= 0.5;
 
-/** Fine cells where they land on half pixels, else one cell a unit. */
-function gridFor(scale: number): Grid {
-  if (scale >= BIG && halves(scale / PET.k)) return PET;
+/** On narrow canvases use the smaller drawing before fine cells overlap. */
+function gridFor(scale: number, m: number, big: boolean): Grid {
+  // Keep the hands and tools on their original grid at the new portrait size.
+  if (!big && scale === PORTRAIT_UNIT) return m >= 1 ? FINE : COARSE;
+  if (big && halves(scale / PET.k)) return PET;
+  if (!big && scale * m < FINE.k) return COARSE;
   return halves(scale / FINE.k) ? FINE : COARSE;
 }
 
@@ -209,6 +215,19 @@ export interface ArtPatch {
   rows: string[];
 }
 
+interface Portrait {
+  pal: Readonly<Record<string, string>>;
+  arm: ArmStyle;
+  idle: { near: Hand; far: Hand; mouth: Mouth };
+  height: number;
+  bottom: number;
+  cx: number;
+  /** Fit the shell to the hairline and reveal the pieces in front of the brim. */
+  hardHat: { scaleX: number; y: number; halfWidth?: number; front: string };
+  paint: TracePalette;
+  parts: Readonly<Record<string, readonly TracePath[]>>;
+}
+
 /** One girl's parts sampled onto one grid. */
 interface GirlLayers {
   torso: ArtPatch;
@@ -233,16 +252,17 @@ interface Girl {
   grids: Readonly<Record<string, GirlLayers>>;
 }
 
-/** A girl as pixel data: the crew's small girl and the desktop pet's big one. */
+/** The crew portrait and the optional large cell rig. */
 export interface GirlArt {
-  small: Girl;
-  big: Girl;
+  small: Portrait;
+  big?: Girl;
 }
 
 const ARTS: Partial<Record<ClientType, GirlArt>> = {
   claude_code: claudeArt as GirlArt,
   codex: codexArt as GirlArt,
   deepseek_harness: deepseekArt as GirlArt,
+  gemini_cli: geminiArt as GirlArt,
 };
 
 /** Clients drawn as a musume rather than a critter. */
@@ -276,11 +296,11 @@ interface Built {
 
 const built = new Map<string, Built>();
 
-function build(client: ClientType, grid: Grid, big: boolean): Built {
-  const key = `${client}|${grid.k}|${big ? 1 : 0}`;
+function build(client: ClientType, grid: Grid): Built {
+  const key = `${client}|${grid.k}`;
   let b = built.get(key);
   if (!b) {
-    const girl = ARTS[client]![big ? "big" : "small"];
+    const girl = ARTS[client]!.big!;
     const layers = girl.grids[String(grid.k)];
     b = {
       girl,
@@ -412,9 +432,6 @@ interface FaceArt {
   /** The column of the far eye's lash flick; the eye follows to the right. */
   eyeL: number;
   eyes: Record<string, readonly string[]>;
-  /** The near eye's patterns where it is no mirror image of the far eye's,
-   * written left to right as it shows: its catchlight stays on the same side. */
-  near?: Record<string, readonly string[]>;
   /** Per open eye: the catchlight's row and the pupil's row. Without one
    * the eye is drawn as written and its pupil keeps still. */
   shine: Record<string, readonly [number, number]>;
@@ -435,139 +452,47 @@ interface FaceArt {
   mouthY?: number;
 }
 
-const FACES: Record<number, FaceArt> = {
-  [FINE.k]: {
-    eyeL: -10,
-    eyes: {
-      open: ["...EEEE", "..EYYdd", "EEYYYdd", ".EYYddd", "..YYede", "..YYele"],
-      up: ["...EEEE", "..EYYdd", "EEYYYdd", ".EYYede", "..YYele", "..YYYY."],
-      down: [".......", "...EEEE", "EEEYYdd", ".EYYddd", "..YYede", "..YYele"],
-      sleepy: [
-        ".......",
-        ".......",
-        "...EEEE",
-        "EEEYddd",
-        ".EYYede",
-        "..YYele",
-      ],
-      closed: [
-        ".......",
-        ".......",
-        ".......",
-        ".EE...E",
-        "...EEE.",
-        ".......",
-      ],
-      happy: [".......", ".......", "....E..", "...E.E.", "..E...E", "......."],
-      dizzy: [".......", "..E...E", "...E.E.", "....E..", "...E.E.", "..E...E"],
-    },
-    near: {
-      open: ["EEEE...", "YddYE..", "YddYYEE", "dddYYE.", "edeYY..", "eleYY.."],
-      up: ["EEEE...", "YddYE..", "YddYYEE", "edeYYE.", "eleYY..", ".YYYY.."],
-      down: [".......", "EEEE...", "YddYEEE", "dddYYE.", "edeYY..", "eleYY.."],
-      sleepy: [
-        ".......",
-        ".......",
-        "EEEE...",
-        "dddYEEE",
-        "edeYYE.",
-        "eleYY..",
-      ],
-    },
-    // Traced from astra's painting: a dark lash arching over the eye and
-    // flicking out at the corner, white on the outer side, the iris inside
-    // going light at the bottom, and a catchlight at the iris's top left on
-    // both eyes. The pupils stay put on a glance.
-    shine: {},
-    light: [],
-    pupil: [],
-    cheeks: [7, 8, 9],
-    blush: [6, 7, 8],
-    mouths: {
-      dot: [[0, 0, "M"]],
-      flat: [
-        [-1, 0, "M"],
-        [0, 0, "M"],
-        [1, 0, "M"],
-      ],
-      smile: [
-        [-1, 0, "M"],
-        [0, 1, "M"],
-        [1, 0, "M"],
-      ],
-      cat: [
-        [-2, 0, "M"],
-        [-1, 1, "M"],
-        [0, 0, "M"],
-        [1, 1, "M"],
-        [2, 0, "M"],
-      ],
-      o: [
-        [0, 0, "M"],
-        [-1, 1, "M"],
-        [0, 1, "Q"],
-        [1, 1, "M"],
-        [0, 2, "M"],
-      ],
-      wide: [
-        [-2, 0, "M"],
-        [-1, 0, "M"],
-        [0, 0, "M"],
-        [1, 0, "M"],
-        [2, 0, "M"],
-        [-2, 1, "M"],
-        [-1, 1, "Q"],
-        [0, 1, "Q"],
-        [1, 1, "Q"],
-        [2, 1, "M"],
-        [-1, 2, "M"],
-        [0, 2, "M"],
-        [1, 2, "M"],
-      ],
-    },
+const BIG_COARSE_FACE: FaceArt = {
+  eyeL: -6,
+  eyes: {
+    open: ["EEEEE", ".dddd", ".dEEd", ".elle", "..ee."],
+    up: ["EEEEE", ".dEEd", ".dddd", ".eeee", "..ee."],
+    down: [".....", "EEEEE", ".dEEd", ".elle", "..ee."],
+    sleepy: [".....", ".....", "EEEEE", ".dEEd", "..ee."],
+    closed: [".....", ".....", "EE..E", "..EE.", "....."],
+    happy: [".....", "..EE.", ".E..E", ".....", "....."],
+    dizzy: [".....", ".E..E", "..EE.", ".E..E", "....."],
   },
-  [COARSE.k]: {
-    eyeL: -6,
-    eyes: {
-      open: ["EEEEE", ".dddd", ".dEEd", ".elle", "..ee."],
-      up: ["EEEEE", ".dEEd", ".dddd", ".eeee", "..ee."],
-      down: [".....", "EEEEE", ".dEEd", ".elle", "..ee."],
-      sleepy: [".....", ".....", "EEEEE", ".dEEd", "..ee."],
-      closed: [".....", ".....", "EE..E", "..EE.", "....."],
-      happy: [".....", "..EE.", ".E..E", ".....", "....."],
-      dizzy: [".....", ".E..E", "..EE.", ".E..E", "....."],
-    },
-    shine: { open: [1, 2], up: [1, 1], down: [2, 2], sleepy: [3, 3] },
-    light: [[0, 0]],
-    pupil: [1, 2],
-    cheeks: [4],
-    blush: [3, 5],
-    mouths: {
-      dot: [[0, 0, "M"]],
-      flat: [[0, 0, "M"]],
-      smile: [
-        [-1, 0, "M"],
-        [0, 1, "M"],
-        [1, 0, "M"],
-      ],
-      cat: [
-        [-1, 0, "M"],
-        [0, 1, "M"],
-        [1, 0, "M"],
-      ],
-      o: [
-        [0, 0, "M"],
-        [0, 1, "M"],
-      ],
-      wide: [
-        [-1, 0, "M"],
-        [0, 0, "M"],
-        [1, 0, "M"],
-        [-1, 1, "M"],
-        [0, 1, "Q"],
-        [1, 1, "M"],
-      ],
-    },
+  shine: { open: [1, 2], up: [1, 1], down: [2, 2], sleepy: [3, 3] },
+  light: [[0, 0]],
+  pupil: [1, 2],
+  cheeks: [4],
+  blush: [3, 5],
+  mouths: {
+    dot: [[0, 0, "M"]],
+    flat: [[0, 0, "M"]],
+    smile: [
+      [-1, 0, "M"],
+      [0, 1, "M"],
+      [1, 0, "M"],
+    ],
+    cat: [
+      [-1, 0, "M"],
+      [0, 1, "M"],
+      [1, 0, "M"],
+    ],
+    o: [
+      [0, 0, "M"],
+      [0, 1, "M"],
+    ],
+    wide: [
+      [-1, 0, "M"],
+      [0, 0, "M"],
+      [1, 0, "M"],
+      [-1, 1, "M"],
+      [0, 1, "Q"],
+      [1, 1, "M"],
+    ],
   },
 };
 
@@ -851,14 +776,17 @@ const PET_FACE: FaceArt = {
   },
 };
 
-function paintFace(m: Layer, grid: Grid, look: Look, art: FaceArt) {
+function paintFace(m: Layer, b: Built, look: Look) {
+  const { grid } = b;
+  const art =
+    grid === PET ? PET_FACE : grid === FINE ? BIG_FACE : BIG_COARSE_FACE;
   const put = (c: number, r: number, v: string) => m.set(grid.idx(c, r), v);
-  const top = grid.row(art.eyeY ?? 13);
   const mouth = grid.row(art.mouthY ?? 18);
   const tall = art.pupilH ?? 1;
   const width = art.eyes.open[0].length;
   const g = Math.round(clamp(look.lx, -1, 1));
   for (const side of [-1, 1]) {
+    const top = grid.row(art.eyeY ?? 13);
     const kind =
       side < 0 && look.wink
         ? "closed"
@@ -869,23 +797,19 @@ function paintFace(m: Layer, grid: Grid, look: Look, art: FaceArt) {
               ? "down"
               : "open"
           : look.eyes;
-    const own = side > 0 ? art.near?.[kind] : undefined;
-    const rows = own ?? art.eyes[kind];
-    // The column of pattern index k on this side; the near eye mirrors,
-    // unless it has its own pattern, read left to right.
+    const rows = art.eyes[kind];
     const col = (k: number) => (side < 0 ? art.eyeL + k : -art.eyeL - k);
-    const at = own ? (k: number) => col(width - 1 - k) : col;
     for (let r = 0; r < rows.length; r += 1)
       for (let k = 1; k < width; k += 1) put(col(k), top + r, "S");
     rows.forEach((row, r) => {
       for (let k = 0; k < width; k += 1)
-        if (row[k] !== ".") put(at(k), top + r, row[k]);
+        if (row[k] !== ".") put(col(k), top + r, row[k]);
     });
     const shine = art.shine[kind];
     if (!shine) continue;
     // The pupil slides with a glance; the catchlights stay up and to the
     // left on both eyes, as the light does.
-    const left = side < 0 ? art.eyeL + 1 : -art.eyeL - (width - 1);
+    const left = col(side < 0 ? 1 : width - 1);
     const [hr, pr] = shine;
     if (g)
       for (let r = pr; r < pr + tall; r += 1) {
@@ -934,6 +858,25 @@ function solve(s: P, h: P, side: number, hint?: readonly [number, number]) {
     ? (c: P) => -Math.hypot(c.x - hint[0], c.y - hint[1])
     : (c: P) => (c.x - s.x) * side + (c.y - s.y) * 0.7;
   return { e: score(c1) >= score(c2) ? c1 : c2, h: hand };
+}
+
+/** Shared shoulder and elbow positions keep both sizes aligned with tools. */
+function poseArms(pose: Pose, idle: Girl["idle"], drop: number) {
+  const arm = (side: number, target?: Hand) => {
+    // Resting hands go on the edge of a perch, or in the lap on the ground.
+    const hand =
+      target ??
+      (pose.sit
+        ? pose.perch
+          ? { x: CX + side * 6.4, y: 27.4 + SIT }
+          : { x: CX + side * 1.6, y: 27.2 + SIT, front: true }
+        : side > 0
+          ? idle.near
+          : idle.far);
+    const s = { x: CX + side * SH_X, y: SH_Y + drop };
+    return { s, hand, ...solve(s, hand, side, hand.elbow) };
+  };
+  return [arm(-1, pose.far), arm(1, pose.near)];
 }
 
 function armLayers(grid: Grid, st: ArmStyle, s: P, e: P, h: P, open: boolean) {
@@ -985,6 +928,8 @@ export interface Pose {
   legs?: readonly [number, number];
   tail?: number;
   look?: Look;
+  /** Small crew portraits type facing forward, with the keys below both hands. */
+  typing?: { lap: boolean; tap: -1 | 0 | 1 };
   near?: Hand;
   far?: Hand;
   /** Held things behind the hair and the hands: a book. */
@@ -1007,8 +952,9 @@ export function hardHat(c: {
   light: string;
   shade: string;
 }): Prop {
-  return prop(
-    (x, y) => {
+  return {
+    kind: "hardHat",
+    s: (x, y) => {
       const d = x - CX;
       if (y >= 5.0 && y <= 6.4 && Math.abs(d) <= 10.2)
         return y > 5.8 ? c.shade : c.color;
@@ -1018,8 +964,8 @@ export function hardHat(c: {
       }
       return null;
     },
-    [CX - 11, -2, CX + 11, 7],
-  );
+    box: [CX - 11, -2, CX + 11, 7],
+  };
 }
 
 interface Composed {
@@ -1031,8 +977,8 @@ interface Composed {
   bottom: number;
 }
 
-// What lies over what; a line goes on the lower of two touching parts when
-// either is an arm or a held thing and their colors would run together.
+// A limb or prop gets a line on the lower of two touching parts. On the
+// larger art only similar colors need that line.
 const Z = {
   back: 1,
   armBack: 2,
@@ -1059,13 +1005,8 @@ function rgbOf(color: string): [number, number, number] {
   return [r, g, b];
 }
 
-function compose(
-  client: ClientType,
-  grid: Grid,
-  pose: Pose,
-  big: boolean,
-): Composed {
-  const b = build(client, grid, big);
+function compose(client: ClientType, grid: Grid, pose: Pose): Composed {
+  const b = build(client, grid);
   const g = b.girl;
   const size = grid.w * grid.h;
   const v: Array<string | null> = Array.from({ length: size }, () => null);
@@ -1109,33 +1050,15 @@ function compose(
   const sway = clamp(Math.round(pose.sway ?? 0), -1, 1);
 
   const perch = sit && Boolean(pose.perch);
-  // Perched on a window, her hands rest on its edge beside her; sitting on
-  // the ground, in her lap.
-  const rest = (side: number): Hand =>
-    perch
-      ? { x: CX + side * 6.4, y: 27.4 + SIT }
-      : sit
-        ? { x: CX + side * 1.6, y: 27.2 + SIT, front: true }
-        : side > 0
-          ? g.idle.near
-          : g.idle.far;
-  const arms = (
-    [
-      [pose.far ?? rest(-1), -1],
-      [pose.near ?? rest(1), 1],
-    ] as const
-  ).map(([hand, side]) => {
-    // The shoulders go where the dropped torso puts them.
-    const s = { x: CX + side * SH_X, y: SH_Y + drop / grid.k };
-    const { e, h } = solve(s, hand, side, hand.elbow);
-    return {
+  const arms = poseArms(pose, g.idle, drop / grid.k).map(
+    ({ s, e, h, hand }, i) => ({
       hand,
       h,
       // The near arm lies a hair over the far one.
-      over: side > 0 ? 0.5 : 0,
+      over: i * 0.5,
       ...armLayers(grid, g.arm, s, e, h, Boolean(hand.open)),
-    };
-  });
+    }),
+  );
 
   // Sitting on the floor, long hair lies on it.
   const floor = sit && !perch ? grid.row(FOOT) : Infinity;
@@ -1156,12 +1079,7 @@ function compose(
   // The head: face cells are face, the rest is hair.
   const raw = headOf(b, sway);
   const head = new Map(raw);
-  paintFace(
-    head,
-    grid,
-    pose.look ?? plainLook(),
-    grid === PET ? PET_FACE : big && grid === FINE ? BIG_FACE : FACES[grid.k],
-  );
+  paintFace(head, b, pose.look ?? plainLook());
   blit(head, lean, drop + nod, (i) => {
     const r = raw.get(i);
     return !r || r === "S" || r === "Z" ? Z.face : Z.hair;
@@ -1221,7 +1139,7 @@ function compose(
         .padStart(2, "0");
     return `#${m(r1, r2)}${m(g1, g2)}${m(b1, b2)}`;
   };
-  for (const i of line) v[i] = big ? soft(v[i]!) : "k";
+  for (const i of line) v[i] = soft(v[i]!);
   // Hair touching the outside gets its dark shade, then an outline goes round.
   const solid = (c: number, r: number) =>
     grid.has(c, r) && v[grid.idx(c, r)] !== null;
@@ -1257,7 +1175,6 @@ function compose(
       edge.push(i);
   }
   const ink = edge.map((i) => {
-    if (!big) return "K";
     // The darkest thing it edges.
     let best = "K";
     let lum = Infinity;
@@ -1318,7 +1235,7 @@ function keyOf(pose: Pose): string {
     pose.nod ?? 0,
     pose.lean ?? 0,
     pose.sway ?? 0,
-    (pose.legs ?? [0, 0]).join(","),
+    pose.legs?.join(",") ?? "",
     pose.tail ?? 0,
     l.eyes,
     Math.round(l.lx),
@@ -1338,14 +1255,13 @@ function composed(
   client: ClientType,
   grid: Grid,
   pose: Pose,
-  big: boolean,
 ): Composed {
   let cache = caches.get(palette);
   if (!cache) caches.set(palette, (cache = new Map()));
-  const key = `${client}|${grid.k}|${big ? "big|" : ""}${keyOf(pose)}`;
+  const key = `${client}|${grid.k}|${keyOf(pose)}`;
   let c = cache.get(key);
   if (!c) {
-    c = compose(client, grid, pose, big);
+    c = compose(client, grid, pose);
     cache.set(key, c);
     if (cache.size > 900)
       for (const k of cache.keys()) {
@@ -1383,11 +1299,15 @@ export function drawGirl(
   pose: Pose,
   lie = false,
 ): { near: [number, number]; far: [number, number] } {
-  const grid = gridFor(scale);
-  const c = composed(pen.palette, client, grid, pose, scale >= BIG);
+  const art = ARTS[client]!;
+  const big = scale >= BIG && !!art.big;
+  const grid = gridFor(scale, pen.m, big);
   const f = face > 0 ? 1 : -1;
+  const key = `girl|${client}|${scale}|${grid.k}|${f}|${lie ? 1 : 0}|${keyOf(pose)}`;
+  if (!big)
+    return drawMini(pen, art.small, grid, cx, fy, scale, f, pose, lie, key);
   const u = scale / grid.k;
-  const key = `girl|${client}|${scale}|${f}|${lie ? 1 : 0}|${keyOf(pose)}`;
+  const c = composed(pen.palette, client, grid, pose);
   // Lying, rows run along the floor and columns stack up, squashed to half
   // pixels.
   const flat = Math.max(0.5, Math.round(u * 1.24) / 2);
@@ -1420,6 +1340,223 @@ export function drawGirl(
   return {
     near: unitPx(cx, fy, scale, f, c.hands.near.x, c.hands.near.y),
     far: unitPx(cx, fy, scale, f, c.hands.far.x, c.hands.far.y),
+  };
+}
+
+// Front view of the keyboard, in twentieths of a unit from the top row.
+const KEY_Y = 27.3;
+const KEY_X = 2.1;
+const keyboard: TracePath[] = [
+  { ink: "console", d: "M-109 -6H109V3H118V67H109V76H-109V67H-118V3H-109Z" },
+  { ink: "steel", d: "M-108 4H108V53H-108Z" },
+  {
+    ink: "keys",
+    d: "M-106 4h18v17h-18ZM-78 4h18v17h-18ZM-22 4h16v17h-16ZM6 4h16v17H6ZM60 4h18v17H60ZM88 4h18v17H88Z",
+  },
+  {
+    ink: "keys",
+    d: "M-106 32h18v13h-18ZM-78 32h18v13h-18ZM-50 32H50V45H-50ZM60 32h18v13H60ZM88 32h18v13H88Z",
+  },
+  { ink: "slate", d: "M-107 54H107V65H-107Z" },
+];
+const keyUp: TracePath[] = [{ ink: "paper", d: "M-10 3H10V20H-10Z" }];
+const keyDown: TracePath[] = [{ ink: "screenOn", d: "M-12 13H12V30H-12Z" }];
+const laptopLid: TracePath[] = [
+  { ink: "console", d: "M-99 24H99V32H108V90H124V102H-124V90H-108V32H-99Z" },
+  { ink: "paleLight", d: "M-97 35H97V85H-97Z" },
+  { ink: "panel", d: "M-97 71H97V85H-97Z" },
+  { ink: "paper", d: "M-20 45H-6V51H6V45H20V61H12V68H5V74H-5V68H-12V61H-20Z" },
+  { ink: "slate", d: "M-114 90H114V96H-114Z" },
+];
+
+/** Small portraits are traced in a front view. Only breathing moves the head
+ * relative to the body. Looking around moves the two eyes together. */
+function drawMini(
+  pen: Pen,
+  art: Portrait,
+  grid: Grid,
+  cx: number,
+  fy: number,
+  scale: number,
+  f: number,
+  pose: Pose,
+  lie: boolean,
+  key: string,
+) {
+  const { parts, pal, idle } = art;
+  const look = pose.look ?? plainLook();
+  const drop = pose.sit ? SIT : 0;
+  const nod = (pose.nod ?? 0) / FINE.k;
+  const headY = drop + nod;
+  const { typing } = pose;
+  const atRest = !pose.sit && !pose.near && !pose.far;
+  const perch = pose.sit && pose.perch;
+  const arms = atRest || typing ? [] : poseArms(pose, idle, drop);
+  const tapY = (side: number) =>
+    typing?.tap === side ? 0 : typing?.tap ? -1.2 : -0.65;
+  const inFront = (hand: Hand) => hand.front || hand.open;
+  const box: Box = lie
+    ? [-22 * scale, -24 * scale, 22 * scale, scale]
+    : [-20 * scale, -37 * scale, 20 * scale, (perch ? 5 : 2) * scale];
+  pen.stamp(key, cx, fy, box, (p) => {
+    const trace = (
+      part: readonly TracePath[],
+      paint: TracePalette,
+      k: number,
+      dx: number,
+      dy: number,
+      clip?: TraceClip,
+    ) => {
+      p.trace(
+        part,
+        paint,
+        lie
+          ? [
+              0,
+              f * k * 0.62,
+              -f * k,
+              0,
+              -f * (dy + (scale * FOOT) / 2),
+              (f * dx - 14 * scale) * 0.62,
+            ]
+          : [f * k, 0, 0, k, f * dx, dy],
+        clip,
+      );
+    };
+    // Coordinates in the drawing are relative to her center and soles.
+    const k = (FOOT / art.height) * scale;
+    const put = (name: string, x = 0, y = drop, clip?: TraceClip) => {
+      const part = parts[name];
+      if (part)
+        trace(
+          part,
+          art.paint,
+          k,
+          x * scale - art.cx * k,
+          y * scale - art.bottom * k,
+          clip,
+        );
+    };
+    // The scene's tools and the hands moving with them stay on the pose grid.
+    const cells = (layer: Layer, x = 0, y = 0) => {
+      const colors = new Map<string, number[][]>();
+      const edge = new Set<number>();
+      const u = scale / grid.k;
+      const paintCell = (i: number, ink: string) => {
+        const px = f * (grid.cOf(i) * u + x * scale) - u / 2;
+        const py = grid.rOf(i) * u + y * scale;
+        let list = colors.get(ink);
+        if (!list) colors.set(ink, (list = []));
+        list.push(
+          lie
+            ? [
+                -f * (py + (scale * FOOT) / 2 + u),
+                (px - 14 * scale) * 0.62,
+                u,
+                u * 0.62,
+              ]
+            : [px, py, u, u],
+        );
+      };
+      for (const i of layer.keys())
+        for (const j of [i - 1, i + 1, i - grid.w, i + grid.w])
+          if (!layer.has(j)) edge.add(j);
+      for (const j of edge) paintCell(j, pal.K);
+      for (const [i, ink] of layer) paintCell(i, pal[ink] ?? ink);
+      for (const [ink, rects] of colors) p.rectsOf(ink, rects);
+    };
+    const props = (list?: readonly Prop[], x = 0, y = 0) => {
+      for (const item of list ?? []) cells(grid.sample(item.s, item.box), x, y);
+    };
+    const drawArm = (a: (typeof arms)[number]) => {
+      const { sleeve, palm } = armLayers(
+        grid,
+        art.arm,
+        a.s,
+        a.e,
+        a.h,
+        !!a.hand.open,
+      );
+      for (const [i, v] of palm) sleeve.set(i, v);
+      cells(sleeve);
+    };
+
+    put("tail", (pose.sway ?? 0) / FINE.k, drop - (pose.tail ?? 0) / FINE.k);
+    for (const a of arms) if (a.hand.back) drawArm(a);
+    if (!pose.sit || perch) {
+      const [far, near] = pose.legs ?? [0, 0];
+      put("farLeg", 0, drop - far);
+      put("nearLeg", 0, drop - near);
+    }
+    put("back");
+    put("body");
+    if (!atRest) put("work");
+    if (pose.sit && !perch) put("sit", 0, 0);
+    if (typing) {
+      const keys = (part: TracePath[], x = 0) =>
+        trace(part, pen.palette, scale / 20, x * scale, (KEY_Y - FOOT) * scale);
+      put("typeSleeves");
+      keys(keyboard);
+      keys(typing.tap === -1 ? keyDown : keyUp, -KEY_X);
+      keys(typing.tap === 1 ? keyDown : keyUp, KEY_X);
+      put("farTap", 0, drop + tapY(-1));
+      put("nearTap", 0, drop + tapY(1));
+      if (typing.lap) keys(laptopLid);
+    }
+    props(pose.props);
+    for (const a of arms) if (!a.hand.back && !inFront(a.hand)) drawArm(a);
+
+    const head = (name: string) => put(name, 0, headY);
+    const hat =
+      !lie && pose.onHead?.[0]?.kind === "hardHat" ? art.hardHat : undefined;
+    const top = headY * scale - art.bottom * k;
+    // Tuck the curl above row 85 under the shell. Both masks travel with the head.
+    put("head", 0, headY, hat ? { top: top + 85 * k } : undefined);
+    for (const side of ["far", "near"]) {
+      const eyes = side === "far" && look.wink ? "closed" : look.eyes;
+      const shape =
+        eyes === "open"
+          ? "Eye"
+          : eyes === "happy"
+            ? "Happy"
+            : eyes === "dizzy"
+              ? "Dizzy"
+              : "Closed";
+      if (eyes === "open") {
+        // Move the original eye drawings together, keeping the gaze level.
+        put(
+          side + shape,
+          clamp(look.lx, -1, 1) * 0.15,
+          headY + clamp(look.ly, -1, 1) * 0.16,
+        );
+      } else head(side + shape);
+    }
+    if (look.blush > 0.5) head("blush");
+    const mouth = atRest && look.mouth === "dot" ? idle.mouth : look.mouth;
+    head(mouth === "cat" ? "smile" : mouth);
+    if (hat) {
+      p.trace(
+        hatArt.paths,
+        { ...hatArt.paint, ink: pal.K },
+        [f * k * hat.scaleX, 0, 0, k, 0, top + hat.y * k],
+        hat.halfWidth ? { halfWidth: hat.halfWidth * k } : undefined,
+      );
+      put("head", 0, headY, hat.front);
+    } else props(pose.onHead, 0, headY);
+    props(pose.held);
+    if (atRest) put("arms");
+    for (const a of arms) if (!a.hand.back && inFront(a.hand)) drawArm(a);
+    props(pose.over);
+  });
+  const point = ({ x, y }: P) => unitPx(cx, fy, scale, f, x, y);
+  if (typing)
+    return {
+      far: point({ x: CX - KEY_X, y: KEY_Y - 0.65 + tapY(-1) }),
+      near: point({ x: CX + KEY_X, y: KEY_Y - 0.65 + tapY(1) }),
+    };
+  return {
+    far: point(arms[0]?.h ?? idle.far),
+    near: point(arms[1]?.h ?? idle.near),
   };
 }
 

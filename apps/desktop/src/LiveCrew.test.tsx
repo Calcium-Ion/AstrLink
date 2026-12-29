@@ -131,6 +131,17 @@ describe("LiveCrew", () => {
     rate: container.querySelector('[data-slot="live-crew-rate"]')?.textContent,
   });
 
+  it("shortens only the DeepSeek Harness crew label", async () => {
+    const setWords = vi.spyOn(CrewEngine.prototype, "setWords");
+    await mount();
+    const { name } = setWords.mock.calls[0][0];
+    expect(name("deepseek_harness")).toBe("dsh");
+    expect(name("claude_code")).toBe("Claude Code");
+    expect(name("gemini_cli")).toBe("Gemini CLI");
+    expect(name("antigravity")).toBe("Antigravity");
+    expect(name("codex")).toBe("Codex");
+  });
+
   it("opens with everyone already at work", async () => {
     await mount();
     await answer(
