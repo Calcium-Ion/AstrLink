@@ -129,6 +129,11 @@ func TestExaPageFailureNamesTheReason(t *testing.T) {
 			"page extraction failed",
 		},
 		{
+			"unsafe error text", "open",
+			[]any{Object{"status": "error", "error": Object{"tag": "error with private details"}}},
+			"page extraction failed",
+		},
+		{
 			"open with omitted status and error tag", "open",
 			[]any{Object{"id": "https://example.com/gone", "error": Object{"tag": "CRAWL_TIMEOUT"}}},
 			"page extraction failed: CRAWL_TIMEOUT",
@@ -185,36 +190,6 @@ func TestExternalUserLocationRejection(t *testing.T) {
 	}
 }
 
-func TestExaHostMatching(t *testing.T) {
-	for base, want := range map[string]string{
-		"https://api.exa.ai":        "https://api.exa.ai",
-		"https://api.exa.ai/":       "https://api.exa.ai",
-		"https://api.exa.ai/search": "https://api.exa.ai",
-		"https://API.EXA.AI:443/v1": "https://API.EXA.AI:443",
-		"https://api.eu.exa.ai":     "https://api.eu.exa.ai",
-		"http://api.exa.ai":         "https://api.exa.ai",
-		"http://api.exa.ai/search":  "https://api.exa.ai",
-		"http://api.eu.exa.ai":      "https://api.eu.exa.ai",
-	} {
-		if got, ok := exaSearchRoot(base); !ok || got != want {
-			t.Fatalf("%s -> %q %v", base, got, ok)
-		}
-	}
-	for _, base := range []string{
-		"https://api.exa.ai.evil.com",
-		"https://xapi.exa.ai",
-		"https://exa.ai",
-		"https://proxy.example/api.exa.ai",
-		"https://api.tavily.com",
-		"ftp://api.exa.ai",
-		"http://api.exa.ai:8080",
-	} {
-		if _, ok := exaSearchRoot(base); ok {
-			t.Fatalf("%s wrongly detected", base)
-		}
-	}
-}
-
 func TestDeepSeekSearchBackend(t *testing.T) {
 	var searchBody, fetchBody Object
 	executor := Executor{Secrets: testSecrets{}, Client: testClient(t, func(r *http.Request) Object {
@@ -265,7 +240,7 @@ func TestDeepSeekSearchURLCompletion(t *testing.T) {
 			t.Fatalf("%s -> %s", base, got)
 		}
 	}
-	if deepSeekSearchBase("https://tools.example/v1") {
+	if deepSeekSearchHost("tools.example") {
 		t.Fatal("non-DeepSeek backend treated as DeepSeek")
 	}
 }
@@ -326,14 +301,96 @@ func TestDeepSeekDomainFilters(t *testing.T) {
 }
 
 func TestDeepSeekHostMatching(t *testing.T) {
-	for _, base := range []string{"https://api.deepseek.com", "https://API.DEEPSEEK.COM/v1", "https://api.deepseek.com:443/v1/tools"} {
-		if !deepSeekSearchBase(base) {
-			t.Fatalf("%s not detected", base)
-		}
+	for _, base := range []string{"https://api.deepseek.com", "https://API.DEEPSEEK.COM/v1", "https://api.deepseek.com:443/v1/tools", "https://eu.api.deepseek.com"} {
+		t.Run(base, func(t *testing.T) {
+			executor := Executor{Secrets: testSecrets{}, Client: testClient(t, func(r *http.Request) Object {
+				if r.URL.Path != "/v1/tools/search" || decode(t, readBody(t, r))["need_content"] != true {
+					t.Fatalf("unexpected DeepSeek request %s", r.URL)
+				}
+				return Object{"results": []any{}}
+			})}
+			_, err := executor.Execute(t.Context(), contract.BuiltinTool{Enabled: true, Backend: "external", BaseURL: base}, Invocation{Kind: "web_search", Arguments: Object{"query": "fact"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
-	for _, base := range []string{"https://api.deepseek.com.evil.com", "https://xapi.deepseek.com", "https://api.tavily.com"} {
-		if deepSeekSearchBase(base) {
-			t.Fatalf("%s wrongly detected", base)
-		}
+}
+
+func TestExaFinalRequest(t *testing.T) {
+	for _, tc := range []struct{ base, want string }{
+		{"https://API.EXA.AI:443/v1", "https://API.EXA.AI:443/search"},
+		{"https://api.exa.ai/", "https://api.exa.ai/search"},
+		{"http://api.eu.exa.ai", "https://api.eu.exa.ai/search"},
+		{"http://api.exa.ai:80/v1", "https://api.exa.ai/search"},
+		{"http://api.eu.exa.ai:443/contents", "https://api.eu.exa.ai:443/search"},
+		{"http://api.exa.ai:8080", "https://api.exa.ai:8080/search"},
+		{"https://api.eu.exa.ai/search", "https://api.eu.exa.ai/search"},
+	} {
+		t.Run(tc.base, func(t *testing.T) {
+			executor := Executor{Secrets: testSecrets{}, Client: testClient(t, func(r *http.Request) Object {
+				body := decode(t, readBody(t, r))
+				if r.Method != http.MethodPost || r.URL.String() != tc.want || body["type"] != "auto" || r.Header.Get("X-API-Key") != "" {
+					t.Fatalf("unexpected Exa request %s %s %v", r.Method, r.URL, body)
+				}
+				return Object{"results": []any{}}
+			})}
+			_, err := executor.Execute(t.Context(), contract.BuiltinTool{Enabled: true, Backend: "external", BaseURL: tc.base}, Invocation{Kind: "web_search", Arguments: Object{"query": "fact"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestCustomSearchURLsKeepTavilyProtocol(t *testing.T) {
+	for _, base := range []string{"https://api.deepseek.com.example", "https://xapi.deepseek.com", "https://api.exa.ai.example", "https://xapi.exa.ai", "https://exa.ai", "https://proxy.example/api.exa.ai", "https://api.tavily.com"} {
+		t.Run(base, func(t *testing.T) {
+			executor := Executor{Secrets: testSecrets{}, Client: testClient(t, func(r *http.Request) Object {
+				body := decode(t, readBody(t, r))
+				if r.URL.String() != base+"/search" || body["search_depth"] != "basic" || r.Header.Get("X-API-Key") != "" {
+					t.Fatalf("unexpected Tavily request %s %v", r.URL, body)
+				}
+				return Object{"results": []any{}}
+			})}
+			_, err := executor.Execute(t.Context(), contract.BuiltinTool{Enabled: true, Backend: "external", BaseURL: base}, Invocation{Kind: "web_search", Arguments: Object{"query": "fact"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestFindInPagePreservesLiteralAndUnicodeContext(t *testing.T) {
+	content := strings.Repeat("K", 400) + "Proof[0]." + strings.Repeat("文", 300)
+	got, err := findInPage(content, "proof[0].")
+	if err != nil || !strings.Contains(got, "Proof[0].") || !strings.Contains(content, got) || strings.ContainsRune(got, '\uFFFD') {
+		t.Fatalf("excerpt %q: %v", got, err)
+	}
+}
+
+func TestExaPageRequiresText(t *testing.T) {
+	config := contract.BuiltinTool{Enabled: true, Backend: "external", BaseURL: "https://api.exa.ai"}
+	for _, action := range []string{"open", "find"} {
+		t.Run(action, func(t *testing.T) {
+			executor := Executor{Secrets: testSecrets{}, Client: testClient(t, func(*http.Request) Object {
+				return Object{"results": []any{Object{"url": "https://example.com/page", "text": "  ", "highlights": []any{"snippet only"}}}}
+			})}
+			_, err := executor.Execute(t.Context(), config, Invocation{Kind: "web_search", Arguments: Object{"action": action, "url": "https://example.com/page", "pattern": "fact"}})
+			if err == nil || !strings.Contains(err.Error(), "no usable content") {
+				t.Fatalf("empty page: %v", err)
+			}
+		})
+	}
+}
+
+func TestExternalSearchValidatesFindBeforeFetching(t *testing.T) {
+	executor := Executor{Secrets: testSecrets{}, Client: testClient(t, func(*http.Request) Object {
+		t.Fatal("unexpected fetch with no pattern")
+		return nil
+	})}
+	_, err := executor.Execute(t.Context(), toolConfig(), Invocation{Kind: "web_search", Arguments: Object{"action": "find", "url": "https://example.com/page"}})
+	if err == nil || !strings.Contains(err.Error(), "pattern") {
+		t.Fatalf("missing pattern: %v", err)
 	}
 }

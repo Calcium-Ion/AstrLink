@@ -239,6 +239,29 @@ func searchOutput(t *testing.T, response *httptest.ResponseRecorder) string {
 	return output
 }
 
+func TestCodexSearchCacheSettings(t *testing.T) {
+	for _, tc := range []struct {
+		settings string
+		want     any
+	}{
+		{`{}`, nil},
+		{`{"external_web_access":null}`, nil},
+		{`{"external_web_access":true}`, true},
+		{`{"external_web_access":false}`, false},
+		{`{"external_web_access":"cached"}`, false},
+		{`{"indexed_web_access":true}`, false},
+		{`{"indexed_web_access":true,"external_web_access":true}`, false},
+	} {
+		var settings searchSettings
+		if err := json.Unmarshal([]byte(tc.settings), &settings); err != nil {
+			t.Fatal(err)
+		}
+		if got := searchOptions(settings)["external_web_access"]; got != tc.want {
+			t.Errorf("%s: external_web_access = %v, want %v", tc.settings, got, tc.want)
+		}
+	}
+}
+
 func TestCodexSearchUsesBuiltinWebSearch(t *testing.T) {
 	var searches, extracts atomic.Int32
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

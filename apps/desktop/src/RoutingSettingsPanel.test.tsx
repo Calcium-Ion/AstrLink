@@ -2212,7 +2212,7 @@ describe("shared global recovery settings", () => {
       builtin_tools: { web_search: providerSearch, image_generation: images },
     });
     // An invalid URL stays in its own draft and cannot block another backend.
-    await choose("网页搜索执行方", "Exa、Tavily 或 DeepSeek API");
+    await choose("网页搜索执行方", "外部搜索 API");
     const invalidUrl = container.querySelector<HTMLInputElement>(
       'input[aria-label="网页搜索 API 地址"]',
     )!;
@@ -2234,14 +2234,14 @@ describe("shared global recovery settings", () => {
     expect(bridge.updateRoutingSettings).toHaveBeenLastCalledWith({
       builtin_tools: { web_search: search, image_generation: images },
     });
-    await choose("网页搜索执行方", "Exa、Tavily 或 DeepSeek API");
+    await choose("网页搜索执行方", "外部搜索 API");
     expect(
       container.querySelector<HTMLInputElement>(
         'input[aria-label="网页搜索 API 地址"]',
       )!.value,
     ).toBe("https://");
 
-    await choose("网页搜索执行方", "Exa、Tavily 或 DeepSeek API");
+    await choose("网页搜索执行方", "外部搜索 API");
     const url = container.querySelector<HTMLInputElement>(
       'input[aria-label="网页搜索 API 地址"]',
     )!;

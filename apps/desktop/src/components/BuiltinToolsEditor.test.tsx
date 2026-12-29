@@ -133,6 +133,43 @@ async function enter(label: string, value: string) {
   );
 }
 
+it("shows the external search endpoints on demand without selecting one", async () => {
+  const changed = vi.fn();
+  await act(async () =>
+    root.render(
+      <BuiltinToolsEditor
+        value={{
+          ...defaultBuiltinTools(),
+          web_search: { backend: "external", enabled: false },
+        }}
+        services={[]}
+        disabled={false}
+        onChange={changed}
+      />,
+    ),
+  );
+  const address = container.querySelector<HTMLInputElement>(
+    'input[aria-label="网页搜索 API 地址"]',
+  )!;
+  expect(address.value).toBe("");
+  expect(address.placeholder).toBe("https://api.tavily.com");
+  const help = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="web_search 映射说明"]',
+  )!;
+  await act(async () => help.click());
+  const hint = document.querySelector('[role="dialog"]')?.textContent;
+  for (const name of [
+    "api.exa.ai",
+    "api.eu.exa.ai",
+    "api.deepseek.com",
+    "Tavily",
+  ])
+    expect(hint).toContain(name);
+  await act(async () => help.click());
+  await settleClosedLayer();
+  expect(changed).not.toHaveBeenCalled();
+});
+
 it("separates the provider Images API from a chat model executing the tool", async () => {
   const responses = { protocol: "openai.responses", mode: "native" as const };
   const services: RoutableService[] = [
@@ -357,7 +394,7 @@ it("offers Codex subscriptions and New API for the provider search API", async (
     model: "gpt-5.6-sol",
   });
 
-  await choose("网页搜索执行方", "Exa、Tavily 或 DeepSeek API");
+  await choose("网页搜索执行方", "外部搜索 API");
   expect(latest?.web_search).toEqual({
     enabled: true,
     backend: "external",
@@ -387,7 +424,7 @@ it("offers Codex subscriptions and New API for the provider search API", async (
     service_id: "codex_team",
     model: "gpt-5.6-sol",
   });
-  await choose("网页搜索执行方", "Exa、Tavily 或 DeepSeek API");
+  await choose("网页搜索执行方", "外部搜索 API");
   expect(latest?.web_search).toEqual({
     enabled: true,
     backend: "external",
@@ -410,7 +447,7 @@ it("offers Codex subscriptions and New API for the provider search API", async (
   );
   await choose("网页搜索执行方", "提供商的搜索 API");
   expect(latest?.web_search.enabled).toBe(false);
-  await choose("网页搜索执行方", "Exa、Tavily 或 DeepSeek API");
+  await choose("网页搜索执行方", "外部搜索 API");
   await act(async () => root.render(<Editor services={[services[2]!]} />));
   await choose("网页搜索执行方", "提供商的搜索 API");
   expect(latest?.web_search).toEqual({
@@ -500,7 +537,7 @@ it("passes on typed values only when committed and flags an incomplete tool", as
   expect(field("网页搜索执行模型").value).toBe("gpt-5.6-sol");
   expect(warning()).toBeUndefined();
 
-  await choose("网页搜索执行方", "Exa、Tavily 或 DeepSeek API");
+  await choose("网页搜索执行方", "外部搜索 API");
   await settleClosedLayer();
   const calls = changed.mock.calls.length;
   await type(field("网页搜索 API 地址"), "https://api.tav");

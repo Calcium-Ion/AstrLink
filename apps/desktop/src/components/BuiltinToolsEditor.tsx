@@ -363,7 +363,10 @@ function ToolEditor({
                         value: "upstream",
                         label: t("builtinTools.upstream", { tool: kind }),
                       },
-                      { value: "external", label: t("builtinTools.tavily") },
+                      {
+                        value: "external",
+                        label: t("builtinTools.externalSearch"),
+                      },
                     ]
                   : [
                       {
@@ -426,7 +429,7 @@ function ToolEditor({
                   onCommit={(base_url) => change({ base_url })}
                   placeholder={
                     kind === "web_search"
-                      ? "https://api.exa.ai"
+                      ? "https://api.tavily.com"
                       : "https://api.openai.com/v1"
                   }
                 />
