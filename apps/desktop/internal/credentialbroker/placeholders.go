@@ -12,13 +12,15 @@ import (
 	"github.com/QuantumNous/astrlink/desktop/internal/agentinput"
 )
 
+var inputMarkerName = contract.PrivacyTokenName("custom_input")
+
 // Use the gateway's marker format, but never register these mappings with
 // its general response/tool restoration path. A reviewed destination may
 // consume a marker once, in the originating agent session.
 func newInputMarker() string {
 	var nonce [contract.PrivacyTokenHexLength / 2]byte
 	rand.Read(nonce[:])
-	return contract.PrivacyToken("<PRIVATE_CUSTOM_INPUT>", hex.EncodeToString(nonce[:]))
+	return contract.PrivacyToken("<"+inputMarkerName+">", hex.EncodeToString(nonce[:]))
 }
 
 func inputScope(base cacheScope, field agentinput.Field) cacheScope {

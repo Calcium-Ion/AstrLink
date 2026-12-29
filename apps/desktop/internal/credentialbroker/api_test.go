@@ -109,6 +109,26 @@ func TestAPIWrite(t *testing.T) {
 	}
 }
 
+func TestAPIKeepsPolicyMarkersLiteralInToolOutput(t *testing.T) {
+	b := &Broker{}
+	_, send := apiFixture(t, b)
+	b.present = func(_ context.Context, _ BrokerApproval, review Review) {
+		go func() { _ = review.Decide(BrokerAnswer{Source: "manual", Secret: "test-token"}) }()
+	}
+	b.transport = apiTransport(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"value":"sensitive"}`))}, nil
+	})
+	const marker = "<SECRET_0123456789abcdef>"
+	b.inspect = func(_ context.Context, body []byte) ([]byte, error) {
+		return bytes.ReplaceAll(body, []byte("sensitive"), []byte(marker)), nil
+	}
+	w := send(`{"method":"GET","path":"/bearer/api.example.com/v1/report","reason":"Check report"}`, inputSession, nil)
+	// The agent forwards the actual tool output as text, without decoding the inner JSON.
+	if w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"status":200,"body":{"value":"`+marker+`"}}` {
+		t.Fatalf("policy marker changed in the tool result: %d %s", w.Code, w.Body.String())
+	}
+}
+
 func TestAPIPlaceholders(t *testing.T) {
 	b := &Broker{}
 	scope, send := apiFixture(t, b)

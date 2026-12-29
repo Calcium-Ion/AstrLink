@@ -163,3 +163,26 @@ func TestLocalInputTokenIsRecognized(t *testing.T) {
 		t.Fatal("desktop input marker must survive gateway filtering")
 	}
 }
+
+func TestPrivateInputToolReplayKeepsMarkersAndRedactsNewValues(t *testing.T) {
+	policy := tokenPolicy()
+	policy.RegexSource = contract.PolicyRegexSourceCustom
+	policy.CustomRegexRules = []contract.PolicyRegexRule{{Kind: string(KindCommonSecret), Pattern: `[0-9a-f]{16}`}}
+	engine := mustTestEngine(t)
+	const suffix = "0123456789abcdef"
+	const output = `{"status":200,"body":{"value":"<SECRET_` + suffix + `>","ref":"<PRIVATE_CUSTOM_INPUT_` + suffix + `>","next":"` + suffix + `"}}`
+	// The client embeds the serialized tool result as a string in the next request.
+	text, err := json.Marshal(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := []byte(`{"input":[{"type":"function_call_output","call_id":"call_test","output":` + string(text) + `}]}`)
+	first, err := engine.Inspect(t.Context(), policy, contract.ProtocolOpenAIResponses, body)
+	if err != nil || len(first.Redactions) != 1 || first.Redactions[0].Value != suffix || len(first.SuppressedFindings) != 2 {
+		t.Fatalf("expected only the standalone value to be redacted: %#v %v", first, err)
+	}
+	again, err := engine.Inspect(t.Context(), policy, contract.ProtocolOpenAIResponses, first.Body)
+	if err != nil || again.Decision != DecisionAllow || len(again.Redactions) != 0 || len(again.SuppressedFindings) != 3 {
+		t.Fatalf("tool replay changed a marker: %#v %v", again, err)
+	}
+}

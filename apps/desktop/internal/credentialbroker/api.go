@@ -218,8 +218,12 @@ func (b *Broker) serveAPI(ctx context.Context, w http.ResponseWriter, raw []byte
 	}
 	defer clear(body)
 	if ctx.Err() == nil {
+		// The agent replays this JSON as tool text. Keep the angle brackets
+		// literal so Core can recognize markers on the next inspection.
+		enc := json.NewEncoder(w)
+		enc.SetEscapeHTML(false)
 		// Always include an upstream status, including 204 with no JSON.
-		_ = json.NewEncoder(w).Encode(struct {
+		_ = enc.Encode(struct {
 			Status int             `json:"status"`
 			Body   json.RawMessage `json:"body"`
 		}{status, body})

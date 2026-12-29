@@ -357,13 +357,7 @@ func isTokenPlaceholderSpan(text string, start, end int) bool {
 	if body, ok := markerBody(marker); ok {
 		name = body[:len(body)-placeholderTokenHexLength-1]
 	}
-	for _, kind := range contract.PrivacyKinds() {
-		base := replacementFor(Kind(kind))
-		if name == base[1:len(base)-1] {
-			return true
-		}
-	}
-	return customMarkerName(name)
+	return contract.ValidPrivacyTokenName(name)
 }
 
 func isReservedInvalidHost(host string) bool {

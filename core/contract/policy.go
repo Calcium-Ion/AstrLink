@@ -64,6 +64,41 @@ const (
 // PrivacyTokenHexLength is shared by gateway and locally held input markers.
 const PrivacyTokenHexLength = 16
 
+// PrivacyTokenName is the part before the hex suffix, without angle brackets.
+func PrivacyTokenName(kind string) string {
+	switch CanonicalKind(kind) {
+	case CanonicalKindCommonSecret:
+		return "SECRET"
+	case CanonicalKindAccount:
+		return "PRIVATE_ACCOUNT_NUMBER"
+	case CanonicalKindPerson, CanonicalKindAddress, CanonicalKindDate:
+		return strings.ToUpper(kind)
+	default:
+		if ValidRecordedPrivacyKind(kind) {
+			return "PRIVATE_" + strings.ToUpper(kind)
+		}
+		return "PRIVATE"
+	}
+}
+
+var builtinPrivacyTokenNames = func() map[string]bool {
+	names := make(map[string]bool)
+	for _, kind := range PrivacyKinds() {
+		names[PrivacyTokenName(kind)] = true
+	}
+	return names
+}()
+
+// ValidPrivacyTokenName recognizes only names the gateway can emit.
+func ValidPrivacyTokenName(name string) bool {
+	if builtinPrivacyTokenNames[name] {
+		return true
+	}
+	kind, ok := strings.CutPrefix(name, "PRIVATE_")
+	return ok && len(kind) <= MaxPolicyCustomKindBytes &&
+		strings.ToUpper(kind) == kind && IsCustomPrivacyKind(strings.ToLower(kind))
+}
+
 // PrivacyToken formats an opaque marker. This carries no authority to resolve it.
 func PrivacyToken(base, suffix string) string {
 	if strings.HasPrefix(base, "<") && strings.HasSuffix(base, ">") {

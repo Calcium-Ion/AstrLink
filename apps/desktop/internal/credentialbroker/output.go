@@ -7,13 +7,16 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/json/jsontext"
+	"fmt"
 	"html"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/QuantumNous/astrlink/core/contract"
 	"github.com/QuantumNous/astrlink/desktop/internal/agentinput"
 )
 
@@ -27,6 +30,7 @@ type processReply struct {
 }
 
 var ansiColor = regexp.MustCompile("\x1b" + `\[[0-9;:]*m`)
+var outputToken = regexp.MustCompile(fmt.Sprintf(`<([A-Z0-9_]+)_[0-9a-f]{%d}>`, contract.PrivacyTokenHexLength))
 
 func printableOutput(raw []byte) bool {
 	return utf8.Valid(raw) && bytes.IndexFunc(raw, func(r rune) bool {
@@ -104,16 +108,17 @@ func foldASCII(b []byte) []byte {
 	return folded
 }
 
-// Find all spans before replacing any. A short value can be part of another
-// input (or overlap it), and a replacement must never mask just its prefix.
-func maskEchoes(data []byte, patterns []echoPattern) ([]byte, bool) {
+type echoHit struct {
+	end    int
+	marker string
+}
+
+// Both the initial mask and the final check must agree on which matches
+// belong to markers. A marker must be complete within one stream.
+func echoHits(data []byte, patterns []echoPattern, split int) []echoHit {
 	folded := foldASCII(data)
 	defer clear(folded)
-	type span struct {
-		end    int
-		marker string
-	}
-	hits := make([]span, len(data))
+	var hits []echoHit
 	for _, p := range patterns {
 		for start := 0; start < len(data); {
 			i := bytes.Index(folded[start:], p.text)
@@ -121,11 +126,63 @@ func maskEchoes(data []byte, patterns []echoPattern) ([]byte, bool) {
 				break
 			}
 			at := start + i
+			if hits == nil {
+				hits = make([]echoHit, len(data))
+			}
 			if end := at + len(p.text); end > hits[at].end {
-				hits[at] = span{end, p.marker}
+				hits[at] = echoHit{end, p.marker}
 			}
 			start = at + 1
 		}
+	}
+	if hits == nil {
+		return nil
+	}
+	for _, match := range outputToken.FindAllSubmatchIndex(data, -1) {
+		start, end := match[0], match[1]
+		if hits[start].end >= end || start < split && split < end {
+			continue
+		}
+		name := string(data[match[2]:match[3]])
+		if !contract.ValidPrivacyTokenName(name) {
+			continue
+		}
+		// Built-in names and the local input name are fixed. A custom
+		// label, like the suffix, can contain arbitrary program output.
+		fixedEnd := match[3]
+		if name != inputMarkerName && strings.HasPrefix(name, "PRIVATE_CUSTOM_") {
+			fixedEnd = match[2] + len("PRIVATE_CUSTOM_")
+		}
+		issued := slices.ContainsFunc(patterns, func(p echoPattern) bool {
+			return p.marker == string(data[start:end])
+		})
+		for i := start; i < end; i++ {
+			hit := hits[i]
+			if hit.end == 0 || hit.end > end {
+				continue
+			}
+			// Single digits and other short inputs often occur by chance in
+			// a marker. Never let an untrusted token hide a four-digit PIN
+			// or longer echo: replace the whole token instead of nesting one.
+			if !issued && hit.end > fixedEnd && hit.end-i >= 4 {
+				hits[start] = echoHit{end, hit.marker}
+				break
+			}
+			hits[i] = echoHit{}
+		}
+	}
+	return hits
+}
+
+// Find all spans before replacing any. A short value can be part of another
+// input (or overlap it), and a replacement must never mask just its prefix.
+func maskEchoes(data []byte, patterns []echoPattern) ([]byte, bool) {
+	hits := echoHits(data, patterns, 0)
+	if hits == nil {
+		if len(data) > agentinput.MaxOutput {
+			return nil, false
+		}
+		return bytes.Clone(data), true
 	}
 	var out bytes.Buffer
 	for i := 0; i < len(data); {
@@ -188,23 +245,10 @@ func (b *Broker) filterProcessOutput(ctx context.Context, result agentinput.Resu
 	}
 	// Inspect both channels again after policy processing. Fail closed if the
 	// policy produced an input or a match straddles the stream boundary.
-	joined := foldASCII([]byte(strings.Join(outputs[:], "")))
+	joined := []byte(outputs[0] + outputs[1])
 	defer clear(joined)
-	// Check user content, not random digits or letters in our own markers.
-	// A NUL is impossible in a validated field or the printable result.
-	var previous string
-	for _, p := range patterns {
-		if p.marker == previous {
-			continue
-		}
-		previous = p.marker
-		token := []byte(strings.ToLower(p.marker))
-		for pos := bytes.Index(joined, token); pos >= 0; pos = bytes.Index(joined, token) {
-			clear(joined[pos : pos+len(token)])
-		}
-	}
-	for _, p := range patterns {
-		if bytes.Contains(joined, p.text) {
+	for _, hit := range echoHits(joined, patterns, len(outputs[0])) {
+		if hit.end != 0 {
 			return reply
 		}
 	}

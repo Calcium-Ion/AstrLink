@@ -723,46 +723,7 @@ func overlapsAnySpan(start, end int, spans [][2]int) bool {
 }
 
 func replacementFor(kind Kind) string {
-	switch kind {
-	case KindEmail:
-		return "<PRIVATE_EMAIL>"
-	case KindPhone:
-		return "<PRIVATE_PHONE>"
-	case KindAccount:
-		return "<PRIVATE_ACCOUNT_NUMBER>"
-	case KindPaymentCard:
-		return "<PRIVATE_PAYMENT_CARD>"
-	case KindIPAddress:
-		return "<PRIVATE_IP_ADDRESS>"
-	case KindURL:
-		return "<PRIVATE_URL>"
-	case KindCommonSecret:
-		return "<SECRET>"
-	case KindAddress:
-		return "<PRIVATE_ADDRESS>"
-	case KindDate:
-		return "<PRIVATE_DATE>"
-	case KindPerson:
-		return "<PRIVATE_PERSON>"
-	default:
-		// A custom kind names itself, so each one keeps a marker of its own:
-		// custom_org becomes <PRIVATE_CUSTOM_ORG>.
-		if contract.IsCustomPrivacyKind(string(kind)) {
-			return "<PRIVATE_" + strings.ToUpper(string(kind)) + ">"
-		}
-		return "<PRIVATE>"
-	}
-}
-
-// customMarkerName reports whether name, the text inside a token marker
-// without its suffix, is the marker of some custom kind.
-func customMarkerName(name string) bool {
-	const prefix = "PRIVATE_"
-	upper := strings.ToUpper(contract.CustomPrivacyKindPrefix)
-	if !strings.HasPrefix(name, prefix+upper) || strings.ToUpper(name) != name {
-		return false
-	}
-	return contract.IsCustomPrivacyKind(strings.ToLower(name[len(prefix):]))
+	return "<" + contract.PrivacyTokenName(string(kind)) + ">"
 }
 
 func kindPriority(kind Kind) int {
