@@ -2649,9 +2649,9 @@ export const Release = {
   checkAppUpdate(): Promise<UpdateSnapshot> {
     return call("Release.CheckAppUpdate");
   },
-  /** DownloadAppUpdate downloads and verifies the update a check found. */
-  downloadAppUpdate(): Promise<UpdateSnapshot> {
-    return call("Release.DownloadAppUpdate");
+  /** Override the source for this download only, or use the saved preference. */
+  downloadAppUpdate(source: DownloadSource | null): Promise<UpdateSnapshot> {
+    return call("Release.DownloadAppUpdate", source);
   },
   /**
    * InstallAppUpdate stops Core, installs the update and starts the new

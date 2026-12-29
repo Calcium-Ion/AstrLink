@@ -5449,6 +5449,11 @@
     "auto_download": "自動でダウンロード",
     "officialMirror": "公式ミラーを使う",
     "useOfficialMirror": "公式ミラーに切り替え",
+    "retryWithSource": {
+      "download_site": "公式ミラーで再試行",
+      "github": "GitHub で再試行"
+    },
+    "retryWithSourceHint": "今回のみダウンロード元を切り替えます。更新設定は変更されません。",
     "development": "開発版は自動では更新できません。インストーラーを手動でダウンロードして実行してください。",
     "manualInstall": "このバージョンは手動での更新が必要です。最新のインストーラーをダウンロードして実行してください。",
     "unconfigured": "このバージョンは更新を自動ではインストールできません。最新のインストーラーを手動でダウンロードしてください。",

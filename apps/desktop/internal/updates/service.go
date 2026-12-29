@@ -90,13 +90,14 @@ func (r *Release) CheckAppUpdate(ctx context.Context) (UpdateSnapshot, error) {
 	return m.Check(context.WithoutCancel(ctx))
 }
 
-// DownloadAppUpdate downloads and verifies the update a check found.
-func (r *Release) DownloadAppUpdate(ctx context.Context) (UpdateSnapshot, error) {
+// DownloadAppUpdate uses the specified source for this download only.
+// A nil source follows the saved preference.
+func (r *Release) DownloadAppUpdate(ctx context.Context, source *DownloadSource) (UpdateSnapshot, error) {
 	m, err := r.manager(ctx)
 	if err != nil {
 		return UpdateSnapshot{}, err
 	}
-	return m.Download(context.WithoutCancel(ctx))
+	return m.download(context.WithoutCancel(ctx), source)
 }
 
 // InstallAppUpdate stops Core, installs the update and starts the new

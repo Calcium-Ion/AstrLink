@@ -260,9 +260,57 @@ describe("About updates", () => {
     expect(button("查看版本与下载")).toBeDefined();
     mocks.downloadAppUpdate.mockResolvedValue(ready);
     await act(async () => button("重试").click());
-    expect(mocks.downloadAppUpdate).toHaveBeenCalledOnce();
+    expect(mocks.downloadAppUpdate).toHaveBeenCalledExactlyOnceWith();
     expect(mocks.checkAppUpdate).not.toHaveBeenCalled();
     expect(receive).toHaveBeenLastCalledWith(ready);
+  });
+
+  it.each([
+    {
+      official_mirror: false,
+      source: "download_site",
+      label: "使用官方源重试",
+    },
+    { official_mirror: true, source: "github", label: "使用 GitHub 重试" },
+  ])(
+    "offers a one-time retry via $source without changing settings",
+    async ({ official_mirror, source, label }) => {
+      const preferences = { ...ready.preferences, official_mirror };
+      for (const error_code of ["download", "verification"]) {
+        await render({ ...ready, preferences, phase: "error", error_code });
+        expect(button("重试").disabled).toBe(false);
+        expect(button(label).disabled).toBe(false);
+        expect(
+          button(official_mirror ? "使用官方源重试" : "使用 GitHub 重试"),
+        ).toBeUndefined();
+      }
+      const downloaded = { ...ready, preferences };
+      mocks.downloadAppUpdate.mockResolvedValue(downloaded);
+      await act(async () => button(label).click());
+      expect(mocks.downloadAppUpdate).toHaveBeenCalledExactlyOnceWith(source);
+      expect(mocks.checkAppUpdate).not.toHaveBeenCalled();
+      expect(mocks.saveUpdatePreferences).not.toHaveBeenCalled();
+      expect(receive).toHaveBeenLastCalledWith(downloaded);
+    },
+  );
+
+  it("only offers another source for a failed package download the app can repeat", async () => {
+    const failed: UpdateSnapshot = {
+      ...ready,
+      phase: "error",
+      error_code: "download",
+    };
+    for (const snapshot of [
+      { ...failed, release: null },
+      { ...failed, install_supported: false },
+      { ...failed, error_code: "install" },
+      { ...failed, error_code: "network" },
+      { ...ready, phase: "available" as const },
+    ]) {
+      await render(snapshot);
+      expect(button("使用官方源重试")).toBeUndefined();
+      expect(button("使用 GitHub 重试")).toBeUndefined();
+    }
   });
 
   it("leaves scrolling to the page scrollport", async () => {

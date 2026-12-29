@@ -96,6 +96,13 @@ const (
 	SourceDownloadSite DownloadSource = "download_site"
 )
 
+func useOfficialMirror(override *DownloadSource, preferred bool) bool {
+	if override == nil {
+		return preferred
+	}
+	return *override == SourceDownloadSite
+}
+
 // ReleaseInfo describes one version included in an update.
 type ReleaseInfo struct {
 	Version     string  `json:"version"`
@@ -206,6 +213,8 @@ type pending struct {
 	manifest  manifest
 	file      packageFile
 	installer Installer
+	// A full archive fetched while applying a delta follows the same retry.
+	sourceOverride *DownloadSource
 }
 
 func (p *pending) useFullArchive(full packageFile) {
@@ -563,7 +572,7 @@ func (m *Manager) checkLocked(parent context.Context) UpdateSnapshot {
 		m.fail(generation, err)
 	}
 	if snapshot := m.Snapshot(); snapshot.Phase == PhaseAvailable && snapshot.Preferences.AutoDownload {
-		m.downloadLocked(parent, generation)
+		m.downloadLocked(parent, generation, nil)
 	}
 	m.scheduleNextCheck(generation)
 	return m.Snapshot()
@@ -758,7 +767,8 @@ func (m *Manager) openPackage(ctx context.Context, url string) (io.ReadCloser, e
 		}
 	}
 	values := m.cfg.Preferences()
-	candidate, ok := downloadCandidate(url, p.tag, values.Updates.OfficialMirror)
+	mirror := useOfficialMirror(p.sourceOverride, values.Updates.OfficialMirror)
+	candidate, ok := downloadCandidate(url, p.tag, mirror)
 	if !ok {
 		return nil, fmt.Errorf("%s is not a file of the release", url)
 	}
@@ -796,6 +806,13 @@ func (m *Manager) get(ctx context.Context, client *http.Client, url string) (*ht
 
 // Download downloads and verifies the update a check found.
 func (m *Manager) Download(ctx context.Context) (UpdateSnapshot, error) {
+	return m.download(ctx, nil)
+}
+
+func (m *Manager) download(ctx context.Context, override *DownloadSource) (UpdateSnapshot, error) {
+	if override != nil && *override != SourceGitHub && *override != SourceDownloadSite {
+		return UpdateSnapshot{}, errors.New("Unknown update download source")
+	}
 	if err := m.tryOperation(); err != nil {
 		return UpdateSnapshot{}, err
 	}
@@ -803,7 +820,7 @@ func (m *Manager) Download(ctx context.Context) (UpdateSnapshot, error) {
 	m.mu.Lock()
 	generation := m.generation
 	m.mu.Unlock()
-	m.downloadLocked(ctx, generation)
+	m.downloadLocked(ctx, generation, override)
 	m.scheduleNextCheck(generation)
 	return m.Snapshot(), nil
 }
@@ -816,7 +833,7 @@ func (s *UpdateSnapshot) ready(size int64) {
 	s.ErrorDetail = nil
 }
 
-func (m *Manager) downloadLocked(parent context.Context, generation uint64) {
+func (m *Manager) downloadLocked(parent context.Context, generation uint64, override *DownloadSource) {
 	m.mu.Lock()
 	p, phase, generationCtx := m.pending, m.snapshot.Phase, m.generationCtx
 	stale := m.generation != generation
@@ -837,7 +854,8 @@ func (m *Manager) downloadLocked(parent context.Context, generation uint64) {
 		return
 	}
 	values := m.cfg.Preferences()
-	candidate, ok := downloadCandidate(p.file.URL, p.tag, values.Updates.OfficialMirror)
+	mirror := useOfficialMirror(override, values.Updates.OfficialMirror)
+	candidate, ok := downloadCandidate(p.file.URL, p.tag, mirror)
 	if !ok {
 		m.fail(generation, failure("download", "Update manifest does not name a supported release asset"))
 		return
@@ -857,7 +875,7 @@ func (m *Manager) downloadLocked(parent context.Context, generation uint64) {
 	if err != nil && ctx.Err() == nil && p.file.URL != p.manifest.URL {
 		// A bad or missing delta must not strand automatic downloads.
 		full := packageFile{p.manifest.URL, p.manifest.Size, p.manifest.Signature}
-		if raw, ok := downloadCandidate(full.URL, p.tag, values.Updates.OfficialMirror); ok {
+		if raw, ok := downloadCandidate(full.URL, p.tag, mirror); ok {
 			err = m.fetchPackage(ctx, generation, client, raw, full)
 		}
 	}
@@ -877,7 +895,10 @@ func (m *Manager) downloadLocked(parent context.Context, generation uint64) {
 		m.fail(generation, err)
 		return
 	}
-	m.publish(same(func() { m.snapshot.ready(p.file.Size) }))
+	m.publish(same(func() {
+		p.sourceOverride = override
+		m.snapshot.ready(p.file.Size)
+	}))
 }
 
 // fetchPackage downloads f from url into the cache and checks its size and

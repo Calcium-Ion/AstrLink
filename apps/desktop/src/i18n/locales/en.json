@@ -5449,6 +5449,11 @@
     "auto_download": "Download automatically",
     "officialMirror": "Use the official mirror",
     "useOfficialMirror": "Switch to the official mirror",
+    "retryWithSource": {
+      "download_site": "Retry via official mirror",
+      "github": "Retry via GitHub"
+    },
+    "retryWithSourceHint": "Switch sources for this download only. Your update settings stay the same.",
     "development": "Development versions cannot update automatically. Download and run the installer manually.",
     "manualInstall": "This version needs a manual update. Download and run the latest installer.",
     "unconfigured": "This version cannot install updates automatically. Download the latest installer manually.",

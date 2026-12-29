@@ -2,6 +2,8 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 
 import contract from "../../internal/bridge/testdata/desktop-contract.json";
+import { downloadAppUpdate } from "../update-bridge";
+import { browserUpdateSnapshot } from "../update-model";
 import * as bindings from "./bindings";
 import { commandTable } from "./core";
 import { eventTable } from "./events";
@@ -59,6 +61,20 @@ describe("desktop client compatibility", () => {
         .filter((name) => name.startsWith("credential_broker_"))
         .sort(),
     ).toEqual(["credential_broker_revoke", "credential_broker_state"]);
+  });
+
+  it("passes the one-time download source and leaves normal retries on the saved source", async () => {
+    for (const source of ["download_site", "github"] as const) {
+      send.mockResolvedValueOnce(browserUpdateSnapshot());
+      await downloadAppUpdate(source);
+      expect(send).toHaveBeenLastCalledWith(
+        "Release.DownloadAppUpdate",
+        source,
+      );
+    }
+    send.mockResolvedValueOnce(browserUpdateSnapshot());
+    await downloadAppUpdate();
+    expect(send).toHaveBeenLastCalledWith("Release.DownloadAppUpdate", null);
   });
 
   it("passes the selected role and client scope to the native connection handler", () => {

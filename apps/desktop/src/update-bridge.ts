@@ -27,7 +27,9 @@ export const getAppUpdateHistory = async (version: string) =>
     ? parseUpdateHistory(await invoke("app_update_history", { version }))
     : [];
 export const checkAppUpdate = () => call("check_app_update");
-export const downloadAppUpdate = () => call("download_app_update");
+export const downloadAppUpdate = (
+  source: UpdateSnapshot["download_source"] = null,
+) => call("download_app_update", { source });
 export const installAppUpdate = () => call("install_app_update");
 export const saveUpdatePreferences = (input: UpdatePreferences) =>
   call("update_update_preferences", { input });

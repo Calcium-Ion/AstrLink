@@ -533,6 +533,109 @@ func TestTheMirrorChecksAndDownloadsFromTheDownloadSite(t *testing.T) {
 	}
 }
 
+func TestGitHubRetryAfterAutomaticMirrorDownloadFails(t *testing.T) {
+	h := newHarness(t, "1.0.0", nil)
+	h.releases.publish("1.1.0", false)
+	delete(h.releases.files, downloadSitePath+"v1.1.0/astrlink-1.1.0-"+testTarget+".tar.gz")
+	settings := prefs.DefaultUpdatePreferences()
+	settings.OfficialMirror = true
+	if _, err := h.m.SetPreferences(settings); err != nil {
+		t.Fatal(err)
+	}
+	if s := h.check(); deref(s.ErrorCode) != "download" || h.releases.count("github.com") != 0 {
+		t.Fatalf("automatic mirror download: %+v", s)
+	}
+	service := NewRelease(nil)
+	Attach(service, h.m)
+	if _, err := service.DownloadAppUpdate(t.Context(), new(DownloadSource("unknown"))); err == nil {
+		t.Fatal("accepted an unknown download source")
+	}
+	requests := h.releases.count("download.astrlink.com")
+	h.releases.publish("1.2.0", false)
+	s, err := service.DownloadAppUpdate(t.Context(), new(SourceGitHub))
+	if err != nil || s.Phase != PhaseReady || s.Release.Version != "1.1.0" ||
+		s.DownloadSource == nil || *s.DownloadSource != SourceGitHub ||
+		h.releases.count("github.com") != 1 || h.releases.count("download.astrlink.com") != requests ||
+		s.Preferences != settings || len(h.saved) != 1 {
+		t.Fatalf("GitHub retry: %+v %v, requests %v, saved %v", s, err, h.releases.requests, h.saved)
+	}
+	if next := h.check(); next.Phase != PhaseReady || next.Release.Version != "1.2.0" ||
+		next.DownloadSource == nil || *next.DownloadSource != SourceDownloadSite || h.releases.count("github.com") != 1 {
+		t.Fatalf("next automatic download: %+v", next)
+	}
+}
+
+func TestOfficialMirrorRetryKeepsTheOfferedVersionAndDownloadPreferences(t *testing.T) {
+	for _, fallback := range []string{"download", "apply"} {
+		t.Run(fallback, func(t *testing.T) {
+			h := newHarness(t, "1.0.0", func(cfg *Config) { cfg.Updater = ArchiveUpdater{} })
+			m := h.publishWithDelta(nil)
+			delta := strings.TrimPrefix(m.Deltas[0].URL, "https://github.com")
+			if fallback == "apply" {
+				h.releases.files[strings.TrimPrefix(m.Deltas[0].URL, repository)] = h.releases.files[delta]
+			}
+			delete(h.releases.files, delta)
+			delete(h.releases.files, strings.TrimPrefix(m.URL, "https://github.com"))
+			h.check()
+			service := NewRelease(nil)
+			Attach(service, h.m)
+			failed, err := service.DownloadAppUpdate(t.Context(), nil)
+			if err != nil || deref(failed.ErrorCode) != "download" {
+				t.Fatalf("GitHub download: %+v %v", failed, err)
+			}
+			requests := h.releases.count("github.com")
+			h.releases.publish("1.2.0", false)
+			s, err := service.DownloadAppUpdate(t.Context(), new(SourceDownloadSite))
+			if err != nil || s.Phase != PhaseReady || s.Release.Version != m.Version ||
+				s.DownloadSource == nil || *s.DownloadSource != SourceDownloadSite ||
+				s.Preferences != failed.Preferences || len(h.saved) != 0 {
+				t.Fatalf("mirror retry: %+v %v, saved %v", s, err, h.saved)
+			}
+			if fallback == "apply" {
+				// Applying the downloaded delta needs the full archive.
+				if h.m.pending.file.URL != m.Deltas[0].URL {
+					t.Fatal("did not download the mirrored delta")
+				}
+				file, err := h.m.openPackage(t.Context(), m.URL)
+				if err != nil {
+					t.Fatal(err)
+				}
+				file.Close()
+			}
+			if h.m.pending.file.URL != m.URL || h.m.cache.verified(h.m.pending.file, h.m.key) != nil ||
+				h.releases.count("github.com") != requests || h.releases.count("astrlink.com") != 0 ||
+				h.releases.count("download.astrlink.com") != 2 {
+				t.Fatalf("expected a verified full archive from the mirror: %v", h.releases.requests)
+			}
+		})
+	}
+}
+
+func TestOfficialMirrorRetryRejectsInvalidSignatureAndLeavesNormalRetryOnGitHub(t *testing.T) {
+	h := newHarness(t, "1.0.0", nil)
+	h.releases.publish("1.1.0", false)
+	h.check()
+	path := "v1.1.0/astrlink-1.1.0-" + testTarget + ".tar.gz"
+	archive := h.releases.files[repositoryPath+path]
+	delete(h.releases.files, repositoryPath+path)
+	if s, err := h.m.Download(t.Context()); err != nil || deref(s.ErrorCode) != "download" {
+		t.Fatalf("GitHub download: %+v %v", s, err)
+	}
+	corrupt := bytes.Clone(archive)
+	corrupt[0] ^= 1
+	h.releases.files[downloadSitePath+path] = corrupt
+	service := NewRelease(nil)
+	Attach(service, h.m)
+	if s, err := service.DownloadAppUpdate(t.Context(), new(SourceDownloadSite)); err != nil || deref(s.ErrorCode) != "verification" {
+		t.Fatalf("corrupt mirror download: %+v %v", s, err)
+	}
+	h.releases.files[repositoryPath+path] = archive
+	s, err := service.DownloadAppUpdate(t.Context(), nil)
+	if err != nil || s.Phase != PhaseReady || s.DownloadSource == nil || *s.DownloadSource != SourceGitHub || len(h.saved) != 0 {
+		t.Fatalf("normal retry: %+v %v, saved %v", s, err, h.saved)
+	}
+}
+
 func TestUpToDateAndNoReleases(t *testing.T) {
 	h := newHarness(t, "1.1.0", nil)
 	if s := h.check(); s.Phase != PhaseNoReleases || s.Release != nil {

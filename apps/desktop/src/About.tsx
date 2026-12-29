@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import { isDesktopHost } from "./native-host/core";
+import { ActionGroup } from "@/components/ActionGroup";
 import { Panel, PanelHeader } from "@/components/Panel";
 import { DataField, DataRow } from "@/components/DataRow";
 import { Badge } from "@/components/ui/badge";
@@ -133,6 +134,14 @@ export function About({
     canInstall &&
     snapshot.release &&
     ["available", "error"].includes(snapshot.phase);
+  const canRetryWithAnotherSource =
+    hasDownload &&
+    snapshot.phase === "error" &&
+    (snapshot.error_code === "download" ||
+      snapshot.error_code === "verification");
+  const retrySource = snapshot.preferences.official_mirror
+    ? "github"
+    : "download_site";
   const ready = canInstall && snapshot.phase === "ready";
   const successful =
     snapshot.phase === "up_to_date" || snapshot.phase === "ready";
@@ -376,7 +385,19 @@ export function About({
                       )}
                     </Button>
                   ) : null}
-                  {snapshot.release ? (
+                  {canRetryWithAnotherSource ? (
+                    <Button
+                      variant="outline"
+                      title={t("about.retryWithSourceHint")}
+                      disabled={working || retryWait > 0}
+                      onClick={() =>
+                        void run(() => downloadAppUpdate(retrySource))
+                      }
+                    >
+                      {t(`about.retryWithSource.${retrySource}`)}
+                    </Button>
+                  ) : null}
+                  <ActionGroup className="ml-0 justify-start">
                     <Button
                       variant={canInstall ? "ghost" : "default"}
                       onClick={() => void open(snapshot.release!.url)}
@@ -384,8 +405,8 @@ export function About({
                       {t("about.releasePage")}
                       <ArrowUpRight aria-hidden="true" />
                     </Button>
-                  ) : null}
-                  {checkButton}
+                    {checkButton}
+                  </ActionGroup>
                 </div>
               ) : null}
               <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs leading-relaxed text-muted-foreground">

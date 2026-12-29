@@ -5449,6 +5449,11 @@
     "auto_download": "自动下载更新",
     "officialMirror": "使用官方镜像源",
     "useOfficialMirror": "改用官方镜像源",
+    "retryWithSource": {
+      "download_site": "使用官方源重试",
+      "github": "使用 GitHub 重试"
+    },
+    "retryWithSourceHint": "仅本次切换下载源，不更改更新设置。",
     "development": "开发版不支持自动更新，请手动下载安装包。",
     "manualInstall": "当前版本需要手动更新，请下载新版安装包后安装。",
     "unconfigured": "当前版本不支持自动安装，请手动下载新版安装包。",
