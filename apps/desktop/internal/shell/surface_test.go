@@ -3,6 +3,7 @@ package shell
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -266,6 +267,42 @@ func htmlClose(t *testing.T, m *nsgotest.App, s *Surface) {
 		return err
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestMinimizeBeforeHide(t *testing.T) {
+	minimize := nsgotest.WindowRequest{Action: nsgotest.WindowMinimize}
+	hide := nsgotest.WindowRequest{Action: nsgotest.WindowHide}
+	for _, tc := range []struct {
+		name, label string
+		os          core.OS
+		minimized   bool
+		want        []nsgotest.WindowRequest
+	}{
+		{"Windows main", "main", core.OSWindows, false, []nsgotest.WindowRequest{minimize, hide}},
+		{"Windows already minimized", "main", core.OSWindows, true, []nsgotest.WindowRequest{hide}},
+		{"Windows inspector", "inspector", core.OSWindows, false, []nsgotest.WindowRequest{hide}},
+		{"macOS main", "main", core.OSMacOS, false, []nsgotest.WindowRequest{hide}},
+		{"Linux main", "main", core.OSLinux, false, []nsgotest.WindowRequest{hide}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, _, _ := testAppOn(t, tc.os)
+			s, page := testWindow(t, m, tc.label)
+			worker(m, func() bool { s.Show(); return true })
+			if tc.minimized {
+				m.SetWindowEnvironment(tc.label, func(e *core.Environment) { e.Minimized = true })
+			}
+			start := len(page.Window())
+			worker(m, func() bool { s.Hide(); return true })
+			if got := page.Window()[start:]; !slices.Equal(got, tc.want) {
+				t.Fatalf("hide commands = %+v, want %+v", got, tc.want)
+			}
+			start = len(page.Window())
+			worker(m, func() bool { s.Hide(); return true })
+			if slices.Contains(page.Window()[start:], minimize) {
+				t.Fatal("minimizing a hidden window can make it visible again")
+			}
+		})
 	}
 }
 

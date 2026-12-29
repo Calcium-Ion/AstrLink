@@ -251,6 +251,11 @@ func (s *Surface) Hide() {
 		s.presentGen++
 		s.foreground = false
 		s.failureQueued = false
+		// Hiding the HWND alone leaves WebView2's transparent window over
+		// the desktop, intercepting clicks. Minimize first to move both offscreen.
+		if s.options.Main && s.app.scope.Env().OS() == core.OSWindows && s.window.Visible() && !s.state.minimized {
+			desktop.MinimizeWindow(s.window.Scope())
+		}
 		// Explicit hides already run the tray controller's closing policy.
 		if s.onHidden == nil {
 			s.state.visible = false
