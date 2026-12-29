@@ -133,6 +133,8 @@ func TestBoundedTransfers(t *testing.T) {
 				t.Fatal("accepted oversized envelope")
 			}
 		}
+		// The oversized reply can arrive before the worker releases request ID 2.
+		assertIdle(t, r.(*router).current(ep.caller))
 		for i := range maxTransfers {
 			ep.receive(t, r, call(fmt.Sprint(i), "large"))
 			if first := ep.next(t); first.Kind != KindChunk || *first.Index != 0 {
