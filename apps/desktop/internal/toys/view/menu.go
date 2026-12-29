@@ -28,7 +28,7 @@ func (v *overlayView) menu(cx *core.Scope) core.Node {
 	items := core.NewMemoFunc(cx, func() []scene.MenuItem { return v.frame().Menu.Items }, slices.Equal[[]scene.MenuItem])
 	state := core.NewMemo(cx, func() scene.CompanionMenu { return v.frame().Menu.Companion })
 	locale := core.NewMemo(cx, func() prefs.Locale { return v.frame().Locale })
-	width := core.NewMemo(cx, func() float64 { return min(356, v.frame().Geometry.W-12) })
+	width := core.NewMemo(cx, func() float64 { return min(382, v.frame().Geometry.W-12) })
 	var cache scene.SpriteCache
 	ready := core.NewMemo(cx, func() bool { return present(v.frame().HitRects.Menu) })
 	return core.Dynamic(func(cx *core.Scope) core.Node {
@@ -42,16 +42,21 @@ func (ui companionPanel) menuContainer(items []scene.MenuItem, active bool, widt
 	// Keep the tabs still near the bottom edge when switching to the taller
 	// tea page. A second click must not land on a drink that costs a cup.
 	panel := core.View{TestID: "toy-menu", Style: core.Style{Position: core.Absolute, Left: core.Pt(0), Top: core.Pt(0),
-		Width: pt(width), MinHeight: core.Pt(332), Padding: core.All(14), Gap: 12, Background: p.Popover, CornerRadius: 2 * p.Radii.XL, BorderWidth: 1, BorderColor: p.Border},
+		Width: pt(width), MinHeight: core.Pt(332), Padding: core.All(12), Gap: 9, Background: p.Popover, CornerRadius: 2 * p.Radii.XL, BorderWidth: 1, BorderColor: p.Border},
 		OnLayout: func(b core.Bounds) {
 			if v.frame().Menu.Open && b.Size.Width > 0 && b.Size.Height > 0 {
 				v.measure(false, b)
 			}
 		}}
+	if ui.state.Page != scene.MenuPlay {
+		panel.Style.MinHeight = core.Pt(scene.CompanionHeight)
+	}
 	panel.Children = []core.Node{ui.header(), ui.tabs()}
 	switch ui.state.Page {
 	case scene.MenuTea:
 		panel.Children = append(panel.Children, ui.tea())
+	case scene.MenuBook:
+		panel.Children = append(panel.Children, ui.book())
 	case scene.MenuWardrobe:
 		panel.Children = append(panel.Children, ui.wardrobe())
 	default:

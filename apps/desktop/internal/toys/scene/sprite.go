@@ -3,6 +3,7 @@ package scene
 import (
 	"image"
 	"image/color"
+	"image/draw"
 	"slices"
 	"strconv"
 	"strings"
@@ -116,7 +117,16 @@ func (k *kit) compose(key spriteKey) *image.NRGBA {
 		sway(img, *k.Curl, key.curl)
 	}
 	if key.gear != "" {
-		k.overlay(img, k.Gear[key.gear])
+		piece := k.Gear[key.gear]
+		if _, ok := accessories[key.gear]; ok {
+			if coversCurl(key.gear) {
+				draw.Draw(img, image.Rect(38, 25, 52, int(k.Curl.Y+k.Curl.H)), image.Transparent, image.Point{}, draw.Src)
+			}
+			icon := k.icons[key.gear]
+			draw.Draw(img, icon.Bounds().Add(image.Pt(piece.X, piece.Y)), icon, image.Point{}, draw.Over)
+		} else {
+			k.overlay(img, piece)
+		}
 	}
 	return img
 }
@@ -137,13 +147,17 @@ func (c *SpriteCache) Get(p Pose) *image.RGBA {
 		return nil
 	}
 	key := spriteKey{kit: p.KitID, clip: p.Clip, frame: p.Frame, detail: p.Detail, face: p.Face, leg: p.LegLift, curl: p.CurlSway, drink: p.Drink, mug: p.Mug}
-	for _, piece := range Headpieces() {
-		if piece.Stage > p.GearStage {
+	stage := p.GearStage
+	if stage > 0 && stage < 7 && stage%2 == 0 {
+		stage--
+	}
+	for _, piece := range rack {
+		if piece.Stage == stage {
+			key.gear = string(piece.ID)
 			break
 		}
-		key.gear = string(piece.ID)
 	}
-	if key.gear == "bow" || key.gear == "crown" {
+	if coversCurl(key.gear) {
 		key.curl = 0
 	}
 	if img := c.frames[key]; img != nil {
@@ -182,4 +196,45 @@ func (p Pose) Contains(pt Point) bool {
 	}
 	x, y := int((pt.X-r.X)/p.CellSize), int((pt.Y-r.Y)/p.CellSize)
 	return p.Pixels.RGBAAt(x, y).A != 0
+}
+
+func coversCurl(name string) bool {
+	switch name {
+	case "bow", "crown", "cream", "berrycap", "sprout", "mocha", "rabbit", "night":
+		return true
+	}
+	return false
+}
+
+// All four kits share the same grid but have different hairlines. Keep the
+// pin on the hair, away from the eyes and the moving ears and fins.
+func (k *kit) fitHeadpieces(name string) {
+	for id, p := range accessories {
+		if name != "gemini" {
+			switch id {
+			case "peachpin", "pawpin", "cherry", "osmanthus":
+				p.X -= 4
+				p.Y--
+			default:
+				p.Y -= 35 - (k.Curl.Y + k.Curl.H)
+			}
+		}
+		k.Gear[id] = p
+	}
+	k.icons = make(map[string]*image.RGBA, len(k.Gear))
+	for id, p := range k.Gear {
+		ink := k.colors
+		if _, ok := accessories[id]; ok {
+			ink = accessoryInk
+		}
+		width := 0
+		for _, row := range p.Rows {
+			width = max(width, len(row))
+		}
+		k.icons[id] = teaArt(ink, width, p.Rows)
+	}
+}
+
+func HeadpieceIcon(id prefs.PetCharacter, item MenuID) *image.RGBA {
+	return kits[id].icons[string(item)]
 }

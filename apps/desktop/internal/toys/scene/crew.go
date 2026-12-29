@@ -325,6 +325,6 @@ func (e *PetEngine) chooseClient() {
 	e.dropBubbles(func(b bubble) bool { return b.kind == SpeechCompanion })
 	e.memo.Character = next
 	e.memo.CharacterTouched = true
-	e.dirty = true
+	e.markDirty()
 	e.keepOn()
 }

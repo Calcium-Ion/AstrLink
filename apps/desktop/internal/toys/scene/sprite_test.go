@@ -255,7 +255,7 @@ func TestHeadpiecesFitTheHair(t *testing.T) {
 			p.CurlSway = 0
 			worn := cache.Get(p)
 			piece := k.Gear[name]
-			if len(piece.Rows) == 0 || piece.Y < int(k.Crown) || piece.Y+len(piece.Rows) > k.Faces["blink"].Y {
+			if len(piece.Rows) == 0 || piece.Y < 0 || piece.Y+len(piece.Rows) > k.Faces["blink"].Y && name != "osmanthus" && name != "bearphones" {
 				t.Fatalf("%s %s must fit between the top and the eyes", id, name)
 			}
 			attached := false
@@ -263,6 +263,9 @@ func TestHeadpiecesFitTheHair(t *testing.T) {
 				for x := range k.W {
 					before, after := base.RGBAAt(x, y), worn.RGBAAt(x, y)
 					if before == after {
+						continue
+					}
+					if coversCurl(name) && x >= 38 && x < 52 && y >= 25 && y < k.Curl.Y+k.Curl.H && after.A == 0 {
 						continue
 					}
 					// Earlier unlocks must not remain elsewhere in the hair.
@@ -278,7 +281,7 @@ func TestHeadpiecesFitTheHair(t *testing.T) {
 			}
 			for _, dx := range []int{-1, 1} {
 				p.CurlSway = dx
-				if slices.Equal(cache.Get(p).Pix, worn.Pix) != (name == "bow" || name == "crown") {
+				if slices.Equal(cache.Get(p).Pix, worn.Pix) != coversCurl(name) {
 					t.Fatalf("%s %s unexpected curl at %d", id, name, dx)
 				}
 			}

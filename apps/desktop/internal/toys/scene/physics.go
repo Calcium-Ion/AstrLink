@@ -102,7 +102,7 @@ func (e *PetEngine) settle() {
 	e.memo.HasSpot = true
 	e.memo.SpotX = clamp(e.pos.X/e.geometry.W, 0, 1)
 	e.memo.SpotY = clamp(e.pos.Y/e.geometry.H, 0, 1)
-	e.dirty = true
+	e.markDirty()
 }
 
 func (e *PetEngine) fly(dt float64) {
@@ -237,7 +237,7 @@ func (e *PetEngine) countPat() {
 		e.react(line+string(e.client), "")
 	}
 	e.patCounted = true
-	e.dirty = true
+	e.markDirty()
 }
 
 func (e *PetEngine) down(p Point, at time.Time) {
@@ -362,8 +362,8 @@ func (e *PetEngine) gesture(g Gesture, at time.Time) {
 		}
 	case GestureMenuDismiss:
 		e.closeMenu()
-	case GestureRedeemTea:
-		e.redeemTea(g)
+	case GestureServeTea:
+		e.orderTea(g)
 	case GestureMenuSelect:
 		if e.menu != nil && !e.chooseCompanion(g.Item) {
 			e.closeMenu()

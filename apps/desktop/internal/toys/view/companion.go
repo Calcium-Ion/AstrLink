@@ -43,26 +43,29 @@ func (u companionPanel) portrait(stage int, size core.Points) core.Node {
 			if img == nil {
 				return
 			}
-			px := float32(s.Width) / 54
-			d.SetImageSmoothing(false).DrawImageIn(core.ImageSource{Pixels: img, Frozen: true}, -15*px, -24*px, 84*px, 124*px)
+			px := float32(s.Width) / 62
+			d.SetImageSmoothing(false).DrawImageIn(core.ImageSource{Pixels: img, Frozen: true}, -11*px, -15*px, 84*px, 124*px)
 		}}
 }
 
 func pixelIcon(img *image.RGBA, size core.Points) core.Node {
 	return core.Canvas{Sampling: core.ImageSamplingNearest, Style: core.Style{Width: core.Pt(size), Height: core.Pt(size), FlexShrink: core.Shrink(0)},
 		Draw: func(d *core.Drawing, s core.Size) {
-			d.SetImageSmoothing(false).DrawImageIn(core.ImageSource{Pixels: img, Frozen: true}, 0, 0, float32(s.Width), float32(s.Height))
+			if img == nil {
+				return
+			}
+			w, h := float32(img.Rect.Dx()), float32(img.Rect.Dy())
+			scale := float32(s.Width) / max(w, h)
+			d.SetImageSmoothing(false).DrawImageIn(core.ImageSource{Pixels: img, Frozen: true}, (float32(s.Width)-w*scale)/2, (float32(s.Height)-h*scale)/2, w*scale, h*scale)
 		}}
 }
 
 func (u companionPanel) header() core.Node {
 	p, m := u.theme, u.state
 	name := prefs.T(u.locale, "desktopToys.character."+string(m.Character))
-	stage := 0
-	for _, piece := range scene.Headpieces() {
-		if m.Wearing == piece.ID {
-			stage = piece.Stage
-		}
+	stage := scene.Piece(m.Wearing).Stage
+	if m.Trial != "" {
+		stage = scene.Piece(m.Trial).Stage
 	}
 	portrait := core.View{Style: core.Style{CornerRadius: 20, Overflow: core.Hidden, Background: p.Accent}, Children: []core.Node{u.portrait(stage, 40)}}
 	title := label(name, p.Font.LG, core.FontWeightSemibold, p.Foreground)
@@ -88,7 +91,7 @@ func (u companionPanel) tabs() core.Node {
 		id   scene.MenuID
 		icon *core.SVG
 	}{
-		{scene.MenuPlay, lucide.HandHeart()}, {scene.MenuTea, lucide.Coffee()}, {scene.MenuWardrobe, lucide.Shirt()},
+		{scene.MenuPlay, lucide.HandHeart()}, {scene.MenuTea, lucide.Coffee()}, {scene.MenuBook, lucide.BookOpen()}, {scene.MenuWardrobe, lucide.Crown()},
 	} {
 		name := u.tr(string(tab.id))
 		b := u.control(tab.id, name, false)
@@ -96,7 +99,8 @@ func (u companionPanel) tabs() core.Node {
 		b.Selected = func() bool { return active }
 		s := &b.Style
 		s.FlexBasis, s.FlexGrow = core.Pt(0), 1
-		s.Padding = core.Symmetric(6, 2)
+		s.Padding = core.Symmetric(5, 1)
+		s.Gap = 4
 		if active {
 			s.Background = p.Popover
 			s.Color = p.AccentForeground
@@ -107,287 +111,71 @@ func (u companionPanel) tabs() core.Node {
 			s.Shadows = []core.BoxShadow{{Offset: core.Point{Y: 1}, Blur: 3, Color: core.RGB(0).Faded(.12)}}
 		}
 		b.Children = []core.Node{core.Icon{SVG: tab.icon, Style: core.Style{FontSize: 16, Color: s.Color}}, label(name, p.Font.SM, core.FontWeightMedium, s.Color)}
+		if (tab.id == scene.MenuWardrobe && u.state.Tea.Gain.NewGear != 0 || tab.id == scene.MenuBook && u.state.Tea.Gain.NewMix != 0) && !active {
+			b.Children = append(b.Children, core.View{Style: core.Style{Position: core.Absolute, Top: core.Pt(2), Right: core.Pt(2), Width: core.Pt(5), Height: core.Pt(5), CornerRadius: 3, Background: p.Danger}})
+		}
 		row.Children = append(row.Children, b)
 	}
 	return row
 }
 
-func (u companionPanel) wardrobeTile(id scene.MenuID, name string, active bool) base.Button {
+// The tea menu, book and headwear grid share the same button geometry.
+func (u companionPanel) tile(id scene.MenuID, name string, selected bool) base.Button {
 	p := u.theme
-	b := u.control(id, name, !u.state.WardrobeEditable)
+	b := u.control(id, name, false)
 	s := &b.Style
-	s.Background = p.Muted
-	s.FlexBasis, s.FlexGrow = core.Pt(0), 1
-	s.BorderWidth = 1.5
-	s.BorderColor = core.Transparent
-	s.CornerRadius = p.Radii.XL
-	if u.state.WardrobeEditable {
-		s.Hover = &core.Style{Background: p.Accent}
-	} else {
-		// Keep the collection legible while the controls are read-only.
-		s.Disabled, s.Hover, s.Active = nil, nil, nil
-	}
-	if active {
+	s.FlexBasis, s.FlexGrow, s.MinWidth = core.Pt(0), 1, core.Pt(0)
+	s.Direction, s.Gap, s.Padding = core.Column, 2, core.Symmetric(3, 1)
+	s.Background, s.BorderColor, s.BorderWidth = p.Muted, core.Transparent, 1
+	s.CornerRadius = p.Radii.LG
+	s.Hover = &core.Style{Background: p.Accent}
+	if selected {
 		s.Background, s.BorderColor = p.Accent, p.Ring
 		b.Selected = func() bool { return true }
 	}
 	return b
 }
 
-func (u companionPanel) tea() core.Node {
-	p, m := u.theme, u.state
-	tea := m.Tea
-	total := 0
-	for _, count := range tea.Cups {
-		total += count
+func (u companionPanel) galleryTile(id scene.MenuID, icon *image.RGBA, active, locked, dim bool) base.Button {
+	p := u.theme
+	name := u.tr(string(id))
+	b := u.tile(id, name, active)
+	b.Style.Height = core.Pt(57)
+	ink := p.Foreground
+	pic := pixelIcon(icon, 31)
+	if dim && !active {
+		ink = p.MutedForeground
+		pic = core.View{Style: core.Style{Opacity: core.Alpha(.60)}, Children: []core.Node{pic}}
 	}
-	titleText := u.tr("shelf", "count", strconv.Itoa(total))
-	full := tea.FedToday >= scene.DailyFeedingLimit
-	switch {
-	case tea.Sipping:
-		titleText = u.tr("sipping", "drink", u.tr(string(m.LastDrink)))
-	case total == 0 && !full:
-		titleText = u.tr("empty")
-	case total > 0 && !full && m.Favorite == "":
-		titleText = u.tr("clue." + string(m.Character))
-	}
-	key := "fedToday"
-	if full {
-		key = "dailyLimit"
-	}
-	today := u.tr(key, "count", strconv.Itoa(tea.FedToday), "goal", strconv.Itoa(scene.DailyFeedingLimit))
-	counter := label(today, p.Font.XS, core.FontWeightMedium, p.Secondary)
-	counter.Style.FlexShrink = core.Shrink(0)
-	title := nativeui.SectionHeader(u.cx, p, titleText, counter)
-	body := core.View{Style: core.Style{Gap: 5}, Children: []core.Node{title, u.teaBalance()}}
-	choices := scene.TeaRecipes()
-	for i := range 2 {
-		row := core.View{Style: core.Style{Direction: core.Row, Gap: 10}}
-		for j := range 2 {
-			idx := i*2 + j
-			row.Children = append(row.Children, u.teaChoice(choices[idx], idx))
+	text := label(name, p.Font.Micro, core.FontWeightMedium, ink)
+	text.MaxLines = 1
+	b.Children = []core.Node{pic, text}
+	if locked || active {
+		glyph, col := lucide.Check(), p.Primary
+		if locked {
+			glyph, col = lucide.LockKeyhole(), p.Secondary
 		}
-		body.Children = append(body.Children, row)
-	}
-	body.Children = append(body.Children, nativeui.Divider(p), u.stamps(),
-		label(u.tr("moreFeatures"), p.Font.Micro, core.FontWeightNormal, p.MutedForeground))
-	return body
-}
-
-func teaNumber(n int64) string {
-	s := strconv.FormatInt(n, 10)
-	for i := len(s) - 3; i > 0; i -= 3 {
-		s = s[:i] + "," + s[i:]
-	}
-	return s
-}
-
-func (u companionPanel) teaAmount(unit string, n int64) string {
-	key := unit + "_other"
-	if n == 1 {
-		key = unit + "_one"
-	}
-	return u.tr(key, "count", teaNumber(n))
-}
-
-// Round down so a partial balance never looks sufficient for a cup.
-func (u companionPanel) teaTokens(n int64) string {
-	unit, step := int64(10_000), int64(100)
-	if u.locale == prefs.LocaleEn {
-		unit, step = 1_000_000, 1_000
-	}
-	if n < unit {
-		return u.teaAmount("tokens", n)
-	}
-	count := strconv.FormatFloat(float64(n/step*step)/float64(unit), 'f', -1, 64)
-	return u.tr("compactTokens", "count", count)
-}
-
-func (u companionPanel) teaBalance() core.Node {
-	p, balance := u.theme, u.state.Tea.Balance
-	turns := u.teaAmount("turns", balance.Turns)
-	exact := turns + " · " + u.teaAmount("tokens", balance.Tokens)
-	tokens := label(u.teaTokens(balance.Tokens), p.Font.XS, core.FontWeightSemibold, p.AccentForeground)
-	tokens.Style.FlexShrink = core.Shrink(1)
-	return core.View{
-		TestID: "toy-tea-balance", Label: u.tr("balance") + " · " + exact, Tooltip: nativeui.Tooltip(p, exact),
-		Style: core.Style{Direction: core.Row, Gap: 8, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Background: p.Accent, CornerRadius: p.Radii.LG, Padding: core.Symmetric(5, 6)},
-		Children: []core.Node{
-			label(u.tr("balance"), p.Font.XS, core.FontWeightMedium, p.Secondary),
-			label(turns, p.Font.XS, core.FontWeightSemibold, p.AccentForeground),
-			label("·", p.Font.XS, core.FontWeightMedium, p.Secondary),
-			tokens,
-		},
-	}
-}
-
-func (u companionPanel) teaButton(props nativeui.ActionButtonProps, detail string) base.Button {
-	if props.Disabled {
-		props.Variant = nativeui.Outline
-	}
-	b := nativeui.ActionButton(u.cx, u.theme, props)
-	b.Label += " · " + detail
-	b.NoFocus = true
-	b.Style.FlexBasis, b.Style.FlexGrow = core.Pt(0), 1
-	b.Style.Padding = core.Symmetric(3, 2)
-	b.Style.MinHeight = core.Pt(25)
-	if !props.Disabled {
-		b.Style.Cursor = core.CursorPointer
-		if props.Variant == nativeui.Outline {
-			b.Style.Background = u.theme.Popover
-			b.Style.Color = u.theme.AccentForeground
-			b.Style.Hover.Background = u.theme.Accent
-		}
+		b.Children = append(b.Children, core.Icon{SVG: glyph, Style: core.Style{Position: core.Absolute, Top: core.Pt(4), Right: core.Pt(4), FontSize: 11, Color: col}})
 	}
 	return b
 }
 
-func (u companionPanel) teaChoice(recipe scene.TeaRecipe, idx int) core.Node {
-	p, m := u.theme, u.state
-	tea, id := m.Tea, recipe.Drink
-	count := tea.Cups[idx]
-	name := u.tr(string(id))
-	cost := u.teaAmount("turns", recipe.Cost)
-	if recipe.UsesTokens {
-		cost = u.teaTokens(recipe.Cost)
+func (u companionPanel) detail(icon *image.RGBA, title, note string, action scene.MenuID, caption string) core.Node {
+	p := u.theme
+	head := label(title, p.Font.XS, core.FontWeightSemibold, p.Foreground)
+	sub := label(note, p.Font.Micro, core.FontWeightNormal, p.Secondary)
+	head.Style.TextAlign, sub.Style.TextAlign = core.TextAlignLeft, core.TextAlignLeft
+	text := core.View{Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), Gap: 2}, Children: []core.Node{head, sub}}
+	row := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Background: p.Accent, CornerRadius: p.Radii.LG, Padding: core.Symmetric(6, 8), Gap: 7, MinHeight: core.Pt(50)}}
+	if icon != nil {
+		row.Children = append(row.Children, pixelIcon(icon, 32))
 	}
-	stock := strconv.Itoa(count)
-	if count > 999 {
-		stock = "999+"
-	}
-	card := core.View{Style: core.Style{
-		FlexBasis: core.Pt(0), FlexGrow: 1, MinWidth: core.Pt(0), Padding: core.Symmetric(6, 7),
-		Gap: 5, Background: p.Muted, CornerRadius: p.Radii.XL,
-	}}
-	drink := label(name, p.Font.XS, core.FontWeightSemibold, p.Foreground)
-	drink.Style.TextAlign, drink.Style.FlexShrink = core.TextAlignLeft, core.Shrink(1)
-	title := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4}, Children: []core.Node{
-		drink, label("×"+stock, p.Font.XS, core.FontWeightMedium, p.Secondary),
-	}}
-	if id == m.Favorite {
-		name += " · " + u.tr("favorite")
-		card.Style.Background = p.PositiveWash
-		title.Children = append(title.Children, core.Icon{SVG: lucide.Heart(), Style: core.Style{FontSize: 12, Color: p.Danger}})
-	}
-	price := label(cost, p.Font.Micro, core.FontWeightNormal, p.Secondary)
-	price.Style.TextAlign = core.TextAlignLeft
-	caption := core.View{Style: core.Style{Gap: 2, FlexBasis: core.Pt(0), FlexGrow: 1, MinWidth: core.Pt(0)}, Children: []core.Node{
-		title, price,
-	}}
-	header := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 5, FlexGrow: 1}, Children: []core.Node{pixelIcon(scene.DrinkIcon(id), 32), caption}}
-	redeem := u.teaButton(nativeui.ActionButtonProps{
-		TestID: "toy-menu-redeem-" + string(id), Label: u.tr("redeem"), Variant: nativeui.Primary, Disabled: !tea.Redeemable[idx],
-		OnPress: func() {
-			u.view.dispatch(scene.Input{Gesture: &scene.Gesture{Kind: scene.GestureRedeemTea, Item: id, Stock: count}})
-		},
-	}, name+" · "+u.tr("price", "cost", cost))
-	serve := u.teaButton(nativeui.ActionButtonProps{
-		TestID: "toy-menu-" + string(id), Label: u.tr("serve"), Variant: nativeui.Outline, Disabled: count == 0 || tea.Sipping || tea.FedToday >= scene.DailyFeedingLimit,
-		OnPress: func() { u.view.send(scene.GestureMenuSelect, core.Point{}, id, false) },
-	}, name+" × "+strconv.Itoa(count))
-	buttons := core.View{Style: core.Style{Direction: core.Row, Gap: 5}, Children: []core.Node{redeem, serve}}
-	card.Children = []core.Node{header, buttons}
-	return card
-}
-
-func (u companionPanel) stamps() core.Node {
-	p, m := u.theme, u.state
-	mug := u.tr("mug." + string(m.Character))
-	text := u.tr("collect", "count", strconv.Itoa(scene.StampsPerMug), "mug", mug)
-	if m.Tea.Stamps >= scene.StampsPerMug {
-		text = u.tr("earned", "mug", mug)
-	} else if m.Tea.Stamps > 0 {
-		text = u.tr("remaining", "count", strconv.Itoa(scene.StampsPerMug-m.Tea.Stamps), "drink", u.tr(string(m.Favorite)), "mug", mug)
-	}
-	icons := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4, FlexShrink: core.Shrink(0)}}
-	for i := range scene.StampsPerMug {
-		var mark core.Node = core.Icon{SVG: lucide.Heart(), Style: core.Style{Color: p.MutedForeground, FontSize: 16}}
-		if i < m.Tea.Stamps {
-			mark = careIcon(u.cx, scene.EffectHeart)
-		}
-		icons.Children = append(icons.Children, mark)
-	}
-	caption := label(text, p.Font.XS, core.FontWeightMedium, p.Secondary)
-	caption.Style.FlexShrink = core.Shrink(1)
-	caption.Style.FlexGrow = 1
-	caption.Style.TextAlign = core.TextAlignLeft
-	return core.View{TestID: "toy-tea-stamps", Label: u.tr("stamps", "count", strconv.Itoa(m.Tea.Stamps), "goal", strconv.Itoa(scene.StampsPerMug)), Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
-		Children: []core.Node{pixelIcon(scene.MugIcon(m.Character), 22), caption, icons}}
-}
-
-func (u companionPanel) wardrobe() core.Node {
-	p, m := u.theme, u.state
-	parts := scene.Headpieces()
-	row := core.View{Style: core.Style{Direction: core.Row, Gap: 6}}
-	collected := 0
-	hint := u.tr("all")
-	goal := parts[len(parts)-1].Days
-	for _, piece := range parts {
-		name := u.tr(string(piece.ID))
-		locked := piece.Days > m.Days
-		if !locked {
-			collected++
-		}
-		try := m.Trial == piece.ID
-		active := try || m.Trial == "" && piece.ID == m.Wearing
-		b := u.wardrobeTile(piece.ID, name, active)
-		b.Style.Direction = core.Column
-		b.Style.Padding = core.Symmetric(7, 1)
-		b.Style.Gap = 4
-		b.Style.MinHeight = core.Pt(104)
-		portrait, ink := u.portrait(piece.Stage, 54), p.Foreground
-		if locked && !try {
-			portrait = core.View{Style: core.Style{Opacity: core.Alpha(.55)}, Children: []core.Node{portrait}}
-			ink = p.MutedForeground
-		}
-		b.Children = []core.Node{portrait, label(name, p.Font.XS, core.FontWeightMedium, ink)}
-		if locked || active {
-			icon, col := lucide.Check(), p.Primary
-			if locked {
-				icon, col = lucide.Lock(), p.Secondary
-				if m.WardrobeEditable {
-					b.Label = u.tr("try", "item", name, "count", strconv.Itoa(piece.Days))
-				}
-				if try {
-					hint = b.Label
-					goal = piece.Days
-				}
-			}
-			b.Children = append(b.Children, core.Icon{SVG: icon, Style: core.Style{Position: core.Absolute, Top: core.Pt(3), Right: core.Pt(3), FontSize: 13, Color: col}})
-		}
+	row.Children = append(row.Children, text)
+	if action != "" {
+		b := u.control(action, caption, false)
+		b.Style.Background, b.Style.Color = p.Popover, p.AccentForeground
+		b.Style.Padding = core.Symmetric(4, 7)
 		row.Children = append(row.Children, b)
 	}
-	if collected < len(parts) && m.Trial == "" {
-		next := parts[collected]
-		goal = next.Days
-		key := "next"
-		if goal-m.Days == 1 {
-			key = "nextOne"
-		}
-		hint = u.tr(key, "count", strconv.Itoa(goal-m.Days), "item", u.tr(string(next.ID)))
-	}
-	options := core.View{Style: core.Style{Direction: core.Row, Gap: 3}}
-	for _, id := range []scene.MenuID{scene.MenuPlain, scene.MenuAuto} {
-		toggle := u.control(id, u.tr(string(id)), !m.WardrobeEditable)
-		if id == scene.MenuAuto && m.Auto || id == scene.MenuPlain && !m.Auto && m.Wearing == "" {
-			toggle.Style.Background = p.Accent
-			toggle.Selected = func() bool { return true }
-		}
-		options.Children = append(options.Children, toggle)
-	}
-	title := nativeui.SectionHeader(u.cx, p, u.tr("collection", "count", strconv.Itoa(collected)), options)
-	progress := core.View{Style: core.Style{Direction: core.Row, Gap: 3}}
-	for i := range goal {
-		col := p.Border
-		if i < m.Days {
-			col = p.Ring
-		}
-		progress.Children = append(progress.Children, core.View{Style: core.Style{Background: col, Height: core.Pt(5), FlexGrow: 1, CornerRadius: 3}})
-	}
-	detail := nativeui.SectionHeader(u.cx, p, hint, label(strconv.Itoa(min(m.Days, goal))+" / "+strconv.Itoa(goal), p.Font.XS, core.FontWeightMedium, p.Secondary))
-	body := core.View{Style: core.Style{Gap: 12}, Children: []core.Node{title, row, detail, progress}}
-	if !m.WardrobeEditable {
-		body.Children = append(body.Children, label(u.tr("wardrobePreview"), p.Font.XS, core.FontWeightNormal, p.MutedForeground))
-	}
-	return body
+	return row
 }

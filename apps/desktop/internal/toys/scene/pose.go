@@ -2,6 +2,7 @@ package scene
 
 import (
 	"encoding/json"
+	"image"
 	"image/color"
 	"math"
 	"slices"
@@ -25,6 +26,7 @@ type kit struct {
 	Faces, Frames, Gear map[string]patch
 	Legs                []area
 	colors              [256]color.NRGBA
+	icons               map[string]*image.RGBA
 	Curl                *area
 	Base                []string
 	half                float64
@@ -47,6 +49,7 @@ func loadKit(name string) *kit {
 		}
 	}
 	k.colors = palette(k.Palette)
+	k.fitHeadpieces(name)
 	return &k
 }
 
@@ -116,7 +119,11 @@ func (e *PetEngine) cell() float64 {
 func (e *PetEngine) shape() (half, tall float64) {
 	k := kits[e.client]
 	cell := e.cell()
-	return k.half * cell, (k.Anchor.Y - k.Crown) * cell
+	crown := k.Crown
+	if item := e.memo.Companionship.worn(e.client, e.trial).ID; item != "" {
+		crown = min(crown, float64(k.Gear[string(item)].Y))
+	}
+	return k.half * cell, (k.Anchor.Y - crown) * cell
 }
 
 func (e *PetEngine) top() float64 { _, tall := e.shape(); return round(e.pos.Y) - tall }

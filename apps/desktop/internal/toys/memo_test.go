@@ -22,6 +22,10 @@ func TestPetProgressSurvivesMidnightAndImport(t *testing.T) {
 		t.Fatal(err)
 	}
 	next, err := LoadMemo(dir, "2026-11-17")
+	if next.Companionship.Codex.Book.Count(scene.Cocoa) != 2 || next.Companionship.Codex.Outfit != "flower" || next.Companionship.DeepSeek.Latest != "bow" {
+		t.Fatal("legacy wardrobe and stamps were not preserved", next)
+	}
+	c.Normalize()
 	if err != nil || next.Companionship != c || next.Pats != 0 {
 		t.Fatal(next, err)
 	}
@@ -29,7 +33,9 @@ func TestPetProgressSurvivesMidnightAndImport(t *testing.T) {
 	if merged, ok := MergeLegacyMemo(next, raw, next.Date); !ok || merged.Companionship != c {
 		t.Fatal("lost progress on migration", merged)
 	}
-	next.Companionship.Gemini = scene.Bond{Affinity: -3, Outfit: "crown", LastDrink: "invalid"}
+	next.Companionship.Gemini.Affinity = -3
+	next.Companionship.Gemini.Outfit = "crown"
+	next.Companionship.Gemini.LastDrink = "invalid"
 	clean, ok := normalizeMemo(next)
 	if !ok || clean.Companionship != c {
 		t.Fatal("invalid selection damaged other pets", clean)

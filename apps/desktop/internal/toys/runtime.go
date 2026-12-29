@@ -312,7 +312,7 @@ type panel struct {
 
 func (p *panel) mount(cx *core.Scope, enqueue func(func()), prefs Prefs, memo scene.Memo) core.Node {
 	p.cx, p.enqueue = cx, enqueue
-	p.engine = scene.NewEngine(scene.WithWardrobeEditing(p.r.deps.Debug))
+	p.engine = scene.NewEngine()
 	p.signal = core.NewSignalFunc(cx, scene.Frame{}, func(a, b scene.Frame) bool { return a.RenderKey == b.RenderKey })
 	cx.Cleanup(p.cancel)
 	g := p.geometry()
@@ -429,8 +429,9 @@ func (p *panel) step(dt time.Duration) {
 	f, actions := p.engine.Step(dt, p.cx.WallTime())
 	p.signal.Set(f) // Signal equality compares only RenderKey.
 	p.frame = f
-	m := p.engine.Memo()
-	p.latest.Store(&m)
+	if snapshot := p.engine.TakeMemoSnapshot(); snapshot != nil {
+		p.latest.Store(snapshot)
+	}
 	for _, a := range actions {
 		switch a.Kind {
 		case scene.ActionSetPointerMode:

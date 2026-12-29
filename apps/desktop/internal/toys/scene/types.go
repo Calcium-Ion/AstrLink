@@ -126,7 +126,7 @@ const (
 	GestureDoubleClick GestureKind = "doubleClick"
 	GestureContextMenu GestureKind = "contextMenu"
 	GestureMenuSelect  GestureKind = "menuSelect"
-	GestureRedeemTea   GestureKind = "redeemTea"
+	GestureServeTea    GestureKind = "serveTea"
 	GestureMenuDismiss GestureKind = "menuDismiss"
 	GestureBubbleClick GestureKind = "bubbleClick"
 	GestureHover       GestureKind = "hover"
@@ -136,9 +136,9 @@ const (
 type Gesture struct {
 	Kind     GestureKind
 	Position Point
-	Item     MenuID // menu selection
-	Stock    int    // displayed inventory of the selected drink for redemption
-	Hovered  bool   // bubble enter/leave, including passive speech
+	Item     MenuID   // menu selection
+	Offer    TeaOffer // displayed terms for a direct tea order
+	Hovered  bool     // bubble enter/leave, including passive speech
 }
 
 // Layout reports native content measurements for the indicated render.
@@ -167,7 +167,7 @@ type Frame struct {
 	Orbs        []Orb
 	Chips       []Chip // top first
 	Speech      Speech
-	Menu        Menu
+	Menu        Menu `json:",omitzero"`
 	HitRects    HitRects
 	PointerMode PointerMode
 	HoldActive  bool          // from primary press through release or cancellation
@@ -185,7 +185,7 @@ type Pose struct {
 	Detail            string // Ears, hair or tail moving independently during work.
 	LegLift           int    // -1 neither, 0 near, 1 far
 	CurlSway          int    // -1, 0, +1 columns
-	GearStage         int    // 0..7, fitted layer selected in the wardrobe
+	GearStage         int    // fitted headpiece, 0 for none
 	Drink             MenuID // only while serving a chosen drink
 	Mug               bool   // earned by this pet, also used during work breaks
 	Facing            int    // -1 left, +1 right
