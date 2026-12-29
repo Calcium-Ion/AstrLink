@@ -300,10 +300,13 @@ func Region() string {
 // Enqueue runs fn on the application's ordered callback worker so timers and
 // background hooks serialize with tray clicks and window lifecycle callbacks.
 func Enqueue(fn func()) {
-	if fn == nil {
-		return
-	}
-	if a := Current(); a != nil {
+	Current().Enqueue(fn)
+}
+
+// Enqueue binds a callback to this application's lifetime, even when it
+// arrives after shutdown and another application has become current.
+func (a *App) Enqueue(fn func()) {
+	if a != nil && fn != nil && a.ctx.Err() == nil {
 		a.callbacks.add(fn)
 	}
 }

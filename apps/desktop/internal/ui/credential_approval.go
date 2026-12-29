@@ -66,7 +66,9 @@ func (a *App) presentCredentialApproval(ctx context.Context, request credentialb
 			ID: request.ID, Agent: request.Agent, Host: request.Host, Kind: kind, Scheme: request.Scheme, ExpiresAt: expiresAt,
 		})
 	}
-	context.AfterFunc(ctx, func() { shell.Enqueue(s.finish) })
+	// A late dismissal must not clear the badge of a subsequent app.
+	owner := shell.Current()
+	context.AfterFunc(ctx, func() { owner.Enqueue(s.finish) })
 
 	// On Wayland, wait for an explicit notification press before even
 	// creating the surface. A new review never requests keyboard focus.
