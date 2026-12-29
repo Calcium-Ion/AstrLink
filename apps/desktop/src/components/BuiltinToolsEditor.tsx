@@ -284,15 +284,24 @@ function ToolEditor({
               {title}
             </span>
           </h3>
-          <HelpPopover label={t("builtinTools.toolHelp", { tool: kind })}>
+          <HelpPopover
+            label={t("builtinTools.toolHelp", { tool: kind })}
+            size={
+              backend === "external" && kind === "web_search"
+                ? "wide"
+                : "default"
+            }
+          >
             <div className="grid gap-2">
               <div className="grid gap-1">
                 <p className="font-medium">{t("builtinTools.sourceTypes")}</p>
-                {sourceTypes.map((type) => (
-                  <code key={type} className="break-all">
-                    {type}
-                  </code>
-                ))}
+                <div className="flex flex-wrap gap-x-3 gap-y-1">
+                  {sourceTypes.map((type) => (
+                    <code key={type} className="break-all">
+                      {type}
+                    </code>
+                  ))}
+                </div>
               </div>
               <div className="grid gap-1">
                 <p className="font-medium">{t("builtinTools.executionHelp")}</p>
