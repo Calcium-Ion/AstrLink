@@ -337,16 +337,19 @@ jobs:
         run: bun scripts/nsgo.mjs prepare
       - name: Vet desktop host
         run: go vet ./...
-      - name: Test desktop host
-        if: runner.os != 'Windows'
-        run: go test ./...
-      - name: Time Windows input requests during desktop tests
+      # Under parallel Go tests, loading Windows PowerShell 5.1 and its JSON
+      # cmdlets can consume nearly all of the first input request's 25s limit.
+      - name: Check Windows input helper prerequisites
         if: runner.os == 'Windows'
         shell: powershell
-        env:
-          INPUT_TIMING_MODE: desktop
+        timeout-minutes: 1
         run: |
-          go test -v ./... | Select-String 'INPUT_PROBE|^ok\s|^FAIL|--- FAIL|stalled|panic:'
+          $manifest = Get-Content -LiteralPath internal/agents/bundle/astrlink-private-input/manifest.json -Raw | ConvertFrom-Json
+          if ($manifest.name -cne 'astrlink-private-input') { throw 'Unexpected input helper manifest' }
+          $manifest | Select-Object name, version | ConvertTo-Json -Compress
+          & "$env:SystemRoot\System32\curl.exe" -q --version
+      - name: Test desktop host
+        run: go test ./...
       - name: Vet and test desktop host with patched NSGo
         run: bun scripts/nsgo.mjs test
       - name: Test macOS widget model
@@ -524,54 +527,3 @@ jobs:
             apps/desktop/build/linux-amd64/*.tar.gz
             apps/desktop/build/windows-amd64/astrlink-setup-*.exe
           if-no-files-found: error
-
-  windows-input-timing:
-    name: Windows input timing (${{ matrix.mode }})
-    runs-on: windows-latest
-    timeout-minutes: 12
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [loaded, shell, preflight]
-    defaults:
-      run:
-        working-directory: apps/desktop
-    env:
-      INPUT_TIMING_MODE: ${{ matrix.mode }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # The desktop module needs the newest Go; Core and the CLI build with it.
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: apps/desktop/go.mod
-          cache-dependency-path: |
-            apps/desktop/go.mod
-            apps/desktop/go.sum
-            core/go.mod
-            core/go.sum
-            convo/go.mod
-            contracts/go.mod
-            contracts/go.sum
-      - name: Check native PowerShell prerequisites before parallel testing
-        if: matrix.mode == 'preflight'
-        shell: powershell
-        run: |
-          $manifest = Get-Content -LiteralPath internal/agents/bundle/astrlink-private-input/manifest.json -Raw | ConvertFrom-Json
-          if ($manifest.name -ne 'astrlink-private-input') { throw 'Wrong input helper' }
-          $manifest.name | ConvertTo-Json -Compress
-          & "$env:SystemRoot\System32\curl.exe" -q --version
-      - name: Launch parallel tests in Windows PowerShell
-        if: matrix.mode == 'shell'
-        shell: powershell
-        run: |
-          go test -v -count=1 ./internal/agents ./internal/clientconfig/clients ./internal/credentialbroker ./internal/ui | Select-String 'INPUT_PROBE|^ok\s|^FAIL|--- FAIL|stalled|panic:'
-      - name: Launch parallel tests in PowerShell 7
-        if: matrix.mode != 'shell'
-        shell: pwsh
-        run: |
-          go test -v -count=1 ./internal/agents ./internal/clientconfig/clients ./internal/credentialbroker ./internal/ui | Select-String 'INPUT_PROBE|^ok\s|^FAIL|--- FAIL|stalled|panic:'
-      - name: Repeat on the warm machine
-        if: always()
-        run: go test -v -count=2 -run '^TestInputSkill$' ./internal/credentialbroker

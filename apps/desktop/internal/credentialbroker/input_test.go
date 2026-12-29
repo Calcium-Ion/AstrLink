@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -135,34 +134,6 @@ func exerciseInput(t *testing.T, shell, distro string) {
 		t.Fatal(err)
 	}
 	skill := profile.Join(".agents", "skills", "astrlink-private-input", "scripts")
-	mode := os.Getenv("INPUT_TIMING_MODE")
-	trace := filepath.Join(home, "startup.log")
-	if runtime.GOOS == "windows" && distro == "" && mode != "" {
-		path := filepath.Join(skill, "request.ps1")
-		content, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		body := string(content)
-		for _, mark := range [][2]string{
-			{"$ErrorActionPreference = ", "entry"},
-			{"$file = Join-Path ", "endpoint"},
-			{"$port = [uint16]", "config"},
-			{"$payload = ", "payload"},
-			{"$reply = @($payload", "curl"},
-			{"if ($LASTEXITCODE -ne 0) { throw \"Local request failed", "reply"},
-			{"$reply[($end + 1)", "return"},
-		} {
-			if !strings.Contains(body, mark[0]) {
-				t.Fatal(mark[1])
-			}
-			body = strings.Replace(body, mark[0], `[IO.File]::AppendAllText($env:INPUT_LOG, [string][DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + ' `+mark[1]+`' + [Environment]::NewLine)`+"\n"+mark[0], 1)
-		}
-		if err = os.WriteFile(path, []byte(body), 0600); err != nil {
-			t.Fatal(err)
-		}
-		t.Logf("INPUT_PROBE mode=%s shell=%s modules=%d", mode, shell, len(filepath.SplitList(os.Getenv("PSModulePath"))))
-	}
 	prompts := make(chan BrokerApproval, 1)
 	service := apiTransport(func(r *http.Request) (*http.Response, error) {
 		data, err := io.ReadAll(r.Body)
@@ -179,29 +150,8 @@ func exerciseInput(t *testing.T, shell, distro string) {
 	}
 	defer b.Close()
 	b.SetWSL(agents.RecordedAuthorizationWSL(home))
-	round := 0
-	run := func(route, spec string, values []string, process bool) string {
+	run := func(name, route, spec string, values []string, process bool) string {
 		t.Helper()
-		round++
-		start := time.Now()
-		var launched, decision time.Duration
-		if mode != "" {
-			if err := os.WriteFile(trace, nil, 0600); err != nil {
-				t.Fatal(err)
-			}
-			defer func() {
-				data, _ := os.ReadFile(trace)
-				var stamps []string
-				for line := range strings.Lines(string(data)) {
-					raw, name, _ := strings.Cut(strings.TrimSpace(line), " ")
-					ms, _ := strconv.ParseInt(raw, 10, 64)
-					stamps = append(stamps, name+"="+strconv.FormatInt(ms-start.UnixMilli(), 10))
-				}
-				t.Logf("INPUT_PROBE mode=%s shell=%s n=%d start=%d create=%d %s decision=%d done=%d ms", mode, shell, round, start.UnixMilli(), launched.Milliseconds(), strings.Join(stamps, " "), decision.Milliseconds(), time.Since(start).Milliseconds())
-			}()
-		}
-		ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
-		defer cancel()
 		args := []string{filepath.Join(skill, "request.sh"), route, spec}
 		switch {
 		case distro != "":
@@ -213,26 +163,28 @@ func exerciseInput(t *testing.T, shell, distro string) {
 		case runtime.GOOS == "windows":
 			args = []string{"-NoProfile", "-NonInteractive", "-File", filepath.Join(skill, "request.ps1"), route, spec}
 		}
+		start := time.Now()
+		ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 		cmd := exec.CommandContext(ctx, shell, args...)
 		cmd.Env = append(os.Environ(), "HOME="+home, "USERPROFILE="+home, "WSL_UTF8=1", "POWERSHELL_TELEMETRY_OPTOUT=1")
-		cmd.Env = append(cmd.Env, "INPUT_LOG="+trace)
-		if mode == "system" && runtime.GOOS == "windows" && distro == "" {
-			cmd.Env = append(cmd.Env, "PSModulePath="+filepath.Join(filepath.Dir(cmd.Path), "Modules"))
-		}
 		cmd.WaitDelay = time.Second
 		var out, meta bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &meta
-		done := make(chan error, 1)
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		launched = time.Since(start)
-		go func() { done <- cmd.Wait() }()
-		approved := false
+		done := make(chan struct{})
+		var runErr error
+		go func() {
+			runErr = cmd.Run()
+			close(done)
+		}()
+		defer func() {
+			cancel()
+			<-done
+		}()
+		decided := false
 		for {
 			select {
 			case p := <-prompts:
-				if approved || p.Session != "" || (route == "/api" && p.Method != "POST") || (route == "/input" && (p.Input == nil || p.IsProcess() != process || distro != "" && p.Resource != "WSL · "+distro)) {
+				if decided || p.Session != "" || (route == "/api" && p.Method != "POST") || (route == "/input" && (p.Input == nil || p.IsProcess() != process || distro != "" && p.Resource != "WSL · "+distro)) {
 					t.Fatal("unexpected review", p.Resource)
 				}
 				a := BrokerAnswer{Source: "manual", Values: values}
@@ -253,28 +205,30 @@ func exerciseInput(t *testing.T, shell, distro string) {
 				if err := b.Decide(p.ID, a); err != nil {
 					t.Fatal(err)
 				}
-				approved = true
-				decision = time.Since(start)
-			case err := <-done:
-				if !approved || err != nil || meta.Len() != 0 {
-					t.Fatalf("request failed %v, result %q, stderr %q", err, out.String(), meta.String())
+				decided = true
+				t.Logf("%s: review completed after %v", name, time.Since(start))
+			case <-done:
+				if !decided || runErr != nil || meta.Len() != 0 {
+					t.Fatalf("%s: helper exited after %v: %v (reviewed=%t, stdout %d bytes, stderr %d bytes)", name, time.Since(start), runErr, decided, out.Len(), meta.Len())
 				}
 				return strings.TrimSpace(out.String())
 			case <-ctx.Done():
-				<-done
-				t.Fatal("request stalled")
+				if !decided {
+					t.Fatalf("%s: waiting for review: %v", name, ctx.Err())
+				}
+				t.Fatalf("%s: waiting for helper exit: %v", name, ctx.Err())
 			}
 		}
 	}
-	if got := run("/input", sortForm, nil, true); got != `{"error":"denied"}` {
+	if got := run("deny", "/input", sortForm, nil, true); got != `{"error":"denied"}` {
 		t.Fatalf("denied %q", got)
 	}
-	if got := run("/input", sortForm, []string{"Zulu", "Alpha"}, true); got != `{"exit_code":0}` {
+	if got := run("sort", "/input", sortForm, []string{"Zulu", "Alpha"}, true); got != `{"exit_code":0}` {
 		t.Fatal("ordinary input returned more than status")
 	}
 	filteredForm := strings.Replace(sortForm, `"program":"sort"`, `"program":"sort","output":"filtered"`, 1)
 	var filtered processReply
-	got := run("/input", filteredForm, []string{"Zulu", "Alpha"}, true)
+	got := run("filtered sort", "/input", filteredForm, []string{"Zulu", "Alpha"}, true)
 	if json.Unmarshal([]byte(got), &filtered) != nil || filtered.Output != "filtered" || filtered.ExitCode != 0 || strings.Count(filtered.Stdout, "<PRIVATE_CUSTOM_INPUT_") != 2 || strings.Contains(got, "Zulu") || strings.Contains(got, "Alpha") || strings.Contains(got, "Filtered") {
 		t.Fatal("installed Skill did not mask echoes before inspection")
 	}
@@ -283,14 +237,14 @@ func exerciseInput(t *testing.T, shell, distro string) {
 		matcher = "findstr"
 	}
 	spec := `{"reason":"检查示例输入","fields":[{"id":"pattern","label":"查找项","type":"text"},{"id":"value","label":"私密输入","type":"secret"}],"target":{"type":"process","program":"` + matcher + `","args":[{"field":"pattern"}],"stdin":{"field":"value"}}}`
-	if got := run("/input", spec, []string{"fixture", "fixture-hidden"}, true); got != `{"exit_code":0}` {
+	if got := run("match", "/input", spec, []string{"fixture", "fixture-hidden"}, true); got != `{"exit_code":0}` {
 		t.Fatalf("matching status %q", got)
 	}
-	if got := run("/input", spec, []string{"absent", "fixture-hidden"}, true); got != `{"exit_code":1}` {
+	if got := run("no match", "/input", spec, []string{"absent", "fixture-hidden"}, true); got != `{"exit_code":1}` {
 		t.Fatalf("non-matching status %q", got)
 	}
 	write := `{"method":"POST","path":"/fields/api.example.com/new","reason":"Create a project","fields":[{"id":"tenant","type":"text","label":"Tenant","header":"X-Tenant"},{"id":"project","type":"text","label":"Project"}],"body":{"name":{"field":"project"}}}`
-	if got := run("/api", write, []string{"fixture-org", "fixture-project"}, false); got != `{"status":201,"body":{"created":true}}` {
+	if got := run("API", "/api", write, []string{"fixture-org", "fixture-project"}, false); got != `{"status":201,"body":{"created":true}}` {
 		t.Fatalf("API through installed Skill: %s", got)
 	}
 	state := b.State()
