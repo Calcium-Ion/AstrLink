@@ -6,7 +6,12 @@ const bridge = vi.hoisted(() => ({
   builtinToolAction: vi.fn().mockResolvedValue({ configured: false }),
   getImageCompressionTotals: vi.fn().mockRejectedValue(new Error("offline")),
   getRoutingSettings: vi.fn(),
+  getServiceOrder: vi
+    .fn()
+    .mockResolvedValue({ service_ids: ["service_a"], etag: '"order-1"' }),
+  getServicePackages: vi.fn().mockResolvedValue([]),
   updateRoutingSettings: vi.fn(),
+  updateServiceOrder: vi.fn(),
 }));
 vi.mock("./bridge", () => bridge);
 import { RouteManager } from "./RouteManager";

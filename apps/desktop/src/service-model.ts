@@ -449,6 +449,9 @@ export type RoutableService = Pick<
   | "models"
   | "capabilities"
   | "failure_policy"
+  | "http"
+  | "subscription"
+  | "model_redirects"
 >;
 
 export interface ServicePage {

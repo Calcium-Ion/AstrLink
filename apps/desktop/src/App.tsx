@@ -1497,6 +1497,7 @@ export default function App() {
                 services={catalog.items}
                 isReady={isReady}
                 onDirtyChange={handleEditorDirtyChange}
+                onRefreshServices={() => void refreshServices()}
               />
             ) : page.kind === "credentialBroker" ? (
               <CredentialBrokerPanel

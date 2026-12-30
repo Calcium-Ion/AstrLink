@@ -1,6 +1,6 @@
 import { BuiltinToolsEditor } from "./components/BuiltinToolsEditor";
 import { useWorkspaceSnapshot } from "./workspace-snapshots";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   builtinToolAction,
   getImageCompressionTotals,
@@ -42,9 +42,18 @@ import { currentLocale, useT } from "./i18n";
 import type { ImageCompressionTotals } from "./image-compression-totals-model";
 import { PageHeader } from "./PageHeader";
 import type { RoutableService } from "./service-model";
+import { packageCards, type UsageEntry } from "./service-package-model";
+import {
+  ServiceOrderDialog,
+  ServiceOrderSummaryBar,
+} from "./ServiceOrderDialog";
 import { ThinkingPromptSettings } from "./ThinkingPromptSettings";
 import { UpstreamIdentitySettings } from "./UpstreamIdentitySettings";
 import { useGatewayResponseTimeout } from "./use-gateway-response-timeout";
+import { useServiceOrder } from "./use-service-order";
+import { useServicePackages } from "./use-service-packages";
+
+const emptyUsage: Record<string, UsageEntry | undefined> = {};
 
 export const routingAutosaveDelay = 500;
 /** How often the open rewrite tab rereads the image compression totals. */
@@ -177,15 +186,33 @@ export function RoutingSettingsPanel({
   services,
   titleId,
   onDirtyChange,
+  onRefreshServices,
 }: {
   ready: boolean;
   services: readonly RoutableService[];
   titleId?: string;
   onDirtyChange: (dirty: boolean) => void;
+  onRefreshServices?: () => void | Promise<void>;
 }) {
   const t = useT();
   const gatewayTimeout = useGatewayResponseTimeout();
   const [tab, setTab] = useState("rewrite");
+  const [orderDialogOpen, setOrderDialogOpen] = useState(false);
+  const refreshServices = useCallback(() => {
+    void onRefreshServices?.();
+  }, [onRefreshServices]);
+  const orderActive = ready && tab === "recovery" && services.length > 0;
+  const serviceOrder = useServiceOrder(services, orderActive, refreshServices);
+  const servicePackages = useServicePackages(orderActive, services, emptyUsage);
+  const orderCards = useMemo(
+    () => packageCards(serviceOrder.ordered, servicePackages.packages),
+    [serviceOrder.ordered, servicePackages.packages],
+  );
+  const orderReady =
+    ready &&
+    !serviceOrder.saving &&
+    serviceOrder.complete &&
+    !servicePackages.loading;
   const [settings, setSettings] = useWorkspaceSnapshot<RoutingSettings | null>(
     "routing-settings",
     null,
@@ -521,6 +548,24 @@ export function RoutingSettingsPanel({
                     </p>
                   </PanelHeader>
                   <div className="grid gap-4 p-4">
+                    <ServiceOrderSummaryBar
+                      cards={orderCards}
+                      disabled={!orderReady}
+                      error={serviceOrder.error}
+                      loading={
+                        orderActive &&
+                        !serviceOrder.hasOrder &&
+                        !serviceOrder.error
+                      }
+                      onEdit={() => {
+                        serviceOrder.clearError();
+                        setOrderDialogOpen(true);
+                      }}
+                      onReload={() => {
+                        serviceOrder.reload();
+                        servicePackages.reload();
+                      }}
+                    />
                     <div className="grid gap-2">
                       <FailoverToggle
                         checked={draft.allow_unmatched_failover}
@@ -613,6 +658,19 @@ export function RoutingSettingsPanel({
           </TabsContent>
         )}
       </Tabs>
+      <ServiceOrderDialog
+        cards={orderCards}
+        error={serviceOrder.error}
+        onOpenChange={setOrderDialogOpen}
+        onReload={() => {
+          serviceOrder.reload();
+          servicePackages.reload();
+        }}
+        onSave={(next) => serviceOrder.save(next)}
+        open={orderDialogOpen}
+        ready={orderReady}
+        saving={serviceOrder.saving}
+      />
     </div>
   );
 }

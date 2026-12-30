@@ -229,8 +229,10 @@ export function PackageCardShell({
   stacked = false,
   disabled = false,
   dragging = false,
+  sorting = false,
   compact = false,
   header,
+  cornerMeta,
   actions,
   children,
   footer,
@@ -239,8 +241,12 @@ export function PackageCardShell({
   stacked?: boolean;
   disabled?: boolean;
   dragging?: boolean;
+  /** True while the surrounding grid is actively dragging, keeping cornerMeta visible. */
+  sorting?: boolean;
   compact?: boolean;
   header: ReactNode;
+  /** Quiet top-right metadata (such as global priority rank) that yields to hover actions. */
+  cornerMeta?: ReactNode;
   actions?: ReactNode;
   children: ReactNode;
   footer: ReactNode;
@@ -250,8 +256,9 @@ export function PackageCardShell({
       className={cn(
         "group/package-card relative flex min-w-0 flex-col rounded-xl border bg-card text-card-foreground transition-opacity",
         compact ? "gap-1.5 px-3 py-2.5" : "h-37.5 gap-2 px-3 py-3",
+        stacked && !sorting && "mb-2",
         stacked &&
-          "mb-2 shadow-[0_4px_0_-1px_var(--card),0_4px_0_0_var(--border),0_8px_0_-2px_var(--card),0_8px_0_-1px_var(--border)]",
+          "shadow-[0_4px_0_-1px_var(--card),0_4px_0_0_var(--border),0_8px_0_-2px_var(--card),0_8px_0_-1px_var(--border)]",
         disabled && "bg-muted/30",
         // The slot a dragged card left: its copy follows the pointer.
         dragging &&
@@ -271,8 +278,21 @@ export function PackageCardShell({
         )}
       >
         {header}
+        {cornerMeta ? (
+          <div
+            className={cn(
+              "ml-auto shrink-0 self-start transition-opacity",
+              actions &&
+                !sorting &&
+                "group-focus-within/package-card:opacity-0 group-hover/package-card:opacity-0 group-has-[[data-state=open]]/package-card:opacity-0 [@media(hover:none)]:opacity-0",
+            )}
+            data-slot="package-card-corner-meta"
+          >
+            {cornerMeta}
+          </div>
+        ) : null}
       </div>
-      {actions ? (
+      {actions && !sorting ? (
         <div
           className={cn(
             "absolute z-10 flex items-center gap-0.5 rounded-md bg-card p-0.5 opacity-0 shadow-xs transition-opacity group-focus-within/package-card:opacity-100 group-hover/package-card:opacity-100 has-[[data-state=open]]:opacity-100 [@media(hover:none)]:opacity-100",

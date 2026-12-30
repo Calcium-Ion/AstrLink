@@ -8,7 +8,10 @@ const bridge = vi.hoisted(() => ({
   getImageCompressionTotals: vi.fn(),
   getPreferences: vi.fn(),
   getRoutingSettings: vi.fn(),
+  getServiceOrder: vi.fn(),
+  getServicePackages: vi.fn(),
   updateRoutingSettings: vi.fn(),
+  updateServiceOrder: vi.fn(),
 }));
 vi.mock("./bridge", () => bridge);
 vi.mock("./notify", () => ({ notify: { success: vi.fn() } }));
@@ -65,6 +68,16 @@ describe("shared global recovery settings", () => {
     bridge.updateRoutingSettings
       .mockReset()
       .mockImplementation(async (value) => ({ ...settings(), ...value }));
+    bridge.getServiceOrder
+      .mockReset()
+      .mockResolvedValue({ service_ids: [], etag: '"order-0"' });
+    bridge.getServicePackages.mockReset().mockResolvedValue([]);
+    bridge.updateServiceOrder
+      .mockReset()
+      .mockImplementation(async (service_ids: string[]) => ({
+        service_ids,
+        etag: '"order-saved"',
+      }));
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
@@ -2492,5 +2505,121 @@ describe("shared global recovery settings", () => {
     expect(keyBadges).toEqual(["Key A (…3c91)", "Key B (…6b19)"]);
     expect(container.textContent).toContain("429");
     expect(container.textContent).toContain("200");
+  });
+
+  it("shows merged provider priority in Recovery and reorders across subscriptions and relays without dirtying routing settings", async () => {
+    const dirty = vi.fn();
+    const relayService = {
+      id: "service_relay",
+      name: "New API 中转",
+      kind: "openai" as const,
+      enabled: true,
+      models: ["gpt-5.4"],
+      capabilities: [],
+    };
+    const codexA = {
+      id: "service_codex_a",
+      name: "Codex Work",
+      kind: "codex_subscription" as const,
+      enabled: true,
+      models: ["gpt-5.4"],
+      capabilities: [],
+      subscription: {
+        provider: "openai_codex" as const,
+        status: "connected" as const,
+      },
+    };
+    const codexB = {
+      id: "service_codex_b",
+      name: "Codex Personal",
+      kind: "codex_subscription" as const,
+      enabled: true,
+      models: ["gpt-5.4"],
+      capabilities: [],
+      subscription: {
+        provider: "openai_codex" as const,
+        status: "connected" as const,
+      },
+    };
+    bridge.getServiceOrder.mockResolvedValue({
+      service_ids: [relayService.id, codexA.id, codexB.id],
+      etag: '"order-etag-1"',
+    });
+    bridge.getServicePackages.mockResolvedValue([
+      {
+        id: `service:${relayService.id}`,
+        kind: "service",
+        service_ids: [relayService.id],
+        strategy: "auto",
+      },
+      {
+        id: "subscription:codex",
+        kind: "subscription",
+        provider: "openai_codex",
+        service_ids: [codexA.id, codexB.id],
+        strategy: "auto",
+      },
+    ]);
+
+    await act(async () =>
+      root.render(
+        <RoutingSettingsPanel
+          ready
+          services={[relayService, codexA, codexB]}
+          onDirtyChange={dirty}
+        />,
+      ),
+    );
+
+    // Order is only fetched once Recovery tab opens.
+    expect(bridge.getServiceOrder).not.toHaveBeenCalled();
+
+    await selectTab("故障处理");
+    expect(bridge.getServiceOrder).toHaveBeenCalledOnce();
+
+    const chips = () =>
+      [
+        ...container.querySelectorAll<HTMLElement>(
+          '[data-testid="routing-service-order-chip"]',
+        ),
+      ].map((el) => el.textContent);
+    expect(chips()).toEqual(["#1New API 中转中转 / API", "#2Codex订阅"]);
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="routing-service-order-edit"]',
+        )!
+        .click();
+    });
+
+    const dialog = document.querySelector(
+      '[data-testid="service-order-dialog"]',
+    )!;
+    expect(dialog).not.toBeNull();
+
+    await act(async () => {
+      dialog
+        .querySelector<HTMLButtonElement>(
+          '[data-order-row-id="subscription:codex"] [data-testid="service-order-top"]',
+        )!
+        .click();
+    });
+    await act(async () => {
+      dialog
+        .querySelector<HTMLButtonElement>('[data-testid="service-order-save"]')!
+        .click();
+    });
+    vi.useRealTimers();
+    await settleClosedLayer();
+    vi.useFakeTimers();
+
+    expect(bridge.updateServiceOrder).toHaveBeenCalledExactlyOnceWith(
+      [codexA.id, codexB.id, relayService.id],
+      '"order-etag-1"',
+    );
+    expect(chips()).toEqual(["#1Codex订阅", "#2New API 中转中转 / API"]);
+    expect(bridge.updateRoutingSettings).not.toHaveBeenCalled();
+    expect(dirty).not.toHaveBeenCalledWith(true);
   });
 });
