@@ -197,3 +197,27 @@ it("refreshes receipts from the change event without requesting credentials", as
     ["credential_broker_state"],
   ]);
 });
+
+it("shows compact structured scope rules in the help popover", async () => {
+  rpc.mockResolvedValueOnce({
+    enabled: true,
+    sources: ["manual", "keychain", "1Password", "Passwords"],
+    receipts: [],
+    grants: [],
+  });
+  await act(async () => root.render(<CredentialBrokerPanel />));
+  await click("使用说明与示例");
+  const popover = document.querySelector("[data-slot='popover-content']");
+  expect(popover).not.toBeNull();
+  const terms = Array.from(popover!.querySelectorAll("dt")).map((el) =>
+    el.textContent?.trim(),
+  );
+  const definitions = Array.from(popover!.querySelectorAll("dd")).map((el) =>
+    el.textContent?.trim(),
+  );
+  expect(terms).toEqual(["客户端", "常见用途", "隐私保护", "授权确认"]);
+  expect(definitions).toHaveLength(4);
+  expect(
+    popover!.querySelector("button[aria-label='复制示例']"),
+  ).not.toBeNull();
+});

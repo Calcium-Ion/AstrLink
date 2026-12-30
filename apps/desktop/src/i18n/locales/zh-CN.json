@@ -2,9 +2,9 @@
   "broker": {
     "installBody": "安装后，新开一个 Agent 对话。需要密码或密钥时，在 AstrLink 弹窗里填就行。你可以先看清哪个程序或网站会收到它，再决定是否发送。",
     "tab": "隐私输入",
-    "enabledIntro": "Agent 在自己的终端运行命令。需要填写信息时，在独立窗口核对用途和接收方。普通表单只返回占位符。",
+    "enabledIntro": "装好 Skill 就能用，客户端不必接入 AstrLink 网关。需要密码或密钥时，在弹窗里核对接收方再填。",
     "title": "Agent 隐私输入",
-    "intro": "安装 Skill 后，Agent 可以在独立窗口请求输入。表单只返回占位符，运行命令或查询 API 前由你确认接收方。",
+    "intro": "安装 Skill 后，Agent 需要密码或密钥时会在独立窗口请你填写，客户端不必接入 AstrLink 网关。",
     "agentCommand": "{{agent}} 请求运行本机命令",
     "reviewCommand": "确认运行本机命令",
     "agentRequest": "{{agent}} 请你填写信息",
@@ -60,19 +60,36 @@
     "revoke": "撤销",
     "revokeAll": "全部撤销",
     "reused": "已复用",
-    "reuseHint": "默认每次弹窗。允许复用后，Agent 仍须在同一会话中指定原授权编号。仅限同一域名下弹窗列出的 GET 路径范围，查询参数、认证方式和字段须相同。超出范围会停止请求，切换账号需重新批准。",
     "allow": "发送本次",
     "deny": "拒绝",
     "ready": "已就绪",
     "off": "未安装 Skill",
     "install": "安装「{{name}}」Skill",
     "manage": "管理「{{name}}」Skill",
-    "helpAndExample": "范围与示例",
+    "helpAndExample": "使用说明与示例",
     "shortcuts": "可打开 {{apps}}，由你选择条目并填入。",
     "ask": "试着这样问 Agent",
+    "copyExample": "复制示例",
     "example": "帮我登录 Docker Hub。账号和密码我在弹窗里填，登录失败时告诉我报错。",
-    "limits": "支持范围和隐私过滤",
-    "filter": "同一会话的占位符在本机内存中加密保留最多 15 分钟，可随时撤销。确认后可使用一次，填入程序的标准输入、API 请求头或 JSON 请求体。命令可按顺序申请最多 6 次输入。输出经过脱敏和隐私检查，超限或检查失败时仅返回状态。支持 macOS、Linux、Windows 和 WSL，sudo 限 macOS、Linux 和 WSL。公网 HTTPS 支持 GET、POST、PUT、PATCH 和 DELETE，写操作逐次确认。JSON 响应上限为 256 KiB。",
+    "limits": "使用说明",
+    "rules": {
+      "clients": {
+        "label": "客户端",
+        "value": "装好 Skill 就能用，不必接入 AstrLink 网关"
+      },
+      "uses": {
+        "label": "常见用途",
+        "value": "登录账号、sudo、API 密钥或敏感信息"
+      },
+      "privacy": {
+        "label": "隐私保护",
+        "value": "直发对应程序或网站，Agent 看不到，输出自动脱敏"
+      },
+      "approval": {
+        "label": "授权确认",
+        "value": "默认每次弹窗，临时授权最多 15 分钟，可随时撤销"
+      }
+    },
     "recent": "最近请求",
     "summaryHint": "仅保留摘要，不记录明文凭据",
     "waiting": "暂无隐私输入记录",

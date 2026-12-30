@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { CopyValueButton } from "@/components/CopyableValue";
 import { EmptyState } from "@/components/EmptyState";
 import { FormMessage } from "@/components/FormMessage";
 import { HelpDisclosure } from "@/components/HelpDisclosure";
@@ -349,14 +357,57 @@ function ActiveGrantsPanel({
   );
 }
 
+const SCOPE_RULE_KEYS = ["clients", "uses", "privacy", "approval"] as const;
+
+function ScopeRulesList() {
+  const t = useT();
+  return (
+    <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-xs leading-relaxed">
+      {SCOPE_RULE_KEYS.map((key) => (
+        <Fragment key={key}>
+          <dt className="text-muted-foreground">
+            {t(`broker.rules.${key}.label`)}
+          </dt>
+          <dd className="text-foreground">{t(`broker.rules.${key}.value`)}</dd>
+        </Fragment>
+      ))}
+    </dl>
+  );
+}
+
+function ExampleCard({ compact = false }: { compact?: boolean }) {
+  const t = useT();
+  return (
+    <Panel tone="inset" className={cn("space-y-1", compact ? "p-2.5" : "p-3")}>
+      <div className="flex items-center justify-between gap-2">
+        <strong className="text-xs text-foreground">{t("broker.ask")}</strong>
+        <CopyValueButton
+          className="-my-1 -mr-1 size-6 text-muted-foreground"
+          copyLabel={t("broker.copyExample")}
+          label={t("broker.ask")}
+          value={t("broker.example")}
+        />
+      </div>
+      <p
+        className={cn(
+          "select-text text-text-secondary",
+          compact ? "text-xs" : "text-sm",
+        )}
+      >
+        {t("broker.example")}
+      </p>
+    </Panel>
+  );
+}
+
 function ScopePopoverContent({ state }: { state: BrokerState }) {
   const t = useT();
   const providers = state.sources.filter((name) => !managerApp(name));
   const managers = state.sources.filter(managerApp);
   return (
     <div className="space-y-3 text-xs leading-relaxed">
-      <div className="space-y-1">
-        <strong className="text-foreground">{t("broker.source")}</strong>
+      <section className="space-y-1.5">
+        <h3 className="font-semibold text-foreground">{t("broker.source")}</h3>
         <div className="flex flex-wrap gap-1.5">
           {providers.map((name) => (
             <StatusBadge key={name}>{sourceLabel(name)}</StatusBadge>
@@ -369,16 +420,12 @@ function ScopePopoverContent({ state }: { state: BrokerState }) {
             })}
           </p>
         )}
-      </div>
-      <Panel tone="inset" className="space-y-1 p-2.5">
-        <strong>{t("broker.ask")}</strong>
-        <p className="select-text text-xs">{t("broker.example")}</p>
-      </Panel>
-      <div className="space-y-1 text-muted-foreground">
-        <strong className="text-foreground">{t("broker.limits")}</strong>
-        <p>{t("broker.filter")}</p>
-        <p>{t("broker.reuseHint")}</p>
-      </div>
+      </section>
+      <ExampleCard compact />
+      <section className="space-y-1.5 border-t pt-3">
+        <h3 className="font-semibold text-foreground">{t("broker.limits")}</h3>
+        <ScopeRulesList />
+      </section>
     </div>
   );
 }
@@ -488,14 +535,9 @@ export function CredentialBrokerPanel({
                   </p>
                 )}
               </div>
-              <Panel tone="inset" className="space-y-1 p-3">
-                <strong>{t("broker.ask")}</strong>
-                <p className="select-text text-sm">{t("broker.example")}</p>
-              </Panel>
+              <ExampleCard />
               <HelpDisclosure title={t("broker.limits")}>
-                <p>{t("broker.filter")}</p>
-                <p>{t("broker.reuseHint")}</p>
-                <p>{t("broker.warning")}</p>
+                <ScopeRulesList />
               </HelpDisclosure>
             </PanelBody>
           </Panel>

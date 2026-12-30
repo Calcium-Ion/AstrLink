@@ -2,9 +2,9 @@
   "broker": {
     "installBody": "After installation, start a new chat with your agent. When you need a password or API key, enter it in the AstrLink window. You can see which app or website will receive it before you decide to send it.",
     "tab": "Private input",
-    "enabledIntro": "The agent runs commands in its terminal. Review the purpose and destination of each input in a separate window. Forms return only placeholders.",
+    "enabledIntro": "Enter passwords and keys in a local prompt after checking the recipient. Works in any client with the Skill installed, even without routing through AstrLink.",
     "title": "Agent private input",
-    "intro": "Install the Skill to let agents request private input in a separate window. Forms return only placeholders. You approve the receiving program or site.",
+    "intro": "Install the Skill to let agents ask for passwords or keys in a separate window. Works even in clients that don’t route traffic through AstrLink.",
     "agentCommand": "{{agent}} wants to run a local command",
     "reviewCommand": "Review a local command",
     "agentRequest": "{{agent}} needs your input",
@@ -60,19 +60,36 @@
     "revoke": "Revoke",
     "revokeAll": "Revoke all",
     "reused": "Reused",
-    "reuseHint": "Each request prompts by default. To reuse an approval, the agent must supply its reference in the same session. GET requests must stay within the host and path shown, with the same query, authentication and fields. Out-of-scope requests stop. Switching accounts requires fresh approval.",
     "allow": "Send once",
     "deny": "Deny",
     "ready": "Ready",
     "off": "Skill not installed",
     "install": "Install “{{name}}” Skill",
     "manage": "Manage “{{name}}” Skill",
-    "helpAndExample": "Scope & example",
+    "helpAndExample": "How it works & example",
     "shortcuts": "You can open {{apps}} to choose and fill an item.",
     "ask": "Try asking your agent",
+    "copyExample": "Copy example",
     "example": "Log in to Docker Hub. I’ll enter my username and password in the prompt. Tell me the error if login fails.",
-    "limits": "Scope and privacy filtering",
-    "filter": "Placeholders stay encrypted in local memory for up to 15 minutes and can be revoked. Approve each use once in the same session for standard input, an API header or a JSON body. Commands can request up to six inputs in sequence. Output is filtered and checked for privacy. Oversized or blocked output is withheld. Supports macOS, Linux, Windows and WSL, with sudo on macOS, Linux and WSL. Public HTTPS supports GET, POST, PUT, PATCH and DELETE. Each write needs confirmation. JSON responses are limited to 256 KiB.",
+    "limits": "How it works",
+    "rules": {
+      "clients": {
+        "label": "Clients",
+        "value": "Install the Skill to use; no gateway setup needed"
+      },
+      "uses": {
+        "label": "Good for",
+        "value": "Logins, sudo passwords, API keys, and private info"
+      },
+      "privacy": {
+        "label": "Privacy",
+        "value": "Hidden from agent; sent to target, output masked"
+      },
+      "approval": {
+        "label": "Approval",
+        "value": "Prompts each time; 15-min reuse can be revoked"
+      }
+    },
     "recent": "Recent requests",
     "summaryHint": "Summaries only, never plaintext credentials",
     "waiting": "No private input requests yet",
