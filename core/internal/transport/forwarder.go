@@ -169,7 +169,7 @@ func (forwarder *Forwarder) RoundTrip(request *http.Request, target Target) (*ht
 		}
 	}
 	removeHopByHopHeaders(outbound.Header)
-	removeGatewayHeaders(outbound.Header)
+	RemoveGatewayHeaders(outbound.Header)
 	removeForwardingHeaders(outbound.Header)
 	if codexResponses {
 		// MIME repair and the ingress stream readers need decoded bytes.
@@ -277,9 +277,9 @@ func removeInboundCredentials(header http.Header) {
 // own image generation and web search tools.
 const OpenAIActorAuthorizationHeader = "X-Openai-Actor-Authorization"
 
-// Gateway diagnostics belong to the local connection. Apply this after target
-// overlays as well, so a provider adapter cannot reintroduce gateway branding.
-func removeGatewayHeaders(header http.Header) {
+// RemoveGatewayHeaders strips the gateway-local namespace before sending an
+// upstream request. Apply it after any target overlays.
+func RemoveGatewayHeaders(header http.Header) {
 	for name := range header {
 		if strings.HasPrefix(strings.ToLower(name), "x-astrlink-") {
 			delete(header, name)
@@ -319,7 +319,7 @@ func canonicalHeaderSet(names ...string) map[string]bool {
 }
 
 // removeForwardingHeaders keeps the proxy chain on the local hop. Apply it
-// after target overlays, like removeGatewayHeaders.
+// after target overlays, like RemoveGatewayHeaders.
 func removeForwardingHeaders(header http.Header) {
 	for name := range header {
 		canonical := http.CanonicalHeaderKey(name)

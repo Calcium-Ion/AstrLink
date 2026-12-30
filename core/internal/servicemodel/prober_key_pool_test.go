@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,6 +35,15 @@ func (store memorySecretStore) Delete(_ context.Context, ref secretstore.Ref) er
 func TestProbeServiceMultiKeyFallback(t *testing.T) {
 	var seen []string
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		for name := range request.Header {
+			if strings.HasPrefix(strings.ToLower(name), "x-astrlink-") {
+				t.Errorf("key-pool probe sent gateway header %s", name)
+			}
+		}
+		if request.URL.Path == "/v1/models" {
+			http.Redirect(writer, request, "/catalog", http.StatusFound)
+			return
+		}
 		auth := request.Header.Get("Authorization")
 		seen = append(seen, auth)
 		if auth == "Bearer key-bad-001" {
@@ -51,7 +61,12 @@ func TestProbeServiceMultiKeyFallback(t *testing.T) {
 		secretstore.Ref(contract.ServiceKeyCredentialRef(svcID, "key_one")): []byte("key-bad-001"),
 		secretstore.Ref(contract.ServiceKeyCredentialRef(svcID, "key_two")): []byte("key-good-002"),
 	}
-	prober := New(secrets, nil, server.Client())
+	client := server.Client()
+	client.CheckRedirect = func(req *http.Request, _ []*http.Request) error {
+		req.Header.Set("X-AstrLink-Probe", "local")
+		return nil
+	}
+	prober := New(secrets, nil, client)
 	now := time.Now().UTC()
 	service := contract.Service{
 		ID:      svcID,

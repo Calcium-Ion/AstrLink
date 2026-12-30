@@ -182,11 +182,9 @@ func DefaultGitHubCopilotCapabilities() []Capability {
 	}
 }
 
-// DefaultFactoryDroidCapabilities is the fixed native capability set of
-// Factory's LLM gateway: Claude on Messages, GPT and Grok on Responses, the
-// open models on Chat Completions (see ServiceKind.BuiltinModelProtocol), plus
-// the model list, which AstrLink serves from the configured models because
-// Factory publishes no model endpoint.
+// DefaultFactoryDroidCapabilities lists the three native inference formats.
+// Service.ModelProtocol resolves each model's wire. /v1/models serves the
+// configured IDs independently of the bundled catalog used for discovery.
 func DefaultFactoryDroidCapabilities() []Capability {
 	return []Capability{
 		{Protocol: ProtocolAnthropicMessages, Mode: CapabilityModeNative, Streaming: true},

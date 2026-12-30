@@ -88,6 +88,129 @@ const modelOptions = () => [
   ),
 ];
 
+const droid: Service = {
+  ...service,
+  kind: "droid_subscription",
+  http: undefined,
+  subscription: { provider: "factory_droid", status: "connected" },
+  models: ["deepseek-v4.1-flash-1214", "muse-spark-1.3", "ergo-1.0"],
+  model_protocols: [{ model: "ergo-1.0", protocol: "anthropic.messages" }],
+  capabilities: [
+    { protocol: "anthropic.messages", mode: "native", streaming: true },
+    { protocol: "openai.responses", mode: "native", streaming: true },
+    { protocol: "openai.chat", mode: "native", streaming: true },
+  ],
+};
+
+async function openDroidDialog() {
+  mocks.testService.mockImplementation(async (_id, input) => ({
+    ...input,
+    service_id: droid.id,
+    ok: true,
+    status_code: 200,
+    duration_ms: 1,
+    output: "OK",
+  }));
+  await act(async () =>
+    root.render(<ServiceTestDialog service={droid} onClose={() => {}} />),
+  );
+}
+
+const singleProtocolSelect = () =>
+  document.querySelector<HTMLButtonElement>(
+    'aside button[aria-label="测试协议"]',
+  )!;
+
+async function chooseTestProtocol(select: HTMLButtonElement, protocol: string) {
+  await act(async () => select.click());
+  const option = [
+    ...document.querySelectorAll<HTMLElement>('[role="option"]'),
+  ].find((item) => item.textContent === protocol)!;
+  await act(async () => option.click());
+  await settleClosedLayer();
+}
+
+it("updates the Droid default when the model changes and honors a manual test protocol", async () => {
+  await openDroidDialog();
+  expect(singleProtocolSelect().title).toBe("openai.chat");
+  await act(async () => modelInput().click());
+  await act(async () => modelOptions()[1].click());
+  expect(singleProtocolSelect().title).toBe("openai.responses");
+  await chooseTestProtocol(singleProtocolSelect(), "openai.chat");
+  await act(async () => button("开始测试").click());
+  expect(mocks.testService).toHaveBeenLastCalledWith(
+    droid.id,
+    expect.objectContaining({
+      model: "muse-spark-1.3",
+      protocol: "openai.chat",
+    }),
+    expect.any(String),
+  );
+  await typeModel(modelInput(), "ergo-1.0");
+  expect(singleProtocolSelect().title).toBe("anthropic.messages");
+  await act(async () => button("开始测试").click());
+  expect(mocks.testService).toHaveBeenLastCalledWith(
+    droid.id,
+    expect.objectContaining({
+      model: "ergo-1.0",
+      protocol: "anthropic.messages",
+    }),
+    expect.any(String),
+  );
+});
+
+it.each([false, true])(
+  "defaults Droid batches to each model's protocol (single override=%s)",
+  async (override) => {
+    await openDroidDialog();
+    if (override) {
+      await chooseTestProtocol(singleProtocolSelect(), "openai.responses");
+      expect(singleProtocolSelect().title).toBe("openai.responses");
+    }
+    await act(async () => button("批量模型").click());
+    await act(async () => button("测试 3 个模型").click());
+    expect(
+      mocks.testService.mock.calls.map(([, input]) => [
+        input.model,
+        input.protocol,
+      ]),
+    ).toEqual([
+      ["deepseek-v4.1-flash-1214", "openai.chat"],
+      ["muse-spark-1.3", "openai.responses"],
+      ["ergo-1.0", "anthropic.messages"],
+    ]);
+  },
+);
+
+it("only applies a Droid batch override selected in batch settings", async () => {
+  await openDroidDialog();
+  await chooseTestProtocol(singleProtocolSelect(), "openai.responses");
+  await act(async () => button("批量模型").click());
+  const settings = [
+    ...document.querySelectorAll<HTMLButtonElement>(
+      '[data-testid="batch-model-tests"] button',
+    ),
+  ].find((item) => item.textContent === "测试配置")!;
+  await act(async () => settings.click());
+  const select = document.querySelector<HTMLButtonElement>(
+    '[data-slot="popover-content"] button[aria-label="测试协议"]',
+  )!;
+  expect(select.title).toBe("逐模型选择原生协议");
+  await chooseTestProtocol(select, "openai.chat");
+  await act(async () =>
+    document.activeElement!.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    ),
+  );
+  await settleClosedLayer();
+  await act(async () => button("测试 3 个模型").click());
+  expect(
+    mocks.testService.mock.calls.map(([, input]) => input.protocol),
+  ).toEqual(["openai.chat", "openai.chat", "openai.chat"]);
+  await act(async () => button("单模型").click());
+  expect(singleProtocolSelect().title).toBe("openai.responses");
+});
+
 it.each([false, true])(
   "tests Vertex models in their native format (stream=%s)",
   async (stream) => {

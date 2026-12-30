@@ -8,6 +8,7 @@ import {
   checkedByDefault,
   clientCandidates,
   clientMatches,
+  clientNeedsStreaming,
   draftModels,
   draftProblem,
   homeKey,
@@ -643,6 +644,79 @@ describe("protocols per model", () => {
   });
   const catalog = { services: [both, chat, converted], redirects: [] };
   const all = ["anthropic.messages", "openai.responses", "openai.chat"];
+
+  it("uses the Droid catalog and saved overrides for native streaming suggestions", () => {
+    const droid = service({
+      kind: "droid_subscription",
+      subscription: { provider: "factory_droid", status: "connected" },
+      models: ["deepseek-v4.1-flash-1214", "muse-spark-1.3", "ergo-1.0"],
+      model_protocols: [{ model: "ergo-1.0", protocol: "anthropic.messages" }],
+      capabilities: all.map((protocol) => ({
+        protocol,
+        mode: "native",
+        streaming: true,
+      })),
+    });
+    const routes = { services: [droid], redirects: [] };
+    expect(
+      droid.models.map((id) => modelProtocol(routes, id, all, null, true)),
+    ).toEqual(["openai.chat", "openai.responses", "anthropic.messages"]);
+  });
+
+  it("ranks non-streaming WorkBuddy protocols using the routed Droid model and saved override", () => {
+    const protocols = ["openai.chat", "openai.responses"];
+    const droid = service({
+      kind: "droid_subscription",
+      subscription: { provider: "factory_droid", status: "connected" },
+      models: [
+        "deepseek-v4.1-flash-1214",
+        "muse-spark-1.3",
+        "ergo-1.0",
+        "grok-4.7",
+      ],
+      capabilities: all.map((protocol) => ({
+        protocol,
+        mode: "native",
+        streaming: true,
+      })),
+    });
+    const routes = {
+      services: [droid],
+      redirects: [
+        { from: "gpt-alias", to: "deepseek-v4.1-flash-1214", enabled: true },
+      ],
+    };
+    const streaming = clientNeedsStreaming("workbuddy");
+    expect(streaming).toBe(false);
+    const suggest = (id: string) =>
+      modelProtocol(routes, id, protocols, null, streaming);
+    expect(droid.models.map(suggest)).toEqual([
+      "openai.chat",
+      "openai.responses",
+      "openai.responses",
+      "openai.responses",
+    ]);
+    expect(suggest("gpt-alias")).toBe("openai.chat");
+    droid.model_protocols = [
+      { model: "deepseek-v4.1-flash-1214", protocol: "openai.responses" },
+    ];
+    expect(suggest("deepseek-v4.1-flash-1214")).toBe("openai.responses");
+    expect(suggest("gpt-alias")).toBe("openai.responses");
+    const other = service({
+      ...droid,
+      kind: "newapi",
+      subscription: undefined,
+    });
+    expect(
+      modelProtocol(
+        { services: [other], redirects: [] },
+        "deepseek-v4.1-flash-1214",
+        protocols,
+        null,
+        false,
+      ),
+    ).toBe("openai.chat");
+  });
 
   it("writes a model with its family's protocol when the gateway serves it natively", () => {
     expect(modelProtocol(catalog, "claude-sonnet-5", all, engine)).toBe(

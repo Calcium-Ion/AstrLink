@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import droidCatalog from "../../../core/droidcatalog/models.json";
 
 import {
   vertexBaseURL,
@@ -853,11 +854,30 @@ describe("model upstream formats", () => {
       ["droid_subscription", "minimax-m2.5", "anthropic.messages"],
       ["droid_subscription", "gpt-5.5", "openai.responses"],
       ["droid_subscription", "glm-5.3", "openai.chat"],
+      ["droid_subscription", "deepseek-v4.1-flash-1017", "openai.chat"],
+      ["droid_subscription", "deepseek-v4.1-flash-1214", "openai.chat"],
+      ["droid_subscription", "deepseek-v4.1-flash", "openai.chat"],
+      ["droid_subscription", "beam-1.0", "openai.chat"],
+      ["droid_subscription", "muse-spark-1.2", "openai.chat"],
+      ["droid_subscription", " Muse-Spark-1.3 ", "openai.responses"],
+      ["droid_subscription", "ergo-1.0", "openai.responses"],
+      ["droid_subscription", "grok-future", "openai.responses"],
+      ["droid_subscription", "minimax-m2.9", "anthropic.messages"],
+      ["droid_subscription", "minimax-m20", "openai.chat"],
+      ["droid_subscription", "manual", "openai.chat"],
       ["newapi", "gemini-3.1-pro", undefined],
       ["codex_subscription", "gpt-5.5", undefined],
     ] as const) {
       expect(serviceBuiltinModelProtocol(kind, model), `${kind} ${model}`).toBe(
         format,
+      );
+    }
+  });
+
+  it("uses every Droid route, including models hidden from discovery", () => {
+    for (const { id, protocol } of droidCatalog.models) {
+      expect(serviceBuiltinModelProtocol("droid_subscription", id), id).toBe(
+        protocol,
       );
     }
   });

@@ -5788,6 +5788,75 @@ describe("ServiceManager", () => {
     expect(container.textContent).toContain("1 个模型");
   });
 
+  it("merges the bundled Droid catalog without flagging saved models as missing", async () => {
+    const manual = "manual-droid";
+    const deprecated = "deepseek-v4.1-flash";
+    const added = "deepseek-v4.1-flash-1214";
+    const listed: Service = {
+      ...copilotService,
+      id: "service_droid",
+      name: "Droid",
+      kind: "droid_subscription",
+      subscription: { provider: "factory_droid", status: "connected" },
+      models: [deprecated, manual],
+      model_protocols: [{ model: manual, protocol: "openai.responses" }],
+    };
+    bridgeMocks.getService.mockResolvedValue({ service: listed, etag });
+    bridgeMocks.probeServiceModels.mockResolvedValue({
+      service_id: listed.id,
+      protocol: "openai.models",
+      model_ids: [added],
+    });
+    bridgeMocks.updateService.mockResolvedValue({ service: listed, etag });
+    await act(async () => {
+      root.render(
+        <ServiceManager
+          catalogError={null}
+          catalogStatus="ready"
+          isReady
+          onDirtyChange={() => {}}
+          onRefresh={() => {}}
+          onServiceRemoved={() => {}}
+          onServiceSaved={() => {}}
+          onViewChange={() => {}}
+          protocols={[]}
+          services={[listed]}
+          view={{ kind: "edit", serviceId: listed.id }}
+        />,
+      );
+    });
+    await openEditorTab("models");
+    await clickButton("获取模型列表");
+    expect(bridgeMocks.probeServiceModels).toHaveBeenCalledWith(
+      listed.id,
+      "openai.models",
+    );
+    expect(
+      document.querySelector('[data-testid="model-preview-missing"]'),
+    ).toBeNull();
+    for (const id of listed.models) {
+      expect(previewModelRow(id).textContent).not.toContain("上游未返回");
+      expect(previewModelCheckbox(id).getAttribute("aria-checked")).toBe(
+        "true",
+      );
+    }
+    expect(previewModelCheckbox(added).getAttribute("aria-checked")).toBe(
+      "false",
+    );
+    await togglePreviewModel(added);
+    await act(async () => applySelectedButton().click());
+    await settleClosedLayer();
+    expect(
+      container.querySelector('[data-testid="service-models-missing"]'),
+    ).toBeNull();
+    expect(container.textContent).not.toContain("上游未返回");
+    expect(container.textContent).toContain(added);
+    await submitServiceForm();
+    const patch = bridgeMocks.updateService.mock.calls[0]?.[2];
+    expect(patch.models).toEqual([deprecated, added, manual]);
+    expect(patch.model_protocols).toBeUndefined();
+  });
+
   it("flags allow-listed models the upstream no longer returns", async () => {
     const listed: Service = {
       ...gatewayService,

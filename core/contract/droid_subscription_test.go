@@ -79,3 +79,31 @@ func TestDroidModelsUseTheWireDroidSendsThemOn(t *testing.T) {
 		}
 	}
 }
+
+func TestDroidModelProtocolsOverrideCatalogAndFallback(t *testing.T) {
+	service := contract.Service{
+		Kind:   contract.ServiceKindDroidSubscription,
+		Models: []string{"muse-spark-1.3", "ergo-1.0", "deepseek-v4.1-flash", "manual"},
+		ModelProtocols: []contract.ModelProtocol{
+			{Model: "muse-spark-1.3", Protocol: contract.ProtocolOpenAIChat},
+			{Model: "manual", Protocol: contract.ProtocolAnthropicMessages},
+		},
+	}
+	index := service.IndexModels()
+	for model, want := range map[string]contract.ProtocolID{
+		"muse-spark-1.3":      contract.ProtocolOpenAIChat,
+		"ergo-1.0":            contract.ProtocolOpenAIResponses,
+		"deepseek-v4.1-flash": contract.ProtocolOpenAIChat,
+		"manual":              contract.ProtocolAnthropicMessages,
+	} {
+		if got := service.ModelProtocol(model); got != want {
+			t.Errorf("ModelProtocol(%q) = %q, want %q", model, got, want)
+		}
+		if id, got, ok := index(model); !ok || id != model || got != want {
+			t.Errorf("index(%q) = %q, %q, %v", model, id, got, ok)
+		}
+	}
+	if _, _, ok := index("deepseek-v4.1-flash-1214"); ok {
+		t.Fatal("catalog lookup added an unconfigured model")
+	}
+}

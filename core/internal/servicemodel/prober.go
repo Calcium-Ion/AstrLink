@@ -88,7 +88,17 @@ func New(secrets secretstore.SecretStore, subscriptions *subscription.Manager, c
 		}
 		client = &http.Client{Transport: transportCopy}
 	}
-	return &Prober{secrets: secrets, subscriptions: subscriptions, client: networkproxy.WrapClient(client), vertex: vertexauth.New(client)}
+	probeClient := networkproxy.WrapClient(client)
+	// Redirects inherit the cleaned headers. A custom policy can add its own
+	// headers, so clean those too without changing the caller's client.
+	if check := probeClient.CheckRedirect; check != nil {
+		probeClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			err := check(req, via)
+			transport.RemoveGatewayHeaders(req.Header)
+			return err
+		}
+	}
+	return &Prober{secrets: secrets, subscriptions: subscriptions, client: probeClient, vertex: vertexauth.New(client)}
 }
 
 func (prober *Prober) WithVertexTokens(tokens *vertexauth.Manager) *Prober {
@@ -431,7 +441,8 @@ func (prober *Prober) probeSubscription(
 		return discovery.Models, err
 	}
 	if account.Provider == contract.SubscriptionProviderFactoryDroid {
-		// Factory publishes no model endpoint; the list is the one it documents.
+		// This is a bundled picker list, not an account inventory. Leave wire
+		// defaults to Service.ModelProtocol so they never become saved overrides.
 		return normalizeProbeIDs(subscription.DroidModels())
 	}
 	if account.Provider == contract.SubscriptionProviderGitHubCopilot {
@@ -514,6 +525,7 @@ func (prober *Prober) probeHTTPPages(
 		request.Header = headers.Clone()
 		request.Header.Set("Accept", "application/json")
 		request.Header.Set("Accept-Encoding", transport.SupportedResponseEncodings)
+		transport.RemoveGatewayHeaders(request.Header)
 		response, requestErr := prober.client.Do(request)
 		if requestErr != nil {
 			if errors.Is(probeContext.Err(), context.DeadlineExceeded) {

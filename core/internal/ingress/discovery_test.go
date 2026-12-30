@@ -844,7 +844,7 @@ func TestModelDiscoveryEmptyAggregateKeepsProtocolEnvelopes(t *testing.T) {
 func TestModelDiscoveryServesDroidModelsWithoutUpstreamIO(t *testing.T) {
 	service := contract.Service{
 		ID: "service_droid", Name: "Droid", Kind: contract.ServiceKindDroidSubscription, Enabled: true,
-		Models:       []string{"gpt-5.4", "claude-opus-4-6"},
+		Models:       []string{"manual-droid", "deepseek-v4.1-flash"},
 		Capabilities: contract.SubscriptionProviderFactoryDroid.Capabilities(),
 		Subscription: &contract.SubscriptionConnection{Provider: contract.SubscriptionProviderFactoryDroid, Status: contract.SubscriptionStatusConnected, CredentialRef: "local://subscription/service_droid"},
 	}
@@ -863,7 +863,7 @@ func TestModelDiscoveryServesDroidModelsWithoutUpstreamIO(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("status = %d body=%s", response.Code, response.Body.String())
 	}
-	want := `{"object":"list","data":[{"id":"claude-opus-4-6","object":"model","created":0,"owned_by":"system"},{"id":"gpt-5.4","object":"model","created":0,"owned_by":"system"}],"first_id":"claude-opus-4-6","has_more":false,"last_id":"gpt-5.4"}`
+	want := `{"object":"list","data":[{"id":"deepseek-v4.1-flash","object":"model","created":0,"owned_by":"system"},{"id":"manual-droid","object":"model","created":0,"owned_by":"system"}],"first_id":"deepseek-v4.1-flash","has_more":false,"last_id":"manual-droid"}`
 	if response.Body.String() != want {
 		t.Fatalf("body = %s\nwant %s", response.Body.String(), want)
 	}

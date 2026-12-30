@@ -135,7 +135,9 @@ func TestDroidSubscriptionDeviceCodeModelsUsageAndLogout(t *testing.T) {
 		t.Fatalf("connected service = %#v", connected.Subscription)
 	}
 	models := string(call("POST", path+"/probe-models", `{"protocol":"openai.models"}`, 200))
-	if !strings.Contains(models, "claude-opus-4-6") || !strings.Contains(models, "gpt-5.4") || !strings.Contains(models, "glm-5.2") {
+	if !strings.Contains(models, "claude-opus-4-6") || !strings.Contains(models, "gpt-5.4") || !strings.Contains(models, "glm-5.2") ||
+		!strings.Contains(models, `"deepseek-v4.1-flash-1214"`) || strings.Contains(models, `"deepseek-v4.1-flash"`) ||
+		strings.Contains(models, "model_protocols") {
 		t.Fatalf("model probe = %s", models)
 	}
 	usageRaw := call("GET", path+"/usage", "", 200)

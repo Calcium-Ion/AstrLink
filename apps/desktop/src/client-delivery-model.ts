@@ -19,7 +19,7 @@ import {
 } from "./failure-policy-model";
 import {
   bestConversionTarget,
-  serviceBuiltinModelProtocol,
+  serviceModelProtocol,
   type Service,
 } from "./service-model";
 
@@ -92,14 +92,6 @@ export function supportsEntry(
   );
 }
 
-/** The model's upstream format takes precedence over the entry's conversion. */
-function upstreamProtocol(service: Service, model: string) {
-  return (
-    service.model_protocols?.find((row) => row.model === model)?.protocol ??
-    serviceBuiltinModelProtocol(service.kind, model)
-  );
-}
-
 /** A streaming client needs a compatible route even during conversion. */
 function supportsStreamingModel(
   service: Service,
@@ -108,7 +100,7 @@ function supportsStreamingModel(
   engine: ConversionEngineCapability | null | undefined,
 ): boolean {
   if (!serviceUsable(service)) return false;
-  const pinned = upstreamProtocol(service, model);
+  const pinned = serviceModelProtocol(service, model);
   const reaches = (target: string) =>
     target === protocol ||
     Boolean(
@@ -291,17 +283,19 @@ export function modelProtocol(
       const row = route?.service.capabilities.find(
         (item) => item.protocol === protocol,
       );
-      const pinned =
-        route && streaming
-          ? upstreamProtocol(route.service, route.upstream)
-          : undefined;
+      // Droid's three native entry protocols share a single wire per model,
+      // including for clients that do not require streaming.
+      const useUpstream =
+        route && (streaming || route.service.kind === "droid_subscription");
+      const pinned = useUpstream
+        ? serviceModelProtocol(route.service, route.upstream)
+        : undefined;
       const target = pinned ?? row?.convert_to ?? protocol;
-      const preferred =
-        route && streaming
-          ? (pinned ??
-            familyProtocol(route.upstream, route.service.kind) ??
-            familyProtocol(id))
-          : familyProtocol(id);
+      const preferred = useUpstream
+        ? (pinned ??
+          familyProtocol(route.upstream, route.service.kind) ??
+          familyProtocol(id))
+        : familyProtocol(id);
       return {
         protocol,
         rank: !route ? 3 : !row ? 2 : target !== protocol ? 1 : 0,

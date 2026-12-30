@@ -60,7 +60,7 @@ const AUTO_KEY_VALUE = "auto:pool";
 interface TestSettingsProps {
   showModel?: boolean;
   service: Service;
-  protocol: ServiceTestProtocol;
+  protocol: ServiceTestProtocol | "";
   model: string;
   selectedKeyId: string;
   prompt: string;
@@ -92,7 +92,21 @@ function TestSettings({
   const id = useId();
   const now = new Date();
   const capabilities = testableCapabilities(service, model);
-  const capability = capabilities.find((item) => item.protocol === protocol);
+  const capability = protocol
+    ? capabilities.find((item) => item.protocol === protocol)
+    : capabilities[0];
+  const protocolOptions: { value: string; label: string }[] = capabilities.map(
+    ({ protocol }) => ({
+      value: protocol,
+      label: protocol,
+    }),
+  );
+  if (!showModel && service.kind === "droid_subscription") {
+    protocolOptions.unshift({
+      value: "",
+      label: t("serviceTest.vertexPerModelProtocol"),
+    });
+  }
   const poolKeys = service.http?.keys ?? [];
   const keyOptions =
     poolKeys.length > 0
@@ -165,10 +179,7 @@ function TestSettings({
             className="w-full"
             disabled={running || capabilities.length === 0}
             value={protocol}
-            options={capabilities.map((item) => ({
-              value: item.protocol,
-              label: item.protocol,
-            }))}
+            options={protocolOptions}
             onChange={onProtocol}
           />
         )}
@@ -225,12 +236,20 @@ export function ServiceTestDialog({
   onClose: () => void;
 }) {
   const t = useT();
-  const capabilities = testableCapabilities(service);
-  const poolKeys = service.http?.keys ?? [];
-  const [protocol, setProtocol] = useState<ServiceTestProtocol>(
-    (capabilities[0]?.protocol ?? "openai.responses") as ServiceTestProtocol,
+  const [model, setModel] = useState(() =>
+    defaultModel(service.models, [service]),
   );
-  const [model, setModel] = useState(defaultModel(service.models, [service]));
+  const capabilities = testableCapabilities(service, model);
+  const poolKeys = service.http?.keys ?? [];
+  const [singleChosenProtocol, setSingleChosenProtocol] =
+    useState<ServiceTestProtocol>();
+  const [batchProtocolOverride, setBatchProtocolOverride] =
+    useState<ServiceTestProtocol>();
+  const defaultProtocol = capabilities[0]?.protocol ?? "openai.responses";
+  const protocol = singleChosenProtocol ?? defaultProtocol;
+  // Droid batches start in per-model mode even after a manual single test.
+  const batchProtocol =
+    service.kind === "droid_subscription" ? batchProtocolOverride : protocol;
   const [selectedKeyId, setSelectedKeyId] = useState<string>(() =>
     initialKeyId && poolKeys.some((item) => item.id === initialKeyId)
       ? initialKeyId
@@ -298,6 +317,8 @@ export function ServiceTestDialog({
     stream,
     running: busy,
     onModel: (value) => {
+      if (service.kind === "droid_subscription" && value !== model)
+        setSingleChosenProtocol(undefined);
       setModel(value);
       setResult(null);
       setCancelled(false);
@@ -322,11 +343,13 @@ export function ServiceTestDialog({
       setError(null);
     },
     onProtocol: (value) => {
-      setProtocol(value as ServiceTestProtocol);
-      setStream(
-        capabilities.find((item) => item.protocol === value)?.streaming ??
-          false,
-      );
+      const chosen = capabilities.find((item) => item.protocol === value);
+      if (service.kind === "droid_subscription" && mode === "batch") {
+        setBatchProtocolOverride(chosen?.protocol);
+        return;
+      }
+      setSingleChosenProtocol(chosen?.protocol);
+      setStream((chosen ?? capabilities[0])?.streaming ?? false);
       setResult(null);
       setCancelled(false);
       setError(null);
@@ -553,7 +576,7 @@ export function ServiceTestDialog({
           <BatchModelTest
             service={service}
             input={{
-              protocol,
+              protocol: batchProtocol ?? defaultProtocol,
               stream,
               ...(prompt.trim() ? { prompt: prompt.trim() } : {}),
               ...(effectiveSelectedKeyId !== AUTO_KEY_VALUE
@@ -561,7 +584,14 @@ export function ServiceTestDialog({
                 : {}),
             }}
             blocked={service.kind === "vertex" ? null : blocked}
-            settings={<TestSettings {...settings} showModel={false} />}
+            perModel={batchProtocol === undefined}
+            settings={
+              <TestSettings
+                {...settings}
+                showModel={false}
+                protocol={batchProtocol ?? ""}
+              />
+            }
             onClose={onClose}
             onBusyChange={(value) => {
               batchLocked.current = value;

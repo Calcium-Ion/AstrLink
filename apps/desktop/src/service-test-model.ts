@@ -1,5 +1,10 @@
 import { defaultModel } from "./client-delivery-model";
-import { serviceModelFormats, type Service } from "./service-model";
+import {
+  serviceModelFormats,
+  serviceModelProtocol,
+  type Service,
+  type ServiceCapability,
+} from "./service-model";
 
 export const serviceTestProtocols = [
   "openai.responses",
@@ -88,28 +93,40 @@ export interface ServiceTestResult extends ServiceTestInput {
   media?: ServiceTestMedia[];
 }
 
+type TestableCapability = ServiceCapability & { protocol: ServiceTestProtocol };
+
+/** Put the model's preferred test protocol first, keeping all other choices. */
 export function testableCapabilities(
   service: Service,
   model = defaultModel(service.models, [service]),
-) {
-  if (service.kind === "vertex") {
-    const preferred = vertexTestProtocol(service, model);
-    return serviceModelFormats(service.kind, service.http?.auth.scheme)
-      .map((protocol) => ({
-        protocol,
-        mode: "native" as const,
-        streaming: true,
-      }))
-      .sort(
-        (a, b) =>
-          Number(b.protocol === preferred) - Number(a.protocol === preferred),
-      );
+): TestableCapability[] {
+  const capabilities: TestableCapability[] =
+    service.kind === "vertex"
+      ? serviceModelFormats(service.kind, service.http?.auth.scheme).map(
+          (protocol) => ({
+            protocol,
+            mode: "native" as const,
+            streaming: true,
+          }),
+        )
+      : service.capabilities.filter(
+          (row): row is TestableCapability =>
+            !row.convert_to &&
+            serviceTestProtocols.includes(row.protocol as ServiceTestProtocol),
+        );
+
+  const preferred =
+    service.kind === "vertex"
+      ? vertexTestProtocol(service, model)
+      : service.kind === "droid_subscription"
+        ? serviceModelProtocol(service, model.trim())
+        : undefined;
+  if (preferred) {
+    capabilities.sort(
+      (a, b) =>
+        Number(b.protocol === preferred) - Number(a.protocol === preferred),
+    );
   }
-  const capabilities = service.capabilities.filter(
-    (capability) =>
-      !capability.convert_to &&
-      serviceTestProtocols.includes(capability.protocol as ServiceTestProtocol),
-  );
   return capabilities;
 }
 

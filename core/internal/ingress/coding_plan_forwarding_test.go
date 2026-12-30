@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -15,20 +16,32 @@ import (
 	"github.com/QuantumNous/astrlink/core/internal/endpoint"
 	"github.com/QuantumNous/astrlink/core/internal/providerapi"
 	"github.com/QuantumNous/astrlink/core/internal/secretstore"
+	"github.com/QuantumNous/astrlink/core/internal/transport"
 )
 
-type codingPlanCredentials struct{}
+type codingPlanCredentials struct{ region string }
 
 func (codingPlanCredentials) Get(context.Context, secretstore.Ref) ([]byte, error) {
 	return []byte("plan-key"), nil
 }
 func (codingPlanCredentials) Put(context.Context, secretstore.Ref, []byte) error { return nil }
 func (codingPlanCredentials) Delete(context.Context, secretstore.Ref) error      { return nil }
-func (codingPlanCredentials) AccessToken(context.Context, contract.ServiceID) (accountauth.AccountTokens, error) {
-	return accountauth.AccountTokens{AccessToken: "subscription-token"}, nil
+func (credentials codingPlanCredentials) AccessToken(context.Context, contract.ServiceID) (accountauth.AccountTokens, error) {
+	return accountauth.AccountTokens{AccessToken: "subscription-token", Region: credentials.region}, nil
 }
 
 func TestCodingPlanForwardingPathsHeadersAndStreams(t *testing.T) {
+	wantDroidProvider := map[string]string{
+		"claude-opus-4-6":          "anthropic",
+		"gpt-5.4":                  "openai",
+		"ergo-1.0":                 "bedrock_openai",
+		"muse-spark-1.3":           "google",
+		"glm-5.3":                  "fireworks",
+		"beam-1.0":                 "baseten",
+		"glm-5.4":                  "baseten",
+		"deepseek-v4.1-flash-1214": "baseten",
+		"deepseek-v4.1-flash-1017": "fireworks",
+	}
 	for _, test := range []struct {
 		kind                contract.ServiceKind
 		model, prefix, path string
@@ -46,7 +59,13 @@ func TestCodingPlanForwardingPathsHeadersAndStreams(t *testing.T) {
 		{contract.ServiceKindCopilotSubscription, "gpt-4.1", "", "/v1/chat/completions", contract.ProtocolOpenAIChat, contract.AuthSchemeBearer, "/chat/completions", ""},
 		{contract.ServiceKindDroidSubscription, "claude-opus-4-6", "", "/v1/messages", contract.ProtocolAnthropicMessages, contract.AuthSchemeBearer, "/api/llm/a/v1/messages", ""},
 		{contract.ServiceKindDroidSubscription, "gpt-5.4", "", "/v1/responses", contract.ProtocolOpenAIResponses, contract.AuthSchemeBearer, "/api/llm/o/v1/responses", ""},
+		{contract.ServiceKindDroidSubscription, "ergo-1.0", "", "/v1/responses", contract.ProtocolOpenAIResponses, contract.AuthSchemeBearer, "/api/llm/o/v1/responses", ""},
+		{contract.ServiceKindDroidSubscription, "muse-spark-1.3", "", "/v1/responses", contract.ProtocolOpenAIResponses, contract.AuthSchemeBearer, "/api/llm/o/v1/responses", ""},
 		{contract.ServiceKindDroidSubscription, "glm-5.3", "", "/v1/chat/completions", contract.ProtocolOpenAIChat, contract.AuthSchemeBearer, "/api/llm/o/v1/chat/completions", ""},
+		{contract.ServiceKindDroidSubscription, "beam-1.0", "", "/v1/chat/completions", contract.ProtocolOpenAIChat, contract.AuthSchemeBearer, "/api/llm/o/v1/chat/completions", ""},
+		{contract.ServiceKindDroidSubscription, "glm-5.4", "", "/v1/chat/completions", contract.ProtocolOpenAIChat, contract.AuthSchemeBearer, "/api/llm/o/v1/chat/completions", ""},
+		{contract.ServiceKindDroidSubscription, "deepseek-v4.1-flash-1214", "", "/v1/chat/completions", contract.ProtocolOpenAIChat, contract.AuthSchemeBearer, "/api/llm/o/v1/chat/completions", ""},
+		{contract.ServiceKindDroidSubscription, "deepseek-v4.1-flash-1017", "", "/v1/chat/completions", contract.ProtocolOpenAIChat, contract.AuthSchemeBearer, "/api/llm/o/v1/chat/completions", ""},
 		{contract.ServiceKindKimiCoding, "kimi-for-coding", "/coding", "/v1/messages", contract.ProtocolAnthropicMessages, contract.AuthSchemeAnthropicAPIKey, "", ""},
 		{contract.ServiceKindGLMCoding, "glm-5.3", "/api/anthropic", "/v1/messages", contract.ProtocolAnthropicMessages, contract.AuthSchemeBearer, "", ""},
 		{contract.ServiceKindMiniMaxCoding, "MiniMax-M3", "/anthropic", "/v1/messages", contract.ProtocolAnthropicMessages, contract.AuthSchemeBearer, "", ""},
@@ -89,10 +108,6 @@ func TestCodingPlanForwardingPathsHeadersAndStreams(t *testing.T) {
 						}
 						if sent == contract.AuthSchemeAnthropicAPIKey {
 							authorization, apiKey = "", "plan-key"
-						}
-						if test.kind == contract.ServiceKindDroidSubscription && test.protocol == contract.ProtocolAnthropicMessages {
-							// Droid's Anthropic client sends its placeholder key beside the token.
-							apiKey = "placeholder"
 						}
 						if request.Header.Get("Authorization") != authorization || request.Header.Get("X-Api-Key") != apiKey {
 							t.Error("upstream authentication did not replace local credentials")
@@ -140,12 +155,19 @@ func TestCodingPlanForwardingPathsHeadersAndStreams(t *testing.T) {
 						}
 						if test.kind == contract.ServiceKindDroidSubscription {
 							// Factory sees the Droid CLI alone, and every prompt opens as Droid's.
+							if got, want := request.Header.Get("X-Api-Provider"), wantDroidProvider[test.model]; want == "" || got != want {
+								t.Errorf("X-Api-Provider = %q, want %q", got, want)
+							}
 							if request.UserAgent() != "factory-cli/"+accountauth.DefaultDroidClientVersion ||
-								request.Header.Get("X-Factory-Client") != "cli" || request.Header.Get("X-Api-Provider") == "" ||
+								request.Header.Get("X-Factory-Client") != "cli" || request.Header.Get("X-Client-Version") != "1.42.0" ||
+								request.Header.Get("X-Provider-Routing-Source") != "registry_default" ||
 								request.Header.Get("X-Session-Id") == "" || request.Header.Get("X-Assistant-Message-Id") == "" ||
 								request.Header.Get("X-Opencode-Session") != "" || request.Header.Get("X-AstrLink-Factory-Endpoint") != "" ||
 								(request.Header.Get("Anthropic-Beta") != "") != (test.protocol == contract.ProtocolAnthropicMessages) {
 								t.Errorf("wrong Droid identity: %v", request.Header)
+							}
+							if serviceProtocol := test.kind.BuiltinModelProtocol(test.model); serviceProtocol != test.protocol {
+								t.Errorf("default protocol = %q, want %q", serviceProtocol, test.protocol)
 							}
 							if !strings.Contains(string(body), providerapi.DroidSystemPromptLine) {
 								t.Error("missing Droid system prompt line")
@@ -196,6 +218,60 @@ func TestCodingPlanForwardingPathsHeadersAndStreams(t *testing.T) {
 						t.Fatalf("forwarding failed: called=%t status=%d body=%s", called.Load(), response.Code, response.Body.String())
 					}
 				})
+			}
+		})
+	}
+}
+
+func TestDroidForwardingUsesRegionalProviderAndMarksOnlyRegistryRoutes(t *testing.T) {
+	for _, tt := range []struct {
+		model, region, host, provider string
+		source                        []string
+	}{
+		{"custom-model", "", "api.factory.ai", "fireworks", nil},
+		{"glm-5.3", "eu", "api.eu.factory.ai", "mistral", []string{"registry_default"}},
+	} {
+		t.Run(tt.model, func(t *testing.T) {
+			kind := contract.ServiceKindDroidSubscription
+			service := contract.Service{
+				ID: "service_droid", Name: "Droid", Kind: kind, Enabled: true,
+				Models: []string{tt.model}, Capabilities: kind.SubscriptionProvider().Capabilities(),
+				Subscription: &contract.SubscriptionConnection{Provider: kind.SubscriptionProvider(), Status: contract.SubscriptionStatusConnected, CredentialRef: "keyring://subscription/service_droid"},
+			}
+			calls := 0
+			handler := NewWithDependencies(Dependencies{
+				Resolver: candidateResolver{candidates: []endpoint.Resolved{{
+					Service: service, BaseURL: "https://api.factory.ai", UpstreamProtocol: contract.ProtocolOpenAIChat,
+				}}},
+				Authorizer: endpoint.NewServiceAuthorizer(nil, codingPlanCredentials{region: tt.region}),
+				Forwarder: transport.New(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					calls++
+					if r.URL.Host != tt.host || r.URL.Path != "/api/llm/o/v1/chat/completions" {
+						t.Errorf("unexpected Factory endpoint: %s", r.URL)
+					}
+					if got := r.Header.Get("X-Api-Provider"); got != tt.provider {
+						t.Errorf("X-Api-Provider = %q, want %q", got, tt.provider)
+					}
+					if got := r.Header.Values("X-Provider-Routing-Source"); !slices.Equal(got, tt.source) {
+						t.Errorf("X-Provider-Routing-Source = %q, want %q", got, tt.source)
+					}
+					for name := range r.Header {
+						if strings.HasPrefix(strings.ToLower(name), "x-astrlink-") {
+							t.Errorf("gateway header reached Factory: %s", name)
+						}
+					}
+					return jsonResponse(http.StatusOK, `{"choices":[]}`), nil
+				})),
+			})
+			body := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"hello"}]}`, tt.model)
+			request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+			request.Header.Set("Content-Type", "application/json")
+			request.Header.Set("X-Api-Provider", "caller")
+			request.Header.Set("X-Provider-Routing-Source", "caller")
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if calls != 1 || response.Code != http.StatusOK {
+				t.Fatalf("calls = %d, status = %d, body = %s", calls, response.Code, response.Body)
 			}
 		})
 	}

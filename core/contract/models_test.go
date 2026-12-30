@@ -48,7 +48,7 @@ func TestEndpointAuthRoundTripsCustomHeaderWithoutSecret(t *testing.T) {
 	endpoint := Endpoint{
 		ID: "endpoint_custom", Name: "custom", Kind: EndpointKindCustom,
 		BaseURL: "https://gateway.example", Auth: EndpointAuth{
-			Scheme: AuthSchemeCustomHeader, HeaderName: "X-AstrLink-Key",
+			Scheme: AuthSchemeCustomHeader, HeaderName: "X-Provider-Key",
 		},
 		CredentialRef: "local://endpoint/endpoint_custom", Enabled: true,
 		Capabilities: []Capability{},
@@ -60,7 +60,7 @@ func TestEndpointAuthRoundTripsCustomHeaderWithoutSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(encoded), `"auth":{"scheme":"custom_header","header_name":"X-AstrLink-Key"}`) {
+	if !strings.Contains(string(encoded), `"auth":{"scheme":"custom_header","header_name":"X-Provider-Key"}`) {
 		t.Fatalf("custom auth was not preserved: %s", encoded)
 	}
 }
@@ -78,6 +78,10 @@ func TestEndpointAuthRejectsReservedCustomHeaders(t *testing.T) {
 		"Trailer",
 		"Transfer-Encoding",
 		"Upgrade",
+		"X-AstrLink-Key",
+		"x-astrlink-factory-endpoint",
+		"X-ASTRLINK-DEBUG",
+		"x-AsTrLiNk-",
 	} {
 		t.Run(headerName, func(t *testing.T) {
 			auth := EndpointAuth{Scheme: AuthSchemeCustomHeader, HeaderName: headerName}

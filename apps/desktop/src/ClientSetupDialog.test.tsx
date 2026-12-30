@@ -2384,6 +2384,55 @@ describe("ClientSetupDialog", () => {
       ]);
     });
 
+    it("writes the Droid catalog and saved protocols into the WorkBuddy config", async () => {
+      bridgeMocks.getClientCatalog.mockResolvedValue({
+        clients: [...builtinEntries, workbuddy],
+      });
+      bridgeMocks.getClientConfigStatus.mockResolvedValue({
+        ...overview(missingSix),
+        clients: [...overview(missingSix).clients, targetPlace("cn")],
+      });
+      bridgeMocks.listServices.mockResolvedValue({
+        items: [
+          {
+            ...gateway,
+            kind: "droid_subscription",
+            subscription: { provider: "factory_droid", status: "connected" },
+            models: [
+              "beam-1.0",
+              "deepseek-v4.1-flash-1214",
+              "muse-spark-1.3",
+              "ergo-1.0",
+              "grok-4.7",
+            ],
+            model_protocols: [
+              {
+                model: "deepseek-v4.1-flash-1214",
+                protocol: "openai.responses",
+              },
+            ],
+          },
+        ],
+      });
+      await renderDialog();
+      await click(box("WorkBuddy"));
+      await click(button("写入 1 个客户端"));
+      expect(lastItems()).toMatchObject([
+        {
+          client: "workbuddy",
+          models: {
+            modelProtocols: {
+              "beam-1.0": "openai.chat",
+              "deepseek-v4.1-flash-1214": "openai.responses",
+              "muse-spark-1.3": "openai.responses",
+              "ergo-1.0": "openai.responses",
+              "grok-4.7": "openai.responses",
+            },
+          },
+        },
+      ]);
+    });
+
     it("writes a client with two targets once per checked target", async () => {
       bridgeMocks.getClientCatalog.mockResolvedValue({
         clients: [...builtinEntries, workbuddy],

@@ -1,3 +1,4 @@
+import droidCatalog from "../../../core/droidcatalog/models.json";
 import type { ConversionEngineSnapshot } from "./service-presets";
 import {
   parseServiceProxy,
@@ -1730,6 +1731,20 @@ export function serviceModelFormats(
   return modelFormats.filter((format) => targets.includes(format));
 }
 
+const droidModels = new Map(droidCatalog.models.map((row) => [row.id, row]));
+const droidFallbacks = droidCatalog.fallbacks.map(({ pattern, protocol }) => ({
+  pattern: new RegExp(pattern),
+  protocol,
+}));
+
+/** Mirrors contract.Service.ModelProtocol after any model redirects. */
+export function serviceModelProtocol(service: Service, model: string) {
+  return (
+    service.model_protocols?.find((row) => row.model === model)?.protocol ??
+    serviceBuiltinModelProtocol(service.kind, model)
+  );
+}
+
 /**
  * The format a provider of this kind calls a model in while the model has no
  * entry of its own. OpenCode, Copilot and Droid serve each model in one
@@ -1754,11 +1769,13 @@ export function serviceBuiltinModelProtocol(
     return "openai.chat";
   }
   if (kind === "droid_subscription") {
-    if (id.startsWith("claude-") || id.startsWith("minimax-m2"))
-      return "anthropic.messages";
-    if (id.startsWith("gpt-") || id.startsWith("grok-"))
-      return "openai.responses";
-    return "openai.chat";
+    const key = id.trim();
+    const protocol =
+      droidModels.get(key)?.protocol ??
+      droidFallbacks.find((rule) => rule.pattern.test(key))?.protocol ??
+      droidCatalog.default.protocol;
+    if (!isModelFormat(protocol)) throw new Error("Invalid Droid model format");
+    return protocol;
   }
   if (kind !== "opencode_go" && kind !== "opencode_zen") return undefined;
   if (id.startsWith("gemini-")) return "google.generate_content";
