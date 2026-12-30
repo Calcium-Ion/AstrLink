@@ -12,7 +12,12 @@ import (
 	"strings"
 
 	"github.com/MoeForge/moego/ojson"
+
+	"github.com/QuantumNous/astrlink/core/droidcatalog"
 )
+
+// DroidEUAPIHost selects the EU registry overrides for regional requests.
+const DroidEUAPIHost = "api.eu.factory.ai"
 
 // DroidEndpointHeader is the authorizer overlay naming the Factory API host an
 // account's organization is served from (the EU region). It is consumed here
@@ -29,14 +34,12 @@ const (
 	droidOpenAIPlatformOrg  = "org-bHuLtG1fGmYk5YaOihAAXFBw"
 	droidAnthropicVersion   = "2023-06-01"
 	droidFastModeBeta       = "fast-mode-2026-02-01"
-	droidAnthropicAPIKey    = "placeholder"
 	droidSystemPromptPrefix = DroidSystemPromptLine + "\n"
 )
 
-// droidKeptHeaders are the only headers a Factory call keeps besides the ones
-// DroidRequest derives. The Droid CLI sends no others, so a caller's own
-// fingerprint (X-Stainless-*, originator, session headers) never travels
-// beside the Droid User-Agent.
+// droidKeptHeaders keeps the account's identity and HTTP negotiation headers.
+// DroidRequest derives the remaining headers so the caller's own fingerprint
+// (X-Stainless-*, originator, session headers) stays local.
 var droidKeptHeaders = []string{
 	"Authorization", "User-Agent", "X-Factory-Client", "X-Client-Version", "X-Factory-Org-Id",
 	"Content-Type", "Accept", "Accept-Encoding",
@@ -93,7 +96,11 @@ func DroidRequest(req *http.Request, endpoint string) error {
 		return fmt.Errorf("invalid Factory Droid request body")
 	}
 	model := ojson.GetBytes(body, "model").String()
-	provider := DroidAPIProvider(model)
+	route := droidcatalog.Resolve(model)
+	provider := route.APIProvider
+	if route.EUAPIProvider != "" && strings.EqualFold(req.URL.Hostname(), DroidEUAPIHost) {
+		provider = route.EUAPIProvider
+	}
 	turns := ojson.GetBytes(body, "messages")
 	if surface == "responses" {
 		turns = ojson.GetBytes(body, "input")
@@ -115,9 +122,6 @@ func DroidRequest(req *http.Request, endpoint string) error {
 		if len(betas) > 0 {
 			kept.Set("Anthropic-Beta", strings.Join(betas, ","))
 		}
-		// Droid's Anthropic client is built with this key, sent beside the
-		// bearer token.
-		kept.Set("X-Api-Key", droidAnthropicAPIKey)
 	case "responses":
 		if provider == "openai" {
 			kept.Set("Openai-Platform", droidOpenAIPlatformOrg)
@@ -127,6 +131,9 @@ func DroidRequest(req *http.Request, endpoint string) error {
 		return err
 	}
 	kept.Set("X-Api-Provider", provider)
+	if route.ID != "" {
+		kept.Set("X-Provider-Routing-Source", "registry_default")
+	}
 	kept.Set("X-Session-Id", droidSessionID(req.Header.Get("Authorization"), turns))
 	kept.Set("X-Assistant-Message-Id", randomUUID())
 	kept.Set("Content-Type", "application/json")
@@ -143,29 +150,8 @@ func DroidRequest(req *http.Request, endpoint string) error {
 	return nil
 }
 
-// DroidAPIProvider is the vendor the Droid CLI names in x-api-provider for a
-// model: the model's own vendor for Claude, GPT, Grok, Gemini and Mistral,
-// and the host serving each open model (Fireworks, or Baseten for GLM-5.2
-// and Nemotron) as Droid's registry lists them.
-func DroidAPIProvider(model string) string {
-	model = strings.ToLower(strings.TrimSpace(model))
-	switch {
-	case strings.HasPrefix(model, "claude-"):
-		return "anthropic"
-	case strings.HasPrefix(model, "gpt-"):
-		return "openai"
-	case strings.HasPrefix(model, "grok-"):
-		return "xai"
-	case strings.HasPrefix(model, "gemini-"):
-		return "google"
-	case strings.HasPrefix(model, "mistral-"):
-		return "mistral"
-	case strings.HasPrefix(model, "glm-5.2"), strings.HasPrefix(model, "nemotron-"):
-		return "baseten"
-	default:
-		return "fireworks"
-	}
-}
+// DroidAPIProvider resolves the global default X-Api-Provider for a model.
+func DroidAPIProvider(model string) string { return droidcatalog.Resolve(model).APIProvider }
 
 func droidBetas(values []string) []string {
 	var betas []string

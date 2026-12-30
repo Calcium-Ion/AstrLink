@@ -8,46 +8,17 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"sort"
 	"strings"
 	"time"
 
 	"github.com/QuantumNous/astrlink/core/contract"
+	"github.com/QuantumNous/astrlink/core/droidcatalog"
 	"github.com/QuantumNous/astrlink/core/internal/accountauth"
+	"github.com/QuantumNous/astrlink/core/internal/transport"
 )
 
-// droidCatalog is the model list Factory publishes for Droid
-// (docs.factory.com/models), less the Gemini models Factory serves on a
-// generateContent wire of its own and the models it has deprecated. Factory
-// has no model endpoint, so the list is fixed per release and the user may
-// add newer ids by hand.
-var droidCatalog = []string{
-	// Anthropic
-	"claude-fable-5.2", "claude-fable-5.1", "claude-fable-5",
-	"claude-opus-5-5", "claude-opus-5-5-fast", "claude-opus-5", "claude-opus-5-fast",
-	"claude-opus-4-8", "claude-opus-4-8-fast", "claude-opus-4-7", "claude-opus-4-6", "claude-opus-4-5-20251101",
-	"claude-sonnet-5-5", "claude-sonnet-5", "claude-sonnet-4-6", "claude-sonnet-4-5-20250929",
-	"claude-haiku-5-5", "claude-haiku-4-5-20251001",
-	// OpenAI
-	"gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna",
-	"gpt-5.6-sol", "gpt-5.6-sol-fast", "gpt-5.6-terra", "gpt-5.6-luna",
-	"gpt-5.5", "gpt-5.5-fast", "gpt-5.5-pro",
-	"gpt-5.4", "gpt-5.4-fast", "gpt-5.4-mini", "gpt-5.4-mini-fast",
-	"gpt-5.3-codex", "gpt-5.3-codex-fast", "gpt-5.2",
-	// xAI
-	"grok-4.7", "grok-4.6", "grok-4.5",
-	// Droid Core (open models)
-	"inkling", "mistral-large-4", "mistral-medium-3.5",
-	"glm-5.3-flash", "glm-5.3", "glm-5.2", "glm-5.2-fast",
-	"kimi-k3", "qwen3.8-max", "nemotron-3-ultra", "deepseek-v4.1-flash", "minimax-m3",
-}
-
-// DroidModels lists the models a Factory plan offers Droid, sorted.
-func DroidModels() []string {
-	models := append([]string{}, droidCatalog...)
-	sort.Strings(models)
-	return models
-}
+// DroidModels lists the bundled candidates for a Factory subscription.
+func DroidModels() []string { return droidcatalog.DiscoverableIDs() }
 
 // droidUsage reads the account's rate-limit windows the way Droid's /limits
 // does: GET {api}/api/billing/limits with the account's identity.
@@ -59,6 +30,7 @@ func (manager *Manager) droidUsage(ctx context.Context, tokens accountauth.Accou
 	}
 	accountauth.ApplyDroidAPIHeaders(request.Header, tokens)
 	request.Header.Set("Accept", "application/json")
+	transport.RemoveGatewayHeaders(request.Header)
 	response, err := manager.droidConfig.HTTPClient.Do(request)
 	if err != nil {
 		return contract.SubscriptionUsage{}, fmt.Errorf("%w: %w", ErrUsageUnavailable, err)

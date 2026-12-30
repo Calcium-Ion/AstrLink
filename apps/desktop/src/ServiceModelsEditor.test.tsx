@@ -251,6 +251,23 @@ describe("ServiceModelsEditor upstream formats", () => {
     );
   });
 
+  it("keeps manual Droid IDs and restores their catalog defaults after unpinning", async () => {
+    const manual = "my-private-model";
+    const model = "muse-spark-1.3";
+    await render("droid_subscription", [manual, model, "deepseek-v4.1-flash"]);
+    expect(
+      container.querySelector('[data-testid="service-models-missing"]'),
+    ).toBeNull();
+    expect(container.textContent).not.toContain("上游未返回");
+    expect(textOf(formatMenu(manual))).toBe("默认（Chat）");
+    expect(textOf(formatMenu(model))).toBe("默认（Responses）");
+    await chooseFormat(model, "Messages");
+    expect(pinnedFormat(model)).toBe("Messages");
+    await chooseFormat(model, "默认（Responses）");
+    expect(pinnedFormat(model)).toBeUndefined();
+    expect(removals).not.toHaveBeenCalled();
+  });
+
   it("shows the current format in the row and distinguishes pins from defaults", async () => {
     await render("opencode_go", ["gemini-4-argon-contributor", "glm-5.3"]);
     expect(textOf(formatMenu("glm-5.3"))).toBe("默认（Chat）");

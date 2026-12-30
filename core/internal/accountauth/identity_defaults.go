@@ -44,7 +44,7 @@ const (
 
 	// DefaultDroidClientVersion is the Droid CLI release AstrLink presents to
 	// Factory's API (npm @factory/cli), with the client headers it sends.
-	DefaultDroidClientVersion = "0.237.0"
+	DefaultDroidClientVersion = "1.42.0"
 	droidClientSurface        = "cli"
 )
 

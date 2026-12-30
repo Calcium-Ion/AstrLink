@@ -17,6 +17,7 @@ RUN --mount=type=cache,target=/root/.bun/install/cache \
 COPY assets/branding/ /src/assets/branding/
 COPY contracts/examples/ /src/contracts/examples/
 COPY core/clientcatalog/clients.json /src/core/clientcatalog/clients.json
+COPY core/droidcatalog/models.json /src/core/droidcatalog/models.json
 COPY core/internal/console/webui/placeholder.html /src/core/internal/console/webui/
 COPY apps/desktop/ ./
 RUN bun run build:web && cd /src && bun apps/desktop/scripts/stage-web.mjs

@@ -1025,7 +1025,7 @@ type UpstreamModelList =
       models: string[];
       protocols: ModelProtocol[];
       warnings: string[];
-      /** Whether the list is kept to flag absent models; not for a custom path. */
+      /** Whether this list can flag configured models absent from the upstream. */
       snapshot: boolean;
     }
   | { ok: false; failures: ModelListFailure[] };
@@ -1116,7 +1116,8 @@ async function fetchUpstreamModels(
     models,
     protocols,
     warnings: failures.map(modelListFailureLine),
-    snapshot: true,
+    // The bundled Droid catalog cannot tell whether an account serves a manual ID.
+    snapshot: draft.kind !== "droid_subscription",
   };
 }
 

@@ -35,7 +35,7 @@ func DialWebSocket(ctx context.Context, target Target, address *url.URL, header 
 	removeInboundCredentials(header)
 	overlayHeaders(header, target.RequestHeaders)
 	removeHopByHopHeaders(header)
-	removeGatewayHeaders(header)
+	RemoveGatewayHeaders(header)
 	removeForwardingHeaders(header)
 	for name := range header {
 		if strings.HasPrefix(strings.ToLower(name), "sec-websocket-") {

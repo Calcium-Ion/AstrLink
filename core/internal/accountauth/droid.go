@@ -27,7 +27,7 @@ const (
 	DefaultDroidIssuer        = "https://api.workos.com/user_management"
 	DefaultDroidClientID      = "client_01HNM792M5G5G1A2THWPXKFMXB"
 	DefaultDroidAPIBaseURL    = "https://api.factory.ai"
-	DefaultDroidEUAPIBaseURL  = "https://api.eu.factory.ai"
+	DefaultDroidEUAPIBaseURL  = "https://" + providerapi.DroidEUAPIHost
 	DefaultDroidDeviceCodeTTL = 15 * time.Minute
 
 	// DroidRegionEU marks an organization Factory serves from its EU region.
@@ -67,7 +67,7 @@ func normalizeDroidConfig(config OAuthConfig) OAuthConfig {
 // base. A base that is not Factory's public host (a test server) is kept.
 func DroidAPIBaseURL(configured string, tokens AccountTokens) string {
 	base := strings.TrimRight(configured, "/")
-	if tokens.Region == DroidRegionEU && base == DefaultDroidAPIBaseURL {
+	if tokens.Region == DroidRegionEU && strings.EqualFold(base, DefaultDroidAPIBaseURL) {
 		return DefaultDroidEUAPIBaseURL
 	}
 	return base
@@ -118,7 +118,7 @@ func droidAPIRequest(ctx context.Context, base, path string, tokens AccountToken
 		return nil, err
 	}
 	ApplyDroidAPIHeaders(request.Header, tokens)
-	request.Header.Del(providerapi.DroidEndpointHeader)
+	transport.RemoveGatewayHeaders(request.Header)
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("Accept-Encoding", transport.SupportedResponseEncodings)
 	return request, nil

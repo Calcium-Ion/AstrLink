@@ -27,17 +27,21 @@ const droidLine = providerapi.DroidSystemPromptLine
 
 func TestDroidRequestMapsPathsAndKeepsOnlyDroidHeaders(t *testing.T) {
 	client := http.Header{
-		"Authorization":         {"Bearer factory_secret"},
-		"User-Agent":            {"factory-cli/0.237.0"},
-		"X-Factory-Client":      {"cli"},
-		"X-Client-Version":      {"0.237.0"},
-		"X-Factory-Org-Id":      {"factory-org-7"},
-		"Accept":                {"text/event-stream"},
-		"Content-Type":          {"application/json; charset=utf-8"},
-		"Anthropic-Beta":        {"claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14"},
-		"X-Stainless-Lang":      {"js"},
-		"Originator":            {"codex_cli_rs"},
-		"X-Claude-Code-Session": {"claude-session"},
+		"Authorization":             {"Bearer factory_secret"},
+		"User-Agent":                {"factory-cli/1.42.0"},
+		"X-Factory-Client":          {"cli"},
+		"X-Client-Version":          {"1.42.0"},
+		"X-Factory-Org-Id":          {"factory-org-7"},
+		"Accept":                    {"text/event-stream"},
+		"Content-Type":              {"application/json; charset=utf-8"},
+		"Anthropic-Beta":            {"claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14"},
+		"X-Astrlink-Debug":          {"local"},
+		"X-Api-Key":                 {"caller-key"},
+		"X-Api-Provider":            {"caller"},
+		"X-Provider-Routing-Source": {"caller"},
+		"X-Stainless-Lang":          {"js"},
+		"Originator":                {"codex_cli_rs"},
+		"X-Claude-Code-Session":     {"claude-session"},
 	}
 	uuid := regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 	for _, tt := range []struct{ path, want, body, provider string }{
@@ -51,11 +55,11 @@ func TestDroidRequestMapsPathsAndKeepsOnlyDroidHeaders(t *testing.T) {
 		}
 		allowed := map[string]bool{
 			"Authorization": true, "User-Agent": true, "X-Factory-Client": true, "X-Client-Version": true, "X-Factory-Org-Id": true,
-			"Accept": true, "Content-Type": true, "X-Api-Provider": true, "X-Session-Id": true, "X-Assistant-Message-Id": true,
+			"Accept": true, "Content-Type": true, "X-Api-Provider": true, "X-Provider-Routing-Source": true, "X-Session-Id": true, "X-Assistant-Message-Id": true,
 		}
 		switch tt.want {
 		case "/api/llm/a/v1/messages":
-			allowed["Anthropic-Beta"], allowed["Anthropic-Version"], allowed["X-Api-Key"] = true, true, true
+			allowed["Anthropic-Beta"], allowed["Anthropic-Version"] = true, true
 		case "/api/llm/o/v1/responses":
 			allowed["Openai-Platform"] = true
 		}
@@ -64,14 +68,15 @@ func TestDroidRequestMapsPathsAndKeepsOnlyDroidHeaders(t *testing.T) {
 				t.Fatalf("%s kept client header %s", tt.path, name)
 			}
 		}
-		if request.Header.Get("Authorization") != "Bearer factory_secret" || request.Header.Get("User-Agent") != "factory-cli/0.237.0" ||
+		if request.Header.Get("Authorization") != "Bearer factory_secret" || request.Header.Get("User-Agent") != "factory-cli/1.42.0" ||
+			request.Header.Get("X-Client-Version") != "1.42.0" || request.Header.Get("X-Provider-Routing-Source") != "registry_default" ||
 			request.Header.Get("X-Api-Provider") != tt.provider || request.Header.Get("Content-Type") != "application/json" ||
 			!uuid.MatchString(request.Header.Get("X-Session-Id")) || !uuid.MatchString(request.Header.Get("X-Assistant-Message-Id")) {
 			t.Fatalf("%s headers = %v", tt.path, request.Header)
 		}
 		switch tt.want {
 		case "/api/llm/a/v1/messages":
-			if request.Header.Get("Anthropic-Version") != "2023-06-01" || request.Header.Get("X-Api-Key") != "placeholder" ||
+			if request.Header.Get("Anthropic-Version") != "2023-06-01" || request.Header.Get("X-Api-Key") != "" ||
 				request.Header.Get("Anthropic-Beta") != "interleaved-thinking-2025-05-14,fast-mode-2026-02-01" {
 				t.Fatalf("messages headers = %v", request.Header)
 			}
@@ -156,5 +161,52 @@ func TestDroidSessionIDFollowsTheConversationPerAccount(t *testing.T) {
 	}
 	if got := providerapi.DroidAPIProvider("Nemotron-3-Ultra"); got != "baseten" {
 		t.Fatalf("DroidAPIProvider(nemotron) = %q", got)
+	}
+}
+
+func TestDroidRequestUsesRegistryProviderAndPreservesModel(t *testing.T) {
+	for _, tt := range []struct{ model, path, provider, eu string }{
+		{"deepseek-v4.1-flash-1017", "/v1/chat/completions", "fireworks", ""},
+		{"deepseek-v4.1-flash-1214", "/v1/chat/completions", "baseten", ""},
+		{"deepseek-v4.1-flash", "/v1/chat/completions", "fireworks", ""},
+		{"glm-5.4", "/v1/chat/completions", "baseten", ""},
+		{"glm-5.20", "/v1/chat/completions", "fireworks", ""},
+		{"beam-1.0", "/v1/chat/completions", "baseten", ""},
+		{"muse-spark-1.3", "/v1/responses", "google", ""},
+		{"ergo-1.0", "/v1/responses", "bedrock_openai", ""},
+		{"claude-sonnet-4-5-20250929", "/v1/messages", "bedrock_anthropic", ""},
+		{"claude-opus-4-6", "/v1/messages", "anthropic", "vertex_anthropic"},
+		{"glm-5.3", "/v1/chat/completions", "fireworks", "mistral"},
+	} {
+		if got := providerapi.DroidAPIProvider(tt.model); got != tt.provider {
+			t.Errorf("DroidAPIProvider(%q) = %q, want %q", tt.model, got, tt.provider)
+		}
+		endpoint, want := "", tt.provider
+		if tt.eu != "" {
+			endpoint, want = "https://api.eu.factory.ai/", tt.eu
+		}
+		payload := `"messages":[{"role":"user","content":"hi"}]`
+		if tt.path == "/v1/responses" {
+			payload = `"input":"hi"`
+		}
+		body := `{"model":"` + tt.model + `",` + payload + `}`
+		req := droidRequest(t, tt.path, body, http.Header{"X-Api-Provider": {"caller"}, "Openai-Platform": {"caller"}}, endpoint)
+		got, err := io.ReadAll(req.Body)
+		if err != nil || !strings.Contains(string(got), `"model":"`+tt.model+`"`) {
+			t.Fatalf("%s: body = %s, err = %v", tt.model, got, err)
+		}
+		if req.Header.Get("X-Api-Provider") != want || req.Header.Get("Openai-Platform") != "" {
+			t.Errorf("%s: headers = %v, want provider %s", tt.model, req.Header, want)
+		}
+	}
+}
+
+func TestDroidRequestSelectsEUProviderByHostname(t *testing.T) {
+	for _, host := range []string{"API.EU.Factory.AI", "api.eu.factory.ai:8443"} {
+		request := droidRequest(t, "/v1/chat/completions", `{"model":"glm-5.3","messages":[]}`, nil, "https://"+host+"/")
+		if request.URL.Host != host || request.Header.Get("X-Api-Provider") != "mistral" ||
+			request.Header.Get("X-Provider-Routing-Source") != "registry_default" {
+			t.Errorf("EU request = %s %v", request.URL, request.Header)
+		}
 	}
 }

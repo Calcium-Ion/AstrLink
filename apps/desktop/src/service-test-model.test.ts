@@ -17,6 +17,39 @@ const result = {
   output: "OK",
 };
 
+it("prefers the effective Droid protocol without removing other test options", () => {
+  const service: Service = {
+    id: "service_droid",
+    name: "Droid",
+    kind: "droid_subscription",
+    enabled: true,
+    models: ["deepseek-v4.1-flash-1214", "ergo-1.0", "muse-spark-1.3"],
+    model_protocols: [{ model: "ergo-1.0", protocol: "anthropic.messages" }],
+    capabilities: [
+      { protocol: "anthropic.messages", mode: "native", streaming: true },
+      { protocol: "openai.responses", mode: "native", streaming: true },
+      { protocol: "openai.chat", mode: "native", streaming: true },
+      { protocol: "openai.models", mode: "native", streaming: false },
+    ],
+    created_at: "2026-12-25T00:00:00Z",
+    updated_at: "2026-12-25T00:00:00Z",
+  };
+  expect(testableCapabilities(service).map((row) => row.protocol)).toEqual([
+    "openai.chat",
+    "anthropic.messages",
+    "openai.responses",
+  ]);
+  for (const [id, expected] of [
+    [" ergo-1.0 ", "anthropic.messages"],
+    ["muse-spark-1.3", "openai.responses"],
+    ["gpt-future", "openai.responses"],
+    ["unknown", "openai.chat"],
+  ]) {
+    expect(testableCapabilities(service, id)[0].protocol).toBe(expected);
+  }
+  expect(service.capabilities[0].protocol).toBe("anthropic.messages");
+});
+
 it("only tests Gemini models on Vertex Express", () => {
   const service: Service = {
     id: "service_vertex",

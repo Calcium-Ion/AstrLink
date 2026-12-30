@@ -1,18 +1,20 @@
 package contract
 
-import "strings"
+import (
+	"strings"
 
-// BuiltinModelProtocol is the protocol a kind calls model in until a service
-// stores its own entry for it (Service.ModelProtocol). OpenCode, Copilot and
-// Droid serve each model on one published endpoint; the catalog is fetched
-// live, so these rules select the wire protocol, not access. Keep it in step
+	"github.com/QuantumNous/astrlink/core/droidcatalog"
+)
+
+// BuiltinModelProtocol supplies the wire format when Service.ModelProtocol
+// has no explicit entry. It does not grant access to a model. Keep in step
 // with serviceBuiltinModelProtocol in apps/desktop/src/service-model.ts.
 func (kind ServiceKind) BuiltinModelProtocol(model string) ProtocolID {
 	if kind == ServiceKindCopilotSubscription {
 		return copilotModelProtocol(strings.ToLower(model))
 	}
 	if kind == ServiceKindDroidSubscription {
-		return droidModelProtocol(strings.ToLower(model))
+		return ProtocolID(droidcatalog.Resolve(model).Protocol)
 	}
 	if kind != ServiceKindOpenCodeGo && kind != ServiceKindOpenCodeZen {
 		return ""
@@ -29,20 +31,6 @@ func (kind ServiceKind) BuiltinModelProtocol(model string) ProtocolID {
 		return ProtocolAnthropicMessages
 	}
 	return ProtocolOpenAIChat
-}
-
-// droidModelProtocol follows the wire the Droid CLI's model registry sends
-// each model on: Claude and MiniMax M2 on Messages (/api/llm/a), GPT and
-// Grok on Responses, every other open model on Chat Completions (/api/llm/o).
-func droidModelProtocol(model string) ProtocolID {
-	switch {
-	case strings.HasPrefix(model, "claude-"), strings.HasPrefix(model, "minimax-m2"):
-		return ProtocolAnthropicMessages
-	case strings.HasPrefix(model, "gpt-"), strings.HasPrefix(model, "grok-"):
-		return ProtocolOpenAIResponses
-	default:
-		return ProtocolOpenAIChat
-	}
 }
 
 // copilotModelProtocol mirrors OpenCode's choice among the endpoints a Copilot

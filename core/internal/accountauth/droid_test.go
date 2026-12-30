@@ -249,16 +249,25 @@ func TestApplyDroidAPIHeadersUsesTheDroidCLIIdentity(t *testing.T) {
 	if eu.Get("X-AstrLink-Factory-Endpoint") != accountauth.DefaultDroidEUAPIBaseURL || len(eu["X-Factory-Org-Id"]) != 0 {
 		t.Fatalf("eu headers = %v", eu)
 	}
-	if got := accountauth.DroidAPIBaseURL(accountauth.DefaultDroidAPIBaseURL, accountauth.AccountTokens{Region: "eu"}); got != accountauth.DefaultDroidEUAPIBaseURL {
-		t.Fatalf("DroidAPIBaseURL(eu) = %q", got)
-	}
-	if got := accountauth.DroidAPIBaseURL("http://127.0.0.1:1/", accountauth.AccountTokens{Region: "eu"}); got != "http://127.0.0.1:1" {
-		t.Fatalf("DroidAPIBaseURL(test server, eu) = %q", got)
-	}
 	normalized := accountauth.OAuthConfig{Provider: contract.SubscriptionProviderFactoryDroid}.Normalize()
 	if normalized.ClientID != accountauth.DefaultDroidClientID || normalized.Issuer != "https://api.workos.com/user_management" ||
 		normalized.TokenURL != "https://api.workos.com/user_management/authenticate" ||
 		normalized.APIBaseURL != "https://api.factory.ai" {
 		t.Fatalf("normalized = %#v", normalized)
+	}
+}
+
+func TestDroidAPIBaseURLUsesEUForThePublicHostOnly(t *testing.T) {
+	for _, tt := range []struct{ base, region, want string }{
+		{"https://api.factory.ai", "eu", "https://api.eu.factory.ai"},
+		{"https://API.Factory.AI/", "eu", "https://api.eu.factory.ai"},
+		{"https://API.Factory.AI/", "", "https://API.Factory.AI"},
+		{"https://API.EU.Factory.AI:8443/", "eu", "https://API.EU.Factory.AI:8443"},
+		{"https://api.factory.ai/custom/", "eu", "https://api.factory.ai/custom"},
+		{"http://127.0.0.1:1/", "eu", "http://127.0.0.1:1"},
+	} {
+		if got := accountauth.DroidAPIBaseURL(tt.base, accountauth.AccountTokens{Region: tt.region}); got != tt.want {
+			t.Errorf("DroidAPIBaseURL(%q, %q) = %q, want %q", tt.base, tt.region, got, tt.want)
+		}
 	}
 }

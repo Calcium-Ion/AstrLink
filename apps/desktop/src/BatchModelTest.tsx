@@ -6,6 +6,7 @@ import { createServiceTestId } from "./service-test-cancellation";
 import { useT } from "./i18n";
 import type { Service } from "./service-model";
 import {
+  testableCapabilities,
   vertexTestProtocol,
   type ServiceTestInput,
 } from "./service-test-model";
@@ -43,6 +44,7 @@ import {
 export function BatchModelTest({
   service,
   input,
+  perModel,
   blocked,
   settings,
   onClose,
@@ -50,6 +52,7 @@ export function BatchModelTest({
 }: {
   service: Service;
   input: Omit<ServiceTestInput, "model">;
+  perModel: boolean;
   blocked: string | null;
   settings: ReactNode;
   onClose: () => void;
@@ -157,7 +160,10 @@ export function BatchModelTest({
           const protocol =
             service.kind === "vertex"
               ? vertexTestProtocol(service, payload.model)
-              : payload.protocol;
+              : perModel
+                ? (testableCapabilities(service, payload.model)[0]?.protocol ??
+                  payload.protocol)
+                : payload.protocol;
           if (!protocol) throw new Error(t("serviceTest.vertexUnknownModel"));
           const id = createServiceTestId();
           activeTests.current.add(id);

@@ -79,6 +79,80 @@ func TestProbeHTTPDecodesCompressedPagesWithinCumulativeLimit(t *testing.T) {
 	}
 }
 
+func TestProbeHTTPRejectsReservedAuthBeforeSending(t *testing.T) {
+	prober := New(nil, nil, &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Fatal("sent a model probe with reserved auth")
+		return nil, nil
+	})})
+	connection := contract.HTTPConnection{
+		BaseURL: "https://provider.example",
+		Auth:    contract.ServiceAuth{Scheme: contract.AuthSchemeCustomHeader, HeaderName: "x-AsTrLiNk-Custom"},
+	}
+	_, err := prober.ProbeHTTP(t.Context(), "service_probe", contract.ServiceKindCustom, connection, []byte("draft"), contract.ProtocolOpenAIModels)
+	if !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("draft probe error = %v", err)
+	}
+	connection.CredentialRef = "local://service/service_probe"
+	_, err = prober.ProbeService(t.Context(), contract.Service{
+		ID: "service_probe", Kind: contract.ServiceKindCustom, HTTP: &connection,
+		Capabilities: []contract.Capability{{Protocol: contract.ProtocolOpenAIModels, Mode: contract.CapabilityModeNative}},
+	}, contract.ProtocolOpenAIModels)
+	if !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("saved probe error = %v", err)
+	}
+}
+
+func TestProbeHTTPPagesStripsGatewayHeadersOnEveryHop(t *testing.T) {
+	headers := http.Header{
+		"X-Provider-Key":              {"test-key"},
+		"X-AstrLink-Factory-Endpoint": {"local"},
+		"x-AsTrLiNk-Debug":            {"local"},
+	}
+	calls := 0
+	client := &http.Client{
+		CheckRedirect: func(r *http.Request, _ []*http.Request) error {
+			r.Header.Set("X-AstrLink-Redirect", "local")
+			r.Header.Set("X-Provider-Redirect", "allowed")
+			return nil
+		},
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			calls++
+			for name := range r.Header {
+				if strings.HasPrefix(strings.ToLower(name), "x-astrlink-") {
+					t.Errorf("hop %d sent gateway header %s", calls, name)
+				}
+			}
+			if r.Header.Get("X-Provider-Key") != "test-key" {
+				t.Errorf("hop %d lost custom auth", calls)
+			}
+			switch calls {
+			case 1:
+				response := probeResponse("")
+				response.StatusCode = http.StatusFound
+				response.Header.Set("Location", "/models")
+				return response, nil
+			case 2:
+				if r.URL.Path != "/models" || r.Header.Get("X-Provider-Redirect") != "allowed" {
+					t.Fatal("redirect policy did not run")
+				}
+				return probeResponse(`{"data":[{"id":"first"}],"has_more":true,"last_id":"first"}`), nil
+			default:
+				if r.URL.Query().Get("after_id") != "first" {
+					t.Fatal("missing next-page cursor")
+				}
+				return probeResponse(`{"data":[{"id":"second"}],"has_more":false}`), nil
+			}
+		}),
+	}
+	discovery, err := New(nil, nil, client).probeHTTPPages(t.Context(), "https://provider.example", headers, contract.ProtocolOpenAIModels, true, "", false)
+	if err != nil || calls != 3 || strings.Join(discovery.Models, ",") != "first,second" {
+		t.Fatalf("calls = %d, models = %v, err = %v", calls, discovery.Models, err)
+	}
+	if len(headers) != 3 {
+		t.Fatal("probe mutated the original headers")
+	}
+}
+
 func TestProbeHTTPReadsOpenAIModelsWithCanonicalURLAndAuth(t *testing.T) {
 	client := &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
 		if got, want := request.URL.String(), "https://api.example/proxy/v1/models"; got != want {
