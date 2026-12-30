@@ -1765,6 +1765,23 @@ describe("ClientSetupDialog", () => {
     },
   );
 
+  it("lets a narrow model editor reopen the client list without clearing the selection", async () => {
+    await renderDialog();
+    await open("opencode");
+    const toggle = () =>
+      pane().querySelector<HTMLButtonElement>(
+        'button[aria-controls="client-setup-clients"]',
+      );
+    expect(toggle()).toBeNull();
+    await click(box("OpenCode"));
+    expect(toggle()?.getAttribute("aria-expanded")).toBe("false");
+    await click(toggle()!);
+    expect(toggle()?.getAttribute("aria-expanded")).toBe("true");
+    await open("opencode");
+    expect(toggle()?.getAttribute("aria-expanded")).toBe("false");
+    expect(checked("OpenCode")).toBe("true");
+  });
+
   it.each(["pi", "opencode"])(
     "lets the user reduce an oversized %s config to 500 models and write it",
     async (client) => {

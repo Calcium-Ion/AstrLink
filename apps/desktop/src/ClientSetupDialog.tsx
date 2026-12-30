@@ -1155,12 +1155,11 @@ function DesktopClientSetupDialog({
     (addresses.size > 0 ||
       selectedHome.places.some((s) => s.network_ip || ipOf(s)));
   // In a stacked layout keep the list available for initial selection,
-  // then give the Claude model editors the full pane once checked.
+  // then give model lists and Claude Code's tier editors the full pane.
   const canFoldClients =
     selectedHome !== null &&
     (tab === "changes" ||
-      ((selectedHome.entry.id === "claude" ||
-        selectedHome.entry.id === "claude_desktop") &&
+      ((selectedHome.entry.id === "claude" || selectedHome.entry.list) &&
         selectedHome.places.some(isChecked)) ||
       (hasAddressChoices &&
         selectedHome.places.some((s) => isChecked(s) || ipOf(s))));
