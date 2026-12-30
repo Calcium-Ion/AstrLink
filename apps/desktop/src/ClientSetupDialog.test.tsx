@@ -1765,28 +1765,36 @@ describe("ClientSetupDialog", () => {
     },
   );
 
-  it("lets the user reduce an oversized Pi config to 500 models and write it", async () => {
-    const models = Array.from({ length: 501 }, (_, i) => `model-${i}`);
-    bridgeMocks.listServices.mockResolvedValue({
-      items: [{ ...gateway, models }],
-    });
-    bridgeMocks.getClientConfigStatus.mockResolvedValue(
-      overview({ pi: ours("configured", { model: models[0], models }) }),
-    );
-    await renderDialog();
-    await open("pi");
-    expect(button("写入 1 个客户端").disabled).toBe(true);
-    expect(pane().textContent).toContain("最多可选 500 个模型，含默认模型");
-    await click(button("501 个模型", pane()));
-    const last = [...document.querySelectorAll("label")].find((label) =>
-      label.textContent?.includes("model-500"),
-    )!;
-    await click(last.querySelector<HTMLElement>('[role="checkbox"]')!);
-    await click(button("500 个模型", pane()));
-    await settleClosedLayer();
-    await click(button("写入 1 个客户端"));
-    expect(lastItems()[0].models?.models).toEqual(models.slice(0, 500));
-  });
+  it.each(["pi", "opencode"])(
+    "lets the user reduce an oversized %s config to 500 models and write it",
+    async (client) => {
+      const models = Array.from({ length: 501 }, (_, i) => `model-${i}`);
+      bridgeMocks.listServices.mockResolvedValue({
+        items: [{ ...gateway, models }],
+      });
+      bridgeMocks.getClientConfigStatus.mockResolvedValue(
+        overview({
+          [client]: ours("configured", { model: models[0], models }),
+        }),
+      );
+      await renderDialog();
+      await open(client);
+      expect(button("写入 1 个客户端").disabled).toBe(true);
+      expect(pane().textContent).toContain("最多可选 500 个模型，含默认模型");
+      if (client === "pi") await click(button("501 个模型", pane()));
+      const last = [...document.querySelectorAll("label")].find((label) =>
+        label.textContent?.includes("model-500"),
+      )!;
+      await click(last.querySelector<HTMLElement>('[role="checkbox"]')!);
+      if (client === "pi") {
+        await click(button("500 个模型", pane()));
+        await settleClosedLayer();
+      }
+      expect(pane().textContent).not.toContain("最多可选 500 个模型");
+      await click(button("写入 1 个客户端"));
+      expect(lastItems()[0].models?.models).toEqual(models.slice(0, 500));
+    },
+  );
 
   it("follows Pi's default model on New API until the user chooses a protocol", async () => {
     const models = ["gemini-4-argon", "claude-sonnet-5", "gpt-5.6"];

@@ -34,7 +34,7 @@ type Models struct {
 	// SubagentModel is Claude Code's only: the model its subagents use.
 	SubagentModel *string `json:"subagentModel,omitempty"`
 	// Claude1M requests the full context window on supporting Claude Code models.
-	Claude1M bool `json:"claude1m,omitempty"`
+	Claude1M bool `json:"claude1m,omitzero"`
 	// ReasoningEffort is Codex's only: one of its reasoning efforts.
 	ReasoningEffort *string `json:"reasoningEffort,omitempty"`
 	// Models are, for clients that switch models, the models the client
@@ -174,7 +174,7 @@ func (m *Models) list(client Client, model string) ([]string, error) {
 	if model != "" && !seen[model] {
 		list = append([]string{model}, list...)
 	}
-	if (client.ID() == "codex" || client.ID() == "pi" || client.ID() == "claude_desktop") && len(list) > MaxListedModels {
+	if len(list) > MaxListedModels {
 		return nil, errors.New("too many models")
 	}
 	return list, nil
@@ -301,7 +301,7 @@ type CurrentModels struct {
 	OpusModel       *string           `json:"opusModel,omitempty"`
 	FableModel      *string           `json:"fableModel,omitempty"`
 	SubagentModel   *string           `json:"subagentModel,omitempty"`
-	Claude1M        bool              `json:"claude1m,omitempty"`
+	Claude1M        bool              `json:"claude1m,omitzero"`
 	ReasoningEffort *string           `json:"reasoningEffort,omitempty"`
 	Models          []string          `json:"models,omitempty"`
 	ContextWindow   *uint64           `json:"contextWindow,omitempty"`

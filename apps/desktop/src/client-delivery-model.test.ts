@@ -494,6 +494,18 @@ describe("model candidates", () => {
 });
 
 describe("drafts and default checks", () => {
+  it("reserves a place for the default on other list clients and keeps explicit choices intact", () => {
+    const choices = Array.from({ length: 500 }, (_, i) => `chat-${i}`);
+    const client = status({ client: "opencode" });
+    const draft = initialDraft(client, ["separate"]);
+    const selected = listSelection(draft, client, choices, true);
+    expect(selected).toEqual(["separate", ...choices.slice(0, 499)]);
+    expect(draftProblem(client.client, draft, selected)).toBeNull();
+    expect(draftProblem(client.client, draft, choices)).toBe("list");
+    expect(
+      listSelection({ ...draft, models: choices }, client, choices, true),
+    ).toEqual(choices);
+  });
   it("reserves a place for Pi's default in an automatic list and validates explicit picks", () => {
     const choices = Array.from({ length: 500 }, (_, i) => `chat-${i}`);
     const pi = status({ client: "pi" });

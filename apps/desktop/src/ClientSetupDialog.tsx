@@ -929,6 +929,7 @@ function DesktopClientSetupDialog({
     return { ...draft, defaultProtocol: protocolOfClient("pi", draft.model) };
   };
   const listOf = (status: ClientConfigStatus) => {
+    if (!entryOf(status.client)?.list) return [];
     const draft = draftOf(status);
     if (
       status.client === "pi" &&

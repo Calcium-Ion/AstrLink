@@ -4,6 +4,7 @@ import (
 	"iter"
 	"maps"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -12,6 +13,9 @@ import (
 )
 
 // Each place's config as the dialog shows it.
+
+// Match the dialog's reasoning effort syntax, including future level names.
+var effortName = regexp.MustCompile(`^[a-z]{1,32}$`)
 
 func mapKeys(m map[string]string) iter.Seq[string] { return maps.Keys(m) }
 
@@ -145,6 +149,14 @@ func StatusOf(home agents.Home, clients []Client, inferenceURL string, tokens To
 			case manual != "":
 				status.TokenID = Some(manual)
 				status.Models = currentModels(client, config)
+			}
+			// An edited config outside the dialog's bounds must not break the
+			// whole overview or be silently truncated on the next write. Older
+			// releases could add a separate default to a full list.
+			if m := status.Models; len(m.Models) > MaxListedModels+1 ||
+				m.ReasoningEffort != nil && !effortName.MatchString(*m.ReasoningEffort) {
+				status.State = Invalid
+				status.Models = CurrentModels{}
 			}
 			if config != nil && status.PasteSinceUnix != nil {
 				status.PasteInto = client.PasteInto(config)

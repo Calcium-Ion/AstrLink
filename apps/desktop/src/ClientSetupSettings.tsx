@@ -685,12 +685,12 @@ export function ClientSettingsForm({
               </span>
             ) : null}
           </div>
-          {checklist}
-          {client === "claude_desktop" && written.length > maxListModels && (
+          {written.length > maxListModels && (
             <FormMessage tone="error">
               {t("clientSetup.modelListLimit", { count: maxListModels })}
             </FormMessage>
           )}
+          {checklist}
           {catalogStatus !== "ready" ? (
             <p className="text-xs text-muted-foreground">{catalogHint}</p>
           ) : null}

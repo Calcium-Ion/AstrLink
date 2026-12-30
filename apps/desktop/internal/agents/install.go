@@ -217,7 +217,7 @@ type SkillUpdate struct {
 type AgentSkillStatus struct {
 	Update          *SkillUpdate `json:"update,omitempty"`
 	Approval        string       `json:"approval,omitempty"`
-	PiExtension     bool         `json:"pi_extension,omitempty"`
+	PiExtension     bool         `json:"pi_extension,omitzero"`
 	PiExtensionPath string       `json:"pi_extension_path,omitempty"`
 	ID              AgentSkillID `json:"id"`
 	Installed       bool         `json:"installed"`

@@ -156,25 +156,28 @@ describe("client-config status parsing", () => {
     }
   });
 
-  it("opens all clients when a previous Pi write added a separate default to 500 models", () => {
-    const models = [
-      "default",
-      ...Array.from({ length: 500 }, (_, i) => `m${i}`),
-    ];
-    const items = parseStatuses(
-      statuses({
-        pi: {
-          state: "configured",
-          token_id: "token_01",
-          models: { model: "default", models },
-        },
-      }),
-    );
-    expect(items).toHaveLength(6);
-    expect(items.find((item) => item.client === "pi")?.models.models).toEqual(
-      models,
-    );
-  });
+  it.each(["pi", "opencode", "openclaw"])(
+    "opens all clients when a previous %s write added a separate default to 500 models",
+    (client) => {
+      const models = [
+        "default",
+        ...Array.from({ length: 500 }, (_, i) => `m${i}`),
+      ];
+      const items = parseStatuses(
+        statuses({
+          [client]: {
+            state: "configured",
+            token_id: "token_01",
+            models: { model: "default", models },
+          },
+        }),
+      );
+      expect(items).toHaveLength(6);
+      expect(
+        items.find((item) => item.client === client)?.models.models,
+      ).toEqual(models);
+    },
+  );
 
   it("accepts the models each client takes", () => {
     const parsed = parseStatuses(
@@ -256,7 +259,7 @@ describe("client-config status parsing", () => {
     ["a state CC Switch once had", { state: "cc_switch" }],
     ["models that are not an object", { models: ["gpt-5"] }],
     ["a tier outside Claude Code", { models: { opusModel: "x" } }],
-
+    ["a disabled Claude-only flag on Codex", { models: { claude1m: false } }],
     ["a malformed effort", { models: { reasoningEffort: "x-high" } }],
     ["a limit outside Pi", { models: { maxTokens: 1 } }],
     ["an empty model", { models: { model: "" } }],

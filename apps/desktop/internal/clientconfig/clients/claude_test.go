@@ -2,12 +2,23 @@ package clients
 
 import (
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"reflect"
 	"strings"
 	"testing"
 
 	cc "github.com/QuantumNous/astrlink/desktop/internal/clientconfig"
 )
+
+// The desktop bridge uses JSON v2. Other clients reject Claude-only fields,
+// even when the value is false.
+func TestClaude1MStatusOmitsDisabledFlag(t *testing.T) {
+	data, err := jsonv2.Marshal([]cc.CurrentModels{{}, {Claude1M: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameJSON(t, string(data), `[{},{"claude1m":true}]`)
+}
 
 func TestClaude1MSelectsOnlyOptInVariantsAndRestoresCompaction(t *testing.T) {
 	const original = `{"env":{"EDITOR":"vim","CLAUDE_CODE_AUTO_COMPACT_WINDOW":"180000","CLAUDE_CODE_DISABLE_1M_CONTEXT":"1"}}`

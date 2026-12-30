@@ -29,7 +29,7 @@ type PendingSummary struct {
 	Host       string `json:"host"`
 	Method     string `json:"method,omitempty"`
 	Scheme     string `json:"scheme"`
-	FieldCount int    `json:"field_count,omitempty"`
+	FieldCount int    `json:"field_count,omitzero"`
 	Expires    int64  `json:"expires"`
 }
 

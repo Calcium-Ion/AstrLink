@@ -576,9 +576,9 @@ function parseModels(
       models[key] = countAt(item, at, 1, maxPiLimit);
     } else if (key === "models") {
       const list = arrayAt(item, at);
-      // Older Pi writes could append a separate default to a full list.
-      const maxOnDisk = entry.id === "pi" ? maxListModels + 1 : maxListModels;
-      if (list.length > maxOnDisk) invalid(at, "too many models");
+      // Older writes could add a separate default to a full list. Keep
+      // every choice visible so the user can reduce it before writing.
+      if (list.length > maxListModels + 1) invalid(at, "too many models");
       models.models = list.map((model, index) =>
         lineAt(model, `${at}[${index}]`, 256),
       );

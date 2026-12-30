@@ -535,15 +535,10 @@ export function initialDraft(
   return draft;
 }
 
-/** Clients whose switchable list also counts the default model. */
-function listsDefault(client: ClientConfigClient) {
-  return client === "codex" || client === "pi" || client === "claude_desktop";
-}
-
 /**
  * The models a list client switches between: what the user picked, else
- * the list the config holds now, else every candidate. Models the catalog no
- * longer offers drop out once it is known.
+ * the list the config holds now, else as many candidates as fit. Once the
+ * catalog is known, drop models it no longer offers.
  */
 export function listSelection(
   draft: ModelDraft,
@@ -553,7 +548,7 @@ export function listSelection(
 ): string[] {
   if (draft.models) return draft.models;
   const current = status.models.models;
-  if (!current && listsDefault(status.client)) {
+  if (!current) {
     // Reserve places for explicit Pi overrides even when their models cannot
     // use the new default entry. The remaining places follow its candidates.
     const selected = new Set(
@@ -565,7 +560,6 @@ export function listSelection(
     }
     return [...selected];
   }
-  if (!current) return [...candidates];
   return catalogKnown
     ? current.filter((model) => candidates.includes(model))
     : current;
@@ -610,7 +604,7 @@ export function draftProblem(
   list: readonly string[] = draft.models ?? [],
 ): "model" | "limits" | "list" | null {
   if (
-    listsDefault(client) &&
+    list.length >= maxListModels &&
     new Set([draft.model.trim(), ...list].filter(Boolean)).size > maxListModels
   )
     return "list";
@@ -648,9 +642,7 @@ export function draftModels(
     models.reasoningEffort = draft.reasoningEffort;
   }
   if (entry.list)
-    models.models = listsDefault(client)
-      ? [...new Set([model, ...list].filter(Boolean))]
-      : [...list];
+    models.models = [...new Set([model, ...list].filter(Boolean))];
   if (client === "pi") {
     for (const key of ["contextWindow", "maxTokens"] as const) {
       const tokens = piLimit(draft[key]);
