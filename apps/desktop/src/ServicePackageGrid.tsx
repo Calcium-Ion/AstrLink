@@ -2,6 +2,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useRef,
   useState,
   type ReactNode,
   type RefObject,
@@ -34,6 +35,8 @@ import { ServicePerformanceMeter } from "@/components/ServicePerformanceMeter";
 import {
   SortableGrid,
   type SortableGridHandle,
+  type SortableGridRef,
+  type SortableGridSection,
 } from "@/components/SortableGrid";
 import { StatusBadge } from "@/components/StatusBadge";
 import { StatusDot, type StatusTone } from "@/components/StatusDot";
@@ -60,6 +63,7 @@ import {
   type ServiceQuotaEstimate,
 } from "./pricing-model";
 import { useQuotaDisplayMode, type QuotaDisplayMode } from "./quota-display";
+import { packageOrderRankMap } from "./service-order-model";
 import {
   cardMatches,
   cardMatchesFilter,
@@ -869,18 +873,27 @@ function ServiceActions({
 }
 
 /** A service's name, which opens its editor, with its plan and trust marks. */
-function ServiceName({ service, env }: { service: Service; env: CardEnv }) {
+function ServiceName({
+  service,
+  env,
+  sorting = false,
+}: {
+  service: Service;
+  env: CardEnv;
+  sorting?: boolean;
+}) {
   const { t, actions, actingID, usage } = env;
-  const plan = service.subscription
-    ? planTypeLabel(
-        usage[service.id]?.usage?.plan_type,
-        service.subscription.provider,
-      )
-    : null;
+  const plan =
+    !sorting && service.subscription
+      ? planTypeLabel(
+          usage[service.id]?.usage?.plan_type,
+          service.subscription.provider,
+        )
+      : null;
   return (
-    <div className="flex min-w-0 items-center gap-1.5">
+    <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
       <Button
-        className="block h-auto min-w-0 truncate rounded-sm p-0 text-left text-sm font-semibold text-foreground"
+        className="block h-auto min-w-0 shrink truncate rounded-sm p-0 text-left text-sm font-semibold text-foreground"
         disabled={actingID === service.id}
         onClick={() => actions.edit(service)}
         title={service.name}
@@ -1233,6 +1246,30 @@ function ServiceKeyPoolTray({
   );
 }
 
+function CardRankLabel({
+  rank,
+  sorting = false,
+  t,
+}: {
+  rank: number;
+  sorting?: boolean;
+  t: Translate;
+}) {
+  return (
+    <span
+      className={cn(
+        "text-micro leading-4 font-semibold tabular-nums select-none",
+        sorting ? "text-primary" : "text-muted-foreground/75",
+      )}
+      data-rank={rank}
+      data-testid="package-rank"
+      title={t("packages.rankHint", { rank })}
+    >
+      #{rank}
+    </span>
+  );
+}
+
 function ServiceFooter({
   service,
   quota,
@@ -1335,6 +1372,7 @@ function ServiceCard({
   periodLabel,
   compact = false,
   packageID,
+  rank,
   keyPoolExpanded = false,
   keyPoolTrayID,
   onToggleKeyPool,
@@ -1345,12 +1383,14 @@ function ServiceCard({
   periodLabel: string;
   compact?: boolean;
   packageID?: string;
+  rank?: number;
   keyPoolExpanded?: boolean;
   keyPoolTrayID?: string;
   onToggleKeyPool?: () => void;
 }) {
   const quota = serviceQuota(env.usage[service.id], env.now.getTime());
   const pooled = hasServiceKeyPool(service);
+  const shownRank = handle?.previewRank ?? rank;
   return (
     <PackageCardShell
       actions={
@@ -1358,11 +1398,17 @@ function ServiceCard({
       }
       aria-label={service.name}
       compact={compact}
+      cornerMeta={
+        shownRank !== undefined ? (
+          <CardRankLabel rank={shownRank} sorting={handle?.sorting} t={env.t} />
+        ) : undefined
+      }
       data-package-id={packageID}
       data-service-id={service.id}
       data-testid={compact ? "package-account" : "package-card"}
       disabled={!service.enabled}
       dragging={handle?.dragging}
+      sorting={handle?.sorting}
       footer={
         <ServiceFooter
           env={env}
@@ -1379,8 +1425,12 @@ function ServiceCard({
           <PackageLogo>
             <ServiceKindIcon kind={service.kind} size={compact ? 18 : 22} />
           </PackageLogo>
-          <div className="grid min-w-0 flex-1 gap-0.5">
-            <ServiceName env={env} service={service} />
+          <div className="grid min-w-0 flex-1 gap-0.5 overflow-hidden">
+            <ServiceName
+              env={env}
+              service={service}
+              sorting={handle?.sorting}
+            />
             <ServiceSubline env={env} service={service} />
           </div>
         </>
@@ -1416,6 +1466,7 @@ function PackageStackCard({
   env,
   handle,
   periodLabel,
+  rank,
   expanded,
   trayID,
   onToggle,
@@ -1424,6 +1475,7 @@ function PackageStackCard({
   env: CardEnv;
   handle: SortableGridHandle;
   periodLabel: string;
+  rank?: number;
   expanded: boolean;
   trayID: string;
   onToggle: () => void;
@@ -1447,6 +1499,7 @@ function PackageStackCard({
       : activeStrategy !== "auto" &&
           t(`packages.strategiesShort.${activeStrategy}`),
   );
+  const shownRank = handle.previewRank ?? rank;
   return (
     <PackageCardShell
       actions={
@@ -1465,10 +1518,16 @@ function PackageStackCard({
         </>
       }
       aria-label={title}
+      cornerMeta={
+        shownRank !== undefined ? (
+          <CardRankLabel rank={shownRank} sorting={handle.sorting} t={t} />
+        ) : undefined
+      }
       data-package-id={card.id}
       data-testid="package-card"
       disabled={!enabled}
       dragging={handle.dragging}
+      sorting={handle.sorting}
       footer={
         <>
           <CardCost
@@ -1509,8 +1568,8 @@ function PackageStackCard({
           >
             <ServiceKindIcon kind={services[0].kind} size={22} />
           </PackageLogo>
-          <div className="grid min-w-0 flex-1 gap-0.5">
-            <div className="flex min-w-0 items-center gap-1.5">
+          <div className="grid min-w-0 flex-1 gap-0.5 overflow-hidden">
+            <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
               <div className="truncate text-sm font-semibold" title={title}>
                 {title}
               </div>
@@ -1674,147 +1733,46 @@ function cardName(
     : card.services[0].name;
 }
 
-/** One section of cards under a heading, reordered within itself. */
-function PackageSection({
+export type ServiceLayoutMode = "grouped" | "unified";
+
+export const SERVICE_LAYOUT_MODE_KEY = "astrlink.service-layout.v1";
+
+function readStoredLayoutMode(): ServiceLayoutMode {
+  try {
+    return localStorage.getItem(SERVICE_LAYOUT_MODE_KEY) === "unified"
+      ? "unified"
+      : "grouped";
+  } catch {
+    return "grouped";
+  }
+}
+
+function SectionHeader({
   title,
   summary,
-  cards,
-  columns,
-  env,
-  periodLabel,
-  reorderDisabled,
-  onReorder,
-  expandedID,
-  onToggleExpanded,
-  strategy,
-  trayID,
   more,
-  trailing,
-  testID,
 }: {
   title: string;
   summary: string;
-  cards: PackageCard[];
-  columns: number;
-  env: CardEnv;
-  periodLabel: string;
-  reorderDisabled: boolean;
-  onReorder: (next: PackageCard[]) => void;
-  expandedID: string | null;
-  onToggleExpanded: (id: string) => void;
-  strategy: StrategyControl;
-  trayID: string;
   more?: ReactNode;
-  trailing?: ReactNode;
-  testID: string;
 }) {
-  const { t } = env;
-  const headingID = useId();
-  const expanded = cards.find(
-    (card) => card.id === expandedID && card.services.length > 1,
-  );
-  const expandedKeyPool = !expanded
-    ? cards.find(
-        (card) =>
-          card.id === expandedID &&
-          card.services.length === 1 &&
-          hasServiceKeyPool(card.services[0]),
-      )
-    : undefined;
   return (
-    <section
-      aria-labelledby={headingID}
-      className="grid gap-2"
-      data-testid={testID}
-    >
-      <div className="flex min-w-0 items-baseline gap-2">
-        <h2
-          className="shrink-0 text-xs font-semibold text-text-secondary"
-          id={headingID}
-        >
-          {title}
-        </h2>
-        <span className="min-w-0 truncate text-xs text-muted-foreground tabular-nums">
-          {summary}
-        </span>
-        {more}
-      </div>
-      <SortableGrid
-        after={
-          expanded
-            ? {
-                id: expanded.id,
-                content: (
-                  <PackageTray
-                    card={expanded}
-                    env={env}
-                    strategy={strategy}
-                    trayID={trayID}
-                  />
-                ),
-              }
-            : expandedKeyPool
-              ? {
-                  id: expandedKeyPool.id,
-                  content: (
-                    <ServiceKeyPoolTray
-                      env={env}
-                      service={expandedKeyPool.services[0]}
-                      trayID={trayID}
-                    />
-                  ),
-                }
-              : null
-        }
-        columns={columns}
-        disabled={reorderDisabled}
-        itemLabel={(card, position) =>
-          t("packages.moveNamed", {
-            name: cardName(card, env.usage, t),
-            position,
-          })
-        }
-        items={cards}
-        label={t("packages.orderNamed", { section: title })}
-        onChange={onReorder}
-        renderItem={(card, handle) =>
-          card.services.length > 1 ? (
-            <PackageStackCard
-              card={card}
-              env={env}
-              expanded={card.id === expanded?.id}
-              handle={handle}
-              onToggle={() => onToggleExpanded(card.id)}
-              periodLabel={periodLabel}
-              trayID={trayID}
-            />
-          ) : (
-            <ServiceCard
-              env={env}
-              handle={handle}
-              keyPoolExpanded={card.id === expandedKeyPool?.id}
-              keyPoolTrayID={trayID}
-              onToggleKeyPool={
-                hasServiceKeyPool(card.services[0])
-                  ? () => onToggleExpanded(card.id)
-                  : undefined
-              }
-              packageID={card.id}
-              periodLabel={periodLabel}
-              service={card.services[0]}
-            />
-          )
-        }
-        trailing={trailing}
-      />
-    </section>
+    <div className="flex min-w-0 items-center gap-2">
+      <h2 className="shrink-0 text-xs font-semibold text-text-secondary">
+        {title}
+      </h2>
+      <span className="min-w-0 truncate text-xs text-muted-foreground tabular-nums">
+        {summary}
+      </span>
+      {more}
+    </div>
   );
 }
 
 /**
- * The provider page body: subscription packages, then relays and keys, each
- * as a grid of equal cards in routing order. Dragging a card moves all of a
- * package's accounts together; `onReorder` receives the full service order.
+ * The provider page body: grouped into subscriptions and relays by default,
+ * with a clean toggle to switch into one unified priority grid ordered by real
+ * global rank (`#1..#N`). Switching modes animates cards smoothly via FLIP.
  */
 export function ServicePackageGrid({
   services,
@@ -1861,9 +1819,12 @@ export function ServicePackageGrid({
   const mode = useQuotaDisplayMode();
   useDisplayCurrency();
   const trayID = useId();
+  const gridRef = useRef<SortableGridRef>(null);
   const [columns, setColumns] = useState(4);
   const [expandedID, setExpandedID] = useState<string | null>(null);
   const [showAllRelays, setShowAllRelays] = useState(false);
+  const [layoutMode, setLayoutMode] =
+    useState<ServiceLayoutMode>(readStoredLayoutMode);
 
   useLayoutEffect(() => {
     const node = scrollerRef.current;
@@ -1879,6 +1840,8 @@ export function ServicePackageGrid({
   }, [scrollerRef]);
 
   const allCards = packageCards(services, packages);
+  const rankMap = packageOrderRankMap(allCards);
+  const showRanks = allCards.length > 1;
   // Packages are re-derived under new IDs, for example once a plan is read;
   // an expanded tray belongs to one package and closes when it goes away.
   const cardIDs = allCards.map((card) => card.id).join("\0");
@@ -1912,10 +1875,40 @@ export function ServicePackageGrid({
     (card) => card.section === "subscription",
   );
   const relays = visible.filter((card) => card.section === "relay");
+  const hasBothSections =
+    allCards.some((card) => card.section === "subscription") &&
+    allCards.some((card) => card.section === "relay");
+  const effectiveLayout: ServiceLayoutMode = hasBothSections
+    ? layoutMode
+    : "grouped";
+  const showLayoutSwitch = hasBothSections;
+
   const relayLimit = columns * 2;
   const relaysCollapsed =
-    !filtered && !showAllRelays && relays.length > relayLimit;
+    effectiveLayout === "grouped" &&
+    !filtered &&
+    !showAllRelays &&
+    relays.length > relayLimit;
   const shownRelays = relaysCollapsed ? relays.slice(0, relayLimit) : relays;
+  const shownSet = new Set([
+    ...subscriptions.map((card) => card.id),
+    ...shownRelays.map((card) => card.id),
+  ]);
+  const shownItems =
+    effectiveLayout === "unified"
+      ? visible
+      : visible.filter((card) => shownSet.has(card.id));
+
+  const changeLayout = (next: ServiceLayoutMode) => {
+    if (next === layoutMode) return;
+    gridRef.current?.prepareFlip();
+    setLayoutMode(next);
+    try {
+      localStorage.setItem(SERVICE_LAYOUT_MODE_KEY, next);
+    } catch {
+      /* ignore unavailable storage */
+    }
+  };
 
   const env: CardEnv = {
     t,
@@ -1936,26 +1929,197 @@ export function ServicePackageGrid({
     const result = reorderedServices(allCards, next);
     if (result) onReorder(result);
   };
-  const section = {
-    columns,
-    env,
-    periodLabel,
-    reorderDisabled,
-    onReorder: reorder,
-    expandedID,
-    onToggleExpanded: (id: string) =>
-      setExpandedID((current) => (current === id ? null : id)),
-    strategy,
-    trayID,
+  const onToggleExpanded = (id: string) =>
+    setExpandedID((current) => (current === id ? null : id));
+
+  const expandedFor = (sectionCards: PackageCard[]) => {
+    const expanded = sectionCards.find(
+      (card) => card.id === expandedID && card.services.length > 1,
+    );
+    if (expanded) {
+      return {
+        id: expanded.id,
+        content: (
+          <PackageTray
+            card={expanded}
+            env={env}
+            strategy={strategy}
+            trayID={trayID}
+          />
+        ),
+      };
+    }
+    const expandedKeyPool = sectionCards.find(
+      (card) =>
+        card.id === expandedID &&
+        card.services.length === 1 &&
+        hasServiceKeyPool(card.services[0]),
+    );
+    if (expandedKeyPool) {
+      return {
+        id: expandedKeyPool.id,
+        content: (
+          <ServiceKeyPoolTray
+            env={env}
+            service={expandedKeyPool.services[0]}
+            trayID={trayID}
+          />
+        ),
+      };
+    }
+    return null;
   };
+
   const relayServices = relays.flatMap((card) => card.services);
   const hasSubscriptionAccounts = services.some((service) =>
     isSubscriptionKind(service.kind),
   );
 
+  const manageAccountsLink =
+    actions.managePackage && hasSubscriptionAccounts ? (
+      <Button
+        className="h-auto shrink-0 gap-1 p-0 text-xs font-medium text-muted-foreground hover:text-foreground"
+        data-testid="subscription-manage-all"
+        onClick={() => actions.managePackage?.()}
+        type="button"
+        variant="link"
+      >
+        <SquareStack aria-hidden="true" className="size-3.5" />
+        {t("packages.manageAccounts")}
+      </Button>
+    ) : null;
+
+  const layoutSwitchControl = showLayoutSwitch ? (
+    <div data-testid="service-layout-switch">
+      <SegmentedControl<ServiceLayoutMode>
+        label={t("packages.layoutLabel")}
+        onValueChange={changeLayout}
+        options={[
+          { value: "grouped", label: t("packages.layoutGrouped") },
+          { value: "unified", label: t("packages.layoutUnified") },
+        ]}
+        value={effectiveLayout}
+        variant="line"
+      />
+    </div>
+  ) : null;
+
+  const topRightControls = (extra?: ReactNode) => {
+    const leading = extra ?? manageAccountsLink;
+    if (!leading && !layoutSwitchControl) return null;
+    return (
+      <div className="ml-auto flex shrink-0 items-center gap-3">
+        {leading}
+        {leading && layoutSwitchControl ? (
+          <span aria-hidden="true" className="h-3.5 w-px bg-border" />
+        ) : null}
+        {layoutSwitchControl}
+      </div>
+    );
+  };
+
+  const sections: SortableGridSection<PackageCard>[] = [];
+  if (effectiveLayout === "grouped") {
+    if (subscriptions.length > 0) {
+      sections.push({
+        id: "subscription",
+        items: subscriptions,
+        testID: "package-section-subscription",
+        label: t("packages.orderNamed", {
+          section: t("packages.subscriptions"),
+        }),
+        after: expandedFor(subscriptions),
+        header: (
+          <SectionHeader
+            more={topRightControls()}
+            summary={t("packages.subscriptionSummary", {
+              cards: subscriptions.length,
+              accounts: subscriptions.reduce(
+                (total, card) => total + card.services.length,
+                0,
+              ),
+            })}
+            title={t("packages.subscriptions")}
+          />
+        ),
+        trailing: (
+          <PackageAddSlot
+            disabled={!ready}
+            hint={t("packages.addSubscriptionHint")}
+            onClick={actions.addSubscription}
+            title={t("packages.addSubscription")}
+          />
+        ),
+      });
+    }
+    if (shownRelays.length > 0) {
+      const relayMore =
+        !filtered && relays.length > relayLimit ? (
+          <Button
+            aria-expanded={!relaysCollapsed}
+            className="h-auto shrink-0 gap-0.5 p-0 text-xs font-medium"
+            onClick={() => setShowAllRelays((value) => !value)}
+            type="button"
+            variant="link"
+          >
+            {relaysCollapsed
+              ? t("packages.showAll", { count: relays.length })
+              : t("packages.showLess")}
+            {relaysCollapsed ? (
+              <ChevronDown aria-hidden="true" className="size-3" />
+            ) : (
+              <ChevronUp aria-hidden="true" className="size-3" />
+            )}
+          </Button>
+        ) : null;
+      sections.push({
+        id: "relay",
+        items: shownRelays,
+        testID: "package-section-relay",
+        label: t("packages.orderNamed", { section: t("packages.relays") }),
+        after: expandedFor(shownRelays),
+        header: (
+          <SectionHeader
+            more={
+              subscriptions.length === 0 ? (
+                topRightControls(relayMore)
+              ) : relayMore ? (
+                <div className="ml-auto flex shrink-0 items-center">
+                  {relayMore}
+                </div>
+              ) : null
+            }
+            summary={t("packages.relaySummary", {
+              count: relayServices.length,
+              enabled: relayServices.filter((service) => service.enabled)
+                .length,
+            })}
+            title={t("packages.relays")}
+          />
+        ),
+        trailing: relaysCollapsed ? undefined : (
+          <PackageAddSlot
+            className={cn(columns === 1 && "min-h-24")}
+            disabled={!ready}
+            hint={t("packages.addRelayHint")}
+            onClick={actions.addRelay}
+            title={t("packages.addRelay")}
+          />
+        ),
+      });
+    }
+  }
+
+  // Real global rank slots occupied by `shownItems`, so during drag previews
+  // even a filtered grid displays exact global ranks.
+  const shownGlobalSlots = shownItems.map(
+    (card, index) => rankMap.get(card.id) ?? index + 1,
+  );
+
   return (
     <div
       className="gutter-scroller min-h-0 min-w-0 flex-1 overflow-y-auto"
+      data-layout-mode={effectiveLayout}
       data-testid="service-list-scroller"
       ref={scrollerRef}
     >
@@ -1975,88 +2139,95 @@ export function ServicePackageGrid({
           title={t("common.noSearchResults")}
         />
       ) : (
-        <div className="grid gap-4 px-0.5 pb-3">
-          {subscriptions.length > 0 ? (
-            <PackageSection
-              {...section}
-              cards={subscriptions}
-              more={
-                actions.managePackage && hasSubscriptionAccounts ? (
-                  <Button
-                    className="ml-auto h-auto shrink-0 gap-1 p-0 text-xs font-medium text-muted-foreground hover:text-foreground"
-                    data-testid="subscription-manage-all"
-                    onClick={() => actions.managePackage?.()}
-                    type="button"
-                    variant="link"
-                  >
-                    <SquareStack aria-hidden="true" className="size-3.5" />
-                    {t("packages.manageAccounts")}
-                  </Button>
-                ) : null
-              }
-              summary={t("packages.subscriptionSummary", {
-                cards: subscriptions.length,
-                accounts: subscriptions.reduce(
-                  (total, card) => total + card.services.length,
-                  0,
-                ),
-              })}
-              testID="package-section-subscription"
-              title={t("packages.subscriptions")}
-              trailing={
-                <PackageAddSlot
-                  disabled={!ready}
-                  hint={t("packages.addSubscriptionHint")}
-                  onClick={actions.addSubscription}
-                  title={t("packages.addSubscription")}
+        <div className="px-0.5 pb-3">
+          <SortableGrid
+            after={
+              effectiveLayout === "unified" ? expandedFor(visible) : undefined
+            }
+            columns={columns}
+            disabled={reorderDisabled}
+            gridRef={gridRef}
+            itemLabel={(card, position) =>
+              t("packages.moveNamed", {
+                name: cardName(card, env.usage, t),
+                position,
+              })
+            }
+            items={shownItems}
+            label={t("packages.orderDialog.listLabel")}
+            onChange={reorder}
+            renderItem={(card, handle) => {
+              const globalPreviewRank =
+                handle.previewRank !== undefined
+                  ? (shownGlobalSlots[handle.previewRank - 1] ??
+                    handle.previewRank)
+                  : undefined;
+              const rank = showRanks
+                ? (globalPreviewRank ?? rankMap.get(card.id))
+                : undefined;
+              return card.services.length > 1 ? (
+                <PackageStackCard
+                  card={card}
+                  env={env}
+                  expanded={card.id === expandedID}
+                  handle={
+                    globalPreviewRank !== undefined
+                      ? { ...handle, previewRank: globalPreviewRank }
+                      : handle
+                  }
+                  onToggle={() => onToggleExpanded(card.id)}
+                  periodLabel={periodLabel}
+                  rank={rank}
+                  trayID={trayID}
                 />
-              }
-            />
-          ) : null}
-          {relays.length > 0 ? (
-            <PackageSection
-              {...section}
-              cards={shownRelays}
-              more={
-                !filtered && relays.length > relayLimit ? (
-                  <Button
-                    aria-expanded={!relaysCollapsed}
-                    className="ml-auto h-auto shrink-0 gap-0.5 p-0 text-xs font-medium"
-                    onClick={() => setShowAllRelays((value) => !value)}
-                    type="button"
-                    variant="link"
-                  >
-                    {relaysCollapsed
-                      ? t("packages.showAll", { count: relays.length })
-                      : t("packages.showLess")}
-                    {relaysCollapsed ? (
-                      <ChevronDown aria-hidden="true" className="size-3" />
-                    ) : (
-                      <ChevronUp aria-hidden="true" className="size-3" />
-                    )}
-                  </Button>
-                ) : null
-              }
-              summary={t("packages.relaySummary", {
-                count: relayServices.length,
-                enabled: relayServices.filter((service) => service.enabled)
-                  .length,
-              })}
-              testID="package-section-relay"
-              title={t("packages.relays")}
-              trailing={
-                relaysCollapsed ? undefined : (
-                  <PackageAddSlot
-                    className={cn(columns === 1 && "min-h-24")}
-                    disabled={!ready}
-                    hint={t("packages.addRelayHint")}
-                    onClick={actions.addRelay}
-                    title={t("packages.addRelay")}
-                  />
-                )
-              }
-            />
-          ) : null}
+              ) : (
+                <ServiceCard
+                  env={env}
+                  handle={
+                    globalPreviewRank !== undefined
+                      ? { ...handle, previewRank: globalPreviewRank }
+                      : handle
+                  }
+                  keyPoolExpanded={
+                    card.id === expandedID &&
+                    hasServiceKeyPool(card.services[0])
+                  }
+                  keyPoolTrayID={trayID}
+                  onToggleKeyPool={
+                    hasServiceKeyPool(card.services[0])
+                      ? () => onToggleExpanded(card.id)
+                      : undefined
+                  }
+                  packageID={card.id}
+                  periodLabel={periodLabel}
+                  rank={rank}
+                  service={card.services[0]}
+                />
+              );
+            }}
+            sections={effectiveLayout === "grouped" ? sections : undefined}
+            trailing={
+              effectiveLayout === "unified" ? (
+                <PackageAddSlot
+                  className={cn(columns === 1 && "min-h-24")}
+                  disabled={!ready}
+                  hint={t("packages.addUnifiedHint")}
+                  onClick={actions.addRelay}
+                  title={t("services.add")}
+                />
+              ) : undefined
+            }
+            unifiedHeader={
+              effectiveLayout === "unified" ? (
+                <SectionHeader
+                  more={topRightControls()}
+                  summary={t("packages.unifiedSummary")}
+                  title={t("packages.unifiedTitle")}
+                />
+              ) : undefined
+            }
+            unifiedTestID="package-section-unified"
+          />
         </div>
       )}
     </div>

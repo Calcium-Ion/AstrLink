@@ -5,10 +5,12 @@ export function RouteManager({
   services,
   isReady,
   onDirtyChange,
+  onRefreshServices,
 }: {
   services: RoutableService[];
   isReady: boolean;
   onDirtyChange: (dirty: boolean) => void;
+  onRefreshServices?: () => void | Promise<void>;
 }) {
   return (
     <section
@@ -20,6 +22,7 @@ export function RouteManager({
         services={services}
         titleId="route-manager-title"
         onDirtyChange={onDirtyChange}
+        onRefreshServices={onRefreshServices}
       />
     </section>
   );

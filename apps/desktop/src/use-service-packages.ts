@@ -19,7 +19,7 @@ import { useWorkspaceSnapshot } from "./workspace-snapshots";
  */
 export function useServicePackages(
   ready: boolean,
-  services: Service[],
+  services: readonly Pick<Service, "id">[],
   usage: Record<string, UsageEntry | undefined>,
 ) {
   const [saved, cache] = useWorkspaceSnapshot<ServicePackage[] | null>(
@@ -204,6 +204,7 @@ export function useServicePackages(
 
   return {
     packages,
+    loading: ready && packages === null && error === null,
     error,
     strategyError,
     savingID,

@@ -12,6 +12,7 @@ import {
   isSubscriptionKind,
   serviceKindLabel,
   subscriptionKindProviders,
+  type RoutableService,
   type Service,
   type SubscriptionServiceKind,
 } from "./service-model";
@@ -35,12 +36,12 @@ export interface UsageEntry {
  * A card on the provider page: a backend package, or a lone service the
  * package list does not cover yet (not loaded, or the read failed).
  */
-export interface PackageCard {
+export interface PackageCard<T extends RoutableService = Service> {
   id: string;
   /** The backend package; absent for a fallback single card. */
   pkg?: ServicePackage;
   /** Members in routing order. */
-  services: Service[];
+  services: T[];
   section: "subscription" | "relay";
 }
 
@@ -110,7 +111,9 @@ export function bindingQuota(
 }
 
 /** Subscriptions and coding plans share the first section. */
-export function cardSection(service: Service): PackageCard["section"] {
+export function cardSection(
+  service: Pick<RoutableService, "kind">,
+): PackageCard["section"] {
   return isSubscriptionKind(service.kind) ||
     (codingPlanPresetIDs as readonly string[]).includes(service.kind)
     ? "subscription"
@@ -122,20 +125,20 @@ export function cardSection(service: Service): PackageCard["section"] {
  * `ordered`, so a saved reorder shows before packages reload. Services the
  * package list does not name become single cards.
  */
-export function packageCards(
-  ordered: Service[],
+export function packageCards<T extends RoutableService = Service>(
+  ordered: readonly T[],
   packages: ServicePackage[] | null,
-): PackageCard[] {
+): PackageCard<T>[] {
   const position = new Map(
     ordered.map((service, index) => [service.id, index]),
   );
   const byID = new Map(ordered.map((service) => [service.id, service]));
   const covered = new Set<string>();
-  const cards: { card: PackageCard; at: number }[] = [];
+  const cards: { card: PackageCard<T>; at: number }[] = [];
   for (const pkg of packages ?? []) {
     const services = pkg.service_ids
       .map((id) => byID.get(id))
-      .filter((service): service is Service => !!service)
+      .filter((service): service is T => !!service)
       .sort((a, b) => position.get(a.id)! - position.get(b.id)!);
     if (services.length === 0) continue;
     services.forEach((service) => covered.add(service.id));
@@ -171,10 +174,10 @@ export function packageCards(
  * visible cards in their new order. Their slots in the full card list take
  * them in that order; every card keeps its members together and in order.
  */
-export function reorderedServices(
-  cards: PackageCard[],
-  next: PackageCard[],
-): Service[] | null {
+export function reorderedServices<T extends RoutableService = Service>(
+  cards: readonly PackageCard<T>[],
+  next: readonly PackageCard<T>[],
+): T[] | null {
   // Packages can be re-derived between a drag's start and its drop, for
   // example when the first usage read after a restart names the plans. A drop
   // that names cards which no longer exist is dropped rather than guessed at.
@@ -626,7 +629,9 @@ export function serviceBrand(
     : serviceKindLabel(service.kind);
 }
 
-export function packageBrand(card: Pick<PackageCard, "services">): string {
+export function packageBrand<T extends RoutableService = Service>(
+  card: Pick<PackageCard<T>, "services">,
+): string {
   return card.services[0] ? serviceBrand(card.services[0]) : "";
 }
 
@@ -676,9 +681,9 @@ export function packageMemberPlans(
  * strategy is `preferred`: the configured `preferred_service_id` when it is
  * still a member, otherwise the first member in routing order (matching Core).
  */
-export function effectivePreferredServiceId(
-  card: Pick<PackageCard, "pkg" | "services">,
-): string | undefined {
+export function effectivePreferredServiceId<
+  T extends RoutableService = Service,
+>(card: Pick<PackageCard<T>, "pkg" | "services">): string | undefined {
   if (card.pkg?.strategy !== "preferred") return undefined;
   const configured = card.pkg.preferred_service_id;
   if (configured && card.services.some((service) => service.id === configured))

@@ -27,6 +27,7 @@ const migratedSources = [
   "TrajectoryInspectorWindow.tsx",
   "ServiceManager.tsx",
   "ServiceModelsEditor.tsx",
+  "ServiceOrderDialog.tsx",
   "ServicePackageGrid.tsx",
   "ServiceRiskBadge.tsx",
   "SubscriptionAccountRow.tsx",

@@ -75,6 +75,7 @@ const notifyMocks = vi.hoisted(() => ({
 vi.mock("./notify", () => ({ notify: notifyMocks }));
 
 import { defaultFailurePolicy } from "./failure-policy-model";
+import type { ServicePackage } from "./bridge";
 import {
   finishExitAnimations,
   installDialogAnimations,
@@ -84,6 +85,7 @@ import { ServiceManager, type ServiceManagerProps } from "./ServiceManager";
 import { PROTOCOL_MODE_GUIDE_KEY } from "./ProtocolModeHelp";
 import { SERVICE_EDITOR_TOUR_KEY } from "./ServiceEditorTour";
 import { SERVICE_ORDER_GUIDE_KEY } from "./ServiceOrderHelp";
+import { SERVICE_LAYOUT_MODE_KEY } from "./ServicePackageGrid";
 import { parseService, type Service, type ServiceKind } from "./service-model";
 import { httpServicePreset } from "./service-presets";
 import { WorkspaceSnapshotProvider } from "./workspace-snapshots";
@@ -353,6 +355,7 @@ describe("ServiceManager", () => {
     localStorage.setItem(SERVICE_ORDER_GUIDE_KEY, "seen");
     localStorage.setItem(PROTOCOL_MODE_GUIDE_KEY, "seen");
     localStorage.setItem(SERVICE_EDITOR_TOUR_KEY, "seen");
+    localStorage.removeItem(SERVICE_LAYOUT_MODE_KEY);
     bridgeMocks.getRoutingSettings.mockResolvedValue({
       default_failure_policy: defaultFailurePolicy(),
       allow_unmatched_failover: false,
@@ -3999,6 +4002,204 @@ describe("ServiceManager", () => {
       "new-api",
       "GPT-5 name only",
     ]);
+  });
+
+  it("switches cleanly between grouped sections and unified priority order to drag across subscriptions and relays", async () => {
+    const services: Service[] = [
+      gatewayService,
+      codexService,
+      secondCodexService,
+    ];
+    const codexPkg: ServicePackage = {
+      id: "subscription:codex",
+      kind: "subscription",
+      provider: "openai_codex",
+      plan_type: "plus",
+      service_ids: [codexService.id, secondCodexService.id],
+      strategy: "auto",
+    };
+    const relayPkg: ServicePackage = {
+      id: `service:${gatewayService.id}`,
+      kind: "service",
+      service_ids: [gatewayService.id],
+      strategy: "auto",
+    };
+    bridgeMocks.getServiceOrder.mockResolvedValue({
+      service_ids: [gatewayService.id, codexService.id, secondCodexService.id],
+      etag,
+    });
+    bridgeMocks.getServicePackages.mockResolvedValue([relayPkg, codexPkg]);
+    bridgeMocks.updateServiceOrder.mockImplementationOnce(
+      async (service_ids) => ({ service_ids, etag: '"etag-2"' }),
+    );
+
+    await act(async () =>
+      root.render(
+        <ServiceManager
+          catalogError={null}
+          catalogStatus="ready"
+          isReady
+          services={services}
+          protocols={[]}
+          view={{ kind: "list" }}
+          onDirtyChange={() => {}}
+          onRefresh={() => {}}
+          onServiceRemoved={() => {}}
+          onServiceSaved={() => {}}
+          onViewChange={() => {}}
+        />,
+      ),
+    );
+
+    // Default grouped layout shows Subscriptions above Relays while each card
+    // quietly displays its true global rank in the top-right corner meta slot.
+    expect(cardNames()).toEqual(["Codex Plus", "new-api"]);
+    expect(
+      packageCard("Codex Plus").querySelector('[data-testid="package-rank"]')
+        ?.textContent,
+    ).toBe("#2");
+    expect(
+      packageCard("Codex Plus")
+        .querySelector('[data-testid="package-rank"]')
+        ?.closest('[data-slot="package-card-corner-meta"]'),
+    ).not.toBeNull();
+    expect(
+      packageCard("new-api").querySelector('[data-testid="package-rank"]')
+        ?.textContent,
+    ).toBe("#1");
+    expect(
+      container.querySelector('[data-testid="service-layout-switch"]'),
+    ).not.toBeNull();
+
+    // Switch to unified ("按顺序") view: cards appear in true global order.
+    const unifiedToggle = [
+      ...container.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="service-layout-switch"] button[role="radio"]',
+      ),
+    ].find((button) => button.textContent === "按顺序")!;
+    await act(async () => unifiedToggle.click());
+
+    expect(
+      container.querySelector('[data-testid="package-section-unified"]'),
+    ).not.toBeNull();
+    expect(cardNames()).toEqual(["new-api", "Codex Plus"]);
+    expect(localStorage.getItem(SERVICE_LAYOUT_MODE_KEY)).toBe("unified");
+
+    const place = (id: string, left: number) => {
+      const item = container.querySelector<HTMLElement>(
+        `[data-grid-item="${id}"]`,
+      );
+      if (!item) throw new Error(`Missing grid item: ${id}`);
+      item.getBoundingClientRect = () =>
+        ({
+          left,
+          right: left + 200,
+          top: 0,
+          bottom: 150,
+          x: left,
+          y: 0,
+          width: 200,
+          height: 150,
+          toJSON: () => ({}),
+        }) as DOMRect;
+    };
+    place(relayPkg.id, 0);
+    place(codexPkg.id, 212);
+
+    // Drag Codex Plus onto slot #1 (ahead of new-api) in unified view.
+    await act(async () =>
+      packageCard("Codex Plus")
+        .querySelector('[data-slot="quota-summary"]')!
+        .dispatchEvent(pointer("pointerdown", 300, 50)),
+    );
+    await act(async () =>
+      window.dispatchEvent(pointer("pointermove", 310, 50)),
+    );
+    expect(packageCard("Codex Plus").dataset.dragging).toBe("true");
+    await act(async () => window.dispatchEvent(pointer("pointermove", 80, 50)));
+    expect(cardNames()).toEqual(["Codex Plus", "new-api"]);
+    expect(
+      packageCard("new-api").querySelector('[data-testid="package-rank"]')
+        ?.textContent,
+    ).toBe("#2");
+
+    await act(async () => window.dispatchEvent(pointer("pointerup", 80, 50)));
+    expect(bridgeMocks.updateServiceOrder).toHaveBeenCalledExactlyOnceWith(
+      [codexService.id, secondCodexService.id, gatewayService.id],
+      etag,
+    );
+    expect(cardNames()).toEqual(["Codex Plus", "new-api"]);
+    expect(
+      packageCard("Codex Plus").querySelector('[data-testid="package-rank"]')
+        ?.textContent,
+    ).toBe("#1");
+    expect(
+      packageCard("new-api").querySelector('[data-testid="package-rank"]')
+        ?.textContent,
+    ).toBe("#2");
+
+    // Switching back to grouped view preserves the saved global ranks.
+    const groupedToggle = [
+      ...container.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="service-layout-switch"] button[role="radio"]',
+      ),
+    ].find((button) => button.textContent === "按类型")!;
+    await act(async () => groupedToggle.click());
+    expect(
+      container.querySelector('[data-testid="package-section-subscription"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="package-section-relay"]'),
+    ).not.toBeNull();
+    expect(
+      packageCard("Codex Plus").querySelector('[data-testid="package-rank"]')
+        ?.textContent,
+    ).toBe("#1");
+    expect(
+      packageCard("new-api").querySelector('[data-testid="package-rank"]')
+        ?.textContent,
+    ).toBe("#2");
+  });
+
+  it("hides global rank badges and the layout switch when only one package card exists", async () => {
+    const services: Service[] = [codexService, secondCodexService];
+    bridgeMocks.getServiceOrder.mockResolvedValue({
+      service_ids: [codexService.id, secondCodexService.id],
+      etag,
+    });
+    bridgeMocks.getServicePackages.mockResolvedValue([
+      {
+        id: "subscription:codex",
+        kind: "subscription",
+        provider: "openai_codex",
+        plan_type: "plus",
+        service_ids: [codexService.id, secondCodexService.id],
+        strategy: "auto",
+      },
+    ]);
+
+    await act(async () =>
+      root.render(
+        <ServiceManager
+          catalogError={null}
+          catalogStatus="ready"
+          isReady
+          services={services}
+          protocols={[]}
+          view={{ kind: "list" }}
+          onDirtyChange={() => {}}
+          onRefresh={() => {}}
+          onServiceRemoved={() => {}}
+          onServiceSaved={() => {}}
+          onViewChange={() => {}}
+        />,
+      ),
+    );
+
+    expect(
+      container.querySelector('[data-testid="service-layout-switch"]'),
+    ).toBeNull();
+    expect(container.querySelector('[data-testid="package-rank"]')).toBeNull();
   });
 
   it.each(["ready", "error"] as const)(
