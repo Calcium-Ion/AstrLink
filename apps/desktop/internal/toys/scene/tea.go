@@ -157,12 +157,19 @@ func (b *TeaBalance) amount(r TeaRecipe) *int64 {
 	return &b.Turns
 }
 
-var stockOrder = [...]MenuID{Peach, Cocoa, SeaSalt, Soda}
+// Keep the original four slots first. Older JSON arrays decode into
+// these slots with zero stock in the twelve appended positions.
+var stockOrder = [len(recipes)]MenuID{
+	Peach, Cocoa, SeaSalt, Soda,
+	Grape, Jasmine, WhitePeach, Blueberry, Strawberry, BrownSugar, Latte, Osmanthus,
+	Nebula, Ocean, Sunset, Stardust,
+}
 
-// Shared across the cast. Old redeemed drinks stay spendable, even after
-// the menu switched to serving directly from the balance.
+type TeaStock [len(stockOrder)]int
+
+// The whole cast shares purchases, balance and the daily serving limit.
 type TeaShelf struct {
-	Cups           [4]int        `json:"cups"`
+	Cups           TeaStock      `json:"cups"`
 	FedToday       int           `json:"fedToday,omitempty"`
 	Balance        TeaBalance    `json:"balance,omitzero"`
 	LegacyProgress [4]TeaBalance `json:"progress,omitzero"`
@@ -173,11 +180,13 @@ func (s *TeaShelf) normalize() {
 	s.FedToday = min(DailyFeedingLimit, max(0, s.FedToday))
 	s.Balance.Turns = max(0, s.Balance.Turns)
 	s.Balance.Tokens = max(0, s.Balance.Tokens)
+	for i, n := range s.Cups {
+		s.Cups[i] = min(MaxMemoCount, max(0, n))
+	}
 	// Former recipe counters tracked the same usage twice. Carry forward
 	// the larger remainder in each unit once, without issuing any drinks.
-	for i, id := range stockOrder {
-		r := Recipe(id)
-		s.Cups[i] = min(MaxMemoCount, max(0, s.Cups[i]))
+	for i := range s.LegacyProgress {
+		r := Recipe(stockOrder[i])
 		if n := *s.LegacyProgress[i].amount(r); n > 0 && n < MaxMemoCount {
 			p := s.Balance.amount(r)
 			*p = max(*p, n)
@@ -200,29 +209,44 @@ func (e *PetEngine) creditTea(tokens int64) {
 	e.markDirty()
 }
 
-// A stale button must never turn a free sample into a paid order or
-// serve another pet. Balance credits alone do not invalidate an offer.
+// Recheck the displayed shelf before accepting either button. A queued
+// click must not repeat a purchase or consume stock after a free sample.
 type TeaOffer struct {
 	Day       string
 	Character prefs.PetCharacter
 	Group     MenuID
 	FedToday  int
-	Cups      [4]int
+	Cups      *TeaStock
 }
 
 func (o TeaOffer) Stock(id MenuID) int {
-	if i := slices.Index(stockOrder[:], id); i >= 0 {
+	if i := slices.Index(stockOrder[:], id); i >= 0 && o.Cups != nil {
 		return o.Cups[i]
 	}
 	return 0
 }
 
 func (e *PetEngine) orderTea(g Gesture) {
-	if e.menu == nil || e.menuPage != MenuTea || g.Offer != e.teaMenu().TeaOffer {
+	if e.menu == nil || e.menuPage != MenuTea || !e.floating() {
 		return
 	}
-	choices := TeaChoices(g.Offer.Group)
-	if slices.Contains(choices[:], g.Item) {
+	m := e.teaMenu()
+	choices := TeaChoices(m.Group)
+	if g.Offer != m.TeaOffer || !slices.Contains(choices[:], g.Item) {
+		return
+	}
+	switch g.Kind {
+	case GestureBuyTea:
+		if !m.CanBuy(g.Item) {
+			return
+		}
+		shelf := &e.memo.Companionship.Shelf
+		recipe := Recipe(g.Item)
+		*shelf.Balance.amount(recipe) -= recipe.Cost
+		shelf.Cups[slices.Index(stockOrder[:], g.Item)]++
+		e.teaTarget, e.teaBought = g.Item, true
+		e.markDirty()
+	case GestureServeTea:
 		e.serve(g.Item)
 	}
 }
@@ -236,19 +260,28 @@ type TeaGain struct {
 
 type TeaMenu struct {
 	TeaOffer
-	Balance                       TeaBalance
-	Book                          TeaBook
-	Wish, Selected, Target, Track MenuID
-	Stamps                        int
-	Sipping, ServedToday, Matched bool
-	Gain                          TeaGain
+	Balance                               TeaBalance
+	Book                                  TeaBook
+	Wish, Selected, Target, Track         MenuID
+	Stamps                                int
+	Sipping, ServedToday, Matched, Bought bool
+	Gain                                  TeaGain
 }
 
 func (m TeaMenu) Full() bool { return m.FedToday >= DailyFeedingLimit }
 
-func (m TeaMenu) CanPay(id MenuID) bool {
+func (m TeaMenu) CanBuy(id MenuID) bool {
 	r := Recipe(id)
-	return r.Drink != "" && (m.FedToday == 0 || m.Stock(id) > 0 || *m.Balance.amount(r) >= r.Cost)
+	return m.Book.Available(id) && m.Stock(id) < MaxMemoCount && *m.Balance.amount(r) >= r.Cost
+}
+
+func (m TeaMenu) CanServe(id MenuID) bool {
+	return !m.Full() && !m.Sipping && m.Book.Available(id) && (m.FedToday == 0 || m.Stock(id) > 0)
+}
+
+// Navigation can suggest buying a missing ingredient, but never spends.
+func (m TeaMenu) canObtain(id MenuID) bool {
+	return m.FedToday == 0 || m.Stock(id) > 0 || m.CanBuy(id)
 }
 
 // Prefer a missing ingredient the player can serve right away.
@@ -263,7 +296,7 @@ func (m TeaMenu) NextDrink(needs []MenuID) MenuID {
 			if first == "" {
 				first = k
 			}
-			if m.CanPay(k) {
+			if m.canObtain(k) {
 				return k
 			}
 		}
@@ -279,13 +312,19 @@ func (e *PetEngine) teaMenu() TeaMenu {
 	if group == "" {
 		group = MenuFruit
 	}
+	// Keep published offers immutable. Copy stock once per change, so the
+	// full shelf does not travel inline in every frame and pointer event.
+	if e.teaStock == nil || *e.teaStock != s.Cups {
+		stock := s.Cups
+		e.teaStock = &stock
+	}
 	today := c.LastDay == e.memo.Date
 	m := TeaMenu{
-		TeaOffer: TeaOffer{Day: e.memo.Date, Character: e.client, Group: group, FedToday: s.FedToday, Cups: s.Cups},
+		TeaOffer: TeaOffer{Day: e.memo.Date, Character: e.client, Group: group, FedToday: s.FedToday, Cups: e.teaStock},
 		Balance:  s.Balance, Book: b.Book, Stamps: b.TeaStamps, Sipping: e.drink != "",
 		ServedToday: today && b.Today&sharedDrink != 0 && b.LastDrink != "",
 		Matched:     today && b.Today&sharedWish != 0, Wish: dailyWish(e.memo.Date, e.client),
-		Selected: e.selectedDrink, Target: e.teaTarget, Track: e.trackPiece, Gain: e.teaGains[e.client],
+		Selected: e.selectedDrink, Target: e.teaTarget, Track: e.trackPiece, Gain: e.teaGains[e.client], Bought: e.teaBought && e.teaTarget != "",
 	}
 	if m.Selected == "" {
 		m.Selected = b.LastDrink
@@ -311,19 +350,17 @@ func (e *PetEngine) locateDrink(id, track MenuID) {
 
 func (e *PetEngine) serve(item MenuID) {
 	m := e.teaMenu()
-	if m.Sipping || !e.floating() || m.Full() || !m.Book.Available(item) || !m.CanPay(item) || m.Day == "" || m.Day < e.memo.Companionship.LastDay {
+	if !e.floating() || !m.CanServe(item) || m.Day == "" || m.Day < e.memo.Companionship.LastDay {
 		return
 	}
 	c := &e.memo.Companionship
 	s := &c.Shelf
 	r := Recipe(item)
+	// Serving spends only the daily sample or a cup already on the shelf.
 	if s.FedToday > 0 {
-		if m.Stock(item) > 0 {
-			s.Cups[slices.Index(stockOrder[:], item)]--
-		} else {
-			*s.Balance.amount(r) -= r.Cost
-		}
+		s.Cups[slices.Index(stockOrder[:], item)]--
 	}
+	e.teaBought = false
 	s.FedToday++
 	b := c.bond(e.client)
 	before := *b

@@ -20,6 +20,7 @@ type companionPanel struct {
 	locale prefs.Locale
 	state  scene.CompanionMenu
 	cache  *scene.SpriteCache
+	width  float64
 }
 
 func (u companionPanel) tr(key string, vars ...string) string {

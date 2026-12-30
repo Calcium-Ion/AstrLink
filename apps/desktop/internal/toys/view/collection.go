@@ -241,11 +241,15 @@ func (u companionPanel) rewards() core.Node {
 			}
 			b := u.control(r.Drink, u.tr("inspect"), false)
 			b.TestID = "toy-menu-unlock-" + string(r.Drink)
+			b.OnPress = func(core.PressEvent) { u.view.send(scene.GestureInspectTea, core.Point{}, r.Drink, false) }
 			header := nativeui.SectionHeader(u.cx, p, u.tr("newMix", "item", u.tr(string(r.Drink))), b)
 			header.Style.FlexGrow = 1
 			column.Children = append(column.Children, core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6}, Children: []core.Node{pixelIcon(scene.DrinkIcon(r.Drink), 27), header}})
 		}
 		return column
+	}
+	if t.Target != "" && (t.Bought || t.Track == "" || !t.Book.Available(t.Target)) {
+		return u.teaDetail(t)
 	}
 	if t.Track != "" {
 		title, note := u.requirement(t.Track)
@@ -253,9 +257,6 @@ func (u companionPanel) rewards() core.Node {
 			return u.detail(scene.HeadpieceIcon(m.Character, t.Track), title, note, scene.MenuFollow, u.tr("goFeed"))
 		}
 		return u.detail(scene.HeadpieceIcon(m.Character, t.Track), title, note, t.Track, u.tr("preview"))
-	}
-	if t.Target != "" && !t.CanPay(t.Target) && !t.Full() {
-		return u.detail(scene.DrinkIcon(t.Target), u.tr("shortBalance", "cost", u.price(scene.Recipe(t.Target))), u.tr("empty"), "", "")
 	}
 	if t.ServedToday && t.Target == "" {
 		for _, piece := range scene.Headpieces() {

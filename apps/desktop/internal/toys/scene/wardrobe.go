@@ -122,12 +122,12 @@ func (book *TeaBook) Owns(id prefs.PetCharacter, item MenuID) bool {
 func (m TeaMenu) NextFor(item MenuID) MenuID {
 	if item == "crown" {
 		for _, r := range recipes {
-			if m.Book.Count(r.Drink) == 0 && m.Book.Available(r.Drink) && m.CanPay(r.Drink) {
+			if m.Book.Count(r.Drink) == 0 && m.Book.Available(r.Drink) && m.canObtain(r.Drink) {
 				return r.Drink
 			}
 		}
 		for _, r := range recipes {
-			if m.Book.Available(r.Drink) && m.CanPay(r.Drink) {
+			if m.Book.Available(r.Drink) && m.canObtain(r.Drink) {
 				return r.Drink
 			}
 		}

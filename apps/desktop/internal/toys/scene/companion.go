@@ -177,6 +177,7 @@ func (e *PetEngine) openCollection(page MenuID) {
 }
 
 func (e *PetEngine) chooseCompanion(item MenuID) bool {
+	e.teaBought = false
 	switch item {
 	case MenuPlay, MenuTea, MenuBook, MenuWardrobe:
 		e.openCollection(item)
@@ -207,9 +208,15 @@ func (e *PetEngine) chooseCompanion(item MenuID) bool {
 		return true
 	}
 	if validDrink(item) {
-		// Only GestureServeTea can debit a balance. Browsing is always safe.
-		if e.menuPage == MenuTea || e.menuPage == MenuBook {
-			e.openCollection(MenuBook)
+		// A card tap only selects the drink on the current page.
+		switch e.menuPage {
+		case MenuTea:
+			if e.teaTarget == item {
+				e.teaTarget = ""
+			} else {
+				e.teaTarget = item
+			}
+		case MenuBook:
 			e.selectedDrink = item
 			m := e.teaMenu()
 			if m.Book.Count(item) > 0 && !m.Sipping {

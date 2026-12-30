@@ -12,10 +12,22 @@ import (
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
 )
 
+func buyCup(t *testing.T, e *PetEngine, id MenuID) {
+	t.Helper()
+	e.menu = &Point{}
+	e.locateDrink(id, "")
+	before := e.teaMenu()
+	e.Apply(Input{Gesture: &Gesture{Kind: GestureBuyTea, Item: id, Offer: before.TeaOffer}})
+	after := e.teaMenu()
+	if after.Stock(id) != before.Stock(id)+1 || after.FedToday != before.FedToday || after.Book != before.Book || after.Gain != before.Gain {
+		t.Fatal("purchase must add one cup without feeding", id, before, after)
+	}
+}
+
 func TestTeaStockIsSharedAndExhaustible(t *testing.T) {
 	e := setup()
 	e.menuPage = MenuTea
-	e.memo.Companionship.Shelf.Cups = [4]int{0, 0, 0, 1}
+	e.memo.Companionship.Shelf.Cups = TeaStock{0, 0, 0, 1}
 	e.serve(SeaSalt)
 	advance(e, 1)
 	before := e.Memo().Companionship
@@ -37,21 +49,21 @@ func TestTeaStockIsSharedAndExhaustible(t *testing.T) {
 	}
 	advance(e, 4.1)
 	empty := e.Memo()
-	if empty.Companionship.Shelf.Cups != [4]int{} || empty.Companionship.Gemini.Affinity != 2 || empty.Companionship.DeepSeek.Affinity != 2 {
+	if empty.Companionship.Shelf.Cups != (TeaStock{}) || empty.Companionship.Gemini.Affinity != 2 || empty.Companionship.DeepSeek.Affinity != 2 {
 		t.Fatal(empty)
 	}
 	next := setup()
 	next.Apply(Input{Memo: &empty})
 	next.Step(0, start.AddDate(0, 0, 1))
 	empty.Companionship.Shelf.FedToday = 0
-	if next.drink != "" || next.teaMenu().Cups != [4]int{} || next.Memo().Companionship != empty.Companionship {
+	if next.drink != "" || *next.teaMenu().Cups != (TeaStock{}) || next.Memo().Companionship != empty.Companionship {
 		t.Fatal("restart or midnight reset empty stock")
 	}
 }
 
 func TestTeaFeedbackFollowsThePetAndDay(t *testing.T) {
 	e := setup()
-	e.memo.Companionship.Shelf.Cups = [4]int{1, 0, 0, 1}
+	e.memo.Companionship.Shelf.Cups = TeaStock{1, 0, 0, 1}
 	e.quiet(true)
 	e.serve(Peach)
 	if f := advance(e, 0); f.Speech.Visible || !hasEffect(f, EffectSpark) || hasEffect(f, EffectHeart) {
@@ -141,7 +153,7 @@ func TestTeaCreditsOnlyFinalAIAnswers(t *testing.T) {
 	pollActivity(t, e, calls...)
 	pollActivity(t, e, calls...)
 	got := e.teaMenu()
-	if got.FedToday != 0 || got.Cups != [4]int{} || got.Balance != (TeaBalance{Turns: 23, Tokens: 16_150_007}) {
+	if got.FedToday != 0 || *got.Cups != (TeaStock{}) || got.Balance != (TeaBalance{Turns: 23, Tokens: 16_150_007}) {
 		t.Fatal("incorrect or duplicate credit", got)
 	}
 	if e.Memo().Companionship.Codex.Affinity != beforeWork+1 {
@@ -161,7 +173,7 @@ func TestTeaReplyPolledAcrossMidnight(t *testing.T) {
 	e.Step(0, before.Add(1100*time.Millisecond))
 	pollActivity(t, e, c)
 	pollActivity(t, e, c)
-	if got := e.teaMenu(); got.Cups != [4]int{} || got.Balance != (TeaBalance{Turns: 80, Tokens: 40_000_025}) || got.FedToday != 0 || e.Memo().Replies != 0 {
+	if got := e.teaMenu(); *got.Cups != (TeaStock{}) || got.Balance != (TeaBalance{Turns: 80, Tokens: 40_000_025}) || got.FedToday != 0 || e.Memo().Replies != 0 {
 		t.Fatal("yesterday's final reply should credit the balance once without changing today's count", got, e.Memo().Replies)
 	}
 }
@@ -180,11 +192,11 @@ func TestTeaPricesStayFixedAcrossPreferenceChanges(t *testing.T) {
 	e.Apply(Input{Prefs: &cfg})
 	e.serve(Grape)
 	advance(e, 4.1)
-	if got := e.teaMenu(); got.CanPay(Peach) || got.CanPay(Cocoa) || got.Balance != m.Companionship.Shelf.Balance {
+	if got := e.teaMenu(); got.CanBuy(Peach) || got.CanBuy(Cocoa) || got.Balance != m.Companionship.Shelf.Balance {
 		t.Fatal("preferences changed prices or balance", got)
 	}
 	e.creditTea(1)
-	if got := e.teaMenu(); got.Cups != [4]int{} || !got.CanPay(Peach) || !got.CanPay(Cocoa) || got.CanPay(SeaSalt) || got.CanPay(Soda) {
+	if got := e.teaMenu(); *got.Cups != (TeaStock{}) || !got.CanBuy(Peach) || !got.CanBuy(Cocoa) || got.CanBuy(SeaSalt) || got.CanBuy(Soda) {
 		t.Fatal("separate prices changed or generated inventory", got)
 	}
 }
@@ -223,9 +235,19 @@ func TestTeaOrderValidatesDisplayedTerms(t *testing.T) {
 		t.Fatal("duplicate or stale free order spent balance", s)
 	}
 	e.chooseCompanion(MenuClassic)
+	empty := e.teaMenu().TeaOffer
+	press(SeaSalt, empty)
+	if s.Balance != before.Shelf.Balance || s.FedToday != 1 {
+		t.Fatal("feed with no stock spent balance", s)
+	}
+	buyCup(t, e, SeaSalt)
+	press(SeaSalt, empty)
+	if s.Balance != (TeaBalance{Tokens: 60_000_000}) || s.FedToday != 1 || e.teaMenu().Stock(SeaSalt) != 1 {
+		t.Fatal("purchase or queued tap consumed a serving", s)
+	}
 	press(SeaSalt, e.teaMenu().TeaOffer)
-	if s.Balance != (TeaBalance{Tokens: 60_000_000}) || s.FedToday != 2 {
-		t.Fatal("debit", s)
+	if s.Balance != (TeaBalance{Tokens: 60_000_000}) || s.FedToday != 2 || e.teaMenu().Stock(SeaSalt) != 0 {
+		t.Fatal("feed did not use stored cup", s)
 	}
 	advance(e, 4.1)
 	press(Soda, e.teaMenu().TeaOffer)
@@ -244,9 +266,9 @@ func TestTeaDailyFeedingLimitSharedAcrossPetsAndRestarts(t *testing.T) {
 	e := setup()
 	s := &e.memo.Companionship.Shelf
 	s.Balance = TeaBalance{Turns: 40, Tokens: 60_000_000}
-	s.Cups = [4]int{1, 0, 0, 1}
+	s.Cups = TeaStock{1, 0, 0, 1}
 	e.serve(Peach)
-	if s.Cups != [4]int{1, 0, 0, 1} {
+	if s.Cups != (TeaStock{1, 0, 0, 1}) {
 		t.Fatal("free sample used stored tea")
 	}
 	advance(e, 4.1)
@@ -254,7 +276,7 @@ func TestTeaDailyFeedingLimitSharedAcrossPetsAndRestarts(t *testing.T) {
 	e.serve(Soda)
 	advance(e, 4.1)
 	before := e.Memo()
-	if s.Cups != [4]int{1, 0, 0, 0} || s.Balance.Tokens != 60_000_000 || s.FedToday != 2 {
+	if s.Cups != (TeaStock{1, 0, 0, 0}) || s.Balance.Tokens != 60_000_000 || s.FedToday != 2 {
 		t.Fatal("inventory did not precede debit", s)
 	}
 	next := setup()
@@ -267,6 +289,7 @@ func TestTeaDailyFeedingLimitSharedAcrossPetsAndRestarts(t *testing.T) {
 	next.Step(0, start.AddDate(0, 0, 1))
 	next.serve(Soda)
 	advance(next, 4.1)
+	buyCup(t, next, Soda)
 	next.serve(Soda)
 	if got := next.teaMenu(); got.Balance != (TeaBalance{Turns: 41, Tokens: 1}) || got.Stamps != 3 || got.FedToday != 2 || got.Stock(Peach) != 1 {
 		t.Fatal("wrong daily reset, credit or token debit", got)
@@ -309,7 +332,7 @@ func TestFavoriteMugIsEarnedAndReused(t *testing.T) {
 		t.Run(string(id), func(t *testing.T) {
 			e := setup()
 			e.client = id
-			e.memo.Companionship.Shelf = TeaShelf{Cups: [4]int{4, 4, 4, 4}}
+			e.memo.Companionship.Shelf = TeaShelf{Cups: TeaStock{4, 4, 4, 4}}
 			for i := 1; i <= StampsPerMug+1; i++ {
 				if e.teaMenu().FedToday == DailyFeedingLimit {
 					e.Step(0, start.AddDate(0, 0, 1))
@@ -380,7 +403,10 @@ func TestAllTastingsAndUnlocksAcrossRestarts(t *testing.T) {
 					t.Fatal("missing recipe", drink, m.Book)
 				}
 				before := e.Memo()
-				e.orderTea(Gesture{Item: drink, Offer: m.TeaOffer})
+				if m.FedToday > 0 {
+					buyCup(t, e, drink)
+				}
+				e.orderTea(Gesture{Kind: GestureServeTea, Item: drink, Offer: e.teaMenu().TeaOffer})
 				got := e.teaMenu()
 				if got.Book.Count(drink) != m.Book.Count(drink)+1 || got.Gain.Fresh != (m.Book.Count(drink) == 0) || e.pose().Drink != drink {
 					t.Fatal("wrong tasting", drink, got)
@@ -457,6 +483,7 @@ func TestWishesProvideSecondCluesAndOnlyOneBonus(t *testing.T) {
 			}
 			advance(e, 4.1)
 			e.memo.Companionship.Shelf.Balance = TeaBalance{Turns: 120, Tokens: 60_000_000}
+			buyCup(t, e, wish)
 			e.serve(wish)
 			hit := e.teaMenu()
 			points := 1
@@ -498,5 +525,85 @@ func TestTrackedRewardAndRecipeCanUnlockTogether(t *testing.T) {
 	e.chooseCompanion(MenuWardrobe)
 	if e.teaMenu().Gain.NewGear != 0 {
 		t.Fatal("gear notification never cleared")
+	}
+}
+
+func TestTeaPurchaseIsIndependentAndRejectsStaleOrders(t *testing.T) {
+	e := setup()
+	shelf := &e.memo.Companionship.Shelf
+	shelf.Balance = TeaBalance{Turns: 240, Tokens: 60_000_000}
+	e.menuPage = MenuTea
+	initial := e.Memo().Companionship
+	buy := func(id MenuID, offer TeaOffer) {
+		e.Apply(Input{Gesture: &Gesture{Kind: GestureBuyTea, Item: id, Offer: offer}})
+	}
+	offer := e.teaMenu().TeaOffer
+	buy(WhitePeach, offer)
+	e.menu = &Point{}
+	e.chooseCompanion(MenuBook)
+	buy(WhitePeach, offer)
+	e.chooseCompanion(MenuTea)
+	buy(Cocoa, offer)
+	e.client = prefs.PetGeminiCLI
+	buy(WhitePeach, offer)
+	e.client = prefs.PetDeepseekHarness
+	e.chooseCompanion(MenuSpecial)
+	buy(Nebula, e.teaMenu().TeaOffer)
+	if e.Memo().Companionship != initial {
+		t.Fatal("invalid purchase changed progress")
+	}
+	e.chooseCompanion(MenuFruit)
+	buy(WhitePeach, offer)
+	buy(WhitePeach, offer)
+	if offer.Stock(WhitePeach) != 0 {
+		t.Fatal("purchase mutated the displayed offer")
+	}
+	if got := e.teaMenu(); got.Stock(WhitePeach) != 1 || got.Balance.Turns != 180 || got.FedToday != 0 || !got.Bought || e.drink != "" || e.memo.Companionship.DeepSeek != initial.DeepSeek {
+		t.Fatal("purchase charged twice or spent trial", got)
+	}
+	e.serve(WhitePeach)
+	if e.teaMenu().Stock(WhitePeach) != 1 {
+		t.Fatal("free first cup consumed paid inventory")
+	}
+	buyCup(t, e, Blueberry)
+	advance(e, 4.1)
+	e.serve(Blueberry)
+	if e.teaMenu().Stock(Blueberry) != 0 || shelf.Balance.Tokens != 30_000_000 || shelf.FedToday != 2 {
+		t.Fatal("token drink debited twice", shelf)
+	}
+	advance(e, 4.1)
+	buyCup(t, e, Grape)
+	if !e.teaMenu().Full() || e.teaMenu().CanServe(Grape) {
+		t.Fatal("purchase reset daily limit")
+	}
+	saved := e.Memo()
+	stale := e.teaMenu().TeaOffer
+	e.Step(0, start.AddDate(0, 0, 1))
+	buy(Grape, stale)
+	if shelf.Balance != saved.Companionship.Shelf.Balance || e.teaMenu().Stock(Grape) != 1 {
+		t.Fatal("stale purchase spent funds after rollover")
+	}
+}
+
+func TestEveryDrinkCanBeStockedAndConsumed(t *testing.T) {
+	for _, r := range TeaRecipes() {
+		t.Run(string(r.Drink), func(t *testing.T) {
+			e := setup()
+			s := &e.memo.Companionship.Shelf
+			s.FedToday = 1
+			b := &e.memo.Companionship.DeepSeek
+			for _, part := range r.Ingredients {
+				b.Book.Counts[drinkIndex[part]] = 1
+			}
+			*s.Balance.amount(r) = r.Cost
+			buyCup(t, e, r.Drink)
+			if s.Balance != (TeaBalance{}) || e.teaMenu().CanBuy(r.Drink) || !e.teaMenu().CanServe(r.Drink) {
+				t.Fatal("availability after purchase", r, s)
+			}
+			e.serve(r.Drink)
+			if s.Cups != (TeaStock{}) || s.FedToday != 2 || e.drink != r.Drink || b.Book.Count(r.Drink) != 1 {
+				t.Fatal("incorrect serving", r, s)
+			}
+		})
 	}
 }
