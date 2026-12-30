@@ -283,7 +283,7 @@ func TestCompanionMenuFits(t *testing.T) {
 				f.Geometry, f.Locale = size, locale
 				f.Menu = scene.Menu{Open: true, Anchor: scene.Point{X: 6, Y: 36}, Companion: scene.CompanionMenu{
 					Page: scene.MenuTea, Character: prefs.PetGeminiCLI, Days: 7, Level: 4, Affinity: 19, Favorite: scene.Soda, LastDrink: scene.SeaSalt, Wearing: "bow",
-					Tea: scene.TeaMenu{TeaOffer: scene.TeaOffer{Character: prefs.PetGeminiCLI, Group: scene.MenuClassic, Cups: [4]int{1, 12, 0, 2}, FedToday: 2}, Selected: scene.Nebula, Wish: scene.Strawberry, Balance: scene.TeaBalance{Turns: 234, Tokens: 124_999_999},
+					Tea: scene.TeaMenu{TeaOffer: scene.TeaOffer{Character: prefs.PetGeminiCLI, Group: scene.MenuClassic, Cups: &scene.TeaStock{1, 12, 0, 2}, FedToday: 2}, Selected: scene.Nebula, Wish: scene.Strawberry, Balance: scene.TeaBalance{Turns: 234, Tokens: 124_999_999},
 						Stamps: 2, ServedToday: true, Gain: scene.TeaGain{Affinity: 1}},
 				}}
 				m := start(t, f)
@@ -308,7 +308,7 @@ func TestCompanionMenuFits(t *testing.T) {
 							t.Fatal("last drink outside the panel", r, feedback)
 						}
 						for _, id := range scene.TeaChoices(scene.MenuClassic) {
-							ids = append(ids, string(id))
+							ids = append(ids, string(id), "buy-"+string(id), "feed-"+string(id))
 						}
 						for _, group := range scene.TeaGroups() {
 							ids = append(ids, string(group))
@@ -346,6 +346,37 @@ func TestCompanionMenuFits(t *testing.T) {
 	}
 }
 
+func TestTeaBalanceUpdatesWithoutRemountingUnchangedButtons(t *testing.T) {
+	f := example()
+	f.Locale = prefs.LocaleZhCN
+	f.Menu = scene.Menu{Open: true, Companion: scene.CompanionMenu{
+		Page: scene.MenuTea, Character: prefs.PetGeminiCLI, Level: 2,
+		Tea: scene.TeaMenu{TeaOffer: scene.TeaOffer{Group: scene.MenuFruit}, Wish: scene.Blueberry, Balance: scene.TeaBalance{Turns: 58}},
+	}}
+	m := start(t, f)
+	f.HitRects.Menu = m.layouts[len(m.layouts)-1].Menu
+	update := func(turns, tokens int64) {
+		f.Menu.Companion.Tea.Balance = scene.TeaBalance{Turns: turns, Tokens: tokens}
+		f.RenderKey++
+		m.publish(f)
+	}
+	const peach, berry = "id:toy-menu-buy-whitePeach", "id:toy-menu-buy-blueberry"
+	update(58, 0)
+	before := m.Find(peach).ID
+	update(59, 0)
+	if m.Find(peach).ID != before || !m.Find(peach).Props.Disabled || !slices.Contains(m.Texts(), "59 轮 · 0 Token") {
+		t.Fatal("balance should refresh without replacing the button", m.Texts())
+	}
+	update(60, 0)
+	if m.Find(peach).Props.Disabled || !m.Find(berry).Props.Disabled {
+		t.Fatal("turn threshold did not update the available drinks")
+	}
+	update(0, 30_000_000)
+	if !m.Find(peach).Props.Disabled || m.Find(berry).Props.Disabled {
+		t.Fatal("purchase buttons did not follow both balances")
+	}
+}
+
 func TestTeaFeedbackAtDailyLimit(t *testing.T) {
 	f := example()
 	f.Locale = prefs.LocaleZhCN
@@ -357,7 +388,7 @@ func TestTeaFeedbackAtDailyLimit(t *testing.T) {
 	f.HitRects.Menu = m.layouts[len(m.layouts)-1].Menu
 	f.RenderKey++
 	m.publish(f)
-	for _, want := range []string{"已喂 2 / 2 杯", "今天喝饱了，明天再来", "海盐奶盖 · 喜欢", "今日心愿", "柠檬苏打"} {
+	for _, want := range []string{"已喂 2 / 2 杯", "可用", "投喂", "海盐奶盖 · 喜欢", "今日心愿", "柠檬苏打"} {
 		if !slices.Contains(m.Texts(), want) {
 			t.Fatalf("missing %q with no cups or hearts: %v", want, m.Texts())
 		}
@@ -739,6 +770,20 @@ func TestNarrowTeaRewardsAndRecipeDetails(t *testing.T) {
 			}
 			check("toy-menu-unlock-nebulaFizz")
 			check("toy-tea-feedback")
+			tea.FedToday, tea.Gain, tea.ServedToday = 0, scene.TeaGain{}, false
+			check("toy-menu-feed-soda")
+			buy, feed := m.Find("id:toy-menu-buy-soda").Bounds(), m.Find("id:toy-menu-feed-soda").Bounds()
+			if buy.Origin.Y != feed.Origin.Y || buy.Size.Height != feed.Size.Height || buy.Origin.X+buy.Size.Width >= feed.Origin.X {
+				t.Fatal("drink controls must stay side by side", buy, feed)
+			}
+			tea.Target, tea.Bought = scene.Soda, true
+			tea.Cups = &scene.TeaStock{3: 1}
+			check("toy-menu-feed-soda")
+			if m.Find("id:toy-menu-buy-soda").Bounds() != buy || m.Find("id:toy-menu-feed-soda").Bounds() != feed {
+				t.Fatal("buttons jumped after purchase")
+			}
+			tea.Group = scene.MenuSpecial
+			check("toy-menu-recipe-stardust")
 			panel.Page, tea.Selected = scene.MenuBook, scene.Stardust
 			check("toy-tea-stamps")
 			tea.Selected = scene.Nebula

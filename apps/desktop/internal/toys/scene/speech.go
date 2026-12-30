@@ -138,7 +138,7 @@ func (e *PetEngine) selectItem(item MenuID) {
 // Reserve the expanded height when positioning the shorter play menu.
 // Switching tabs at the bottom of the screen must not put a paid drink
 // under the pointer that opened the tea panel.
-const CompanionHeight = 502
+const CompanionHeight = 526
 
 func (e *PetEngine) menuRect() Rect {
 	g, r := e.geometry, e.layout.Menu

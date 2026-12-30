@@ -50,7 +50,7 @@ func TestTeaShelfMigrationAndEmptyStock(t *testing.T) {
 		t.Fatal(err)
 	}
 	old, err := LoadMemo(dir, day)
-	if err != nil || old.Companionship.Shelf != (scene.TeaShelf{Cups: [4]int{2, 3, 0, 1}, Balance: scene.TeaBalance{Turns: 3}}) {
+	if err != nil || old.Companionship.Shelf != (scene.TeaShelf{Cups: scene.TeaStock{2, 3, 0, 1}, Balance: scene.TeaBalance{Turns: 3}}) {
 		t.Fatal("lost existing cupboard on upgrade", old, err)
 	}
 	legacy := scene.Memo{Date: day, Character: prefs.PetCodex, Companionship: scene.Companionship{Days: 1, LastDay: day, Codex: scene.Bond{FavoriteFound: true, LastDrink: scene.Cocoa}}}
@@ -66,10 +66,10 @@ func TestTeaShelfMigrationAndEmptyStock(t *testing.T) {
 	if err != nil || got.Companionship != m.Companionship {
 		t.Fatal("empty shelf or progress lost", got, err)
 	}
-	got.Companionship.Shelf = scene.TeaShelf{Cups: [4]int{-2, 2, 1, 0}, Balance: scene.TeaBalance{Turns: -1, Tokens: -10}, LegacyProgress: [4]scene.TeaBalance{{Turns: -1}, {Tokens: scene.MaxMemoCount}}, LegacyReplies: 999}
+	got.Companionship.Shelf = scene.TeaShelf{Cups: scene.TeaStock{-2, 2, 1, 0}, Balance: scene.TeaBalance{Turns: -1, Tokens: -10}, LegacyProgress: [4]scene.TeaBalance{{Turns: -1}, {Tokens: scene.MaxMemoCount}}, LegacyReplies: 999}
 	got.Companionship.Gemini.TeaStamps = -1
 	got.Companionship.Normalize()
-	if got.Companionship.Shelf != (scene.TeaShelf{Cups: [4]int{0, 2, 1, 0}}) || got.Companionship.Gemini.TeaStamps != 0 {
+	if got.Companionship.Shelf != (scene.TeaShelf{Cups: scene.TeaStock{0, 2, 1, 0}}) || got.Companionship.Gemini.TeaStamps != 0 {
 		t.Fatal("invalid stock", got)
 	}
 }
@@ -82,11 +82,15 @@ func TestTeaProgressBecomesOneBalancePerUnit(t *testing.T) {
 	}
 	m, err := LoadMemo(dir, "2026-11-08")
 	want := scene.TeaShelf{
-		Cups:    [4]int{3, 1, 0, 1},
+		Cups:    scene.TeaStock{3, 1, 0, 1},
 		Balance: scene.TeaBalance{Turns: 54, Tokens: 22_000_000},
 	}
 	if err != nil || m.Companionship.Shelf != want {
 		t.Fatal("overlapping progress must carry over only once, and old awards are not feedings", m, err)
+	}
+	// Paid cups for every new recipe share the old shelf and survive midnight.
+	for i := 4; i < len(m.Companionship.Shelf.Cups); i++ {
+		m.Companionship.Shelf.Cups[i] = i + 1
 	}
 	m.Companionship.Shelf.FedToday = 2
 	if err := SaveMemo(dir, m); err != nil {

@@ -73,7 +73,9 @@ func TestHeadwearFollowsTastingsNotDays(t *testing.T) {
 	e.chooseCompanion(MenuWardrobe)
 	e.chooseCompanion("star")
 	e.memo.Companionship.Shelf.Balance.Turns = 60
+	buyCup(t, e, WhitePeach)
 	e.serve(WhitePeach)
+	e.chooseCompanion(MenuWardrobe)
 	if e.pose().GearStage != 1 {
 		t.Fatal("explicit choice changed")
 	}
@@ -117,8 +119,8 @@ func TestTeaAndPersonalReactions(t *testing.T) {
 			e := setup()
 			e.client = id
 			e.menuPage = MenuTea
-			e.memo.Companionship.Shelf.Cups = [4]int{1, 1, 1, 1}
-			for _, drink := range stockOrder {
+			e.memo.Companionship.Shelf.Cups = TeaStock{1, 1, 1, 1}
+			for _, drink := range stockOrder[:4] {
 				if drink == want {
 					continue
 				}
@@ -175,7 +177,7 @@ func TestTeaAndPersonalReactions(t *testing.T) {
 
 func TestTeaDoesNotLoseWorkOrSwitchCharacterMidSip(t *testing.T) {
 	e := setup()
-	e.memo.Companionship.Shelf.Cups = [4]int{1, 1, 1, 1}
+	e.memo.Companionship.Shelf.Cups = TeaStock{1, 1, 1, 1}
 	e.menu = &e.pos
 	e.crew.auto = prefs.PetGeminiCLI
 	e.crew.members = []*member{{step: step{act: "write"}}}
@@ -244,7 +246,7 @@ func TestAffinityReactionsAcrossLevels(t *testing.T) {
 			t.Fatal("missing pet-specific pat frame", id, f.Pose.Frame)
 		}
 		b.Affinity = 15
-		e.memo.Companionship.Shelf.Cups = [4]int{2, 2, 2, 2}
+		e.memo.Companionship.Shelf.Cups = TeaStock{2, 2, 2, 2}
 		e.serve(favorite(id))
 		advance(e, 4.1)
 		e.serve(favorite(id))

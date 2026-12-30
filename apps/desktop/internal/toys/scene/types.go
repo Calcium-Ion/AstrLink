@@ -126,6 +126,8 @@ const (
 	GestureDoubleClick GestureKind = "doubleClick"
 	GestureContextMenu GestureKind = "contextMenu"
 	GestureMenuSelect  GestureKind = "menuSelect"
+	GestureBuyTea      GestureKind = "buyTea"
+	GestureInspectTea  GestureKind = "inspectTea"
 	GestureServeTea    GestureKind = "serveTea"
 	GestureMenuDismiss GestureKind = "menuDismiss"
 	GestureBubbleClick GestureKind = "bubbleClick"
@@ -137,7 +139,7 @@ type Gesture struct {
 	Kind     GestureKind
 	Position Point
 	Item     MenuID   // menu selection
-	Offer    TeaOffer // displayed terms for a direct tea order
+	Offer    TeaOffer // displayed shelf for a purchase or feeding
 	Hovered  bool     // bubble enter/leave, including passive speech
 }
 

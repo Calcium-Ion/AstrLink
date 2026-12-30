@@ -284,18 +284,22 @@ func TestNativeHeadwearAndRecipeNavigation(t *testing.T) {
 	}
 	press("special")
 	press("ocean")
+	if m := f.p.frame.Menu.Companion; m.Page != scene.MenuTea || m.Tea.Target != scene.Ocean || m.Tea.FedToday != 0 || !slices.Contains(s.Texts(), "查看配方 · 0/3") {
+		t.Fatal("locked card should explain the recipe in place", m, s.Texts())
+	}
+	press("recipe-ocean")
 	if m := f.p.frame.Menu.Companion; m.Page != scene.MenuBook || m.Tea.Selected != scene.Ocean || m.Tea.FedToday != 0 {
 		t.Fatal("locked recipe was served", m)
 	}
 	press("locate")
-	press("jasmine")
+	press("feed-jasmine")
 	if m := f.p.frame.Menu.Companion; m.Tea.FedToday != 1 || m.Tea.Book.Count(scene.Jasmine) != 1 || m.Wearing != "sprout" || !slices.Contains(s.Texts(), "新头饰 · 茉莉新芽") {
 		t.Fatal("did not get the sprout", m, s.Texts())
 	}
 	f.Advance(4200 * time.Millisecond)
 	press("whitePeach")
-	if m := f.p.frame.Menu.Companion; m.Page != scene.MenuBook || m.Tea.FedToday != 1 {
-		t.Fatal("unaffordable order changed inventory", m)
+	if m := f.p.frame.Menu.Companion; m.Page != scene.MenuTea || m.Tea.FedToday != 1 || !s.Find("id:toy-menu-buy-whitePeach").Props.Disabled || !s.Find("id:toy-menu-feed-whitePeach").Props.Disabled || !slices.Contains(s.Texts(), "余额不足 · 需要 60 轮") {
+		t.Fatal("an unaffordable drink must stay in tea and explain why", m, s.Texts())
 	}
 	press("wardrobe")
 	press("star")
@@ -322,10 +326,10 @@ func TestNativeTeaAndWardrobe(t *testing.T) {
 	if s.Exists("id:toy-menu-teaRules") {
 		t.Fatal("tea rewards must not be editable")
 	}
-	if stock := f.p.frame.Menu.Companion.Tea; stock.Cups != [4]int{} || s.Find("id:toy-menu-whitePeach").Props.Disabled || s.Exists("id:toy-menu-pat") {
+	if stock := f.p.frame.Menu.Companion.Tea; *stock.Cups != (scene.TeaStock{}) || s.Find("id:toy-menu-feed-whitePeach").Props.Disabled || !s.Find("id:toy-menu-buy-whitePeach").Props.Disabled || s.Exists("id:toy-menu-pat") {
 		t.Fatal("first cup must be free", stock)
 	}
-	for _, source := range []string{"已喂 0 / 2 杯", "0 轮 · 0 Token", "免费试饮", "试饮券 × 1", "清爽果饮", "经典茶饮", "暖心热饮", "隐藏特调", "试戴头饰"} {
+	for _, source := range []string{"已喂 0 / 2 杯", "0 轮 · 0 Token", "购买", "免费投喂", "试饮券 × 1", "清爽果饮", "经典茶饮", "暖心热饮", "隐藏特调", "试戴头饰"} {
 		if !slices.Contains(s.Texts(), source) {
 			t.Fatalf("missing %q in %v", source, s.Texts())
 		}
@@ -336,16 +340,20 @@ func TestNativeTeaAndWardrobe(t *testing.T) {
 		f.p.cx.Post(func() { f.p.input(scene.Input{Reading: &scene.Reading{Activity: data}}) })
 		f.Settle()
 	}
-	if tea := f.p.frame.Menu.Companion.Tea; tea.Cups != [4]int{} || tea.Balance != (scene.TeaBalance{Turns: 1, Tokens: 140_550_000}) || tea.FedToday != 0 {
+	if tea := f.p.frame.Menu.Companion.Tea; *tea.Cups != (scene.TeaStock{}) || tea.Balance != (scene.TeaBalance{Turns: 1, Tokens: 140_550_000}) || tea.FedToday != 0 {
 		t.Fatal("usage automatically redeemed a drink", tea)
 	}
 	press("classic")
 	press("soda")
+	if m := f.p.frame.Menu.Companion; m.Page != scene.MenuTea || m.Tea.FedToday != 0 || m.Tea.Balance.Tokens != 140_550_000 || m.Tea.Target != scene.Soda || m.Tea.Sipping {
+		t.Fatal("card tap triggered an action", m)
+	}
+	press("feed-soda")
 	frame := f.p.frame
 	if frame.Pose.Drink != scene.Soda || frame.Speech.Title == "" || frame.Menu.Companion.Favorite != scene.Soda || !slices.Contains(s.Texts(), "已喂 1 / 2 杯") || frame.Menu.Companion.Tea.Balance.Tokens != 140_550_000 {
 		t.Fatal("missing favorite reaction", frame.Speech, s.Texts())
 	}
-	if !s.Exists("id:toy-menu-soda >> text:喝着呢") || !slices.Contains(s.Texts(), "图鉴 +1") || !slices.Contains(s.Texts(), "亲密度 +2") || !s.Find("id:toy-menu-soda").Props.Disabled {
+	if !s.Exists("id:toy-menu-feed-soda >> text:投喂") || !slices.Contains(s.Texts(), "图鉴 +1") || !slices.Contains(s.Texts(), "亲密度 +2") || !s.Find("id:toy-menu-feed-soda").Props.Disabled {
 		t.Fatal("missing first feed feedback", s.Texts())
 	}
 	f.Advance(2600 * time.Millisecond)
@@ -353,24 +361,44 @@ func TestNativeTeaAndWardrobe(t *testing.T) {
 		t.Fatal("no sip", f.p.frame.Pose)
 	}
 	f.Advance(1600 * time.Millisecond)
-	if slices.Contains(s.Texts(), "喝着呢") || !slices.Contains(s.Texts(), "亲密度 +2") {
+	if !s.Exists("id:toy-menu-feed-soda >> text:投喂") || !slices.Contains(s.Texts(), "亲密度 +2") {
 		t.Fatal("missing result after sip", s.Texts())
 	}
 	press("warm")
-	if !slices.Contains(s.Texts(), "投喂 · 4000 万 Token") {
-		t.Fatal("missing price", s.Texts())
+	if !slices.Contains(s.Texts(), "4000 万 Token") || !slices.Contains(s.Texts(), "购买") || !slices.Contains(s.Texts(), "投喂") || s.Find("id:toy-menu-buy-cocoa").Props.Disabled || !s.Find("id:toy-menu-feed-cocoa").Props.Disabled {
+		t.Fatal("a payable cup must require buying first", s.Texts())
 	}
 	press("cocoa")
+	if m := f.p.frame.Menu.Companion; m.Page != scene.MenuTea || m.Tea.Balance.Tokens != 140_550_000 || m.Tea.FedToday != 1 || !slices.Contains(s.Texts(), "先购买一杯，再点「投喂」") {
+		t.Fatal("clicking a drink spent funds or navigated away", m, s.Texts())
+	}
+	before := f.p.frame.Menu.Companion
+	press("buy-cocoa")
+	if m := f.p.frame.Menu.Companion; m.Page != scene.MenuTea || m.Affinity != before.Affinity || m.Tea.Book != before.Tea.Book || m.Tea.Sipping || m.Tea.FedToday != 1 || m.Tea.Balance.Tokens != 100_550_000 || m.Tea.Stock(scene.Cocoa) != 1 || !slices.Contains(s.Texts(), "已购买热可可 × 1") || s.Find("id:toy-menu-feed-cocoa").Props.Disabled {
+		t.Fatal("purchase should only charge and stock one cup", m, s.Texts())
+	}
+	press("feed-cocoa")
 	if tea := f.p.frame.Menu.Companion.Tea; tea.Stamps != 1 || tea.FedToday != 2 || !tea.Sipping || tea.Balance.Tokens != 100_550_000 || tea.Gain.Affinity != 0 {
 		t.Fatal("second drink", tea)
 	}
+	if !s.Exists("id:toy-menu-feed-cocoa >> text:投喂") || !s.Find("id:toy-menu-feed-cocoa").Props.Disabled {
+		t.Fatal("the feed button should keep its label while disabled", s.Texts())
+	}
 	f.Advance(4200 * time.Millisecond)
-	if !slices.Contains(s.Texts(), "今天喝饱了，明天再来") || slices.Contains(s.Texts(), "亲密度 +2") {
+	if !slices.Contains(s.Texts(), "已喂 2 / 2 杯") || !s.Exists("id:toy-tea-balance >> text:可用") || slices.Contains(s.Texts(), "亲密度 +2") {
 		t.Fatal("cap or unearned points", s.Texts())
 	}
 	press("cocoa")
-	if m := f.p.frame.Menu.Companion; m.Page != scene.MenuBook || m.Tea.FedToday != 2 || m.Tea.Selected != scene.Cocoa || m.Tea.Book.Count(scene.Cocoa) != 1 || !s.Exists("id:toy-tea-stamps") {
-		t.Fatal("full should open tasting history", m)
+	if m := f.p.frame.Menu.Companion; m.Page != scene.MenuTea || m.Tea.FedToday != 2 || m.Tea.Stock(scene.Cocoa) != 0 || !s.Find("id:toy-menu-feed-cocoa").Props.Disabled || s.Find("id:toy-menu-buy-cocoa").Props.Disabled {
+		t.Fatal("full pet should stay in tea with buying available", m)
+	}
+	press("buy-cocoa")
+	if m := f.p.frame.Menu.Companion; m.Page != scene.MenuTea || m.Tea.FedToday != 2 || m.Tea.Stock(scene.Cocoa) != 1 || m.Tea.Balance.Tokens != 60_550_000 || !s.Find("id:toy-menu-feed-cocoa").Props.Disabled {
+		t.Fatal("saving tomorrow's drink failed", m)
+	}
+	press("book")
+	if m := f.p.frame.Menu.Companion; m.Page != scene.MenuBook || m.Tea.Selected != scene.Cocoa || m.Tea.Book.Count(scene.Cocoa) != 1 || !s.Exists("id:toy-tea-stamps") {
+		t.Fatal("explicit book tab did not open tasting history", m)
 	}
 	press("wardrobe")
 	press("crown")
@@ -388,7 +416,7 @@ func TestNativeTeaAndWardrobe(t *testing.T) {
 	f.prefs.Switched.Pet = nil
 	f.apply()
 	got := f.p.latest.Load().Companionship
-	if got.Days != 1 || got.Gemini.Outfit != scene.MenuPlain || !got.Gemini.FavoriteFound || got.Gemini.LastDrink != scene.Cocoa || got.Gemini.Affinity != 3 || got.Gemini.TeaStamps != 1 || got.Shelf.Cups != [4]int{} || got.Gemini.Book.Count(scene.Soda) != 1 || got.Gemini.Book.Count(scene.Cocoa) != 1 || got.Shelf.FedToday != 2 || got.Shelf.Balance != (scene.TeaBalance{Turns: 1, Tokens: 100_550_000}) {
+	if got.Days != 1 || got.Gemini.Outfit != scene.MenuPlain || !got.Gemini.FavoriteFound || got.Gemini.LastDrink != scene.Cocoa || got.Gemini.Affinity != 3 || got.Gemini.TeaStamps != 1 || got.Shelf.Cups != (scene.TeaStock{0, 1}) || got.Gemini.Book.Count(scene.Soda) != 1 || got.Gemini.Book.Count(scene.Cocoa) != 1 || got.Shelf.FedToday != 2 || got.Shelf.Balance != (scene.TeaBalance{Turns: 1, Tokens: 60_550_000}) {
 		t.Fatal("progress lost", got)
 	}
 }

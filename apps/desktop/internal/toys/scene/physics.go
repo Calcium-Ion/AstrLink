@@ -362,7 +362,12 @@ func (e *PetEngine) gesture(g Gesture, at time.Time) {
 		}
 	case GestureMenuDismiss:
 		e.closeMenu()
-	case GestureServeTea:
+	case GestureInspectTea:
+		if e.menu != nil && e.menuPage == MenuTea && validDrink(g.Item) {
+			e.openCollection(MenuBook)
+			e.selectedDrink = g.Item
+		}
+	case GestureBuyTea, GestureServeTea:
 		e.orderTea(g)
 	case GestureMenuSelect:
 		if e.menu != nil && !e.chooseCompanion(g.Item) {

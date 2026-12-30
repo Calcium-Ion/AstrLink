@@ -23,26 +23,43 @@ func menuRect(f scene.Frame, size core.Size) scene.Rect {
 	return r
 }
 
+const companionWidth = 382
+
+// The balance row subscribes to the exact amounts. A completed reply only
+// needs to rebuild the cards and reward hints if it changes what can be bought.
+func sameMenuContent(a, b scene.CompanionMenu) bool {
+	if a.Page == scene.MenuTea && a.Tea.Balance != b.Tea.Balance {
+		for _, r := range scene.TeaRecipes() {
+			if a.Tea.CanBuy(r.Drink) != b.Tea.CanBuy(r.Drink) {
+				return false
+			}
+		}
+		a.Tea.Balance = b.Tea.Balance
+	}
+	return a == b
+}
+
 func (v *overlayView) menu(cx *core.Scope) core.Node {
 	cx.Cleanup(func() { v.menuSize = core.Size{} })
 	items := core.NewMemoFunc(cx, func() []scene.MenuItem { return v.frame().Menu.Items }, slices.Equal[[]scene.MenuItem])
 	state := core.NewMemo(cx, func() scene.CompanionMenu { return v.frame().Menu.Companion })
+	content := core.NewMemoFunc(cx, state.Get, sameMenuContent)
 	locale := core.NewMemo(cx, func() prefs.Locale { return v.frame().Locale })
-	width := core.NewMemo(cx, func() float64 { return min(382, v.frame().Geometry.W-12) })
+	width := core.NewMemo(cx, func() float64 { return min(companionWidth, v.frame().Geometry.W-12) })
 	var cache scene.SpriteCache
 	ready := core.NewMemo(cx, func() bool { return present(v.frame().HitRects.Menu) })
 	return core.Dynamic(func(cx *core.Scope) core.Node {
-		ui := companionPanel{v, cx, nativeui.Theme(cx.Env().Dark()), locale.Get(), state.Get(), &cache}
-		return ui.menuContainer(items.Get(), ready.Get(), width.Get())
+		ui := companionPanel{v, cx, nativeui.Theme(cx.Env().Dark()), locale.Get(), content.Get(), &cache, width.Get()}
+		return ui.menuContainer(items.Get(), ready.Get())
 	})
 }
 
-func (ui companionPanel) menuContainer(items []scene.MenuItem, active bool, width float64) core.Node {
+func (ui companionPanel) menuContainer(items []scene.MenuItem, active bool) core.Node {
 	v, p := ui.view, ui.theme
 	// Keep the tabs still near the bottom edge when switching to the taller
 	// tea page. A second click must not land on a drink that costs a cup.
 	panel := core.View{TestID: "toy-menu", Style: core.Style{Position: core.Absolute, Left: core.Pt(0), Top: core.Pt(0),
-		Width: pt(width), MinHeight: core.Pt(332), Padding: core.All(12), Gap: 9, Background: p.Popover, CornerRadius: 2 * p.Radii.XL, BorderWidth: 1, BorderColor: p.Border},
+		Width: pt(ui.width), MinHeight: core.Pt(332), Padding: core.All(12), Gap: 9, Background: p.Popover, CornerRadius: 2 * p.Radii.XL, BorderWidth: 1, BorderColor: p.Border},
 		OnLayout: func(b core.Bounds) {
 			if v.frame().Menu.Open && b.Size.Width > 0 && b.Size.Height > 0 {
 				v.measure(false, b)
@@ -69,9 +86,10 @@ func (ui companionPanel) menuContainer(items []scene.MenuItem, active bool, widt
 		panel.Style.Opacity = core.Alpha(0)
 		return panel
 	}
+	bounds := core.NewMemo(ui.cx, func() scene.Rect { return v.frame().HitRects.Menu })
 	return core.View{TestID: "toy-hit-menu", Role: core.RoleMenu,
 		StyleFunc: func() core.Style {
-			s := absolute(v.frame().HitRects.Menu)
+			s := absolute(bounds.Get())
 			s.Overflow = core.Hidden
 			s.Background = p.Popover
 			s.CornerRadius = panel.Style.CornerRadius

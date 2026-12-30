@@ -109,6 +109,8 @@ type PetEngine struct {
 	menu                                           *Point
 	menuPage, trial, drink                         MenuID
 	teaGroup, selectedDrink, teaTarget, trackPiece MenuID
+	teaBought                                      bool
+	teaStock                                       *TeaStock
 	sipTime                                        float64
 	teaGains                                       map[prefs.PetCharacter]TeaGain
 	layout                                         Layout
