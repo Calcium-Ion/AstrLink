@@ -1,121 +1,177 @@
 <!-- markdownlint-configure-file {
-  "MD013": { "tables": false },
-  "MD033": { "allowed_elements": ["p", "img"] },
+  "MD013": { "tables": false, "code_blocks": false },
+  "MD033": {
+    "allowed_elements": [
+      "a",
+      "br",
+      "details",
+      "em",
+      "h1",
+      "img",
+      "p",
+      "picture",
+      "source",
+      "strong",
+      "summary"
+    ]
+  },
   "MD041": false
 } -->
 
 <p align="center">
-  <img src="assets/branding/astrlink-logo.png" alt="AstrLink" width="96" />
+  <img src="assets/branding/astrlink-logo.png" alt="AstrLink" width="84" />
 </p>
 
-# AstrLink
+<h1 align="center">AstrLink</h1>
 
-[English](README.md) | **简体中文** | [日本語](README.ja.md)
+<p align="center">
+  <a href="README.md">English</a> ·
+  <strong>简体中文</strong> ·
+  <a href="README.ja.md">日本語</a>
+</p>
 
-**为 AI
-Agent 打造的本地隐私网关：敏感信息在发送给模型之前，先在本地完成检测和脱敏。**
+<p align="center">
+  <a href="https://github.com/Calcium-Ion/AstrLink/releases"><img
+    src="https://img.shields.io/github/v/release/Calcium-Ion/AstrLink?label=Release&color=0969da"
+    alt="GitHub Release"
+  /></a>
+  <a href="https://hub.docker.com/r/calciumion/astrlink"><img
+    src="https://img.shields.io/docker/v/calciumion/astrlink?sort=semver&label=Docker&color=2496ed"
+    alt="Docker Image"
+  /></a>
+  <a href="LICENSING.md"><img
+    src="https://img.shields.io/badge/License-Apache--2.0%20%2F%20AGPL--3.0-2da44e"
+    alt="License: Apache-2.0 / AGPL-3.0"
+  /></a>
+</p>
 
-请求发往上游前，AstrLink 可在本地按策略识别密钥、邮箱、手机号等敏感内容，并提醒、拦截或脱敏；模型返回的脱敏内容也可在本地还原，Agent 照常工作。
+<p align="center">
+  <strong>面向 AI Agent 的本地隐私网关。</strong><br />
+  请求离开设备前先在本地检测、脱敏敏感内容并按需还原响应，同时统一管理订阅、API、模型路由、客户端配置与跨
+  Agent 协作。
+</p>
 
-AstrLink 是一款开源桌面应用，支持 macOS、Windows 和 Linux，统一接入已有的订阅与 API，提供模型路由和调用记录。
+<p align="center">
+  <a href="#安装">安装</a> ·
+  <a href="#开始使用">开始使用</a> ·
+  <a href="#功能">功能</a> ·
+  <a href="#docker-服务端">Docker 服务端</a> ·
+  <a href="#文档">文档</a>
+</p>
 
-[开始使用](#开始使用) · [本地隐私保护](#本地隐私保护) ·
-[使用指南](docs/guides/README.md) · [参与开发](CONTRIBUTING.md)
+<picture>
+  <source
+    media="(prefers-color-scheme: dark)"
+    srcset="assets/screenshots/requests-dark.zh-CN.jpg"
+  />
+  <source
+    media="(prefers-color-scheme: light)"
+    srcset="assets/screenshots/requests-light.zh-CN.jpg"
+  />
+  <img
+    alt="AstrLink 实时请求界面（模拟数据）"
+    src="assets/screenshots/requests-light.zh-CN.jpg"
+  />
+</picture>
 
-## 项目截图
+<p align="center">
+  <em>
+    实时请求监控，随 GitHub 浅色/深色主题自动切换（界面中的账号、用量与内容均为模拟数据）。
+  </em>
+</p>
 
-截图使用当前界面，账号、用量、费用和请求内容均为模拟数据。点击图片可查看原图，也可查看[窄窗口效果](assets/screenshots/requests-compact.zh-CN.jpg)。
+## 功能
 
-| 实时请求 · 浅色主题                                                                                                                    | 实时请求 · 深色主题                                                                                                                           |
-| -------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| [![浅色主题：并行 Agent 会话与工具调用状态](assets/screenshots/requests-light.zh-CN.jpg)](assets/screenshots/requests-light.zh-CN.jpg) | [![深色主题：并行 Agent 会话与工具调用状态](assets/screenshots/requests-dark.zh-CN.jpg)](assets/screenshots/requests-dark.zh-CN.jpg)          |
-| **概览**                                                                                                                               | **API 提供商**                                                                                                                                |
-| [![概览：模拟用量数据](assets/screenshots/overview.zh-CN.jpg)](assets/screenshots/overview.zh-CN.jpg)                                  | [![API 提供商：模拟账号、额度、费用与性能](assets/screenshots/providers.zh-CN.jpg)](assets/screenshots/providers.zh-CN.jpg)                   |
-| **本地隐私保护**                                                                                                                       | **请求详情**                                                                                                                                  |
-| [![隐私保护：本地检测与响应还原设置](assets/screenshots/privacy.zh-CN.jpg)](assets/screenshots/privacy.zh-CN.jpg)                      | [![请求详情：展开的工具调用、Agent 回复与性能统计](assets/screenshots/request-detail.zh-CN.jpg)](assets/screenshots/request-detail.zh-CN.jpg) |
+### 本地隐私保护与隐私输入
 
-## 核心能力
+- 请求发往上游前，通过内置规则、自定义正则或本地隐私模型（AstrLink
+  Guard，支持 Apple Silicon Core ML 与 Windows
+  DirectML）检测密钥、邮箱、手机号等敏感信息，按策略提醒、拦截或替换为占位符。
+- 启用响应还原后，模型返回的占位符在本地恢复为原值，Agent 可以继续执行工具与后续步骤。
+- Agent 执行命令（SSH、sudo）、填表或调用 API 需要密码与密钥时，通过“隐私输入”与本地凭据审批在独立窗口核对接收方后填入并注入，明文不进入模型上下文。
+- 请求正文捕获默认关闭；查看已记录的原文支持锁屏与 macOS Touch ID 保护。
 
-- **本地隐私保护**：通过本地规则或本地隐私模型检测敏感内容，按策略提醒、拦截或脱敏，并支持响应中的占位符还原。
-- **订阅与 API 统一接入**：连接 Codex、Claude、Grok 订阅、主流厂商 API、Coding
-  Plan 和 New API 等兼容网关，集中管理账号与密钥。
-- **模型路由**：将请求模型名重定向到目标模型，配置提供商优先级、失败重试和提供商切换。
-- **多协议支持**：提供 OpenAI Responses、Chat Completions、Anthropic
-  Messages 和 Gemini 接口，并可根据上游能力配置协议转换。
-- **调用记录与用量统计**：查看请求、会话轨迹、上游尝试和错误原因，按提供商、模型和访问令牌统计用量及估算费用。
+### 订阅与 API 统一接入
 
-## 本地隐私保护
+- 接入 Codex、Claude、Grok 订阅（支持多账号与套餐管理），以及 OpenAI、Anthropic、Gemini、Google
+  Vertex AI、DeepSeek、千问、Kimi、GLM、MiniMax、豆包、xAI、Coding Plan 与 New
+  API 等兼容网关。
+- HTTP API 支持多密钥池；首次打开可导入本机已有 Agent 的提供商配置。
 
-启用安全策略后，AstrLink 可以在本机完成敏感内容检测、请求脱敏和响应还原：
+### 多协议与路由
 
-1. **在本机检测**：使用内置规则、自定义规则或本地隐私模型，识别密钥、邮箱、手机号等敏感内容。规则检测无需下载模型。
-2. **按策略处理**：选择提醒、拦截或脱敏。脱敏会将检测到的敏感内容替换为占位符；可配置检测类型与白名单，先通过试运行检查效果。
-3. **按需还原响应**：启用响应还原后，将模型返回的占位符恢复为原始内容，便于 Agent 继续使用结果。
+- 暴露 OpenAI Responses（含 WebSocket）、Chat Completions、Anthropic
+  Messages 与 Gemini 接口，并按上游能力转换协议。
+- 支持 `astrlink/auto`
+  本地分类自动路由、模型重定向、优先级与故障切换、会话粘性，以及独立配置的搜索与图片服务（如 Exa、Keenable）。
 
-网关、隐私检测和脱敏在本机运行；推理请求仍会发送到你配置的上游 API 提供商。实际处理取决于启用的策略与检测结果。请求正文捕获默认关闭，可在排查问题时单独开启。
+### Agent 协作与插件
 
-本地隐私模型需要下载或导入，详见[隐私模型设置](apps/desktop/README.md#隐私模型)。涉及思考签名或加密续传数据时，参见[隐私检测与续传兼容说明](docs/guides/privacy-reasoning-continuation.md)。
+- 一键写入 Claude Code、Claude Desktop、Codex、Gemini
+  CLI、OpenCode、Pi、DimAgent、Paseo 等二十余种客户端配置，并可安装诊断 MCP 与技能。
+- 通过 ACP
+  Link（`acpl`）与 MCP 按角色将任务委托给本机或远程 Agent，支持并行分工。
+- 插件平台兼容 New
+  API 插件格式，同时支持 AstrLink 扩展插件、插件市场与本地目录安装。
+
+### 观测记录与多端形态
+
+- 查看实时并发会话、子 Agent 分支、工具调用轨迹、重试原因、Token 用量与估算费用。
+- 提供 macOS、Windows、Linux 桌面端（托盘面板、macOS 额度小组件、桌宠），以及内置 Web 控制台的 Docker 服务端镜像。
 
 ## 安装
 
-项目处于早期开发阶段，目前尚未发布正式安装包。已发布版本会放在
-[Releases](https://github.com/Calcium-Ion/AstrLink/releases)。
+从 [GitHub Releases](https://github.com/Calcium-Ion/AstrLink/releases)
+下载桌面安装包：
 
-现在可以从源码运行，步骤见 [开发与构建](CONTRIBUTING.md)。也可以在
-[Actions](https://github.com/Calcium-Ion/AstrLink/actions)
-中下载成功运行产生的构建产物（需要登录 GitHub）；这些属于开发构建，可能尚未签名或公证。
+| 平台    | 安装包与系统要求                                              |
+| ------- | ------------------------------------------------------------- |
+| macOS   | Apple Silicon / Intel `.dmg`（macOS 13.4 及以上，已签名公证） |
+| Windows | x64 `.exe` 安装程序                                           |
+| Linux   | x64 `.deb`（Debian 12 及兼容发行版）、`AppImage`、`.tar.gz`   |
 
-| 平台    | 安装包与要求                                         |
-| ------- | ---------------------------------------------------- |
-| macOS   | Apple Silicon / Intel，macOS 13.4 或更新版本         |
-| Windows | x64 `.exe` 安装程序；安装过程中可能需要下载 WebView2 |
-| Linux   | x64 `.deb`，Debian 12 或兼容的新版本发行版           |
+也可以用脚本安装最新正式版（下载后自动校验 SHA-256）：
 
-本地隐私模型按需下载或导入，安装包不包含模型权重。
+```sh
+# macOS / Linux (x64)
+curl -fsSL https://github.com/Calcium-Ion/AstrLink/releases/latest/download/install.sh | sh
+```
+
+```powershell
+# Windows (x64 PowerShell)
+irm https://github.com/Calcium-Ion/AstrLink/releases/latest/download/install.ps1 | iex
+```
+
+### Docker 服务端
+
+需要在服务器部署或局域网共享时，可运行多架构镜像
+`calciumion/astrlink:latest`（`linux/amd64`、`linux/arm64`），同一端口同时提供推理 API 与 Web 控制台：
+
+```sh
+docker compose up -d
+```
+
+启动后打开 `http://127.0.0.1:8317` 进入 Web 控制台并设置管理密码。配合远程 ACP
+worker 运行见 [docker-compose.acp.yml](docker-compose.acp.yml)。
+
+> 本地隐私模型与分类模型权重不含在安装包和镜像中，按需在应用内下载或导入。从源码运行与构建见
+> [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 开始使用
 
-### 1. 接入订阅或 API
+1. **接入提供商**：打开 AstrLink 后，可在引导页导入本机已有 Agent 配置，或进入“提供商”添加订阅/API 并拉取模型。模型列表为空的提供商不会处理推理请求。
+2. **连接 Agent**：在“令牌”或“Agent 工具”中选择已安装的客户端一键写入配置。其他客户端按下方参数手动接入（实际端口以界面显示为准）。
+3. **按需开启安全与路由**：在“安全”中选择规则或本地隐私模型，先用“试运行”确认脱敏效果；在“路由”配置自动路由、重定向与故障切换。发一次请求，在“请求”页确认命中的提供商与模型。
 
-打开 AstrLink，确认网关已启动，然后进入 **API 提供商**，添加已有的订阅或 API。
+<details>
+<summary>手动接入参数与协议路径</summary>
 
-| 已有的订阅或 API                                                         | 接入方式                                                             |
-| ------------------------------------------------------------------------ | -------------------------------------------------------------------- |
-| Codex、Claude、Grok 订阅                                                 | 选择对应订阅类型，按界面提示完成账号授权；Grok 使用 Device Code 登录 |
-| New API 或其他兼容网关                                                   | 填写网关地址和对应的 API Key                                         |
-| OpenAI、Anthropic、Gemini、DeepSeek、千问、Kimi、GLM、MiniMax、豆包、xAI | 在按量付费 API 中选择厂商，再填写开放平台密钥                        |
-| Coding Plan 订阅                                                         | 选择对应 Coding Plan，使用订阅专用凭据                               |
+默认地址为
+`http://127.0.0.1:8317`，端口占用时会自动改用空闲端口。以 OpenAI 兼容客户端为例：
 
-保存后拉取或手动添加需要使用的模型。**模型列表为空的提供商不会处理推理请求。**
-API 和 Coding Plan 的密钥、地址可能不同，详见
-[API 提供商接入指南](docs/guides/pay-as-you-go-providers.md)。
-
-模型可用性、额度和计费取决于对应账号或提供商。AstrLink 中的费用估算仅供参考，请以提供商账单为准。
-
-### 2. 创建访问令牌
-
-在 **访问令牌**
-中为 Agent 创建一个令牌。Agent 连接本地网关时使用此令牌；上游 API Key 在
-**API 提供商** 中配置。
-
-为不同 Agent 分配独立令牌，便于查看用量和单独撤销访问。
-
-### 3. 连接 AI Agent
-
-从 AstrLink 的概览或设置中复制当前 API 地址。默认地址是
-`http://127.0.0.1:8317`；端口被占用时可能变化，以界面显示为准。
-
-在 Agent 的模型配置中填写本地 API 地址、访问令牌和模型。以使用 Chat
-Completions 的 OpenAI 兼容客户端为例：
-
-| 配置项   | 填写内容                                                        |
-| -------- | --------------------------------------------------------------- |
-| Base URL | `http://127.0.0.1:8317/v1`，按当前实际端口调整                  |
-| API Key  | 刚创建的 AstrLink 访问令牌                                      |
-| Model    | API 提供商模型列表中的模型 ID，或已启用重定向规则中的请求模型名 |
-
-不同客户端对 Base URL 的要求可能不同：有的自动追加
-`/v1`，有的要求填写完整接口。常用请求路径如下：
+- **Base URL**：`http://127.0.0.1:8317/v1`
+- **API Key**：在“令牌”中创建的 AstrLink 访问令牌
+- **Model**：提供商模型列表中的模型 ID，或已启用的重定向规则名
 
 | 接口格式                | 请求路径                                 |
 | ----------------------- | ---------------------------------------- |
@@ -124,56 +180,47 @@ Completions 的 OpenAI 兼容客户端为例：
 | Anthropic Messages      | `/v1/messages`                           |
 | Gemini                  | `/v1beta/models/{model}:generateContent` |
 
-API 提供商必须支持客户端使用的接口格式，或配置可用的协议转换。
+</details>
 
-### 4. 按需设置路由和隐私策略
+## 更多截图
 
-- 在 **路由** 中配置模型重定向、失败重试和提供商切换。在 **API 提供商**
-  列表中拖动调整优先级；网关会选择支持目标模型和请求协议的提供商。
-- 在 **安全策略**
-  中选择检测方式和处理动作，先用试运行检查效果，再用于日常请求。本地模型需要先下载或导入。
-- 在 **路由**
-  中开启同一会话优先复用 API 提供商；可在请求记录中审计绑定或重新选择，详见
-  [会话复用与绑定审计](docs/guides/provider-stickiness.md)。
+点击图片可查看原图，账号、用量、费用和请求内容均为模拟数据。也可查看[窄窗口效果](assets/screenshots/requests-compact.zh-CN.jpg)。
 
-完成配置后，发起一次请求，在 **请求记录**
-中确认实际使用的提供商、模型及调用结果。
+| 概览                                                                                                              | 提供商                                                                                                                                        |
+| ----------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| [![概览：模拟用量数据](assets/screenshots/overview.zh-CN.jpg)](assets/screenshots/overview.zh-CN.jpg)             | [![提供商：模拟账号、额度、费用与性能](assets/screenshots/providers.zh-CN.jpg)](assets/screenshots/providers.zh-CN.jpg)                       |
+| **隐私保护**                                                                                                      | **请求详情**                                                                                                                                  |
+| [![隐私保护：本地检测与响应还原设置](assets/screenshots/privacy.zh-CN.jpg)](assets/screenshots/privacy.zh-CN.jpg) | [![请求详情：展开的工具调用、Agent 回复与性能统计](assets/screenshots/request-detail.zh-CN.jpg)](assets/screenshots/request-detail.zh-CN.jpg) |
+
+## 文档
+
+| 文档                                   | 说明                                                                                     |
+| -------------------------------------- | ---------------------------------------------------------------------------------------- |
+| [使用指南](docs/guides/README.md)      | 按量付费与 Coding Plan 接入、模型测试、Responses WebSocket、会话复用、费用估算与续传兼容 |
+| [桌面设置](apps/desktop/README.md)     | 网关端口、系统代理、托盘面板、隐私模型安装与诊断工具                                     |
+| [插件 API](docs/plugins/plugin-api.md) | 编写与发布 New API 兼容插件及 AstrLink 扩展插件                                          |
+| [Core 说明](core/README.md)            | 独立运行 `astrlink-core`、`astrlink-mcp` 与命令行参数                                    |
+| [convo 模块](convo/README.md)          | 无状态 LLM 流量的会话与用户轮次识别库                                                    |
+| [参与开发](CONTRIBUTING.md)            | 开发环境、源码运行、测试与三端打包                                                       |
 
 ## 常见问题
 
-**客户端提示认证失败？**
+<details>
+<summary>展开查看常见问题</summary>
 
-确认填写的是仍然有效的 AstrLink 访问令牌。如果请求记录显示上游返回 401 或 403，再检查对应提供商的密钥或订阅登录状态。
+- **客户端报认证失败？**确认填写的是有效的 AstrLink 访问令牌。若“请求”页显示上游返回 401 或 403，检查对应提供商的密钥或订阅授权状态。
+- **找不到模型或无可用提供商？**检查提供商是否启用、模型列表是否包含该模型、入口协议是否匹配；使用重定向时检查规则及目标模型。
+- **启用隐私模型后请求被拒？**检查模型是否已安装完成，并在“请求”页查看错误原因。模型不可用时网关会直接拦截请求，待模型可用后再恢复转发。
+- **关闭窗口后客户端还能用吗？**关闭窗口设为“隐藏到托盘”时网关继续运行；退出应用会停止网关。更多说明见[桌面设置](apps/desktop/README.md)。
 
-**找不到模型或没有可用的 API 提供商？**
+</details>
 
-检查提供商是否启用、模型列表是否包含该模型，以及入口协议是否匹配。使用模型重定向时，还需检查规则是否启用，以及是否有提供商支持目标模型。
+## 反馈与许可证
 
-**启动后无法连接原来的端口？**
+反馈问题请到
+[Issues](https://github.com/Calcium-Ion/AstrLink/issues)，附上操作系统、应用版本、复现步骤与脱敏后的错误信息，不要提交密钥、访问令牌或私人请求正文。
 
-查看界面显示的当前 API 地址。默认端口被占用时，AstrLink 会改用空闲端口；修改设置中的端口后需要重启网关。
-
-**开启隐私模型后请求被拒绝？**
-
-检查模型是否安装完成、策略是否配置正确，以及请求记录中的错误。模型不可用时，请求不会跳过检测继续发送。
-
-**关闭窗口后客户端还能用吗？**
-
-取决于关闭窗口的设置。隐藏到托盘时网关继续运行；退出应用会停止网关。更多说明见
-[桌面设置](apps/desktop/README.md)。
-
-## 反馈与贡献
-
-欢迎通过 [Issues](https://github.com/Calcium-Ion/AstrLink/issues)
-反馈问题。请提供操作系统、应用版本、复现步骤和经过脱敏的错误信息，避免提交密钥、访问令牌或私人请求正文。
-
-想修改代码或自行构建，请阅读 [参与开发](CONTRIBUTING.md)。
-
-## 许可证
-
-AstrLink 的自有源码采用 [Apache-2.0](LICENSE)
-许可证，第三方组件保留各自的许可证和署名。
-
-Core 使用的
-[RelayKit](https://github.com/QuantumNous/new-api/tree/main/relaykit)
-采用 AGPL-3.0。分发包含它的构建或通过网络提供相应服务时，还需遵守该依赖的许可条款。
+AstrLink 自有源码采用 [Apache-2.0](LICENSE)
+许可证，第三方组件保留各自许可与署名。Core 链接了采用 AGPL-3.0 的
+[RelayKit](https://github.com/QuantumNous/new-api/tree/main/relaykit)，分发包含它的构建或通过网络提供相应服务时须遵守组合许可条款，详见
+[LICENSING.md](LICENSING.md)。
