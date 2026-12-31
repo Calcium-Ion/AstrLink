@@ -121,6 +121,9 @@
 ### 可観測性と実行形態
 
 - 並行実行中のセッション、サブ Agent の分岐、ツール呼び出し手順、再試行の原因、トークン使用量、費用見積もりを確認できます。
+- 「マイデバイス」では、AstrLink
+  Connect で複数のデバイス間の設定を同期し、アプリをリモートで更新できます。[astrlink-relay](https://github.com/Calcium-Ion/astrlink-relay)
+  のセルフホストも可能です。
 - macOS・Windows・Linux 向けデスクトップアプリ（トレイパネル、macOS クォータウィジェット、ペット機能）を提供します。
 - サーバー常駐向けに、Web コンソール内蔵の Docker イメージも利用できます。
 
@@ -206,14 +209,15 @@ docker compose up -d
 
 ## ドキュメント
 
-| ドキュメント                                           | 内容                                                                                    |
-| ------------------------------------------------------ | --------------------------------------------------------------------------------------- |
-| [利用ガイド（中国語）](docs/guides/README.md)          | 従量課金・Coding Plan の接続、モデルテスト、Responses WebSocket、セッション再利用、課金 |
-| [デスクトップ設定（中国語）](apps/desktop/README.md)   | ゲートウェイポート、システムプロキシ、トレイパネル、プライバシーモデル導入、診断機能    |
-| [プラグイン API（中国語）](docs/plugins/plugin-api.md) | New API 互換プラグインおよび AstrLink 拡張プラグインの作成・公開                        |
-| [Core ガイド（中国語）](core/README.md)                | `astrlink-core`・`astrlink-mcp` の単体起動とコマンドライン引数                          |
-| [convo モジュール](convo/README.md)                    | ステートレス LLM 通信からセッションとユーザーターンを識別する Go ライブラリ             |
-| [開発への参加（中国語）](CONTRIBUTING.md)              | 開発環境、ソースからの実行、テスト、各プラットフォームのパッケージング                  |
+| ドキュメント                                                                          | 内容                                                                                    |
+| ------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| [利用ガイド（中国語）](docs/guides/README.md)                                         | 従量課金・Coding Plan の接続、モデルテスト、Responses WebSocket、セッション再利用、課金 |
+| [デスクトップ設定（中国語）](apps/desktop/README.md)                                  | ゲートウェイポート、システムプロキシ、トレイパネル、プライバシーモデル導入、診断機能    |
+| [セルフホストリレー（astrlink-relay）](https://github.com/Calcium-Ion/astrlink-relay) | AstrLink Connect 向けのオープンソース暗号化リレー（Docker Compose / systemd 対応）      |
+| [プラグイン API（中国語）](docs/plugins/plugin-api.md)                                | New API 互換プラグインおよび AstrLink 拡張プラグインの作成・公開                        |
+| [Core ガイド（中国語）](core/README.md)                                               | `astrlink-core`・`astrlink-mcp` の単体起動とコマンドライン引数                          |
+| [convo モジュール](convo/README.md)                                                   | ステートレス LLM 通信からセッションとユーザーターンを識別する Go ライブラリ             |
+| [開発への参加（中国語）](CONTRIBUTING.md)                                             | 開発環境、ソースからの実行、テスト、各プラットフォームのパッケージング                  |
 
 ## よくある質問
 

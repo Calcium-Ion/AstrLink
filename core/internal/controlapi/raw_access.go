@@ -280,9 +280,10 @@ var (
 )
 
 type rawGrantManager struct {
-	mu     sync.Mutex
-	grants map[string]*rawGrant
-	now    func() time.Time
+	pendingExpired func()
+	mu             sync.Mutex
+	grants         map[string]*rawGrant
+	now            func() time.Time
 }
 
 func newRawGrantManager() *rawGrantManager {
@@ -297,6 +298,9 @@ func hashRawGrantToken(token string) [sha256.Size]byte {
 func (manager *rawGrantManager) expireLocked(now time.Time) {
 	for id, grant := range manager.grants {
 		if grant.live() && !grant.expiresAt.IsZero() && !now.Before(grant.expiresAt) {
+			if grant.status == rawGrantPending && manager.pendingExpired != nil {
+				manager.pendingExpired()
+			}
 			grant.end(rawGrantExpired, now)
 		}
 		if !grant.live() && now.Sub(grant.expiresAt) > rawGrantFinishedTTL {

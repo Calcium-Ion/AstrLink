@@ -128,7 +128,12 @@ func (store *Store) DeleteSubscriptionAccount(ctx context.Context, id contract.S
 	if err := id.Validate(); err != nil {
 		return fmt.Errorf("%w: %v", storagecontract.ErrInvalidArgument, err)
 	}
-	result, err := store.db.ExecContext(ctx, `DELETE FROM services WHERE id = ? AND json_extract(document_json, '$.kind') IN ('codex_subscription', 'claude_subscription', 'grok_subscription', 'antigravity_subscription', 'copilot_subscription', 'droid_subscription')`, id)
+	tx, err := store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin subscription delete: %w", err)
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `DELETE FROM services WHERE id = ? AND json_extract(document_json, '$.kind') IN ('codex_subscription', 'claude_subscription', 'grok_subscription', 'antigravity_subscription', 'copilot_subscription', 'droid_subscription')`, id)
 	if err != nil {
 		return fmt.Errorf("delete subscription account: %w", err)
 	}
@@ -139,7 +144,10 @@ func (store *Store) DeleteSubscriptionAccount(ctx context.Context, id contract.S
 	if affected == 0 {
 		return fmt.Errorf("%w: subscription account %q", storagecontract.ErrNotFound, id)
 	}
-	return nil
+	if _, err := tx.ExecContext(ctx, `DELETE FROM pricing_configs WHERE service_id = ?`, id); err != nil {
+		return fmt.Errorf("delete subscription pricing: %w", err)
+	}
+	return tx.Commit()
 }
 
 func containsSubscriptionSecret(document []byte) bool {

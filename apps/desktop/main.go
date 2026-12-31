@@ -89,7 +89,11 @@ func registerCommands(router bridge.Router, h *host.Host, app *shell.App) error 
 	if err := registerAgentCommands(router, h, broker.refresh); err != nil {
 		return err
 	}
-	if err := registerReleaseCommands(router, h); err != nil {
+	verified, err := registerReleaseCommands(router, h, windows.HasUnsavedEdits)
+	if err != nil {
+		return err
+	}
+	if err := registerConnectCommands(router, h, app, verified); err != nil {
 		return err
 	}
 	return app.RegisterWindowMethods()

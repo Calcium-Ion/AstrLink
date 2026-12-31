@@ -24,7 +24,7 @@ const (
 	// weights are verified lazily.
 	readyTimeout                     = 120 * time.Second
 	handshakeTimeout                 = 12 * time.Second
-	stopTimeout                      = 3 * time.Second
+	stopTimeout                      = 10 * time.Second
 	healthAttempts                   = 8
 	healthRetryDelay                 = 250 * time.Millisecond
 	recoveryStabilityThreshold       = 30 * time.Second
@@ -615,7 +615,7 @@ func (m *Manager) Restart(ctx context.Context) error {
 // StopAndWait asks a ready Core to shut down, kills it when it does not,
 // and waits for the process to end.
 func (m *Manager) StopAndWait(ctx context.Context) error {
-	if generation, ok := m.requestGracefulStop(ctx); ok {
+	if generation, err := m.requestGracefulStop(ctx, ""); err == nil {
 		if m.waitUntilStopped(ctx, generation, stopTimeout) == nil {
 			return nil
 		}
@@ -631,32 +631,80 @@ func (m *Manager) StopAndWait(ctx context.Context) error {
 	return nil
 }
 
-func (m *Manager) requestGracefulStop(ctx context.Context) (uint64, bool) {
+// StopDrained never force-kills a Core that refused a stale lease or
+// stopped answering. Ordinary operator-initiated shutdown keeps its fallback.
+func (m *Manager) StopDrained(ctx context.Context, leaseID string) error {
+	if leaseID == "" {
+		return errors.New("missing update lease")
+	}
+	generation, err := m.requestGracefulStop(ctx, leaseID)
+	if err != nil {
+		if !control.IsTransportError(err) {
+			return err
+		}
+		// The reply was lost after sending shutdown. Even a clean exit
+		// needs recovery here, since the install cannot safely proceed.
+		waitErr := m.waitUntilStopped(context.WithoutCancel(ctx), generation, stopTimeout)
+		return m.drainedStopFailure(generation, errors.Join(err, waitErr))
+	}
+	return m.waitForDrainedStop(ctx, generation)
+}
+
+// A received or lost 202 may have consumed the lease. Only restart
+// if the original generation has conclusively exited.
+type acceptedStopError struct {
+	error
+	stopped bool
+}
+
+func (e *acceptedStopError) StoppedAfterAcceptance() bool { return e.stopped }
+func (e *acceptedStopError) Unwrap() error                { return e.error }
+
+func (m *Manager) waitForDrainedStop(ctx context.Context, generation uint64) error {
+	err := m.waitUntilStopped(ctx, generation, stopTimeout)
+	if err == nil {
+		return nil
+	}
+	return m.drainedStopFailure(generation, err)
+}
+
+func (m *Manager) drainedStopFailure(generation uint64, err error) error {
+	m.lock()
+	defer m.unlock()
+	stopped := m.s.generation == generation && startAllowed(m.s.lifecycle, m.s.child != nil)
+	return &acceptedStopError{error: err, stopped: stopped}
+}
+
+func (m *Manager) requestGracefulStop(ctx context.Context, leaseID string) (uint64, error) {
 	m.lock()
 	s := &m.s
 	if s.phase != PhaseReady || s.child == nil || s.ready == nil || s.controlToken == "" {
 		m.unlock()
-		return 0, false
+		return 0, errors.New("Core is not ready for shutdown")
 	}
 	baseURL, token, generation := s.ready.ControlURL, s.controlToken, s.generation
 	s.phase = PhaseStopping
 	s.lastError = ""
 	m.publishAndUnlock()
 
-	err := m.client.Shutdown(ctx, baseURL, token)
+	err := m.client.Shutdown(ctx, baseURL, token, leaseID)
 	m.lock()
 	defer m.publishAndUnlock()
 	if err == nil {
 		if m.s.generation == generation && m.s.phase == PhaseStopping {
 			m.s.clearHandshake()
 		}
-		return generation, true
+		return generation, nil
+	}
+	if leaseID != "" && control.IsTransportError(err) {
+		// Keep observing this process as stopping until we know its fate.
+		return generation, err
 	}
 	if m.s.generation == generation && m.s.phase == PhaseStopping && m.s.child != nil {
 		m.s.phase = PhaseReady
 	}
-	m.config.Log(fmt.Sprintf("astrlink-core graceful shutdown failed: %v; using force-stop fallback", err))
-	return 0, false
+	m.config.Log(fmt.Sprintf("astrlink-core graceful shutdown failed: %v", err))
+	return generation, err
 }
 
 // requestStop kills Core. ok reports a stop to wait for.

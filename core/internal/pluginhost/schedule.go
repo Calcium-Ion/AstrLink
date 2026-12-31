@@ -62,7 +62,7 @@ func (scheduler *scheduler) tick(ctx context.Context, now time.Time) {
 			every := time.Duration(entry.EveryMinutes) * scheduleUnit
 			scheduler.mutex.Lock()
 			last, known := scheduler.last[id]
-			due := known && now.Sub(last) >= every && !scheduler.running[id]
+			due := known && now.Sub(last) >= every && !scheduler.running[id] && scheduler.host.admission.Begin()
 			if !known || due {
 				scheduler.last[id] = now
 			}
@@ -76,6 +76,7 @@ func (scheduler *scheduler) tick(ctx context.Context, now time.Time) {
 			scheduler.wait.Add(1)
 			go func() {
 				defer scheduler.wait.Done()
+				defer scheduler.host.admission.End()
 				defer func() {
 					scheduler.mutex.Lock()
 					delete(scheduler.running, id)

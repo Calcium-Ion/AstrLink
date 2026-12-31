@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/QuantumNous/astrlink/core/contract"
+	"github.com/QuantumNous/astrlink/core/internal/drain"
 )
 
 const (
@@ -55,9 +56,10 @@ type LoginCompletion func(ctx context.Context, id contract.ServiceID, session co
 
 // Logins runs at most one `claude auth login` per account.
 type Logins struct {
-	accounts Accounts
-	complete LoginCompletion
-	now      func() time.Time
+	admission *drain.Gate
+	accounts  Accounts
+	complete  LoginCompletion
+	now       func() time.Time
 
 	mu       sync.Mutex
 	sessions map[contract.ServiceID]*login
@@ -80,11 +82,23 @@ func NewLogins(accounts Accounts, complete LoginCompletion, now func() time.Time
 	return &Logins{accounts: accounts, complete: complete, now: now, sessions: make(map[contract.ServiceID]*login)}
 }
 
+// SetAdmission wires the Core gate before the login runner starts.
+func (logins *Logins) SetAdmission(gate *drain.Gate) { logins.admission = gate }
+
 // Begin starts `claude auth login --claudeai` in the account's directory and
 // returns once the CLI shows its sign-in page. On a desktop the CLI also
 // opens the browser itself and finishes through its local callback; anywhere
 // else the page shows a code to pass to SubmitCode.
 func (logins *Logins) Begin(ctx context.Context, id contract.ServiceID) (contract.AuthorizationSession, error) {
+	if !logins.admission.Begin() {
+		return contract.AuthorizationSession{}, errors.New("gateway draining")
+	}
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			logins.admission.End()
+		}
+	}()
 	configDir, err := logins.accounts.Layout.EnsureConfigDir(id)
 	if err != nil {
 		return contract.AuthorizationSession{}, err
@@ -104,7 +118,6 @@ func (logins *Logins) Begin(ctx context.Context, id contract.ServiceID) (contrac
 		cancel()
 		return contract.AuthorizationSession{}, err
 	}
-	handedOff := false
 	defer func() {
 		if !handedOff {
 			_ = tunnel.Close()
@@ -190,15 +203,17 @@ func (logins *Logins) Begin(ctx context.Context, id contract.ServiceID) (contrac
 	}
 	logins.mu.Lock()
 	logins.sessions[id] = current
+	session := current.session
 	logins.mu.Unlock()
 	handedOff = true
 	go logins.finish(id, current, configDir, exited, transcript, tunnel)
-	return current.session, nil
+	return session, nil
 }
 
 // finish waits for the CLI and records the outcome.
 func (logins *Logins) finish(id contract.ServiceID, current *login, configDir string, exited <-chan error, transcript *loginTranscript, tunnel *Tunnel) {
 	defer close(current.done)
+	defer logins.admission.End()
 	err := <-exited
 	_ = tunnel.Close()
 	defer current.cancel()

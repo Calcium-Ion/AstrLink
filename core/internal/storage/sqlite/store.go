@@ -26,6 +26,7 @@ import (
 	"github.com/MoeForge/moego/base64"
 	"github.com/QuantumNous/astrlink/core/contract"
 	"github.com/QuantumNous/astrlink/core/internal/accesstoken"
+	"github.com/QuantumNous/astrlink/core/internal/drain"
 	"github.com/QuantumNous/astrlink/core/internal/localkey"
 	"github.com/QuantumNous/astrlink/core/internal/secretstore"
 	storagecontract "github.com/QuantumNous/astrlink/core/internal/storage"
@@ -73,11 +74,17 @@ type Store struct {
 // Option configures Open.
 type Option func(*openOptions)
 
+// WithAdmission includes queued and active writers in Core's drain gate.
+func WithAdmission(gate *drain.Gate) Option {
+	return func(options *openOptions) { options.admission = gate }
+}
+
 type openOptions struct {
-	localKey []byte
-	logf     func(format string, args ...any)
-	existing bool
-	readOnly bool
+	admission *drain.Gate
+	localKey  []byte
+	logf      func(format string, args ...any)
+	existing  bool
+	readOnly  bool
 }
 
 // ErrLocalKeyMismatch reports that WithExistingDatabase found data keys the
@@ -158,7 +165,7 @@ func Open(ctx context.Context, path string, options ...Option) (*Store, error) {
 	if settings.readOnly {
 		return openReadOnly(ctx, absolutePath, settings)
 	}
-	database, err := openDatabase(ctx, absolutePath)
+	database, err := openDatabase(ctx, absolutePath, settings.admission)
 	if err != nil {
 		return nil, err
 	}
@@ -175,11 +182,11 @@ func Open(ctx context.Context, path string, options ...Option) (*Store, error) {
 }
 
 // openDatabase prepares the files and opens a WAL connection pool.
-func openDatabase(ctx context.Context, absolutePath string) (*sql.DB, error) {
+func openDatabase(ctx context.Context, absolutePath string, admission *drain.Gate) (*sql.DB, error) {
 	if err := prepareDatabaseFiles(absolutePath); err != nil {
 		return nil, err
 	}
-	database := openWriterDatabase(sqliteWALDSN(absolutePath, busyStepMS))
+	database := openWriterDatabase(sqliteWALDSN(absolutePath, busyStepMS), admission)
 	// WAL in the DSN applies to every pooled connection. A small pool lets
 	// request-record lists share the file with ingress upserts. The connector
 	// serializes writers with context-aware admission before SQLite is entered.

@@ -8,6 +8,10 @@ import {
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { defaultSyncConfig } from "./sync-model";
+import { setConnectTransportForTest } from "./connect-bridge";
+import { disabledConnectSnapshot, localDevice } from "./connect-model";
+import { applyLocale } from "./i18n";
 import { emptyModelStats } from "./model-stats-model";
 import { emptyUsageSummary, emptyUsageTotals } from "./usage-range";
 
@@ -22,10 +26,14 @@ const bridgeMocks = vi.hoisted(() => ({
   getAgentDebugStatus: vi.fn(),
   getAuditSettings: vi.fn(),
   getCoreStatus: vi.fn(),
+  listenProviderImport: vi.fn(async () => () => {}),
+  getPendingProviderImport: vi.fn(async () => null),
   // A browser test has no native window to fit to the overview.
   hasNativeBridge: () => false,
   getLocalDataStatus: vi.fn(),
   getPreferences: vi.fn(),
+  getSyncConfig: vi.fn(),
+  getSyncStatus: vi.fn(),
   getTrayState: vi
     .fn()
     .mockRejectedValue(new Error("tray unavailable in tests")),
@@ -841,6 +849,8 @@ describe("App workspace navigation", () => {
       root.unmount();
     });
     vi.restoreAllMocks();
+    setConnectTransportForTest(null);
+    await applyLocale("zh-CN");
     vi.useRealTimers();
     container.remove();
   });
@@ -854,6 +864,144 @@ describe("App workspace navigation", () => {
       await Promise.resolve();
     });
   }
+
+  it.each([
+    { revision: 3, pending: false, reads: 2 },
+    { revision: 3, pending: true, reads: 2 },
+    { revision: 0, pending: false, reads: 1 },
+  ])(
+    "handles a late first Connect snapshot (revision $revision, provider read pending: $pending)",
+    async ({ revision, pending, reads }) => {
+      let deliver!: () => void;
+      setConnectTransportForTest({
+        getConnectSnapshot: () =>
+          new Promise((resolve) => {
+            deliver = () =>
+              resolve({
+                ...disabledConnectSnapshot(),
+                enabled: true,
+                group_id: "group",
+                key_gen: 1,
+                sync_revision: revision,
+              });
+          }),
+      });
+      const { listServices, listAccessTokens } = bridgeMocks;
+      let finish!: () => void;
+      if (pending) {
+        listServices.mockReturnValueOnce(
+          new Promise((resolve) => {
+            finish = () => resolve({ items: [] });
+          }),
+        );
+      }
+      await renderApp();
+      expect(listServices).toHaveBeenCalledTimes(1);
+      expect(listAccessTokens).toHaveBeenCalledTimes(1);
+      await act(async () => deliver());
+      if (pending) {
+        expect(listServices).toHaveBeenCalledTimes(1);
+        await act(async () => finish());
+      }
+      expect(listServices).toHaveBeenCalledTimes(reads);
+      expect(listAccessTokens).toHaveBeenCalledTimes(reads);
+    },
+  );
+
+  it("silently refreshes providers and tokens once per applied Connect snapshot", async () => {
+    const initial = {
+      ...disabledConnectSnapshot(),
+      enabled: true,
+      group_id: "group",
+      key_gen: 1,
+      sync_revision: 4,
+    };
+    const native = await import("./native-host/core");
+    vi.spyOn(native, "isDesktopHost").mockReturnValue(true);
+    vi.spyOn(native, "invoke").mockResolvedValue(initial);
+    eventMocks.listen.mockResolvedValue(() => {});
+    await renderApp();
+    const emit = eventMocks.listen.mock.calls.find(
+      ([name]) => name === "connect-snapshot-changed",
+    )![1];
+    const { listServices, listAccessTokens } = bridgeMocks;
+    expect(listServices).toHaveBeenCalledTimes(1);
+    expect(listAccessTokens).toHaveBeenCalledTimes(1);
+    await act(async () => button("提供商").click());
+    const [service] = (await listServices.mock.results[0].value).items;
+    const [token] = (await listAccessTokens.mock.results[0].value).items;
+    let finish!: (result: unknown) => void;
+    listServices.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    listAccessTokens.mockResolvedValueOnce({
+      items: [{ ...token, name: "Synced token" }],
+    });
+
+    const synced = { ...initial, sync_revision: 5 };
+    await act(async () => emit({ payload: synced }));
+    expect(listServices).toHaveBeenCalledTimes(2);
+    expect(listAccessTokens).toHaveBeenCalledTimes(2);
+    expect(button("刷新列表").disabled).toBe(false);
+    expect(container.textContent).toContain("Primary gateway");
+    await act(async () =>
+      finish({ items: [{ ...service, name: "Synced provider" }] }),
+    );
+    expect(container.textContent).toContain("Synced provider");
+    await act(async () => button("令牌").click());
+    expect(container.textContent).toContain("Synced token");
+
+    await act(async () => emit({ payload: { ...synced, paused: true } }));
+    expect(listServices).toHaveBeenCalledTimes(2);
+    expect(listAccessTokens).toHaveBeenCalledTimes(2);
+
+    const rotated = { ...synced, key_gen: 2 };
+    await act(async () => emit({ payload: rotated }));
+    await act(async () =>
+      emit({ payload: { ...rotated, group_id: "another-group" } }),
+    );
+    expect(listServices).toHaveBeenCalledTimes(4);
+    expect(listAccessTokens).toHaveBeenCalledTimes(4);
+    await act(async () => emit({ payload: disabledConnectSnapshot() }));
+    expect(listServices).toHaveBeenCalledTimes(4);
+    expect(listAccessTokens).toHaveBeenCalledTimes(4);
+  });
+
+  it("keeps a numeric update status in the Japanese devices navigation", async () => {
+    const s = disabledConnectSnapshot();
+    s.enabled = true;
+    s.local_version = "1.2.0";
+    s.peers = Array.from({ length: 12 }, (_, i) => ({
+      ...localDevice(s),
+      device_id: String(i),
+      version: "1.0.0",
+      allow_remote_update: true,
+      install_capability: "unattended",
+    }));
+    setConnectTransportForTest({ getConnectSnapshot: async () => s });
+    await renderApp();
+    await act(async () => applyLocale("ja"));
+    const badge = button("マイデバイス").querySelector("[role=status]");
+    expect(badge?.textContent).toBe("12");
+    expect(badge?.getAttribute("aria-label")).toBe(
+      "12 台のデバイスで更新が可能です",
+    );
+  });
+
+  it("opens My Devices directly below Routing without a running Connect host", async () => {
+    await renderApp();
+    expect(button("路由").nextElementSibling).toBe(button("我的设备"));
+    await act(async () => button("我的设备").click());
+    expect(workspaceHeading().textContent).toBe("我的设备");
+    expect(button("我的设备").getAttribute("aria-current")).toBe("page");
+    expect(
+      container.querySelector('main[data-page="devices"]')?.className,
+    ).toContain("overflow-hidden");
+    expect(container.textContent).toContain("仅直连模式");
+    expect(button("开启 AstrLink Connect").disabled).toBe(true);
+  });
 
   it("gives the desktop pets their own page, not a settings tab", async () => {
     await renderApp();
@@ -2129,7 +2277,9 @@ describe("App workspace navigation", () => {
     expect(bridgeMocks.listServices).toHaveBeenCalled();
   });
 
-  it("opens the desktop settings center", async () => {
+  it("opens the desktop settings center and follows the Connect shortcut", async () => {
+    bridgeMocks.getSyncConfig.mockResolvedValue(defaultSyncConfig());
+    bridgeMocks.getSyncStatus.mockResolvedValue({ force_push_armed: false });
     bridgeMocks.getPreferences.mockResolvedValue({
       values: {
         close_behavior: "hide_to_tray",
@@ -2173,6 +2323,9 @@ describe("App workspace navigation", () => {
     expect(
       container.querySelector('[data-slot="local-data-notice"]'),
     ).toBeNull();
+    await openTab("同步与备份");
+    await act(async () => button("管理我的设备").click());
+    expect(workspaceHeading().textContent).toBe("我的设备");
   });
 
   it("points to providers when saved credentials no longer decrypt", async () => {

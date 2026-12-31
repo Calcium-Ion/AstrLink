@@ -1,6 +1,12 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
 vi.mock("./edition", () => ({ isWebEdition: true }));
+import {
+  connectAvailable,
+  getConnectSnapshot,
+  enableConnect,
+  subscribeConnectSnapshot,
+} from "./connect-bridge";
 import { getCoreStatus, listServices, restartCore } from "./bridge";
 import { parseAppSnapshot } from "./core-model";
 import { webClientSnippet } from "./WebClientSetup";
@@ -11,6 +17,12 @@ const contract = JSON.parse(
   readFileSync("../../contracts/examples/capabilities.alpha.json", "utf8"),
 );
 afterEach(() => vi.unstubAllGlobals());
+it("keeps Connect disabled without any native subscription in the web edition", async () => {
+  expect(connectAvailable()).toBe(false);
+  expect((await getConnectSnapshot()).enabled).toBe(false);
+  await expect(enableConnect("relay")).rejects.toThrow("connect_unavailable");
+  subscribeConnectSnapshot(vi.fn())();
+});
 it("uses fetch without a Tauri bridge in the web edition", async () => {
   const fetch = vi
     .fn()

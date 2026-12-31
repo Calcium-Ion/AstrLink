@@ -9561,8 +9561,7 @@ describe("ServiceManager", () => {
   });
 
   describe("multi-key pool mode", () => {
-    const futureCooldown = new Date(Date.now() + 45_000).toISOString();
-    const pooledOpenAI: Service = {
+    const createPooledOpenAI = (): Service => ({
       id: "service_openai_pool",
       name: "OpenAI Pool",
       kind: "openai",
@@ -9592,7 +9591,7 @@ describe("ServiceManager", () => {
             credential_ref:
               "local://service/service_openai_pool/key/key_cooling",
             credential_hint: "…3b1c",
-            cooldown_until: futureCooldown,
+            cooldown_until: new Date(Date.now() + 45_000).toISOString(),
           },
           {
             id: "key_bad",
@@ -9612,7 +9611,13 @@ describe("ServiceManager", () => {
       },
       created_at: timestamp,
       updated_at: timestamp,
-    };
+    });
+
+    let pooledOpenAI: Service;
+    beforeEach(() => {
+      // Start the cooldown when this test runs, even after a long editor suite.
+      pooledOpenAI = createPooledOpenAI();
+    });
 
     const legacySingleOpenAI: Service = {
       id: "service_openai_single",

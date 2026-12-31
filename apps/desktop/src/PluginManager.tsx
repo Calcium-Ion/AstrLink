@@ -171,6 +171,7 @@ function serverOrigin(detail: PluginDetail, credential: string) {
 }
 
 export function PluginManager({
+  onDirtyChange,
   coreSessionKey,
   isReady,
   services = [],
@@ -180,6 +181,7 @@ export function PluginManager({
   visit,
 }: {
   coreSessionKey: string | null;
+  onDirtyChange?: (dirty: boolean) => void;
   isReady: boolean;
   /** The plugin this visit opens, once the list has it. */
   open?: string;
@@ -266,9 +268,13 @@ export function PluginManager({
   const [savedCredentials, setSavedCredentials] = useState<
     SavedCredentialEntry[]
   >([]);
-  const handleSettingsDirtyChange = useCallback((dirty: boolean) => {
-    settingsDirtyRef.current = dirty;
-  }, []);
+  const handleSettingsDirtyChange = useCallback(
+    (dirty: boolean) => {
+      settingsDirtyRef.current = dirty;
+      onDirtyChange?.(dirty);
+    },
+    [onDirtyChange],
+  );
   const handleAckSavedCredentials = useCallback((maxId: number) => {
     setSavedCredentials((prev) => prev.filter((entry) => entry.id > maxId));
   }, []);

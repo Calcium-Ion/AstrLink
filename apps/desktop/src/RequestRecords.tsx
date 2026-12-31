@@ -440,6 +440,7 @@ function sessionDetailKey(detail: RequestSessionDetail): string {
 }
 
 export function RequestRecords({
+  onDirtyChange,
   accessTokens,
   accessTokensReady,
   coreSessionKey,
@@ -448,6 +449,7 @@ export function RequestRecords({
   services,
   target,
 }: {
+  onDirtyChange?: (dirty: boolean) => void;
   accessTokens: AccessTokenSummary[];
   accessTokensReady: boolean;
   coreSessionKey: string | null;
@@ -569,6 +571,18 @@ export function RequestRecords({
   const [settingsNotice, setSettingsNotice] = useState<string | null>(null);
   const [purgeDraft, setPurgeDraft] = useState<PurgeDraft | null>(null);
   const [purgeBusy, setPurgeBusy] = useState(false);
+  const recordsDirty = Boolean(
+    (settingsOpen &&
+      settings &&
+      settingsDraft &&
+      Object.keys(diffSettings(settings, settingsDraft)).length) ||
+      purgeDraft?.before ||
+      purgeDraft?.customDays,
+  );
+  useEffect(() => {
+    onDirtyChange?.(recordsDirty);
+  }, [onDirtyChange, recordsDirty]);
+  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
   const [deleting, setDeleting] = useState(false);
   // Selection mode, started from the purge button, makes list rows checkboxes.
   const [selecting, setSelecting] = useState(false);

@@ -1,8 +1,27 @@
 package keystore
 
 import (
+	"errors"
+	"fmt"
+
 	"github.com/QuantumNous/astrlink/desktop/internal/shell"
+	"github.com/nsgo-dev/nsgo/core"
 )
+
+var ErrUnavailable = errors.New("system credential store unavailable")
+
+// SecretStoreAvailable is advisory. A denied or locked backend can also
+// report false. Only an operation returning ErrUnavailable confirms absence.
+func SecretStoreAvailable(service string) bool {
+	return shell.Secrets(service).Backend().Available
+}
+
+func secretError(err error) error {
+	if errors.Is(err, core.ErrSecretsUnavailable) {
+		return fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	return err
+}
 
 // systemVault keeps entries in the system credential store under one
 // service: generic passwords of the login keychain on macOS.
@@ -17,15 +36,15 @@ func (v systemVault) Get(account string) ([]byte, error) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
-		return nil, err
+		return nil, secretError(err)
 	}
 	return []byte(value), nil
 }
 
 func (v systemVault) Set(account string, value []byte) error {
-	return shell.Secrets(v.service).Set(account, string(value))
+	return secretError(shell.Secrets(v.service).Set(account, string(value)))
 }
 
 func (v systemVault) Delete(account string) error {
-	return shell.Secrets(v.service).Delete(account)
+	return secretError(shell.Secrets(v.service).Delete(account))
 }

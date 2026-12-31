@@ -1,4 +1,5 @@
 import { afterEach, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
 import {
   mkdirSync,
   mkdtempSync,
@@ -12,6 +13,7 @@ import path from "node:path";
 import { desktopProfile } from "./desktop-profile.mjs";
 import {
   apiProbeSource,
+  goEnv,
   patchedModule,
   patchFiles,
   stageModule,
@@ -180,6 +182,7 @@ it("uses absolute local replacements and only the selected resources", () => {
     info.Dir,
     path.resolve(root, "../../core"),
     path.resolve(root, "../../convo"),
+    path.resolve(root, "../../contracts"),
   ])
     expect(mod).toContain(item);
   expect(readFileSync(path.join(root, "go.mod"), "utf8")).toBe(
@@ -187,4 +190,69 @@ it("uses absolute local replacements and only the selected resources", () => {
   );
   clean();
   expect(existsSync(work)).toBe(false);
+});
+
+it("builds against all three local modules from the staged desktop directory", () => {
+  const { root: tmp, info } = fixture();
+  const repo = path.join(tmp, "test repo");
+  const root = path.join(repo, "apps/desktop");
+  const base = "github.com/QuantumNous/astrlink";
+  const modules = ["core", "convo", "contracts"];
+  for (const name of modules) {
+    const dir = path.join(repo, name);
+    const pkg = name === "contracts" ? path.join(dir, "connect") : dir;
+    mkdirSync(pkg, { recursive: true });
+    writeFileSync(
+      path.join(dir, "go.mod"),
+      `module ${base}/${name}\n\ngo 1.23\n`,
+    );
+    writeFileSync(path.join(pkg, "pkg.go"), `package ${path.basename(pkg)}\n`);
+  }
+  mkdirSync(root, { recursive: true });
+  writeFileSync(
+    path.join(root, "go.mod"),
+    `module ${base}/desktop
+
+go 1.23
+
+require (
+${modules.map((name) => `  ${base}/${name} v0.0.0`).join("\n")}
+)
+
+replace (
+${modules.map((name) => `  ${base}/${name} => ../../${name}`).join("\n")}
+)
+`,
+  );
+  writeFileSync(
+    path.join(root, "desktop.go"),
+    `package desktop
+import (
+  _ "${base}/core"
+  _ "${base}/convo"
+  _ "${base}/contracts/connect"
+)
+`,
+  );
+  writeFileSync(path.join(root, "nsgo.yaml"), "name: AstrLink\n");
+  const { work, clean } = stageModule(
+    root,
+    "linux-amd64",
+    desktopProfile(true),
+    info.Dir,
+  );
+  try {
+    const options = { cwd: work, env: goEnv(), encoding: "utf8" as const };
+    const dir = execFileSync(
+      "go",
+      ["list", "-mod=readonly", "-f", "{{.Dir}}", `${base}/contracts/connect`],
+      options,
+    );
+    expect(path.normalize(dir.trim())).toBe(
+      path.join(repo, "contracts/connect"),
+    );
+    execFileSync("go", ["build", "-mod=readonly", "."], options);
+  } finally {
+    clean();
+  }
 });

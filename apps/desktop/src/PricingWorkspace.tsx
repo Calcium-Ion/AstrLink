@@ -19,7 +19,10 @@ import { EmptyState } from "@/components/EmptyState";
 import { ValueTransition } from "@/components/ValueTransition";
 import { useDisplayCurrency } from "./currency-display";
 import { useT } from "./i18n";
-import { useWorkspaceSnapshot } from "./workspace-snapshots";
+import {
+  useConnectSyncRefreshKey,
+  useWorkspaceSnapshot,
+} from "./workspace-snapshots";
 import type { Service } from "./service-model";
 import { getServiceBilling } from "./pricing-bridge";
 import {
@@ -89,6 +92,7 @@ function useBillingReport(
   ready: boolean,
   revision = "",
 ) {
+  const connectSyncRefreshKey = useConnectSyncRefreshKey();
   const [report, setReport] = useWorkspaceSnapshot<ServiceBilling | null>(
     `billing-report:${serviceId ?? "none"}`,
     null,
@@ -116,10 +120,8 @@ function useBillingReport(
           setError(false);
         }
       } catch {
-        if (!cancelled) {
-          setReport(null);
-          setError(true);
-        }
+        // Retain the last good report and its scrollable content on revalidation.
+        if (!cancelled) setError(true);
       } finally {
         running = false;
         if (!cancelled) setLoading(false);
@@ -133,8 +135,12 @@ function useBillingReport(
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [serviceId, ready, revision, setReport]);
-  return { report, loading: loading && report === null, error };
+  }, [serviceId, ready, revision, setReport, connectSyncRefreshKey]);
+  return {
+    report,
+    loading: loading && report === null,
+    error: error && report === null,
+  };
 }
 
 export function ServiceBillingMeter({

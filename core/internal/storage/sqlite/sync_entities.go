@@ -19,6 +19,10 @@ import (
 // time and the change log's, which is what keeps a credential changed with its
 // provider from looking older than the provider.
 func (store *Store) SyncEntities(ctx context.Context, kind string) ([]storage.SyncLocalEntity, error) {
+	return store.syncSession().SyncEntities(ctx, kind)
+}
+
+func (store *syncSession) SyncEntities(ctx context.Context, kind string) ([]storage.SyncLocalEntity, error) {
 	times, err := store.entityTimes(ctx, kind)
 	if err != nil {
 		return nil, err
@@ -36,13 +40,25 @@ FROM services`)
 			return nil, err
 		}
 		for index := range entities {
-			entities[index].Document = stripServiceLocalKeyRisk(entities[index].Document)
+			if store.connect() {
+				// A Connect merge compares portable service data. Local refs
+				// and subscription state must not turn into outbound edits.
+				row := &entities[index]
+				row.Document, err = normalizeStoredService(contract.ServiceID(row.LocalID), row.Document)
+				if err != nil {
+					return nil, err
+				}
+			} else {
+				entities[index].Document = stripServiceLocalKeyRisk(entities[index].Document)
+			}
 		}
 		return entities, nil
 	case syncKindPolicy:
 		return store.syncDocuments(ctx, kind, times, `SELECT id, document_json FROM policies`)
 	case syncKindPricingConfig:
-		return store.syncDocuments(ctx, kind, times, `SELECT service_id, document_json FROM pricing_configs`)
+		// Older service deletions could leave pricing without an owner.
+		return store.syncDocuments(ctx, kind, times, `SELECT p.service_id, p.document_json
+FROM pricing_configs p INNER JOIN services s ON s.id = p.service_id`)
 	case syncKindServiceCredential:
 		return store.syncSecrets(ctx, kind, times, `SELECT service_id, credential_value, sealed FROM service_credentials`, serviceCredentialsTable)
 	case syncKindServiceKeyCredential:
@@ -60,7 +76,7 @@ FROM services`)
 
 // entityTimes returns the last write time of every row of one kind, keyed by
 // the row's local id.
-func (store *Store) entityTimes(ctx context.Context, kind string) (map[string]string, error) {
+func (store *syncSession) entityTimes(ctx context.Context, kind string) (map[string]string, error) {
 	rows, err := store.db.QueryContext(ctx, syncEntityTimeQuery(kind))
 	if err != nil {
 		return nil, fmt.Errorf("read %s times: %w", kind, err)
@@ -80,7 +96,7 @@ func (store *Store) entityTimes(ctx context.Context, kind string) (map[string]st
 	return times, nil
 }
 
-func (store *Store) syncDocuments(ctx context.Context, kind string, times map[string]string, query string) ([]storage.SyncLocalEntity, error) {
+func (store *syncSession) syncDocuments(ctx context.Context, kind string, times map[string]string, query string) ([]storage.SyncLocalEntity, error) {
 	rows, err := store.db.QueryContext(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", kind, err)
@@ -104,7 +120,7 @@ func (store *Store) syncDocuments(ctx context.Context, kind string, times map[st
 	return entities, nil
 }
 
-func (store *Store) syncSecrets(ctx context.Context, kind string, times map[string]string, query, table string) ([]storage.SyncLocalEntity, error) {
+func (store *syncSession) syncSecrets(ctx context.Context, kind string, times map[string]string, query, table string) ([]storage.SyncLocalEntity, error) {
 	rows, err := store.db.QueryContext(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", kind, err)
@@ -120,6 +136,10 @@ func (store *Store) syncSecrets(ctx context.Context, kind string, times map[stri
 		}
 		plaintext, err := store.openSecret(table, id, stored, sealed)
 		if err != nil {
+			if store.connect() {
+				// An incomplete Connect snapshot could revoke the credential.
+				return nil, err
+			}
 			// A value this device cannot open is skipped rather than failing
 			// the sync: the row stays where it is, and the local-data status
 			// already reports it as unreadable.
@@ -143,7 +163,7 @@ func (store *Store) syncSecrets(ctx context.Context, kind string, times map[stri
 //
 // A missing or unreadable value aborts the snapshot. Omitting that token would
 // make the three-way merge interpret the read failure as a local deletion.
-func (store *Store) syncAccessTokens(ctx context.Context, times map[string]string) ([]storage.SyncLocalEntity, error) {
+func (store *syncSession) syncAccessTokens(ctx context.Context, times map[string]string) ([]storage.SyncLocalEntity, error) {
 	rows, err := store.db.QueryContext(ctx, `SELECT token.id, token.name, token.source, token.created_at,
     token.service_scope, token.service_ids_json, secret.token_value, COALESCE(secret.sealed, 1)
 FROM local_access_tokens token
@@ -199,6 +219,10 @@ LEFT JOIN local_access_token_secrets secret ON secret.token_id = token.id`)
 
 // SyncServiceOrder returns the provider priority list, in order.
 func (store *Store) SyncServiceOrder(ctx context.Context) ([]contract.ServiceID, error) {
+	return store.syncSession().SyncServiceOrder(ctx)
+}
+
+func (store *syncSession) SyncServiceOrder(ctx context.Context) ([]contract.ServiceID, error) {
 	rows, err := store.db.QueryContext(ctx, `SELECT id FROM services ORDER BY sort_position, id`)
 	if err != nil {
 		return nil, fmt.Errorf("read service order: %w", err)
@@ -227,7 +251,9 @@ func (store *Store) SyncServiceOrder(ctx context.Context) ([]contract.ServiceID,
 // while being earlier in fact.
 func syncEntityTimeQuery(kind string) string {
 	later := func(left, right string) string {
-		return "CASE WHEN julianday(" + left + ") >= julianday(" + right + ") THEN " + left + " ELSE " + right + " END"
+		// The change log may already have been consumed, or the row came
+		// from Connect and never had a local edit. Fall back to its owner.
+		return "CASE WHEN julianday(" + left + ") >= julianday(" + right + ") THEN " + left + " ELSE COALESCE(" + right + ", " + left + ") END"
 	}
 	lastChange := func(kind, id string) string {
 		return "(SELECT MAX(changed_at) FROM config_change_log WHERE entity_kind = '" + kind + "' AND entity_id = " + id + ")"
@@ -275,6 +301,10 @@ FROM pricing_configs pricing JOIN services service ON service.id = pricing.servi
 // this device stores it on. The credential tables other than the builtin tools'
 // cascade from services, so the owning service must already be written.
 func (store *Store) SyncImportCredential(ctx context.Context, kind, localID string, plaintext []byte) error {
+	return store.syncSession().SyncImportCredential(ctx, kind, localID, plaintext)
+}
+
+func (store *syncSession) SyncImportCredential(ctx context.Context, kind, localID string, plaintext []byte) error {
 	table, err := syncCredentialTable(kind)
 	if err != nil {
 		return err
@@ -284,6 +314,10 @@ func (store *Store) SyncImportCredential(ctx context.Context, kind, localID stri
 
 // SyncDeleteCredential removes one credential a merge decided is gone.
 func (store *Store) SyncDeleteCredential(ctx context.Context, kind, localID string) error {
+	return store.syncSession().SyncDeleteCredential(ctx, kind, localID)
+}
+
+func (store *syncSession) SyncDeleteCredential(ctx context.Context, kind, localID string) error {
 	table, err := syncCredentialTable(kind)
 	if err != nil {
 		return err

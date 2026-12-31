@@ -1,3 +1,4 @@
+import { EditorActivity } from "./native-host/update-edits";
 import { isWebEdition } from "./edition";
 import { CredentialBrokerPanel } from "./CredentialBroker";
 import { skillUpdateNotice, useSkillUpdates } from "./skill-updates";
@@ -12,6 +13,7 @@ import {
   Activity,
   Blocks,
   CircleHelp,
+  Connect,
   Bot,
   Home as House,
   Key as KeyRound,
@@ -82,6 +84,9 @@ import type { AgentSkillId } from "./agent-install-model";
 import { RawKeyReplacedGate } from "./RawSealingControls";
 import { useRawSealingStatus } from "./use-raw-sealing-status";
 import { LocalDataNotice } from "./LocalDataNotice";
+import { ConnectDevices } from "./ConnectDevices";
+import { countUpdatablePeers } from "./connect-model";
+import { useConnectSnapshot } from "./use-connect";
 import { SettingsCenter } from "./SettingsCenter";
 import { DesktopToysPage, hasDesktopToys } from "./toys/DesktopToysPage";
 import { About } from "./About";
@@ -132,6 +137,7 @@ type WorkspacePage =
   | { kind: "safety"; view?: "detection" | "models" | "overview" }
   | { kind: "records"; target?: RecordsTarget }
   | { kind: "routing" }
+  | { kind: "devices" }
   | { kind: "credentialBroker" }
   | { kind: "agentTools" }
   | { kind: "acpRelay"; view?: ACPRelayView }
@@ -139,7 +145,7 @@ type WorkspacePage =
   | { kind: "plugins"; plugin?: string }
   /** A page a plugin's interface registered, by its registration. */
   | { kind: "pluginPage"; entry: string }
-  | { kind: "settings" }
+  | { kind: "settings"; tab?: "sync" }
   | { kind: "desktopToys" }
   | { kind: "about" }
   | ServiceManagerView;
@@ -153,6 +159,7 @@ type IconName =
   | "home"
   | "key"
   | "route"
+  | "devices"
   | "relay"
   | "server"
   | "settings"
@@ -290,6 +297,7 @@ const icons: Record<IconName, AnimatedIcon> = {
   home: House,
   key: KeyRound,
   route: Route,
+  devices: Connect,
   relay: Waypoints,
   server: Server,
   settings: Settings,
@@ -334,6 +342,9 @@ function NavButton({
       aria-current={active ? "page" : undefined}
       className={cn(
         "relative h-9 w-full justify-start gap-2.5 rounded-lg px-3 text-base font-normal text-text-secondary hover:bg-sidebar-accent/60 hover:text-sidebar-accent-foreground sidebar-collapsed:justify-center sidebar-collapsed:px-0",
+        icon === "devices" &&
+          badge &&
+          "gap-1 has-[>svg]:px-1.5 sidebar-collapsed:has-[>svg]:px-0",
         // The active page sits on a neutral pill one step darker than the
         // window ground, with heavier ink.
         active &&
@@ -444,7 +455,28 @@ export default function App() {
     ? undefined
     : () => setLocalImportOpen(true);
   const [copyState, setCopyState] = useState<CopyState>("idle");
-  const editorDirtyRef = useRef(false);
+  const [activity] = useState(() => new EditorActivity(setMainWindowUnsaved));
+  const dirty = useMemo(
+    () => ({
+      services: activity.source("services"),
+      tokens: activity.source("tokens"),
+      records: activity.source("records"),
+      routing: activity.source("routing"),
+      settings: activity.source("settings"),
+      safety: activity.source("safety"),
+      regex: activity.source("regex"),
+      plugins: activity.source("plugins"),
+      roles: activity.source("roles"),
+    }),
+    [activity],
+  );
+  useEffect(() => activity.watch(), [activity]);
+  const handleEditorDirtyChange =
+    page.kind === "routing"
+      ? dirty.routing
+      : page.kind === "settings"
+        ? dirty.settings
+        : dirty.services;
   const requestGateRef = useRef<RequestGate | null>(null);
   const catalogGeneration = useRef(0);
   const tokenCatalogGeneration = useRef(0);
@@ -452,21 +484,6 @@ export default function App() {
   const copyFeedbackTimer = useRef<number | null>(null);
   requestGateRef.current ??= new RequestGate();
   const requestGate = requestGateRef.current;
-  const handleEditorDirtyChange = useCallback((dirty: boolean) => {
-    if (editorDirtyRef.current !== dirty) {
-      setMainWindowUnsaved(dirty).catch((error) =>
-        console.error("Unable to keep unsaved AstrLink edits", error),
-      );
-    }
-    editorDirtyRef.current = dirty;
-  }, []);
-  // A reload drops the edits an earlier page asked the host to keep.
-  useEffect(() => {
-    setMainWindowUnsaved(false).catch((error) =>
-      console.error("Unable to keep unsaved AstrLink edits", error),
-    );
-  }, []);
-
   const refreshCore = useCallback(async () => {
     const generation = requestGate.begin();
     if (generation === null) return;
@@ -524,6 +541,12 @@ export default function App() {
   };
 
   const isReady = snapshot?.phase === "ready";
+  const connectSnapshot = useConnectSnapshot();
+  const updatablePeers = connectSnapshot
+    ? countUpdatablePeers(connectSnapshot)
+    : 0;
+  const lastConnectSync = useRef<string | null>(null);
+  const [connectSyncRefreshKey, setConnectSyncRefreshKey] = useState(0);
   const isNativeApp =
     !isWebEdition && snapshot !== null && snapshot.phase !== "unavailable";
   const [acpPending, setACPPending] = useState(0);
@@ -571,8 +594,14 @@ export default function App() {
     isReady && snapshot?.ready
       ? `${snapshot.pid ?? "none"}|${snapshot.ready.control_url}|${snapshot.ready.inference_url}`
       : null;
+  // The cached regex draft outlives the page, but is discarded with its Core session.
+  useEffect(() => () => dirty.regex(false), [coreSessionKey, dirty]);
   const rawSealing = useRawSealingStatus(coreSessionKey, isReady);
-  const lowConfidence = useGuardLowConfidenceWarning(coreSessionKey, isReady);
+  const lowConfidence = useGuardLowConfidenceWarning(
+    coreSessionKey,
+    isReady,
+    connectSyncRefreshKey,
+  );
   usePluginLanguageSync(coreSessionKey);
   const onboarding = useOnboarding({
     isReady,
@@ -741,6 +770,36 @@ export default function App() {
     void refreshAccessTokens();
   }, [coreSessionKey, isReady, refreshAccessTokens]);
 
+  useEffect(() => {
+    if (!connectSnapshot) return;
+    const { group_id, key_gen, sync_revision } = connectSnapshot;
+    const marker = JSON.stringify([group_id, key_gen, sync_revision]);
+    if (lastConnectSync.current === marker) return;
+    // Only reads started after this snapshot are guaranteed to include it.
+    // A late first snapshot can already describe an applied sync.
+    const beforeInitialReads =
+      catalog.status === "blocked" && tokenCatalog.status === "blocked";
+    if (!isReady || beforeInitialReads || !(sync_revision > 0)) {
+      lastConnectSync.current = marker;
+      return;
+    }
+    // A visible read may have started before Core applied this sync. Keep
+    // the change pending until both catalogs accept silent revalidation.
+    if (!revalidatable(catalog.status) || !revalidatable(tokenCatalog.status))
+      return;
+    lastConnectSync.current = marker;
+    void refreshServices({ silent: true });
+    void refreshAccessTokens({ silent: true });
+    setConnectSyncRefreshKey((key) => key + 1);
+  }, [
+    connectSnapshot,
+    isReady,
+    catalog.status,
+    tokenCatalog.status,
+    refreshServices,
+    refreshAccessTokens,
+  ]);
+
   const refreshUsage = useCallback(
     async ({ silent = false }: RefreshOptions = {}) => {
       if (silent && (!isReady || !revalidatable(usageRef.current.status)))
@@ -861,7 +920,16 @@ export default function App() {
         page.kind === "settings" && next.kind !== "settings";
       const leavingEditor =
         leavingServiceEditor || leavingRouteEditor || leavingSettings;
-      if (leavingEditor && editorDirtyRef.current) {
+      if (
+        leavingEditor &&
+        activity.has(
+          leavingRouteEditor
+            ? "routing"
+            : leavingSettings
+              ? "settings"
+              : "services",
+        )
+      ) {
         setPendingPage(next);
         return;
       }
@@ -869,7 +937,7 @@ export default function App() {
       setPendingPage(null);
       setPage(next);
     },
-    [handleEditorDirtyChange, page],
+    [activity, handleEditorDirtyChange, page],
   );
 
   // The tray popover routes through the same guard as the sidebar, so a dirty
@@ -1029,7 +1097,7 @@ export default function App() {
 
   const handleServiceSaved = (service: Service) => {
     rememberService(service);
-    handleEditorDirtyChange(false);
+    dirty.services(false);
     setPage((current) =>
       current.kind === "create" || current.kind === "edit"
         ? { kind: "list" }
@@ -1185,6 +1253,20 @@ export default function App() {
                 label={t("nav.routing")}
                 onClick={() => navigate({ kind: "routing" })}
               />
+              {!isWebEdition && (
+                <NavButton
+                  active={page.kind === "devices"}
+                  icon="devices"
+                  label={t("nav.devices")}
+                  badge={
+                    updatablePeers
+                      ? t("connect.updatableCount", { count: updatablePeers })
+                      : undefined
+                  }
+                  count={updatablePeers}
+                  onClick={() => navigate({ kind: "devices" })}
+                />
+              )}
               {!isWebEdition && hasDesktopToys() ? (
                 <NavButton
                   active={page.kind === "desktopToys"}
@@ -1319,7 +1401,10 @@ export default function App() {
         </aside>
       }
     >
-      <WorkspaceSnapshotProvider sessionKey={coreSessionKey}>
+      <WorkspaceSnapshotProvider
+        sessionKey={coreSessionKey}
+        connectSyncRefreshKey={connectSyncRefreshKey}
+      >
         <ValueTransition
           asChild
           valueKey={page.kind === "edit" ? `edit:${page.serviceId}` : page.kind}
@@ -1342,6 +1427,7 @@ export default function App() {
                 "records",
                 "safety",
                 "routing",
+                "devices",
                 "agentTools",
                 "credentialBroker",
                 "acpRelay",
@@ -1461,6 +1547,7 @@ export default function App() {
               />
             ) : page.kind === "tokens" ? (
               <AccessTokenManager
+                onDirtyChange={dirty.tokens}
                 conversionEngine={snapshot?.capabilities?.conversion_engine}
                 catalog={tokenCatalog}
                 coreSessionKey={coreSessionKey}
@@ -1475,6 +1562,8 @@ export default function App() {
               />
             ) : page.kind === "safety" ? (
               <SafetyPolicy
+                onDirtyChange={dirty.safety}
+                onRegexDirtyChange={dirty.regex}
                 coreSessionKey={coreSessionKey}
                 initialView={page.view}
                 isReady={isReady}
@@ -1485,6 +1574,7 @@ export default function App() {
               />
             ) : page.kind === "records" ? (
               <RequestRecords
+                onDirtyChange={dirty.records}
                 accessTokens={tokenCatalog.items}
                 accessTokensReady={tokenCatalog.status === "ready"}
                 coreSessionKey={coreSessionKey}
@@ -1498,6 +1588,13 @@ export default function App() {
                 isReady={isReady}
                 onDirtyChange={handleEditorDirtyChange}
                 onRefreshServices={() => void refreshServices()}
+              />
+            ) : page.kind === "devices" ? (
+              <ConnectDevices
+                onOpenSyncSettings={() =>
+                  navigate({ kind: "settings", tab: "sync" })
+                }
+                onOpenUpdates={() => navigate({ kind: "about" })}
               />
             ) : page.kind === "credentialBroker" ? (
               <CredentialBrokerPanel
@@ -1516,6 +1613,7 @@ export default function App() {
               )
             ) : page.kind === "acpRelay" ? (
               <ACPRelayPanel
+                onDirtyChange={dirty.roles}
                 isReady={isReady}
                 request={page}
                 onPendingChange={setACPPending}
@@ -1525,6 +1623,7 @@ export default function App() {
               />
             ) : page.kind === "plugins" ? (
               <PluginManager
+                onDirtyChange={dirty.plugins}
                 coreSessionKey={coreSessionKey}
                 isReady={isReady}
                 open={page.plugin}
@@ -1546,12 +1645,14 @@ export default function App() {
                 snapshot={updates.snapshot}
                 onSnapshot={updates.accept}
                 loadError={updates.error}
-                hasUnsavedChanges={() => editorDirtyRef.current}
+                hasUnsavedChanges={() => activity.has()}
               />
             ) : page.kind === "settings" && isWebEdition ? (
               <WebSettings coreSessionKey={coreSessionKey} isReady={isReady} />
             ) : page.kind === "settings" ? (
               <SettingsCenter
+                initialTab={page.tab}
+                onOpenConnect={() => navigate({ kind: "devices" })}
                 localDataNotice={
                   <LocalDataNotice
                     coreSessionKey={coreSessionKey}

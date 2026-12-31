@@ -49,6 +49,7 @@ type Surface struct {
 }
 
 type endpoint struct {
+	update  *updateProbe
 	surface *Surface
 	caller  bridge.Caller
 	ctx     context.Context
@@ -218,6 +219,10 @@ func (a *App) RegisterWindowMethods() error {
 func (a *App) control(ctx context.Context, req bridge.WindowControlRequest) (res bridge.WindowControlResponse, err error) {
 	err = a.withCaller(ctx, func(s *Surface) error {
 		switch req.Action {
+		case bridge.WindowControlUpdateProbe:
+			if !s.page.replyToUpdateProbe(req) {
+				return errors.New("unknown update probe")
+			}
 		case bridge.WindowControlClose:
 			s.requestClose()
 		case bridge.WindowControlMinimize:

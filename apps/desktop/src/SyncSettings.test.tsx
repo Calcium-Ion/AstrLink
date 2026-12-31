@@ -21,10 +21,17 @@ const notifyMocks = vi.hoisted(() => ({
 }));
 vi.mock("./notify", () => ({ notify: notifyMocks }));
 
+import { setConnectTransportForTest } from "./connect-bridge";
+import { disabledConnectSnapshot, rolePresetScope } from "./connect-model";
 import { applyLocale } from "./i18n";
 import { settleClosedLayer } from "./lib/test-layer-settle";
+import { EditorActivity, updateProbeDirty } from "./native-host/update-edits";
 import { SyncSettings } from "./SyncSettings";
-import type { SyncConfig } from "./sync-model";
+import {
+  defaultSyncConfig,
+  defaultSyncFolder,
+  type SyncConfig,
+} from "./sync-model";
 
 const storedConfig: SyncConfig = {
   enabled: false,
@@ -138,16 +145,205 @@ describe("SyncSettings", () => {
     await applyLocale("zh-CN");
     await act(async () => root.unmount());
     container.remove();
+    setConnectTransportForTest(null);
   });
 
-  async function render(): Promise<ReturnType<typeof vi.fn>> {
-    const onDirtyChange = vi.fn();
+  async function render(reportDirty?: (dirty: boolean) => void) {
+    const onDirtyChange = vi.fn(reportDirty);
     await act(async () =>
       root.render(<SyncSettings onDirtyChange={onDirtyChange} />),
     );
     await settle();
     return onDirtyChange;
   }
+
+  const select = async (kind: string) =>
+    act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(`[role=radio][value="${kind}"]`)!
+        .click();
+    });
+
+  function remoteField(label: string) {
+    const input = [...container.querySelectorAll("label")]
+      .find((node) => node.textContent === label)
+      ?.querySelector("input");
+    if (!input) throw new Error("Missing remote field " + label);
+    return input;
+  }
+
+  function enableConnect() {
+    setConnectTransportForTest({
+      getConnectSnapshot: async () => ({
+        ...disabledConnectSnapshot(),
+        enabled: true,
+        group_id: "test",
+        local_scope: rolePresetScope("restricted"),
+      }),
+    });
+  }
+
+  it("makes My Devices the only primary action when Connect is active without saved storage", async () => {
+    enableConnect();
+    bridge.getSyncConfig.mockResolvedValue(defaultSyncConfig());
+    bridge.getSyncStatus.mockResolvedValue({
+      ...status,
+      remote_configured: false,
+    });
+    const onOpenConnect = vi.fn();
+    await act(async () =>
+      root.render(
+        <SyncSettings onDirtyChange={vi.fn()} onOpenConnect={onOpenConnect} />,
+      ),
+    );
+    await settle();
+    expect(container.textContent).not.toContain("使用 Connect 同步");
+    const manage = button("管理我的设备");
+    expect(manage.dataset.variant).toBe("default");
+    await act(async () => manage.click());
+    expect(onOpenConnect).toHaveBeenCalledOnce();
+    expect(bridge.configureSync).not.toHaveBeenCalled();
+  });
+
+  it.each(["webdav", "s3"] as const)(
+    "requires confirmation to replace saved %s with Connect without sending the old remote or arming a force push",
+    async (kind) => {
+      enableConnect();
+      bridge.getSyncConfig.mockResolvedValue({
+        ...storedConfig,
+        remote: { ...storedConfig.remote, kind },
+      });
+      bridge.configureSync.mockImplementation(async (config) => config);
+      const report = await render();
+      await select("connect");
+      expect(button("管理我的设备").dataset.variant).toBe("outline");
+      expect(button("使用 Connect 同步").dataset.variant).toBe("default");
+      await act(async () => button("使用 Connect 同步").click());
+      expect(
+        document.querySelector("[role=alertdialog]")?.textContent,
+      ).toContain("使用 Connect 同步");
+      expect(bridge.configureSync).not.toHaveBeenCalled();
+      await act(async () =>
+        button("保存", document.querySelector("[role=alertdialog]")!).click(),
+      );
+      await settleClosedLayer();
+      expect(bridge.configureSync).toHaveBeenCalledWith(
+        expect.objectContaining({
+          enabled: true,
+          force_push: false,
+          remote_password_set: false,
+          remote_secret_key_set: false,
+          scope: rolePresetScope("restricted"),
+          remote: expect.objectContaining({
+            kind: "connect",
+            username: "",
+            endpoint: "",
+            password: "",
+          }),
+        }),
+      );
+      expect(report).toHaveBeenLastCalledWith(false);
+      expect(container.textContent).not.toContain("使用 Connect 同步");
+    },
+  );
+
+  it("allows browsing a storage form and returning to saved Connect without a false dirty flag", async () => {
+    bridge.getSyncConfig.mockResolvedValue({
+      ...storedConfig,
+      remote: {
+        ...storedConfig.remote,
+        kind: "connect",
+        endpoint: "",
+        path: "",
+        username: "",
+      },
+    });
+    const dirty = await render();
+    for (const kind of [
+      "webdav",
+      "connect",
+      "s3",
+      "connect",
+      "webdav",
+      "s3",
+      "connect",
+    ]) {
+      await select(kind);
+      expect(dirty).toHaveBeenLastCalledWith(kind !== "connect");
+    }
+    expect(bridge.configureSync).not.toHaveBeenCalled();
+  });
+
+  it("does not copy a generated WebDAV folder into a new S3 bucket", async () => {
+    bridge.getSyncConfig.mockResolvedValue({
+      ...storedConfig,
+      remote: { ...storedConfig.remote, path: "" },
+    });
+    const dirty = await render();
+    expect(remoteField("目录").value).toBe(defaultSyncFolder);
+    expect(dirty).toHaveBeenLastCalledWith(false);
+    await select("s3");
+    expect(remoteField("存储桶").value).toBe("");
+    await select("webdav");
+    expect(remoteField("目录").value).toBe(defaultSyncFolder);
+    expect(dirty).toHaveBeenLastCalledWith(false);
+  });
+
+  it("preserves an S3 bucket named astrlink through a WebDAV round trip", async () => {
+    bridge.getSyncConfig.mockResolvedValue({
+      ...storedConfig,
+      remote: { ...storedConfig.remote, kind: "s3", path: "astrlink" },
+    });
+    const dirty = await render();
+    await select("webdav");
+    await select("s3");
+    expect(remoteField("存储桶").value).toBe("astrlink");
+    expect(dirty).toHaveBeenLastCalledWith(false);
+    expect(bridge.configureSync).not.toHaveBeenCalled();
+  });
+
+  it("keeps a manually entered default folder when browsing Connect and S3", async () => {
+    bridge.getSyncConfig.mockResolvedValue({
+      ...storedConfig,
+      remote: { ...storedConfig.remote, kind: "connect", path: "" },
+    });
+    const dirty = await render();
+    await select("webdav");
+    await type(remoteField("目录"), "");
+    await type(remoteField("目录"), defaultSyncFolder);
+    await select("connect");
+    expect(dirty).toHaveBeenLastCalledWith(true);
+    await select("s3");
+    expect(remoteField("存储桶").value).toBe(defaultSyncFolder);
+  });
+
+  it("keeps S3 fields, WebDAV credentials and unsaved passphrases while browsing Connect", async () => {
+    const dirty = await render();
+    expect(
+      container.querySelector("[value=webdav]")?.getAttribute("aria-checked"),
+    ).toBe("true");
+    await type(passphraseField(), "pending-secret");
+    await select("connect");
+    expect(container.textContent).toContain("管理我的设备");
+    expect(container.querySelector("input[type=password]")).toBeNull();
+    expect(dirty).toHaveBeenLastCalledWith(true);
+    await select("webdav");
+    expect(passphraseField().value).toBe("pending-secret");
+    expect(
+      container.querySelector<HTMLInputElement>("input[type=url]")?.value,
+    ).toBe(storedConfig.remote.endpoint);
+    await type(passphraseField(), "");
+    expect(dirty).toHaveBeenLastCalledWith(false);
+    await select("s3");
+    expect(container.textContent).toContain("Access Key");
+    await type(numberField(container), "43");
+    await select("connect");
+    await select("s3");
+    expect(numberField(container).value).toBe("43");
+    expect(dirty).toHaveBeenLastCalledWith(true);
+    expect(bridge.configureSync).not.toHaveBeenCalled();
+    expect(bridge.setSyncPassphrase).not.toHaveBeenCalled();
+  });
 
   it("shows that a stored remote password is kept when the field is blank", async () => {
     await render();
@@ -325,20 +521,51 @@ describe("SyncSettings", () => {
     expect(document.querySelector("[role='alertdialog']")).toBeNull();
   });
 
+  function passphraseField(): HTMLInputElement {
+    const field = container.querySelector<HTMLInputElement>(
+      "input[placeholder='至少 12 个字符']",
+    );
+    if (!field) throw new Error("missing passphrase field");
+    return field;
+  }
+
+  it("blocks idle updates while only the passphrase is unsaved", async () => {
+    const activity = new EditorActivity(async () => {});
+    const stop = activity.watch();
+    try {
+      await render(activity.source("settings"));
+      const field = passphraseField();
+      expect(updateProbeDirty("main")).toBe(false);
+
+      await type(field, "a");
+      expect(updateProbeDirty("main")).toBe(true);
+      expect(button("保存口令").disabled).toBe(true);
+      await type(field, "");
+      expect(updateProbeDirty("main")).toBe(false);
+
+      await type(field, "a-long-enough-passphrase");
+      expect(updateProbeDirty("main")).toBe(true);
+      expect(button("保存口令").disabled).toBe(false);
+      expect(button("保存").disabled).toBe(true);
+      await act(async () => button("保存口令").click());
+      expect(field.value).toBe("");
+      expect(updateProbeDirty("main")).toBe(false);
+    } finally {
+      stop();
+    }
+  });
+
   it("reports a wrong passphrase instead of the raw error", async () => {
     bridge.setSyncPassphrase.mockRejectedValue(
       new Error(
         "the remote holds a package sealed with a different sync passphrase",
       ),
     );
-    await render();
-    const field = container.querySelector<HTMLInputElement>(
-      "input[placeholder='至少 12 个字符']",
-    );
-    if (!field) throw new Error("missing passphrase field");
-    await type(field, "a-long-enough-passphrase");
+    const onDirtyChange = await render();
+    await type(passphraseField(), "a-long-enough-passphrase");
     await act(async () => button("保存口令").click());
     await settle();
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true);
     expect(container.textContent).toContain(
       "该口令无法打开远程上已有的配置包。",
     );
@@ -364,6 +591,10 @@ describe("SyncSettings", () => {
       ],
     });
     await render();
+    expect(container.textContent).toContain("Anthropic");
+    expect(container.textContent).toContain("远程保留");
+    await select("connect");
+    expect(container.textContent).toContain("管理我的设备");
     expect(container.textContent).toContain("Anthropic");
     expect(container.textContent).toContain("远程保留");
   });

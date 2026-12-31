@@ -20,16 +20,17 @@ const (
 // The desktop build sets these strings with -ldflags -X. An unstamped build
 // uses the production identity, independently of the framework's debug mode.
 var (
-	productName    string
-	nativeID       string
-	dataDirID      string
-	urlScheme      string
-	appGroup       string
-	version        string
-	development    string
-	devURL         string
-	embeddedAssets string
-	updatesEnabled string
+	productName            string
+	nativeID               string
+	dataDirID              string
+	urlScheme              string
+	appGroup               string
+	version                string
+	development            string
+	devURL                 string
+	embeddedAssets         string
+	updatesEnabled         string
+	DefaultConnectRelayURL = "wss://relay.astrlink.dev"
 )
 
 // Profile keeps the native bundle ID separate from the historical storage

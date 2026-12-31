@@ -41,6 +41,10 @@ const (
 // at all: its status is this device's, so an account with no local token
 // arrives signed out, waiting for the user to sign in here.
 func (store *Store) SyncWriteEntity(ctx context.Context, kind, localID string, document []byte) error {
+	return store.syncSession().SyncWriteEntity(ctx, kind, localID, document)
+}
+
+func (store *syncSession) SyncWriteEntity(ctx context.Context, kind, localID string, document []byte) error {
 	switch kind {
 	case syncKindService:
 		return store.syncWriteService(ctx, localID, document)
@@ -57,6 +61,10 @@ func (store *Store) SyncWriteEntity(ctx context.Context, kind, localID string, d
 // cascades to its credentials; the mappings and tombstones that named it are
 // the engine's business, not this method's.
 func (store *Store) SyncDeleteEntity(ctx context.Context, kind, localID string) error {
+	return store.syncSession().SyncDeleteEntity(ctx, kind, localID)
+}
+
+func (store *syncSession) SyncDeleteEntity(ctx context.Context, kind, localID string) error {
 	switch kind {
 	case syncKindService:
 		if _, err := store.db.ExecContext(ctx, `DELETE FROM services WHERE id = ?`, localID); err != nil {
@@ -94,14 +102,20 @@ func (store *Store) SyncDeleteEntity(ctx context.Context, kind, localID string) 
 // landing on an unknown row, and a service the list never named is placed after
 // the named ones instead of keeping whatever position it happened to hold.
 func (store *Store) SyncWriteOrder(ctx context.Context, ids []contract.ServiceID) error {
+	return store.syncSession().SyncWriteOrder(ctx, ids)
+}
+
+func (store *syncSession) SyncWriteOrder(ctx context.Context, ids []contract.ServiceID) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	transaction, err := store.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin service order write: %w", err)
-	}
-	defer rollbackOnError(transaction, &err)
+	return store.withTx(ctx, func(transaction *sql.Tx) error {
+		return store.syncWriteOrderTx(ctx, transaction, ids)
+	})
+}
+
+func (store *syncSession) syncWriteOrderTx(ctx context.Context, transaction *sql.Tx, ids []contract.ServiceID) error {
+	var err error
 	// Acquire the SQLite write lock before reading, so the order is applied
 	// against the committed current list.
 	if _, err = transaction.ExecContext(ctx, `UPDATE services SET sort_position = sort_position WHERE 0`); err != nil {
@@ -159,9 +173,6 @@ func (store *Store) SyncWriteOrder(ctx context.Context, ids []contract.ServiceID
 			return err
 		}
 	}
-	if err = transaction.Commit(); err != nil {
-		return fmt.Errorf("commit service order write: %w", err)
-	}
 	return nil
 }
 
@@ -171,11 +182,16 @@ func (store *Store) SyncWriteOrder(ctx context.Context, ids []contract.ServiceID
 // a reference never outlives the row it names, and it also repairs a device
 // whose rows were changed without a document write.
 func (store *Store) SyncBindCredentialRefs(ctx context.Context) (err error) {
-	transaction, err := store.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin credential rebind: %w", err)
-	}
-	defer rollbackOnError(transaction, &err)
+	return store.syncSession().SyncBindCredentialRefs(ctx)
+}
+
+func (store *syncSession) SyncBindCredentialRefs(ctx context.Context) error {
+	return store.withTx(ctx, func(transaction *sql.Tx) error {
+		return store.bindCredentialRefsTx(ctx, transaction)
+	})
+}
+
+func (store *syncSession) bindCredentialRefsTx(ctx context.Context, transaction *sql.Tx) error {
 	rows, err := transaction.QueryContext(ctx, `SELECT id, document_json FROM services`)
 	if err != nil {
 		return fmt.Errorf("read services for rebind: %w", err)
@@ -204,6 +220,7 @@ func (store *Store) SyncBindCredentialRefs(ctx context.Context) (err error) {
 		if err != nil {
 			return err
 		}
+		present.rotated = store.rotated[service.id]
 		rebound, err := rebindServiceRefs(service.id, service.document, present)
 		if err != nil {
 			// A row this build cannot read is left alone rather than blocking
@@ -218,9 +235,6 @@ func (store *Store) SyncBindCredentialRefs(ctx context.Context) (err error) {
 			return fmt.Errorf("rebind service credentials: %w", err)
 		}
 	}
-	if err = transaction.Commit(); err != nil {
-		return fmt.Errorf("commit credential rebind: %w", err)
-	}
 	return nil
 }
 
@@ -228,6 +242,7 @@ func (store *Store) SyncBindCredentialRefs(ctx context.Context) (err error) {
 type credentialPresence struct {
 	api, proxy, subscription bool
 	keyIDs                   map[string]bool
+	rotated                  map[string]bool
 }
 
 func (store *Store) credentialPresenceTx(ctx context.Context, transaction *sql.Tx, id contract.ServiceID) (credentialPresence, error) {
@@ -290,6 +305,9 @@ func rebindServiceRefs(id contract.ServiceID, document []byte, presence credenti
 			keys := make([]contract.ServiceKey, len(connection.Keys))
 			for index, key := range connection.Keys {
 				key.CredentialRef = ""
+				if presence.rotated[key.ID] {
+					key.Risk = nil
+				}
 				if presence.keyIDs[key.ID] {
 					key.CredentialRef = contract.ServiceKeyCredentialRef(id, key.ID)
 				}
@@ -313,7 +331,7 @@ func rebindServiceRefs(id contract.ServiceID, document []byte, presence credenti
 			}
 		}
 	}
-	if service.Subscription != nil {
+	if service.Subscription != nil && service.Subscription.Mode != contract.SubscriptionModeOfficial {
 		connection := *service.Subscription
 		service.Subscription = &connection
 		if !presence.subscription {
@@ -325,7 +343,9 @@ func rebindServiceRefs(id contract.ServiceID, document []byte, presence credenti
 			connection.TokenExpiresAt = nil
 			connection.LastRefreshAt = nil
 			connection.LastError = nil
-		} else if connection.Status != contract.SubscriptionStatusAuthorizing {
+		} else if (connection.Status == contract.SubscriptionStatusConnected || connection.Status == contract.SubscriptionStatusNeedsReauth) && connection.CredentialRef == "" {
+			// A row is keyed by service, not account. Its existence alone
+			// cannot reconnect a service switched to another account.
 			connection.CredentialRef = subscriptionRefPrefix + string(id)
 		}
 	}
@@ -339,7 +359,7 @@ func rebindServiceRefs(id contract.ServiceID, document []byte, presence credenti
 	return encoded, nil
 }
 
-func (store *Store) syncWriteService(ctx context.Context, localID string, document []byte) error {
+func (store *syncSession) syncWriteService(ctx context.Context, localID string, document []byte) error {
 	id := contract.ServiceID(localID)
 	if err := id.Validate(); err != nil {
 		return fmt.Errorf("%w: %v", storage.ErrInvalidArgument, err)
@@ -360,34 +380,48 @@ func (store *Store) syncWriteService(ctx context.Context, localID string, docume
 	if unchanged {
 		return nil
 	}
-	// Preserve device-local key risk state on existing key slots while writing
-	// updated configuration from the remote package.
-	if service.HTTP != nil && len(service.HTTP.Keys) > 0 {
-		var existingRaw string
-		if err := store.db.QueryRowContext(ctx, `SELECT document_json FROM services WHERE id = ?`, id).Scan(&existingRaw); err == nil {
-			if existing, decErr := decodeServiceRecord(string(id), []byte(existingRaw)); decErr == nil && existing.Service.HTTP != nil && len(existing.Service.HTTP.Keys) > 0 {
-				localRisk := make(map[string]*contract.ServiceKeyRisk, len(existing.Service.HTTP.Keys))
-				for _, key := range existing.Service.HTTP.Keys {
-					if key.Risk != nil {
-						riskCopy := *key.Risk
-						localRisk[key.ID] = &riskCopy
+	// Keep matching local key risks. A services-only Connect merge also
+	// preserves existing references without reading any secret tables.
+	if store.connect() || service.Subscription != nil || service.HTTP != nil && len(service.HTTP.Keys) > 0 {
+		var raw string
+		err := store.db.QueryRowContext(ctx, "SELECT document_json FROM services WHERE id = ?", id).Scan(&raw)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if previous, err := decodeServiceRecord(localID, []byte(raw)); err == nil {
+			old := previous.Service
+			if sub, prev := service.Subscription, old.Subscription; sub != nil && prev != nil && sub.Provider == prev.Provider &&
+				(sub.ProviderAccountID == "" || sub.ProviderAccountID == prev.ProviderAccountID) {
+				// Both token storage and official CLI login state belong to
+				// this account. A missing ID leaves the existing identity in
+				// place. A different account stays disconnected as decoded.
+				sub.ProviderAccountID = prev.ProviderAccountID
+				sub.Mode, sub.Status, sub.CredentialRef = prev.Mode, prev.Status, prev.CredentialRef
+				sub.TokenExpiresAt, sub.LastRefreshAt = prev.TokenExpiresAt, prev.LastRefreshAt
+				sub.LastError, sub.Risk = prev.LastError, prev.Risk
+				sub.PlanType = prev.PlanType
+			}
+			if service.HTTP != nil && old.HTTP != nil {
+				keys := make(map[string]contract.ServiceKey, len(old.HTTP.Keys))
+				for _, key := range old.HTTP.Keys {
+					keys[key.ID] = key
+				}
+				for i, key := range service.HTTP.Keys {
+					service.HTTP.Keys[i].Risk = keys[key.ID].Risk
+					if store.connect() {
+						service.HTTP.Keys[i].CredentialRef = keys[key.ID].CredentialRef
 					}
 				}
-				if len(localRisk) > 0 {
-					connection := *service.HTTP
-					keys := make([]contract.ServiceKey, len(connection.Keys))
-					copy(keys, connection.Keys)
-					for index := range keys {
-						if risk, ok := localRisk[keys[index].ID]; ok {
-							keys[index].Risk = risk
-						}
-					}
-					connection.Keys = keys
-					service.HTTP = &connection
-					if reencoded, encErr := encodeService(service); encErr == nil {
-						encoded = reencoded
-					}
+				if store.connect() && len(service.HTTP.Keys) == 0 {
+					service.HTTP.CredentialRef = old.HTTP.CredentialRef
 				}
+			}
+			if store.connect() && service.Proxy != nil && service.Proxy.Mode == "custom" && old.Proxy != nil {
+				service.Proxy.CredentialRef = old.Proxy.CredentialRef
+			}
+			encoded, err = encodeService(service)
+			if err != nil {
+				return err
 			}
 		}
 	}
@@ -400,6 +434,7 @@ ON CONFLICT(id) DO UPDATE SET document_json = CASE
     WHEN NOT json_valid(services.document_json) THEN excluded.document_json
     WHEN json_type(services.document_json, '$.subscription.plan_type') = 'text'
      AND json_type(excluded.document_json, '$.subscription') = 'object'
+     AND json_extract(excluded.document_json, '$.subscription.provider') = json_extract(services.document_json, '$.subscription.provider')
      AND COALESCE(json_extract(excluded.document_json, '$.subscription.provider_account_id'), '') =
          COALESCE(json_extract(services.document_json, '$.subscription.provider_account_id'), '')
     THEN json_set(excluded.document_json, '$.subscription.plan_type', json_extract(services.document_json, '$.subscription.plan_type'))
@@ -430,7 +465,7 @@ func normalizeStoredService(id contract.ServiceID, document []byte) ([]byte, err
 // change that never happened and schedule another sync for it. A row whose
 // document this build cannot read reports "changed", so the write goes ahead
 // and repairs it.
-func (store *Store) syncDocumentUnchanged(
+func (store *syncSession) syncDocumentUnchanged(
 	ctx context.Context,
 	query string,
 	key any,
@@ -497,6 +532,7 @@ func decodeSyncedService(id contract.ServiceID, document []byte) (contract.Servi
 		connection.TokenExpiresAt = nil
 		connection.LastRefreshAt = nil
 		connection.LastError = nil
+		connection.Risk = nil
 	}
 	if err := service.Validate(); err != nil {
 		return contract.Service{}, fmt.Errorf("%w: synced service is invalid: %v", storage.ErrInvalidArgument, err)
@@ -506,7 +542,7 @@ func decodeSyncedService(id contract.ServiceID, document []byte) (contract.Servi
 
 func localProxyRef(id contract.ServiceID) string { return "local://service-proxy/" + string(id) }
 
-func (store *Store) syncWritePolicy(ctx context.Context, localID string, document []byte) error {
+func (store *syncSession) syncWritePolicy(ctx context.Context, localID string, document []byte) error {
 	if localID != string(contract.DefaultPrivacyPolicyID) {
 		return fmt.Errorf("%w: this build stores only the fixed privacy policy", storage.ErrInvalidArgument)
 	}
@@ -555,12 +591,20 @@ func normalizeSyncedPolicy(document []byte) ([]byte, error) {
 // syncWritePricingConfig writes one service's price bindings. A price binding
 // with no service here is skipped: the merge drops a service and its pricing
 // together, so a row left over would be a reference to nothing.
-func (store *Store) syncWritePricingConfig(ctx context.Context, localID string, document []byte) error {
+func (store *syncSession) syncWritePricingConfig(ctx context.Context, localID string, document []byte) error {
 	encoded, err := normalizeSyncedPricingConfig(document)
 	if err != nil {
 		return err
 	}
-	if _, err := store.GetService(ctx, contract.ServiceID(localID)); err != nil {
+	if tx, ok := store.db.(*sql.Tx); ok {
+		exists, err := rowExistsTx(ctx, tx, "SELECT EXISTS(SELECT 1 FROM services WHERE id=?)", localID)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			return storage.ErrNotFound
+		}
+	} else if _, err := store.GetService(ctx, contract.ServiceID(localID)); err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
 			return nil
 		}
@@ -574,9 +618,7 @@ func (store *Store) syncWritePricingConfig(ctx context.Context, localID string, 
 	if unchanged {
 		return nil
 	}
-	if _, err := store.db.ExecContext(ctx, `INSERT INTO pricing_configs (service_id, document_json) VALUES (?, ?)
-ON CONFLICT(service_id) DO UPDATE SET document_json = excluded.document_json`,
-		localID, string(encoded)); err != nil {
+	if _, err := store.db.ExecContext(ctx, upsertServicePricing, string(encoded), localID); err != nil {
 		return fmt.Errorf("write synced pricing config: %w", err)
 	}
 	return nil
@@ -617,25 +659,17 @@ func normalizeSyncedPricingConfig(document []byte) ([]byte, error) {
 // merge has to be able to hold what the other devices hold, or the token would
 // be deleted from every device on the next run.
 func (store *Store) SyncWriteAccessToken(ctx context.Context, localID string, document, value []byte) (err error) {
-	id := contract.AccessTokenID(localID)
-	if err := id.Validate(); err != nil {
-		return fmt.Errorf("%w: %v", storage.ErrInvalidArgument, err)
-	}
-	if !validAccessTokenValue(string(value)) {
-		return fmt.Errorf("%w: access token value is not a canonical token", storage.ErrInvalidArgument)
-	}
-	synced, err := decodeSyncedAccessToken(document)
+	return store.syncSession().SyncWriteAccessToken(ctx, localID, document, value)
+}
+
+func (store *syncSession) SyncWriteAccessToken(ctx context.Context, localID string, document, value []byte) (err error) {
+	synced, err := validateSyncedToken(localID, document, value)
 	if err != nil {
 		return err
 	}
-	name, nameKey, err := normalizeAccessTokenName(synced.Name)
-	if err != nil {
-		return fmt.Errorf("%w: %v", storage.ErrInvalidArgument, err)
-	}
+	id := contract.AccessTokenID(localID)
 	source := storage.AccessTokenSource(synced.Source)
-	if !source.Valid() {
-		return fmt.Errorf("%w: access token source %q is unknown", storage.ErrInvalidArgument, synced.Source)
-	}
+	name := synced.Name
 	// A package that lost the stamp still names a token; the moment this device
 	// stored it is the only other time there is.
 	createdAt := synced.CreatedAt.UTC()
@@ -646,9 +680,6 @@ func (store *Store) SyncWriteAccessToken(ctx context.Context, localID string, do
 		Scope:      contract.AccessTokenServiceScope(synced.ServiceScope),
 		ServiceIDs: synced.ServiceIDs,
 	})
-	if err := services.Validate(); err != nil {
-		return fmt.Errorf("%w: access token providers: %v", storage.ErrInvalidArgument, err)
-	}
 	scope, serviceIDs, err := encodeAccessTokenServices(services)
 	if err != nil {
 		return err
@@ -662,55 +693,80 @@ func (store *Store) SyncWriteAccessToken(ctx context.Context, localID string, do
 		return nil
 	}
 
-	transaction, err := store.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin access token write: %w", err)
-	}
-	defer rollbackOnError(transaction, &err)
-	if name, nameKey, err = store.uniqueAccessTokenName(ctx, transaction, id, name); err != nil {
-		return err
-	}
-	// A digest cannot be held twice, so a value already stored under another id
-	// is the same token. Only the package's id can be the one two devices share,
-	// so the other row is the one that goes; the duplicate it leaves behind is
-	// resolved by the next merge.
-	if _, err = transaction.ExecContext(ctx,
-		`DELETE FROM local_access_tokens WHERE token_hash = ? AND id <> ?`, hash[:], id); err != nil {
-		return fmt.Errorf("drop duplicate access token: %w", err)
-	}
-	if _, err = transaction.ExecContext(ctx, `INSERT INTO local_access_tokens
+	return store.withTx(ctx, func(transaction *sql.Tx) error {
+		name, nameKey, err := store.uniqueAccessTokenName(ctx, transaction, id, name)
+		if err != nil {
+			return err
+		}
+		// A digest cannot be held twice, so a value already stored under another id
+		// is the same token. Only the package's id can be the one two devices share,
+		// so the other row is the one that goes; the duplicate it leaves behind is
+		// resolved by the next merge.
+		if _, err = transaction.ExecContext(ctx,
+			`DELETE FROM local_access_tokens WHERE token_hash = ? AND id <> ?`, hash[:], id); err != nil {
+			return fmt.Errorf("drop duplicate access token: %w", err)
+		}
+		if _, err = transaction.ExecContext(ctx, `INSERT INTO local_access_tokens
     (id, name, name_key, token_hash, token_hint, source, created_at, service_scope, service_ids_json)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
     name = excluded.name, name_key = excluded.name_key, token_hash = excluded.token_hash,
     token_hint = excluded.token_hint, source = excluded.source, created_at = excluded.created_at,
     service_scope = excluded.service_scope, service_ids_json = excluded.service_ids_json`,
-		id, name, nameKey, hash[:], accessTokenHint(string(value)), string(source),
-		createdAt.Format(time.RFC3339Nano), scope, serviceIDs,
-	); err != nil {
-		return fmt.Errorf("write synced access token: %w", err)
-	}
-	sealed, err := store.keys.sealColumn(accessTokenSecretsTable, string(id), value)
-	if err != nil {
-		return fmt.Errorf("seal synced access token: %w", err)
-	}
-	if _, err = transaction.ExecContext(ctx, `INSERT INTO local_access_token_secrets (token_id, token_value, sealed)
+			id, name, nameKey, hash[:], accessTokenHint(string(value)), string(source),
+			createdAt.Format(time.RFC3339Nano), scope, serviceIDs,
+		); err != nil {
+			return fmt.Errorf("write synced access token: %w", err)
+		}
+		sealed, err := store.keys.sealColumn(accessTokenSecretsTable, string(id), value)
+		if err != nil {
+			return fmt.Errorf("seal synced access token: %w", err)
+		}
+		if _, err = transaction.ExecContext(ctx, `INSERT INTO local_access_token_secrets (token_id, token_value, sealed)
 VALUES (?, ?, 1)
 ON CONFLICT(token_id) DO UPDATE SET token_value = excluded.token_value, sealed = 1`,
-		id, sealed,
-	); err != nil {
-		return fmt.Errorf("write synced access token secret: %w", err)
+			id, sealed,
+		); err != nil {
+			return fmt.Errorf("write synced access token secret: %w", err)
+		}
+		return nil
+	})
+}
+
+func validateSyncedToken(localID string, document, value []byte) (contract.AccessTokenDocument, error) {
+	id := contract.AccessTokenID(localID)
+	if err := id.Validate(); err != nil {
+		return contract.AccessTokenDocument{}, fmt.Errorf("%w: %v", storage.ErrInvalidArgument, err)
 	}
-	if err = transaction.Commit(); err != nil {
-		return fmt.Errorf("commit access token write: %w", err)
+	if !validAccessTokenValue(string(value)) {
+		return contract.AccessTokenDocument{}, fmt.Errorf("%w: access token value is not a canonical token", storage.ErrInvalidArgument)
 	}
-	return nil
+	synced, err := decodeSyncedAccessToken(document)
+	if err != nil {
+		return contract.AccessTokenDocument{}, err
+	}
+	synced.Name, _, err = normalizeAccessTokenName(synced.Name)
+	if err != nil {
+		return contract.AccessTokenDocument{}, fmt.Errorf("%w: %v", storage.ErrInvalidArgument, err)
+	}
+	source := storage.AccessTokenSource(synced.Source)
+	if !source.Valid() {
+		return contract.AccessTokenDocument{}, fmt.Errorf("%w: access token source %q is unknown", storage.ErrInvalidArgument, synced.Source)
+	}
+	services := normalAccessTokenServices(contract.AccessTokenServices{
+		Scope:      contract.AccessTokenServiceScope(synced.ServiceScope),
+		ServiceIDs: synced.ServiceIDs,
+	})
+	if err := services.Validate(); err != nil {
+		return contract.AccessTokenDocument{}, fmt.Errorf("%w: access token providers: %v", storage.ErrInvalidArgument, err)
+	}
+	return synced, nil
 }
 
 // accessTokenUnchanged reports whether a row already holds exactly this token.
 // Rewriting it would fire the change-log trigger, which would schedule a sync
 // for a change that never happened.
-func (store *Store) accessTokenUnchanged(
+func (store *syncSession) accessTokenUnchanged(
 	ctx context.Context,
 	id contract.AccessTokenID,
 	name string,

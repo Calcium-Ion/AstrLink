@@ -128,12 +128,20 @@ func TestServiceSignatures(t *testing.T) {
 				continue
 			}
 			if _, typ, ok := strings.Cut(arg, ":"); ok {
-				args = append(args, strings.TrimSpace(typ))
+				typ = strings.TrimSpace(typ)
+				// The service validates these string unions on receipt.
+				if strings.HasPrefix(m[3], "Connect.") {
+					switch typ {
+					case "ConnectMode", "ConnectRole", "ConnectRoutePreference", "BatchStrategyWire":
+						typ = "string"
+					}
+				}
+				args = append(args, typ)
 			}
 		}
 		signatures[m[3]] = "(" + strings.Join(args, ", ") + ") => " + m[2]
 	}
-	if len(signatures) != 166 {
+	if len(signatures) != 185 {
 		t.Fatalf("read %d method signatures", len(signatures))
 	}
 	for _, dir := range []string{"../..", "../host", "../ui", "../control", "../raw", "../updates"} {

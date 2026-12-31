@@ -9,6 +9,8 @@ import (
 
 // ChangeRecord is one configuration write the change-log trigger captured.
 type ChangeRecord struct {
+	// ID is the increasing local change-log sequence, independent of clocks.
+	ID        int64
 	Kind      string
 	EntityID  string
 	ChangedAt time.Time
@@ -87,6 +89,10 @@ type SyncLocalEntity struct {
 // those are handled explicitly rather than by renaming entities.
 type SyncStore interface {
 	ChangeLogStore
+	SyncRows
+	// WithConnectSync runs against one consistent snapshot. A write commits
+	// the merged configuration and its independent sealed baseline together.
+	WithConnectSync(ctx context.Context, readOnly bool, fn func(ConnectSyncTx) error) error
 	// SyncState returns the settings row, creating the default on first read.
 	SyncState(context.Context) (SyncStateRecord, error)
 	// UpdateSyncConfig replaces the settings.
@@ -113,15 +119,6 @@ type SyncStore interface {
 	// RetainTombstonesThrough advances how far deletions have propagated.
 	RetainTombstonesThrough(ctx context.Context, through time.Time) error
 
-	// PutTombstone records a deletion, newest wins.
-	PutTombstone(ctx context.Context, kind, syncID string, deletedAt time.Time) error
-	// Tombstones lists deletions newer than since, oldest first. A zero since
-	// returns every tombstone this device keeps.
-	Tombstones(ctx context.Context, since time.Time) ([]Tombstone, error)
-	// DeleteTombstone drops one deletion, once the entity is back on this
-	// device, so the package never says both that an entity is gone and that
-	// it is here.
-	DeleteTombstone(ctx context.Context, kind, syncID string) error
 	// DeleteTombstonesBefore drops tombstones older than cutoff, which ends
 	// their protection against resurrection.
 	DeleteTombstonesBefore(ctx context.Context, cutoff time.Time) error
@@ -149,7 +146,38 @@ type SyncStore interface {
 	// the AAD of table and key, so a credential copied from another device or
 	// onto a new service id opens here.
 	ImportCredential(ctx context.Context, table, key string, plaintext []byte) error
+}
 
+// ConnectSyncTx is valid only inside WithConnectSync. Its baseline keys are
+// separate from the WebDAV/S3 package and from one another.
+type ConnectSyncTx interface {
+	SyncRows
+	SyncState(context.Context) (SyncStateRecord, error)
+	SetConnectScope(context.Context, contract.SyncScope) error
+	ConnectBaseline(ctx context.Context, key string) ([]byte, error)
+	PutConnectBaseline(ctx context.Context, key string, payload []byte, revision int64) error
+	ResetConnectBaselines(context.Context) error
+	// ChangeLogHead is the last local write at transaction admission.
+	ChangeLogHead() int64
+	// ChangeCounts returns cumulative writes by kind, including those
+	// already consumed by the WebDAV/S3 scheduler.
+	ChangeCounts(ctx context.Context) (map[string]int, error)
+	ValidateSyncEntity(kind, id string, document, secret []byte) error
+	CheckServiceDeletion(ctx context.Context, id string, scope contract.SyncScope) error
+}
+
+// SyncRows is the shared read and apply surface for a store or a transaction.
+type SyncRows interface {
+	ChangesSince(context.Context, time.Time) ([]ChangeRecord, error)
+	// PutTombstone records a deletion, newest wins.
+	PutTombstone(ctx context.Context, kind, syncID string, deletedAt time.Time) error
+	// Tombstones lists deletions newer than since, oldest first. A zero since
+	// returns every tombstone this device keeps.
+	Tombstones(ctx context.Context, since time.Time) ([]Tombstone, error)
+	// DeleteTombstone drops one deletion, once the entity is back on this
+	// device, so the package never says both that an entity is gone and that
+	// it is here.
+	DeleteTombstone(ctx context.Context, kind, syncID string) error
 	// SyncEntities returns every row of one kind this device holds, with the
 	// credential plaintext for a credential kind. It is the local half of a
 	// package.

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -113,23 +112,24 @@ type ReleaseInfo struct {
 
 // UpdateSnapshot is the update state About shows (app-update-status).
 type UpdateSnapshot struct {
-	Revision         uint64                  `json:"revision"`
-	CurrentVersion   string                  `json:"current_version"`
-	LatestVersion    *string                 `json:"latest_version"`
-	Platform         string                  `json:"platform"`
-	Arch             string                  `json:"arch"`
-	InstallSupported bool                    `json:"install_supported"`
-	Configured       bool                    `json:"configured"`
-	Development      bool                    `json:"development"`
-	Preferences      prefs.UpdatePreferences `json:"preferences"`
-	Phase            UpdatePhase             `json:"phase"`
-	Release          *ReleaseInfo            `json:"release"`
-	DownloadedBytes  int64                   `json:"downloaded_bytes"`
-	TotalBytes       *int64                  `json:"total_bytes"`
-	DownloadSource   *DownloadSource         `json:"download_source"`
-	LastCheckedAt    *string                 `json:"last_checked_at"`
-	ErrorCode        *string                 `json:"error_code"`
-	ErrorDetail      *string                 `json:"error_detail"`
+	InstallCapability InstallCapability       `json:"install_capability"`
+	Revision          uint64                  `json:"revision"`
+	CurrentVersion    string                  `json:"current_version"`
+	LatestVersion     *string                 `json:"latest_version"`
+	Platform          string                  `json:"platform"`
+	Arch              string                  `json:"arch"`
+	InstallSupported  bool                    `json:"install_supported"`
+	Configured        bool                    `json:"configured"`
+	Development       bool                    `json:"development"`
+	Preferences       prefs.UpdatePreferences `json:"preferences"`
+	Phase             UpdatePhase             `json:"phase"`
+	Release           *ReleaseInfo            `json:"release"`
+	DownloadedBytes   int64                   `json:"downloaded_bytes"`
+	TotalBytes        *int64                  `json:"total_bytes"`
+	DownloadSource    *DownloadSource         `json:"download_source"`
+	LastCheckedAt     *string                 `json:"last_checked_at"`
+	ErrorCode         *string                 `json:"error_code"`
+	ErrorDetail       *string                 `json:"error_detail"`
 	// RetryAt is when GitHub accepts the next check after a rate limit.
 	RetryAt *string `json:"retry_at"`
 }
@@ -162,6 +162,7 @@ type Core interface {
 	// BeginUpdate keeps Core from starting until release.
 	BeginUpdate() (release func(), running bool, err error)
 	StopAndWait(ctx context.Context) error
+	StopDrained(ctx context.Context, leaseID string) error
 	// WaitForProcessTreeExit waits until the helpers of stopped Cores have
 	// exited too, which may still hold files the installer replaces.
 	WaitForProcessTreeExit(ctx context.Context, timeout time.Duration) error
@@ -174,6 +175,16 @@ const helperExitTimeout = 10 * time.Second
 
 // Config is what a Manager works with.
 type Config struct {
+	// StateDir keeps the pending marker and terminal receipt apart from
+	// downloaded archives. The desktop supplies its instance config path.
+	StateDir        string
+	Drain           DrainClient
+	CoreStopped     func() bool
+	HasUnsavedEdits func() bool
+	// LockEditors disables input until the installer takes over or the attempt fails.
+	LockEditors  func(context.Context) (release func(), ok bool)
+	ProbeInstall func() InstallCapability
+	Wait         func(context.Context, time.Duration) error
 	// CurrentVersion is the running app's version; Platform and Arch name
 	// the system as About shows it (macos, aarch64); Target is the
 	// manifest's platform (darwin-arm64).
@@ -228,17 +239,16 @@ type announcement struct{ kind, version string }
 
 // Manager checks for, downloads and installs app updates.
 type Manager struct {
-	cfg   Config
-	key   ed25519.PublicKey
-	cache cache
+	coordinator Coordinator
+	cfg         Config
+	key         ed25519.PublicKey
+	cache       cache
 	// appImage is the AppImage file the app runs from, "" otherwise: its
 	// update is the release's AppImage, which replaces the file.
 	appImage string
 	// deb is set when the Debian package installed the app: its update is
 	// the release's package, which apt installs.
 	deb bool
-	// operation is held by the check, download or install that runs.
-	operation chan struct{}
 	// wake asks the scheduler to read its deadline again.
 	wake chan struct{}
 
@@ -278,11 +288,10 @@ func NewManager(cfg Config) *Manager {
 		cfg.Updater = u
 	}
 	m := &Manager{
-		cfg:       cfg,
-		cache:     cache{dir: cfg.CacheDir},
-		operation: make(chan struct{}, 1),
-		wake:      make(chan struct{}, 1),
-		schedule:  newSchedule(cfg.Now()),
+		cfg:      cfg,
+		cache:    cache{dir: cfg.CacheDir},
+		wake:     make(chan struct{}, 1),
+		schedule: newSchedule(cfg.Now()),
 	}
 	if key, err := parsePublicKey(cfg.PublicKey); err == nil {
 		m.key = key
@@ -292,16 +301,18 @@ func NewManager(cfg Config) *Manager {
 	} else {
 		m.deb = debInstalled()
 	}
+	m.coordinator.manager = m
 	m.generationCtx, m.cancelGeneration = context.WithCancel(context.Background())
 	m.snapshot = UpdateSnapshot{
-		CurrentVersion:   cfg.CurrentVersion,
-		Platform:         cfg.Platform,
-		Arch:             cfg.Arch,
-		InstallSupported: cfg.InstallSupported,
-		Configured:       m.key != nil,
-		Development:      cfg.Development,
-		Preferences:      cfg.Preferences().Updates,
-		Phase:            PhaseIdle,
+		InstallCapability: m.capability(),
+		CurrentVersion:    cfg.CurrentVersion,
+		Platform:          cfg.Platform,
+		Arch:              cfg.Arch,
+		InstallSupported:  cfg.InstallSupported,
+		Configured:        m.key != nil,
+		Development:       cfg.Development,
+		Preferences:       cfg.Preferences().Updates,
+		Phase:             PhaseIdle,
 	}
 	return m
 }
@@ -370,18 +381,6 @@ func (m *Manager) fail(generation uint64, err error) {
 		m.snapshot.ErrorDetail = text(detail)
 	})
 }
-
-// tryOperation takes the operation lock, or reports one running.
-func (m *Manager) tryOperation() error {
-	select {
-	case m.operation <- struct{}{}:
-		return nil
-	default:
-		return errors.New("An update operation is already running")
-	}
-}
-
-func (m *Manager) endOperation() { <-m.operation }
 
 // operationContext ends with parent or when the generation it started in
 // is abandoned.
@@ -491,17 +490,16 @@ func (m *Manager) Run(ctx context.Context) {
 		delay, on := m.automaticCheckDelay()
 		switch {
 		case on && delay <= 0:
-			// A manual operation may finish or preferences may change while
-			// waiting; read the deadline again before checking.
-			select {
-			case m.operation <- struct{}{}:
-			case <-ctx.Done():
+			if _, err := m.coordinator.run(ctx, SourceLocalAuto, "", true); errors.Is(err, errBusy) {
+				select {
+				case <-m.wake:
+				case <-ctx.Done():
+					return
+				}
+			}
+			if ctx.Err() != nil {
 				return
 			}
-			if delay, on := m.automaticCheckDelay(); on && delay <= 0 {
-				m.checkLocked(ctx)
-			}
-			m.endOperation()
 		case on:
 			timer := time.NewTimer(min(delay, schedulerWake))
 			select {
@@ -538,14 +536,21 @@ func (m *Manager) scheduleNextCheck(generation uint64) {
 // Check looks for an update now, and downloads it when automatic downloads
 // are on.
 func (m *Manager) Check(ctx context.Context) (UpdateSnapshot, error) {
-	if err := m.tryOperation(); err != nil {
+	op, err := m.coordinator.begin(ctx, SourceManual, "")
+	if err != nil {
 		return UpdateSnapshot{}, err
 	}
-	defer m.endOperation()
-	return m.checkLocked(ctx), nil
+	m.coordinator.Plan()
+	s := m.checkLocked(op.ctx)
+	m.coordinator.finish(op, s)
+	return s, nil
 }
 
 func (m *Manager) checkLocked(parent context.Context) UpdateSnapshot {
+	return m.checkRelease(parent, nil)
+}
+
+func (m *Manager) checkRelease(parent context.Context, exact *githubRelease) UpdateSnapshot {
 	m.mu.Lock()
 	generation, generationCtx := m.generation, m.generationCtx
 	limited := m.retryAfter.After(m.now())
@@ -563,9 +568,14 @@ func (m *Manager) checkLocked(parent context.Context) UpdateSnapshot {
 		m.snapshot.RetryAt = nil
 	})
 	ctx, cancel := m.operationContext(parent, generationCtx)
-	err := m.checkInner(ctx, generation)
+	err := m.checkInner(ctx, generation, exact)
 	cancel()
 	if generationCtx.Err() != nil || parent.Err() != nil {
+		m.publish(func() {
+			if m.generation == generation && m.snapshot.Phase == PhaseChecking {
+				m.snapshot.Phase = PhaseIdle
+			}
+		})
 		return m.Snapshot()
 	}
 	if err != nil {
@@ -590,7 +600,7 @@ func (m *Manager) manifestName() string {
 	return "update-" + m.cfg.Target + ".json"
 }
 
-func (m *Manager) checkInner(ctx context.Context, generation uint64) error {
+func (m *Manager) checkInner(ctx context.Context, generation uint64, exact *githubRelease) error {
 	values := m.cfg.Preferences()
 	look := lookup{
 		follow:       m.httpClient(values.UseSystemProxy, true, checkTimeout),
@@ -604,6 +614,9 @@ func (m *Manager) checkInner(ctx context.Context, generation uint64) error {
 	var releases []githubRelease
 	var err error
 	switch {
+	case exact != nil:
+		preview = true
+		releases = []githubRelease{*exact}
 	case mirror:
 		releases, err = look.fetchReleaseList(ctx, mirrorReleaseAPI)
 	case preview:
@@ -664,27 +677,7 @@ func (m *Manager) checkInner(ctx context.Context, generation uint64) error {
 		return nil
 	}
 
-	body := selected.manifest
-	if body == nil || mirror {
-		var asset *releaseAsset
-		for i, a := range selected.Assets {
-			if a.Name == m.manifestName() && githubAsset(a.BrowserDownloadURL, selected.TagName) {
-				asset = &selected.Assets[i]
-				break
-			}
-		}
-		if asset == nil {
-			return failure("missing_artifact", "Release has no %s update manifest", m.manifestName())
-		}
-		endpoint := asset.BrowserDownloadURL
-		if mirror {
-			endpoint = downloadSite + "/releases/download/" + encodeComponent(selected.TagName) + "/" + m.manifestName()
-		}
-		if body, err = m.fetchManifest(ctx, look, endpoint); err != nil {
-			return err
-		}
-	}
-	update, err := parseManifest(body, selected.TagName, version)
+	body, update, err := m.releaseManifest(ctx, look, selected, version, mirror)
 	if err != nil {
 		return err
 	}
@@ -693,7 +686,7 @@ func (m *Manager) checkInner(ctx context.Context, generation uint64) error {
 	case m.appImage != "":
 		// The AppImage is always installed whole.
 		update.Deltas = nil
-		installer = appImageInstaller{target: m.appImage, file: update.firstFile(m.cfg.CurrentVersion), key: m.key, open: m.openPackage}
+		installer = &stagedImage{appImageInstaller: appImageInstaller{target: m.appImage, file: update.firstFile(m.cfg.CurrentVersion), key: m.key, open: m.openPackage}}
 	case m.deb:
 		// So is the Debian package.
 		update.Deltas = nil
@@ -775,6 +768,7 @@ func (m *Manager) openPackage(ctx context.Context, url string) (io.ReadCloser, e
 	client := m.httpClient(values.UseSystemProxy, true, downloadTimeout)
 	if url == p.manifest.URL && url != p.file.URL {
 		full := packageFile{p.manifest.URL, p.manifest.Size, p.manifest.Signature}
+		m.coordinator.packagePhase("downloading")
 		if err := m.fetchPackage(ctx, generation, client, candidate, full); err != nil {
 			return nil, err
 		}
@@ -813,16 +807,18 @@ func (m *Manager) download(ctx context.Context, override *DownloadSource) (Updat
 	if override != nil && *override != SourceGitHub && *override != SourceDownloadSite {
 		return UpdateSnapshot{}, errors.New("Unknown update download source")
 	}
-	if err := m.tryOperation(); err != nil {
+	op, err := m.coordinator.begin(ctx, SourceManual, "")
+	if err != nil {
 		return UpdateSnapshot{}, err
 	}
-	defer m.endOperation()
 	m.mu.Lock()
 	generation := m.generation
 	m.mu.Unlock()
-	m.downloadLocked(ctx, generation, override)
+	m.downloadLocked(op.ctx, generation, override)
 	m.scheduleNextCheck(generation)
-	return m.Snapshot(), nil
+	s := m.Snapshot()
+	m.coordinator.finish(op, s)
+	return s, nil
 }
 
 func (s *UpdateSnapshot) ready(size int64) {
@@ -848,9 +844,13 @@ func (m *Manager) downloadLocked(parent context.Context, generation uint64, over
 			}
 		}
 	}
+	ready := same(func() {
+		p.sourceOverride = override
+		m.snapshot.ready(p.file.Size)
+	})
 	// Retry after a shutdown or installation failure also works offline.
 	if m.cache.verified(p.file, m.key) == nil {
-		m.publish(same(func() { m.snapshot.ready(p.file.Size) }))
+		m.publish(ready)
 		return
 	}
 	values := m.cfg.Preferences()
@@ -861,6 +861,7 @@ func (m *Manager) downloadLocked(parent context.Context, generation uint64, over
 		return
 	}
 	source := DownloadSource(candidateSource(candidate))
+	m.coordinator.packagePhase("downloading")
 	m.publish(same(func() {
 		m.snapshot.Phase = PhaseDownloading
 		m.snapshot.DownloadedBytes = 0
@@ -876,6 +877,7 @@ func (m *Manager) downloadLocked(parent context.Context, generation uint64, over
 		// A bad or missing delta must not strand automatic downloads.
 		full := packageFile{p.manifest.URL, p.manifest.Size, p.manifest.Signature}
 		if raw, ok := downloadCandidate(full.URL, p.tag, mirror); ok {
+			m.coordinator.packagePhase("downloading")
 			err = m.fetchPackage(ctx, generation, client, raw, full)
 		}
 	}
@@ -895,10 +897,7 @@ func (m *Manager) downloadLocked(parent context.Context, generation uint64, over
 		m.fail(generation, err)
 		return
 	}
-	m.publish(same(func() {
-		p.sourceOverride = override
-		m.snapshot.ready(p.file.Size)
-	}))
+	m.publish(ready)
 }
 
 // fetchPackage downloads f from url into the cache and checks its size and
@@ -948,6 +947,7 @@ func (m *Manager) fetchPackage(ctx context.Context, generation uint64, client *h
 	if err != nil {
 		return failure("download", "%v", err)
 	}
+	m.coordinator.packagePhase("verifying")
 	if n > f.Size {
 		return failure("verification", "Update package is larger than its manifest says")
 	}
@@ -986,85 +986,18 @@ func (p progressWriter) Write(b []byte) (int, error) {
 // Install prepares the verified update, stops Core and starts the new
 // version. When installing fails, Core starts again if it ran.
 func (m *Manager) Install(ctx context.Context) (UpdateSnapshot, error) {
-	if err := m.tryOperation(); err != nil {
+	op, err := m.coordinator.begin(ctx, SourceManual, "")
+	if err != nil {
 		return UpdateSnapshot{}, err
 	}
-	defer m.endOperation()
-	m.mu.Lock()
-	if m.snapshot.Development || m.snapshot.Phase != PhaseReady {
-		m.mu.Unlock()
-		return UpdateSnapshot{}, errors.New("No verified update is ready to install")
-	}
-	p := m.pending
-	if p == nil {
-		m.mu.Unlock()
-		return UpdateSnapshot{}, errors.New("No pending update")
-	}
-	m.snapshot.Phase = PhaseInstalling
-	generation := m.generation
-	m.mu.Unlock()
-	m.publish(func() {})
-	if err := m.cache.verified(p.file, m.key); err != nil {
-		_ = os.Remove(m.cache.path(p.file))
-		m.fail(generation, failure("verification", "%v", err))
-		return m.Snapshot(), nil
-	}
-	if prep, ok := p.installer.(preparer); ok {
-		defer prep.Discard()
-		err := prep.Prepare(ctx)
-		if ctx.Err() != nil {
-			m.publish(func() { m.snapshot.ready(p.file.Size) })
-			return m.Snapshot(), nil
-		}
-		if err != nil {
-			m.fail(generation, failure("install", "%v", err))
-			return m.Snapshot(), nil
-		}
-	}
-	// Once shutdown starts, finish even if the requesting page goes away.
-	ctx = context.WithoutCancel(ctx)
-	release, running, err := m.cfg.Core.BeginUpdate()
+	m.coordinator.Plan()
+	s, err := m.installLocked(op)
 	if err != nil {
-		m.fail(generation, failure("shutdown", "%v", err))
-		return m.Snapshot(), nil
+		m.coordinator.complete(op, "failed", "not_ready")
+	} else {
+		m.coordinator.finish(op, s)
 	}
-	if err := m.cfg.Core.StopAndWait(ctx); err != nil {
-		release()
-		m.fail(generation, failure("shutdown", "%v", err))
-		return m.Snapshot(), nil
-	}
-	// The installer waits for files still in use itself, so a helper that
-	// outlives the wait is only logged.
-	if err := m.cfg.Core.WaitForProcessTreeExit(ctx, helperExitTimeout); err != nil {
-		log.Printf("astrlink: installing the update before the gateway fully exited: %v", err)
-	}
-	err = p.installer.Install(ctx, nil)
-	if err == nil && m.appImage != "" && m.cfg.RelaunchAppImage == nil {
-		err = restartAfterExit(m.appImage, relaunchArgs(os.Args[1:]))
-	}
-	if err != nil {
-		release()
-		detail := err.Error()
-		if running {
-			if err := m.cfg.Core.Start(); err != nil {
-				detail += "; gateway recovery failed: " + err.Error()
-			}
-		}
-		if errors.Is(err, errDebNotAuthorized) {
-			// Dismissed: the update stays ready to install.
-			m.publish(func() {
-				if m.generation == generation {
-					m.snapshot.Phase = PhaseReady
-				}
-			})
-			return m.Snapshot(), nil
-		}
-		m.fail(generation, failure("install", "%s", detail))
-		return m.Snapshot(), nil
-	}
-	m.cache.clear()
-	m.restart(p.installer)
-	return m.Snapshot(), nil
+	return s, err
 }
 
 // Core stays stopped. A detached installer already owns the next launch.
@@ -1103,4 +1036,34 @@ func ParsePreferences(input json.RawMessage) (prefs.UpdatePreferences, error) {
 		return prefs.UpdatePreferences{}, err
 	}
 	return values, nil
+}
+
+func (m *Manager) releaseManifest(ctx context.Context, look lookup, selected *githubRelease, version semVersion, mirror bool) ([]byte, manifest, error) {
+	var err error
+	body := selected.manifest
+	if body == nil {
+		var asset *releaseAsset
+		for i, a := range selected.Assets {
+			if a.Name == m.manifestName() && githubAsset(a.BrowserDownloadURL, selected.TagName) {
+				asset = &selected.Assets[i]
+				break
+			}
+		}
+		if asset == nil {
+			return nil, manifest{}, failure("missing_artifact", "Release has no %s update manifest", m.manifestName())
+		}
+		endpoint := asset.BrowserDownloadURL
+		if mirror {
+			endpoint = downloadSite + "/releases/download/" + encodeComponent(selected.TagName) + "/" + m.manifestName()
+		}
+		if body, err = m.fetchManifest(ctx, look, endpoint); err != nil {
+			return nil, manifest{}, err
+		}
+	}
+	update, err := parseManifest(body, selected.TagName, version)
+	if err != nil {
+		return nil, manifest{}, err
+	}
+
+	return body, update, nil
 }

@@ -710,9 +710,16 @@ describe("PluginManager", () => {
     container.remove();
   });
 
+  const onDirtyChange = vi.fn();
   async function render() {
     await act(async () => {
-      reactRoot.render(<PluginManager coreSessionKey="session-1" isReady />);
+      reactRoot.render(
+        <PluginManager
+          coreSessionKey="session-1"
+          isReady
+          onDirtyChange={onDirtyChange}
+        />,
+      );
     });
   }
 
@@ -1502,7 +1509,9 @@ describe("PluginManager", () => {
     await type(control<HTMLInputElement>("原子记忆"), "6");
     await click(control<HTMLButtonElement>("没有项目时询问"));
     expect(document.body.textContent).toContain("有改动未保存");
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true);
     await click(button("保存"));
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false);
     // Untouched defaults stay out; the consented server keeps its consent.
     expect(bridgeMocks.updatePlugin).toHaveBeenCalledWith("powercontext", {
       config: {

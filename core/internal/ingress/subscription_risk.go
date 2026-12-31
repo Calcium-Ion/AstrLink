@@ -436,7 +436,11 @@ func (handler *Handler) applySubscriptionRisk(
 	if !ok || token == "" {
 		return
 	}
+	if !handler.admission.Begin() {
+		return
+	}
 	go func() {
+		defer handler.admission.End()
 		refreshCtx, cancel := context.WithTimeout(detached, subscriptionRefreshTimeout)
 		defer cancel()
 		if err := reporter.RefreshRejectedSubscriptionToken(refreshCtx, id, token); err != nil {

@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 
+import { defaultSyncConfig } from "./sync-model";
 import { defaultUpdatePreferences } from "./update-model";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -296,6 +297,34 @@ describe("SettingsCenter", () => {
     expect(container.textContent).toContain("无法加载设置");
     expect(container.textContent).toContain(message);
     expect(container.textContent).not.toContain("正在读取桌面与系统设置");
+  });
+
+  it("opens directly on Sync & backup and passes through the device shortcut", async () => {
+    const onOpenConnect = vi.fn();
+    const sync = defaultSyncConfig();
+    sync.remote.kind = "connect";
+    bridge.getSyncConfig.mockResolvedValue(sync);
+    bridge.getSyncStatus.mockResolvedValue({ force_push_armed: false });
+    await render({ initialTab: "sync", onOpenConnect });
+    expect(
+      container.querySelector("[role=tab][aria-selected=true]")?.textContent,
+    ).toBe("同步与备份");
+    await act(async () => buttonNamed("管理我的设备")!.click());
+    expect(onOpenConnect).toHaveBeenCalledTimes(1);
+  });
+
+  it("follows a new tab destination without remounting settings", async () => {
+    bridge.getSyncConfig.mockResolvedValue(defaultSyncConfig());
+    bridge.getSyncStatus.mockResolvedValue({ force_push_armed: false });
+    await render({ initialTab: "general" });
+    await render({ initialTab: "sync" });
+    expect(
+      container.querySelector("[role=tab][aria-selected=true]")?.textContent,
+    ).toBe("同步与备份");
+    await render({ initialTab: "general" });
+    expect(
+      container.querySelector("[role=tab][aria-selected=true]")?.textContent,
+    ).toBe("常规");
   });
 
   it("keeps window settings in General and the gateway in its own tab", async () => {

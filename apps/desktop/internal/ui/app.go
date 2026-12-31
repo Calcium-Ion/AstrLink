@@ -32,13 +32,14 @@ const mac = runtime.GOOS == "darwin"
 // approval window, and answers a second launch, links and the session
 // lock.
 type App struct {
-	h           *host.Host
-	startup     Startup
-	reclaim     *Reclaim
-	tray        *trayController
-	quotaHotkey quotaHotkey
-	inspectors  inspectorRegistry
-	rates       atomic.Pointer[currency.Rates]
+	h            *host.Host
+	startup      Startup
+	reclaim      *Reclaim
+	probeWindows func(context.Context) bool
+	tray         *trayController
+	quotaHotkey  quotaHotkey
+	inspectors   inspectorRegistry
+	rates        atomic.Pointer[currency.Rates]
 	// toys is the desktop pet, once the host started.
 	toys atomic.Pointer[toys.Runtime]
 
@@ -75,6 +76,7 @@ func New(h *host.Host) *App {
 	}
 	current.Store(a)
 	a.reclaim = NewReclaim(a.lookup)
+	a.probeWindows = shell.WebViewsReadyForUpdate
 	a.tray = newTray(a)
 	a.legacyStorage = sync.OnceValue(func() string { return legacyStorageScript(readLegacyStorage(h.Instance().Identifier())) })
 	h.OnMainWindowPreload(a.legacyStorage)

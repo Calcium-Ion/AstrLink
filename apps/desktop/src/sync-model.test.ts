@@ -36,6 +36,24 @@ const storedConfig = {
 };
 
 describe("sync configuration read model", () => {
+  it("round-trips an empty Connect trigger as manual and keeps other backends strict", () => {
+    const wire = {
+      ...storedConfig,
+      trigger: { mode: "" },
+      remote: { kind: "connect" },
+      remote_password_set: false,
+    };
+    const config = parseSyncConfig(wire);
+    expect(config.trigger.mode).toBe("manual");
+    expect(syncConfigIssue(config)).toBeNull();
+    const payload = syncConfigPayload(config);
+    expect(parseSyncConfig({ ...wire, ...(payload as object) })).toEqual(
+      config,
+    );
+    expect(() =>
+      parseSyncConfig({ ...storedConfig, trigger: { mode: "" } }),
+    ).toThrow("unknown trigger");
+  });
   it("parses a stored configuration and fills the omitted fields", () => {
     expect(parseSyncConfig(storedConfig)).toEqual({
       enabled: true,

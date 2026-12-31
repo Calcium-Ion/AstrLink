@@ -39,19 +39,33 @@ const WorkspaceSnapshots = createContext<Record<
   Map<string, unknown>
 > | null>(null);
 
+// Revalidate mounted readers without replacing their session caches or drafts.
+const ConnectSyncRefreshKey = createContext(0);
+export function useConnectSyncRefreshKey() {
+  return useContext(ConnectSyncRefreshKey);
+}
+
 /** Keep display data across page mounts, never drafts, secrets or live effects. */
 export function WorkspaceSnapshotProvider({
   sessionKey,
+  connectSyncRefreshKey = 0,
   children,
 }: {
   sessionKey: string | null;
+  connectSyncRefreshKey?: number;
   children: ReactNode;
 }) {
   // A new Core session must not inherit records or ETags from the old one.
   const desktop = useMemo(() => new Map<string, unknown>(), []);
   const core = useMemo(() => new Map<string, unknown>(), [sessionKey]);
   const snapshots = useMemo(() => ({ desktop, core }), [desktop, core]);
-  return <WorkspaceSnapshots value={snapshots}>{children}</WorkspaceSnapshots>;
+  return (
+    <WorkspaceSnapshots value={snapshots}>
+      <ConnectSyncRefreshKey value={connectSyncRefreshKey}>
+        {children}
+      </ConnectSyncRefreshKey>
+    </WorkspaceSnapshots>
+  );
 }
 
 export function useWorkspaceSnapshot<T>(

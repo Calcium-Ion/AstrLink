@@ -369,7 +369,8 @@
     "gateway": "Gateway",
     "gatewayStatus": "Gateway {{status}}",
     "about": "About",
-    "plugins": "Plugins"
+    "plugins": "Plugins",
+    "devices": "My Devices"
   },
   "chrome": {
     "bar": "Window controls",
@@ -596,7 +597,8 @@
       "remoteKind": "Storage type",
       "remoteKinds": {
         "webdav": "WebDAV",
-        "s3": "S3-compatible"
+        "s3": "S3-compatible",
+        "connect": "AstrLink Connect (recommended)"
       },
       "remoteKindHints": {
         "webdav": "Nextcloud, Synology or any WebDAV server",
@@ -650,7 +652,7 @@
         "services": "Providers",
         "servicesHint": "Names, endpoints, models, redirects and failure policy",
         "credentials": "Credentials",
-        "credentialsHint": "API keys and proxy passwords, sealed in the package",
+        "credentialsHint": "API keys and proxy passwords (encrypted); subscription logins (such as Codex or Claude) stay local and require signing in on each device",
         "policies": "Privacy policy",
         "policiesHint": "Redaction and request-body policy",
         "pricing": "Pricing",
@@ -5569,6 +5571,13 @@
     "check": "Check for updates",
     "auto_check": "Check automatically",
     "auto_download": "Download automatically",
+    "idle_auto_update": "Install when idle",
+    "idleHint": {
+      "unattended": "Downloads and installs after 60 seconds of inactivity, then restarts AstrLink. Unsaved edits pause installation.",
+      "local_auth_required": "This installation needs local administrator approval. Install manually from About.",
+      "manual_only": "Automatic installation is unavailable for this build or installation. Update manually.",
+      "checks_off": "Turn on automatic checks to install updates when idle."
+    },
     "officialMirror": "Use the official mirror",
     "useOfficialMirror": "Switch to the official mirror",
     "retryWithSource": {
@@ -5642,7 +5651,7 @@
     },
     "preferenceHint": {
       "auto_check": "Check for new versions regularly while the app is open.",
-      "auto_download": "Download new versions automatically. You decide when to install.",
+      "auto_download": "Download new versions automatically.",
       "official_mirror": "Check for and download updates through AstrLink's official download site, unaffected by GitHub's access limits. Installers are still verified with the built-in signing key."
     },
     "downloadSource": {
@@ -7615,6 +7624,260 @@
       "tps": "TPS",
       "ttft": "TTFT",
       "tokens": "Tokens"
+    }
+  },
+  "connect": {
+    "settings": {
+      "title": "Sync settings across your devices",
+      "hint": "Once paired, devices automatically encrypt and sync settings without a separate passphrase. Choose what to sync and how to connect in My Devices.",
+      "manage": "Manage my devices",
+      "link": "Settings → Sync & backup",
+      "use": "Use Connect for sync",
+      "switchBody": "This will replace the current sync backend and use this device’s group sync scope. You may need to reenter connection details if you switch back to WebDAV or S3."
+    },
+    "unavailable": "Connect is unavailable in this build.",
+    "failed": "Couldn’t complete the action. Check the device status and try again.",
+    "start": {
+      "title": "Connect your devices",
+      "intro": "Sync settings and manage updates across your devices without an account.",
+      "mode": "Connection mode",
+      "official": "Use the official relay",
+      "officialHint": "Connect across networks and sync while devices are offline. All settings are end-to-end encrypted. The relay can see IP addresses, timing and data sizes.",
+      "direct": "Direct connections only",
+      "directHint": "Use only LAN or Tailscale. No connections to the official relay. Devices must be online at the same time.",
+      "enable": "Enable AstrLink Connect",
+      "join": "Join with a pairing link",
+      "keystoreHint": "Device keys are kept in local secure storage. Your OS may ask for permission on first setup or after unlocking.",
+      "custom": "Use the configured relay"
+    },
+    "locked": "Unlock the system keychain to resume Connect.",
+    "forgetPending": "Pairing cleanup is pending. Retry clearing the pairing when the local Core is available.",
+    "reviewRequired": "Possible database rollback. Review this group locally.",
+    "paused": "Remote actions paused",
+    "resume": "Resume",
+    "summary": "{{online}}/{{total}} online · {{network}}",
+    "mailboxOn": "Offline sync on",
+    "mailboxOff": "Online-only sync",
+    "direct": "Direct only",
+    "syncAll": "Sync all",
+    "batch": {
+      "button": "Update devices ({{count}})",
+      "title": "Update devices",
+      "hint": "This update won’t change device channels or downgrade any device.",
+      "strategy": "Version strategy",
+      "native": "Device channel",
+      "match": "Match this device",
+      "stable": "Latest stable",
+      "preview": "Latest preview",
+      "warning": "Preview builds may be unstable. Try one on a development device first.",
+      "queue": "Install when offline devices reconnect and become idle",
+      "start": "Start update ({{count}})",
+      "sent": "Update requested",
+      "local_auth_required": "Local authorization required",
+      "manual_only": "Manual installation only",
+      "disallowed": "Group updates disabled",
+      "up_to_date": "Up to date",
+      "active": "Update in progress",
+      "skipped": "This version can’t be installed",
+      "failed": "Couldn’t start the update on {{count}} devices.",
+      "failed_one": "Couldn’t start the update on {{count}} device."
+    },
+    "add": "Add device",
+    "tabs": {
+      "devices": "Devices",
+      "network": "Sync & network",
+      "activity": "Activity"
+    },
+    "filter": "Filter devices",
+    "online": "Online",
+    "offline": "Offline",
+    "updatable": "Updatable",
+    "local": "This device",
+    "search": "Search devices",
+    "pending": "Pending sync",
+    "revision": "Configuration version v{{revision}}",
+    "fingerprint": "Full fingerprint",
+    "version": "Version & updates",
+    "channel": {
+      "stable": "Stable",
+      "preview": "Preview"
+    },
+    "update": "Update device",
+    "allowUpdates": "Allow updates from the group",
+    "idleUpdates": "Auto-update when idle",
+    "busy": "Active requests · {{count}}. Installation will wait until the device is idle.",
+    "cancelUpdate": "Cancel update",
+    "sync": "Settings sync",
+    "role": {
+      "primary": "Primary",
+      "follower": "Secondary / dev",
+      "restricted": "Work / temporary",
+      "primaryHint": "Two-way sync",
+      "followerHint": "Pull only",
+      "restrictedHint": "Skip secrets"
+    },
+    "badge": {
+      "primary": "Primary",
+      "follower": "Dev",
+      "restricted": "Work / temp"
+    },
+    "needsServices": "Enable providers to sync credentials and pricing.",
+    "credentialsOauthHint": "Syncs API keys and proxy passwords; subscription accounts require signing in on each device",
+    "sensitive": "Sensitive",
+    "confirmWrite": "Confirm on this device before applying changes",
+    "routes": "Connection routes",
+    "route": {
+      "lan": "LAN",
+      "tailscale": "Tailscale",
+      "relay": "Relay",
+      "unavailable": "Unavailable",
+      "active": "Active",
+      "auto": "Use automatic selection"
+    },
+    "recent": "Recent activity",
+    "category": {
+      "sync": "Settings sync",
+      "update": "Updates",
+      "member": "Members & routes"
+    },
+    "noActivity": "No activity yet",
+    "remove": "Remove device",
+    "removeBody": "Removing “{{name}}” automatically changes the group key. This device will no longer receive new settings. If you lost it, replace any synced API keys with your providers.",
+    "policy": "Sync policy",
+    "autoSync": "Sync automatically after saving",
+    "mailbox": "Offline auto-sync",
+    "needsRelay": "Requires the relay",
+    "lan": "Direct LAN connection",
+    "relay": "Encrypted relay",
+    "relayUnavailable": "Cannot reach the relay. Check the relay URL, network and proxy settings, then retry.",
+    "rateLimited": "Too many relay requests. Try again later.",
+    "roomTaken": "This relay room is already in use. Generate a new pairing link.",
+    "relayType": "Relay service",
+    "official": "Official relay",
+    "custom": "Custom relay",
+    "selfHostGuide": "How to self-host a relay",
+    "relayUrl": "Relay URL",
+    "invalidRelay": "Enter a wss:// host and optional port. Omit paths, credentials, queries and fragments.",
+    "turnOff": "Turn off relay",
+    "turnOffBody": "This turns off the relay and offline sync. Devices will connect directly over your local network or Tailscale.",
+    "disconnected": "These devices will disconnect — {{names}}",
+    "security": "Security & keys",
+    "securityEmpty": "A device group key is generated automatically when you add your first device.",
+    "securityRelay": "All synced data is end-to-end encrypted. The relay only forwards and holds ciphertext and cannot read your settings or keys.",
+    "securityDirect": "Devices communicate directly over encrypted LAN or Tailscale links without using any relay server.",
+    "securityLocalFile": "No system credential service was detected. Device keys are stored in your local data directory with owner-only permissions.",
+    "rekey": "Rotate group key",
+    "rekeyBody": "A new group key will be issued to all current members. Offline devices will receive it when they reconnect.",
+    "pause": "Pause remote actions on this device",
+    "disable": "Reset pairing",
+    "disableBody": "This device will stop syncing and accepting remote updates. Its pairing data will be cleared. You’ll need to pair again to rejoin.",
+    "pair": {
+      "invite": "Invite a device",
+      "join": "Join a group",
+      "role": "Choose role",
+      "scan": "Scan code",
+      "verify": "Verify",
+      "generate": "Generate pairing code",
+      "edit": "Change role",
+      "uri": "One-time pairing link",
+      "copy": "Copy link",
+      "hint": "Show the code or send the link only to devices you trust. Closing this window invalidates the code.",
+      "expires": "Expires in {{time}}",
+      "expired": "Pairing expired or was canceled. Try again.",
+      "invalid": "Invalid link. Copy it again from the inviting device.",
+      "relayOff": "This link requires a relay. Use a direct pairing link or enable the relay first.",
+      "connect": "Connect to inviter",
+      "code": "Verification code",
+      "compare": "Compare the six digits on both devices. Confirm on both only if they match exactly. The connection is end-to-end encrypted.",
+      "confirm": "Confirm pairing",
+      "scope": "What to sync",
+      "enableFirst": "Enable Connect first, then invite from a primary device.",
+      "waiting": "Waiting for the other device"
+    },
+    "review": {
+      "title": "Review settings changes",
+      "hint": "New settings are waiting for your approval on this device. Only the number of changes is shown here.",
+      "approve": "Approve changes",
+      "reject": "Reject",
+      "totals": "Includes {{deletions}} deletions · {{conflicts}} conflicts"
+    },
+    "onTarget": "Change this on the target device",
+    "customBody": "Pairing across networks and offline sync will use the new relay address. Make sure all devices in the group use the same relay.",
+    "officialBody": "The official relay can see IP addresses, timing and data sizes. All settings are end-to-end encrypted.",
+    "progress": {
+      "queued": "Queued until online",
+      "pending": "Pending",
+      "waiting": "Waiting for idle",
+      "downloading": "Downloading",
+      "verifying": "Verifying signature",
+      "restarting": "Restarting",
+      "failed": "Update failed",
+      "deferred": "Update deferred",
+      "canceled": "Update canceled",
+      "recovery_required": "Recovery required on the device",
+      "succeeded": "Updated"
+    },
+    "event": {
+      "group": {
+        "created": "Device group created",
+        "joined": "Joined the group",
+        "changed": "Membership settings changed",
+        "rekeyed": "Group key rotated"
+      },
+      "session": {
+        "opened": "Device connected",
+        "rejected": "Connection rejected"
+      },
+      "sync": {
+        "applied": "Settings synced",
+        "pending": "Changes awaiting review",
+        "failed": "Sync failed"
+      },
+      "update": {
+        "started": "Update started",
+        "succeeded": "Update completed",
+        "failed": "Update failed"
+      }
+    },
+    "groupActivity": "Whole group",
+    "closeSearch": "Close device search",
+    "emptyDetail": "No devices match the filter",
+    "refreshFailed": "Couldn’t refresh. Showing the last known device status.",
+    "proposals": "{{count}} pending review",
+    "updatableCount": "Updates available for {{count}} devices",
+    "lastPrimary": "This is the only primary device. Make another device primary before changing this role.",
+    "allowUpdatesBody": "Allow primary devices in this group to start software updates on “{{name}}” when it is idle.",
+    "permission": {
+      "role": "Confirm role change",
+      "roleBody": "Set this device to “{{role}}” and replace its current sync scope with the role defaults.",
+      "sensitive": "Confirm sensitive data sync",
+      "sensitiveBody": "Enabling “{{scope}}” lets this device sync and store sensitive data. Continue only if you trust this device.",
+      "automatic": "Turn off approval before applying changes",
+      "automaticBody": "Group settings changes will be applied on this device without asking for approval."
+    },
+    "updatableCount_one": "Update available for {{count}} device",
+    "notSynced": "Not synced",
+    "synced": "Synced",
+    "mailboxHint": "Encrypted configuration snapshots are held by the relay while devices are offline and synced when they reconnect.",
+    "keyGen": "Key v{{gen}}",
+    "rename": "Rename device",
+    "renameLabel": "Device name",
+    "renameTooLong": "Device name is too long. Use 40 characters or fewer.",
+    "renameHint": "Up to 40 characters. Shown across all devices in the group.",
+    "renamePlaceholder": "e.g. Work MacBook Pro",
+    "pullNow": "Pull latest",
+    "syncToPeer": "Sync to device",
+    "pullFromPeer": "Pull from device",
+    "noPeersToSync": "Add another device to start syncing.",
+    "syncScopes": "Items to sync · {{scopes}}",
+    "noScopes": "No sync items enabled",
+    "syncResult": {
+      "pending": "Review the new settings before applying them to this device.",
+      "stagedSolo": "Your settings ({{scopes}}) are encrypted and stored temporarily. They’ll sync automatically when you add another device.",
+      "noPeers": "There are no other devices in this group. Select “Add device” to pair one and start syncing.",
+      "pushedGroup": "Synced this device’s settings ({{scopes}}) to the group.",
+      "checked": "Checked for the latest group settings ({{scopes}}).",
+      "peer": "Started syncing with “{{name}}” ({{scopes}})."
     }
   }
 }

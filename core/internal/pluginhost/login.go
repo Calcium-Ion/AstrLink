@@ -133,6 +133,10 @@ func (host *Host) StartLogin(ctx context.Context, service contract.Service) (Log
 	if host == nil || host.credentials == nil || service.Plugin == nil || service.Plugin.Provider != contract.PluginProviderRelay {
 		return LoginView{}, errors.New("this provider does not log in through a plugin")
 	}
+	if !host.admission.Begin() {
+		return LoginView{}, errors.New("gateway draining")
+	}
+	defer host.admission.End()
 	target := host.plugins.Current().Plugin(service.Plugin.Key)
 	if target == nil || !target.Enabled() || target.NewAPI() == nil || !target.HasTaskHook("login") {
 		return LoginView{}, errors.New("the provider's plugin does not log in")
@@ -143,7 +147,7 @@ func (host *Host) StartLogin(ctx context.Context, service contract.Service) (Log
 	}
 	flow := &loginFlow{
 		service: service, target: target, meta: target.NewAPI(), language: host.Settings().Language,
-		state: randomToken(24), nonce: randomToken(24), verifier: randomToken(48), deadline: time.Now().Add(loginTime),
+		state: randomToken(24), nonce: randomToken(24), verifier: randomToken(48), deadline: host.now().Add(loginTime),
 	}
 	sum := sha256.Sum256([]byte(flow.verifier))
 	flow.challenge = base64.RawURLEncoding.EncodeToString(sum[:])
@@ -181,11 +185,10 @@ func (host *Host) Login(ctx context.Context, id contract.ServiceID) (LoginView, 
 	}
 	flow.mutex.Lock()
 	defer flow.mutex.Unlock()
-	if time.Now().After(flow.deadline) && flow.view.Step != "done" {
-		flow.view.Step, flow.view.Error = "failed", "the login expired"
+	if !host.loginPending(flow) {
 		return flow.view, true
 	}
-	if (flow.view.Step == "device" || flow.view.Step == "pending") && time.Now().After(flow.nextPoll) && !flow.busy {
+	if (flow.view.Step == "device" || flow.view.Step == "pending") && host.now().After(flow.nextPoll) && !flow.busy {
 		host.advance(ctx, flow, map[string]any{"poll": true})
 	}
 	return flow.view, true
@@ -200,7 +203,7 @@ func (host *Host) SubmitLogin(ctx context.Context, id contract.ServiceID, input 
 	flow.mutex.Lock()
 	defer flow.mutex.Unlock()
 	switch {
-	case time.Now().After(flow.deadline):
+	case host.now().After(flow.deadline):
 		return flow.view, errors.New("the login expired")
 	case flow.view.Step == "paste" && input.Pasted != "":
 		parsed, err := url.Parse(strings.TrimSpace(input.Pasted))
@@ -239,7 +242,10 @@ func (host *Host) SubmitLogin(ctx context.Context, id contract.ServiceID, input 
 // CancelLogin drops the provider's login in progress.
 func (host *Host) CancelLogin(id contract.ServiceID) {
 	host.logins.mutex.Lock()
-	delete(host.logins.flows, id)
+	if _, ok := host.logins.flows[id]; ok {
+		delete(host.logins.flows, id)
+		host.admission.Activity()
+	}
 	host.logins.mutex.Unlock()
 }
 
@@ -261,7 +267,7 @@ func (host *Host) ServeLoginCallback(writer http.ResponseWriter, request *http.R
 	var found *loginFlow
 	host.logins.mutex.Lock()
 	for _, flow := range host.logins.flows {
-		if flow.target.Key == key && (query.Get("state") == "" || query.Get("state") == flow.state) && flow.view.Step == "redirect" {
+		if flow.target.Key == key && (query.Get("state") == "" || query.Get("state") == flow.state) {
 			found = flow
 		}
 	}
@@ -278,6 +284,11 @@ func (host *Host) ServeLoginCallback(writer http.ResponseWriter, request *http.R
 		return
 	}
 	found.mutex.Lock()
+	if found.view.Step != "redirect" {
+		found.mutex.Unlock()
+		page(http.StatusNotFound, "Login not found", "This login is not in progress in AstrLink. Start it again from the provider page.")
+		return
+	}
 	err := host.callback(request.Context(), found, query, true)
 	view := found.view
 	found.mutex.Unlock()
@@ -296,7 +307,7 @@ func (host *Host) ServeLoginCallback(writer http.ResponseWriter, request *http.R
 // callback checks a callback's query before the plugin reads it: its
 // state, its issuer, and an error the vendor sent.
 func (host *Host) callback(ctx context.Context, flow *loginFlow, query url.Values, redirected bool) error {
-	if time.Now().After(flow.deadline) {
+	if host.now().After(flow.deadline) {
 		return errors.New("the login expired")
 	}
 	if state := query.Get("state"); state != "" && state != flow.state {
@@ -308,6 +319,7 @@ func (host *Host) callback(ctx context.Context, flow *loginFlow, query url.Value
 		return errors.New("the callback comes from another issuer")
 	}
 	if code := query.Get("error"); code != "" {
+		host.admission.Activity()
 		flow.view.Step, flow.view.Error = "failed", "the vendor refused the login: "+truncateRunes(code, 64)
 		return nil
 	}
@@ -324,6 +336,10 @@ func (host *Host) callback(ctx context.Context, flow *loginFlow, query url.Value
 // advance calls the plugin's login with input and takes the step it
 // returns. A failure fails the attempt: the step can be submitted again.
 func (host *Host) advance(ctx context.Context, flow *loginFlow, input any) {
+	if !host.admission.Begin() {
+		return
+	}
+	defer host.admission.End()
 	flow.busy = true
 	defer func() { flow.busy = false }()
 	login := pluginkit.LoginContext{
@@ -360,7 +376,7 @@ func (host *Host) advance(ctx context.Context, flow *loginFlow, input any) {
 			}
 			flow.view.UserCode, flow.view.VerificationURI, flow.view.VerificationURIComplete = step.UserCode, step.VerificationURI, step.VerificationURIComplete
 			if step.ExpiresIn > 0 && step.ExpiresIn <= 3600 {
-				flow.deadline = minTime(flow.deadline, time.Now().Add(time.Duration(step.ExpiresIn)*time.Second))
+				flow.deadline = minTime(flow.deadline, host.now().Add(time.Duration(step.ExpiresIn)*time.Second))
 				flow.view.ExpiresAt = flow.deadline
 			}
 		}
@@ -370,7 +386,7 @@ func (host *Host) advance(ctx context.Context, flow *loginFlow, input any) {
 			flow.view.Interval = 5
 		}
 		flow.view.Step = "device"
-		flow.nextPoll = time.Now().Add(time.Duration(flow.view.Interval) * time.Second)
+		flow.nextPoll = host.now().Add(time.Duration(flow.view.Interval) * time.Second)
 	case "fields":
 		if len(step.Fields) == 0 || len(step.Fields) > 32 {
 			flow.view.Error = "the plugin's login asked for 1 to 32 fields"
@@ -464,4 +480,37 @@ func minTime(a, b time.Time) time.Time {
 		return a
 	}
 	return b
+}
+
+// PendingLogins includes browser redirects and device codes between polls.
+// A hook can hold the flow mutex for a minute. Treat it as busy immediately.
+func (host *Host) PendingLogins() int {
+	host.logins.mutex.Lock()
+	defer host.logins.mutex.Unlock()
+	n := 0
+	for _, flow := range host.logins.flows {
+		if !flow.mutex.TryLock() {
+			n++
+			continue
+		}
+		if host.loginPending(flow) {
+			n++
+		}
+		flow.mutex.Unlock()
+	}
+	return n
+}
+
+// loginPending is called with flow.mutex held. Expiration is an activity
+// transition even if the user has closed the login panel and stopped polling.
+func (host *Host) loginPending(flow *loginFlow) bool {
+	if flow.view.Step == "done" || flow.view.Step == "failed" {
+		return false
+	}
+	if host.now().Before(flow.deadline) {
+		return true
+	}
+	flow.view.Step, flow.view.Error = "failed", "the login expired"
+	host.admission.Activity()
+	return false
 }
