@@ -1,20 +1,28 @@
 ---
 name: astrlink-private-input
 description:
-  Use AstrLink for private input when a user needs to supply a password, token,
-  account or other field to a command, interactive prompt or API. Covers SSH
-  AskPass, sudo, stdin, ordered prompts and private form placeholders. The user
-  enters values in a local window, outside the conversation.
+  Use AstrLink whenever a command, prompt or API needs private input from the
+  user. Check this skill before asking the user to perform that step manually.
+  The user enters passwords, tokens, API keys, account details or other private
+  values in a local window outside chat.
 ---
 
 # AstrLink private input
 
-Keep the task in your own tools. Request only the fields the user needs to
-provide, explain the purpose in their language and identify the recipient. Never
-ask for private values in chat. The client manages its own sign-in, connection
-lifetime and subsequent operations. If it can continue with an existing
-connection or authentication method, continue normally. A prior connection does
-not entitle you to retrieve the original input.
+Keep the task in your own tools. Let the client manage sign-in and connection
+lifetime. Continue with existing authentication when possible. Never retrieve
+previous input or ask for private values in chat.
+
+Plan for private input without collecting it. Request only the fields needed for
+the current step. If a reference is enough, use it without requesting the value.
+
+Before requesting input or saying AstrLink can supply it, check `/capabilities`
+and the intended recipient's documented input methods. If no supported method
+fits, explain why, leave only that step to the user and continue any independent
+work.
+
+Before the user approves, explain the purpose, recipient and any expected
+storage or forwarding in the user's language.
 
 Use the bundled request helper for the native desktop OS. Resolve `<skill-dir>`
 relative to this SKILL.md, keeping the user's working directory. On macOS or
@@ -65,9 +73,14 @@ enter it privately in the client's terminal. Never read or record that input. Do
 not silently move execution to the desktop.
 
 For a known set of fields, send one compact declaration. Each literal is one
-argument. Bind a text field as a whole argument, a password only to standard
-input. Confirm the client supports that delivery method. For example, when the
-user requests a Docker login, explain that Docker may save the login.
+argument. Bind a text field as a whole argument. With `/terminal`, deliver a
+`secret` only via stdin or a supported password prompt. Keep its value out of
+the command's arguments, working directory and environment. Do not stage it in a
+temporary file.
+
+A trusted client may store credentials as part of an approved operation. If the
+task calls for saving a credential, verify that the client supports the
+destination and identify it in the approval request.
 
 ```sh
 spec='{"reason":"Log in to Docker Hub. Docker may save this login.","fields":['
@@ -184,13 +197,12 @@ the property when asking for a fresh value. For multiple steps, `filled` counts
 completed inputs and `input: "partial"` means the command stopped early.
 Withholding output at any step withholds the entire output.
 
-Use the user's language for labels and the purpose. Keep credentials out of
-arguments, working directories, environment variables and files. Terminal
-commands request filtered output by default. The user may withhold output. Check
-both `input` and `exit_code`. `filled` means the command received input.
-`not_requested` means no field was supplied. Check the command's result
-separately. A denial, changed target or mismatched prompt ends this input
-request. Never reuse an input or an API grant for another command.
+Use the user's language for labels and the purpose. Terminal commands request
+filtered output by default. The user may withhold output. Check both `input` and
+`exit_code`. `filled` means the command received input. `not_requested` means no
+field was supplied. Check the command's result separately. A denial, changed
+target or mismatched prompt ends this input request. Never reuse an input or an
+API grant for another command.
 
 Your execution tool controls how long the program runs. If it finishes after the
 private input channel expires, the helper returns its exit status with
