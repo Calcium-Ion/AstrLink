@@ -30,6 +30,7 @@ var oldAppImage = []byte("AppImage of 1.0.0")
 // desktop entry may. It returns the file.
 func runAsAppImage(t *testing.T, mode os.FileMode) string {
 	t.Helper()
+	simulateContainer(t, false)
 	system := appImageOS
 	appImageOS = runtime.GOOS
 	t.Cleanup(func() { appImageOS = system })
@@ -352,5 +353,27 @@ func TestInstallSupportedNeedsAWritableAppImageDirectory(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
 	if InstallSupported() {
 		t.Fatal("an AppImage in a read-only directory can install")
+	}
+}
+
+func TestAppImagePreflightRechecksResolvedTarget(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("requires an AppImage layout")
+	}
+	file := runAsAppImage(t, 0755)
+	h := newHarness(t, "1.0.0", nil)
+	if got := h.m.Snapshot().InstallCapability; got.Mode != Unattended {
+		t.Fatal(got)
+	}
+	simulateContainer(t, true)
+	if got := h.m.Coordinator().Plan(); got.Reason != "container" || InstallSupported() {
+		t.Fatal(got)
+	}
+	simulateContainer(t, false)
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.m.Coordinator().Plan(); got.Mode != ManualOnly || got.Reason != "unsupported_layout" || got != h.m.Snapshot().InstallCapability {
+		t.Fatal(got)
 	}
 }

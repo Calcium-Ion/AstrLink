@@ -168,6 +168,7 @@ function PermissionBanner({
 }
 
 export function ACPRelayPanel({
+  onDirtyChange,
   isReady,
   request,
   onPendingChange,
@@ -177,6 +178,7 @@ export function ACPRelayPanel({
   /** The navigation that opened the page; a new one picks its view again. */
   request?: { view?: ACPRelayView };
   onPendingChange?: (count: number) => void;
+  onDirtyChange?: (dirty: boolean) => void;
   onDelegateInstalled?: (status: AgentInstallStatus) => void;
 }) {
   const t = useT();
@@ -559,6 +561,7 @@ export function ACPRelayPanel({
           value="roles"
         >
           <ACPRoles
+            onDirtyChange={onDirtyChange}
             active={view === "roles"}
             onProbe={probeOptions}
             requestedRole={requestedRole}

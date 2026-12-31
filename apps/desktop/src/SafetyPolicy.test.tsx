@@ -335,6 +335,7 @@ describe("SafetyPolicy", () => {
     container.remove();
   });
 
+  const onRegexDirtyChange = vi.fn();
   async function renderPolicy(
     session = "session-1",
     initialView?: "models" | "overview",
@@ -342,6 +343,7 @@ describe("SafetyPolicy", () => {
     await act(async () => {
       root.render(
         <SafetyPolicy
+          onRegexDirtyChange={onRegexDirtyChange}
           coreSessionKey={session}
           initialView={initialView}
           isReady
@@ -3855,6 +3857,7 @@ describe("SafetyPolicy", () => {
 
     await click(button("添加规则"));
 
+    expect(onRegexDirtyChange).toHaveBeenLastCalledWith(true);
     // Adding a rule must not PATCH the live policy or report a save.
     expect(bridgeMocks.updatePrivacyPolicy).not.toHaveBeenCalled();
     expect(notifyMocks.success).not.toHaveBeenCalled();
@@ -3878,6 +3881,7 @@ describe("SafetyPolicy", () => {
       "安全策略已保存，新请求立即生效。",
     );
     expect(() => button("保存")).toThrow();
+    expect(onRegexDirtyChange).toHaveBeenLastCalledWith(false);
   });
 
   it("keeps custom regex kind and pattern edits local until Save, including a still-focused field", async () => {

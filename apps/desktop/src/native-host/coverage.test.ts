@@ -81,6 +81,14 @@ function listenedEvents(): Set<string> {
 describe("the desktop host", () => {
   const pending = new Set(Object.values(pendingCommands).flat());
 
+  it("covers the complete Connect command and snapshot event surface", () => {
+    const connect = (name: string) => name.startsWith("connect_");
+    const bound = Object.keys(commandTable).filter(connect);
+    expect(bound).toHaveLength(19);
+    expect([...invokedCommands()].filter(connect).sort()).toEqual(bound.sort());
+    expect(listenedEvents()).toContain("connect-snapshot-changed");
+  });
+
   it("binds or lists as pending every command the pages invoke", () => {
     const invoked = invokedCommands();
     // A scan that finds nothing would pass trivially.

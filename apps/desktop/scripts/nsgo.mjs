@@ -17,6 +17,7 @@ import {
   desktop,
   embeddedJSONRoots,
   goEnv,
+  localModules,
   patchFiles,
   stageModule,
   stageTestModfile,
@@ -314,7 +315,7 @@ export async function stop(
   }
 }
 
-const sidecarRoots = ["../../core", "../../convo"];
+const sidecarRoots = localModules.map((name) => `../../${name}`);
 const watchRoots = [
   ".",
   "internal",

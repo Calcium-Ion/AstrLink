@@ -2,6 +2,7 @@
 import { nativeBridge } from "./runtime";
 import { agentsCommands } from "./commands-agents";
 import { clientsCommands } from "./commands-clients";
+import { connectCommands } from "./commands-connect";
 import { coreCommands } from "./commands-core";
 import { pluginsCommands } from "./commands-plugins";
 import { releaseCommands } from "./commands-release";
@@ -10,6 +11,7 @@ import type { CommandTable } from "./types";
 
 export const commandTable: CommandTable = {
   ...coreCommands,
+  ...connectCommands,
   ...windowCommands,
   ...clientsCommands,
   ...agentsCommands,

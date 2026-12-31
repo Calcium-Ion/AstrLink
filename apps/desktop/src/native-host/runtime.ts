@@ -1,3 +1,4 @@
+import { updateProbeDirty } from "./update-edits";
 import { Transport } from "./transport";
 
 declare global {
@@ -45,6 +46,39 @@ export function nativeRuntime(): Runtime {
     subscriberCount: new Map(),
     buffered: new Map(),
   };
+  let editorLock: { id: string; timer: number } | undefined;
+  const unlock = (id: unknown) => {
+    if (!editorLock || editorLock.id !== id) return;
+    window.clearTimeout(editorLock.timer);
+    document.documentElement.removeAttribute("inert");
+    editorLock = undefined;
+  };
+  const probeEditors = (probe: unknown, lock: boolean) => {
+    if (typeof probe !== "string") return;
+    let dirty = updateProbeDirty(window.__ASTRLINK_WINDOW_LABEL__);
+    if (lock && !dirty) {
+      const root = document.documentElement;
+      dirty = editorLock !== undefined || root.hasAttribute("inert");
+      if (!dirty) {
+        // Stop further edits in the same event turn as the clean reply.
+        // Restore input if the host disappears before releasing its lock.
+        root.setAttribute("inert", "");
+        editorLock = {
+          id: probe,
+          timer: window.setTimeout(() => unlock(probe), 60_000),
+        };
+        dirty = updateProbeDirty(window.__ASTRLINK_WINDOW_LABEL__);
+      }
+    }
+    void transport
+      .request("window.control", [{ action: "updateProbe", probe, dirty }])
+      .catch(() => {
+        // A missing reply defers the install. The host releases partial locks.
+      });
+  };
+  transport.on("window:update-probe", (probe) => probeEditors(probe, false));
+  transport.on("window:update-lock", (probe) => probeEditors(probe, true));
+  transport.on("window:update-unlock", unlock);
   transport.on("window:focus", (value) => {
     if (typeof value === "boolean") runtime.focused = value;
   });
@@ -63,6 +97,7 @@ export function nativeRuntime(): Runtime {
     if (e.source === null) transport.receive(e.data);
   };
   const close = () => {
+    unlock(editorLock?.id);
     window.removeEventListener("message", receive);
     window.removeEventListener("pagehide", close);
     transport.dispose();

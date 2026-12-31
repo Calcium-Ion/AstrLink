@@ -10,15 +10,19 @@ ignore (
 )
 
 require (
+	github.com/QuantumNous/astrlink/contracts v0.0.0
 	github.com/QuantumNous/astrlink/core v0.0.0
+	github.com/cloudflare/circl v1.6.5
 	github.com/ebitengine/purego v0.11.3
 	github.com/goccy/go-yaml v1.19.2
 	github.com/godbus/dbus/v5 v5.2.4
+	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
 	github.com/nsgo-dev/nsgo v0.8.0
 	github.com/pelletier/go-toml/v2 v2.4.3
 	github.com/tailscale/hujson v0.0.0-20260727124030-b80ff77dac4f
 	golang.org/x/crypto v0.61.0
 	golang.org/x/mod v0.44.0
+	golang.org/x/net v0.64.0
 	golang.org/x/sys v0.51.0
 	modernc.org/sqlite v1.62.0
 )
@@ -48,7 +52,6 @@ require (
 	github.com/yuin/goldmark v1.8.7 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	golang.org/x/image v0.49.0 // indirect
-	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/oauth2 v0.38.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/term v0.49.0 // indirect
@@ -61,9 +64,10 @@ require (
 	rsc.io/qr v0.2.0 // indirect
 )
 
-// core and convo are developed in this repository. core's own replace of
+// contracts, core and convo are developed in this repository. core's replace of
 // convo does not apply to a module that requires core, so it is repeated.
 replace (
+	github.com/QuantumNous/astrlink/contracts => ../../contracts
 	github.com/QuantumNous/astrlink/convo => ../../convo
 	github.com/QuantumNous/astrlink/core => ../../core
 )

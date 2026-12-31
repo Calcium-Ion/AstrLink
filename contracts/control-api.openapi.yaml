@@ -67,6 +67,17 @@ x-astrlink-implementation:
     - GET /control/v1/pricing/services/{service_id}
     - PUT /control/v1/pricing/services/{service_id}
     - POST /control/v1/pricing/services/{service_id}/backfill
+    - GET /control/v1/connect-sync/status
+    - POST /control/v1/connect-sync/scope
+    - POST /control/v1/connect-sync/export
+    - POST /control/v1/connect-sync/ack-export
+    - POST /control/v1/connect-sync/reset-group
+    - POST /control/v1/connect-sync/preview
+    - POST /control/v1/connect-sync/apply
+    - GET /control/v1/idle-status
+    - POST /control/v1/drain-lease
+    - POST /control/v1/drain-lease/release
+    - POST /control/v1/shutdown
     - GET /control/v1/health
     - GET /control/v1/version
     - GET /control/v1/capabilities
@@ -437,6 +448,283 @@ paths:
         "401": { description: Local control authentication required. }
         "404": { description: Unknown access token. }
         "503": { description: Model routing or request history is unavailable. }
+  /control/v1/connect-sync/status:
+    get:
+      x-astrlink-role: operator
+      x-astrlink-implementation-status: implemented
+      operationId: connectSyncStatus
+      summary: Read Connect revisions and pending local changes.
+      description: Requires the per-start desktop host bearer on the local control listener. Includes a warning flag when the passphrase-based remote also runs automatically.
+      parameters:
+        - in: query
+          name: group_id
+          required: true
+          schema: { $ref: "#/components/schemas/ConnectSyncGroupID" }
+        - in: query
+          name: scope
+          description: Effective device scope for pending edits. Omit to use the stored scope.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SyncScope" }
+      responses:
+        "200":
+          description: Read Connect revisions and pending local changes.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConnectSyncStatus" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { description: Local sync operation failed. }
+        "503":
+          {
+            description: Sync unavailable or gateway draining. Retry after the indicated delay when draining.,
+          }
+  /control/v1/connect-sync/scope:
+    post:
+      x-astrlink-role: operator
+      x-astrlink-implementation-status: implemented
+      operationId: setConnectSyncScope
+      summary: Save a local Connect device scope change.
+      description: Requires the per-start desktop host bearer on the local control listener. Checks the current group pin and updates only the scope of a Connect destination. Other destinations keep their own scope.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ConnectSyncScopeRequest" }
+      responses:
+        "204": { description: Scope saved or destination is outside Connect. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { description: JSON required. }
+        "500": { description: Local sync operation failed. }
+        "503": { description: Sync unavailable or gateway draining. }
+  /control/v1/connect-sync/export:
+    post:
+      x-astrlink-role: operator
+      x-astrlink-implementation-status: implemented
+      operationId: connectSyncExport
+      summary: Export a scoped plaintext document for the desktop host.
+      description: Requires the per-start desktop host bearer on the local control listener. The host signs and encrypts this scoped snapshot. Preparation leaves the shared baseline and pending writes intact until the host confirms publication with ack-export.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ConnectSyncExportRequest" }
+      responses:
+        "200":
+          description: Export a scoped plaintext document for the desktop host.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConnectSyncExport" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { description: JSON required. }
+        "500": { description: Local sync operation failed. }
+        "503":
+          {
+            description: Sync unavailable or gateway draining. Retry after the indicated delay when draining.,
+          }
+  /control/v1/connect-sync/ack-export:
+    post:
+      x-astrlink-role: operator
+      x-astrlink-implementation-status: implemented
+      operationId: connectSyncAckExport
+      summary: Acknowledge a successfully published Connect export.
+      description: Requires the per-start desktop host bearer on the local control listener. Call only after the peer or mailbox accepted the exact export. A mismatched or superseded receipt returns 409 export_stale. The host can echo document_json so Core can commit the published ancestor despite newer local edits.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ConnectSyncAckRequest" }
+      responses:
+        "204":
+          { description: Acknowledge a successfully published Connect export. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { description: JSON required. }
+        "500": { description: Local sync operation failed. }
+        "503": { description: Sync unavailable or gateway draining. }
+  /control/v1/connect-sync/reset-group:
+    post:
+      x-astrlink-role: operator
+      x-astrlink-implementation-status: implemented
+      operationId: connectSyncResetGroup
+      summary: Explicitly replace or clear the pinned Connect group.
+      description: Requires the per-start desktop host bearer on the local control listener. A group transition requires the previous group ID and returns 409 group_mismatch for a different current pin. For user-confirmed cleanup of an unverifiable desktop installation, clear=true alone forgets the current pin without binding a replacement. Both forms clear Connect publication and merge history while preserving local configuration and the WebDAV or S3 ancestor.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: "#/components/schemas/ConnectSyncResetRequest"
+                - $ref: "#/components/schemas/ConnectSyncClearRequest"
+      responses:
+        "204": { description: Connect group pin replaced or cleared. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { description: JSON required. }
+        "500": { description: Local sync operation failed. }
+        "503": { description: Sync unavailable or gateway draining. }
+  /control/v1/connect-sync/preview:
+    post:
+      x-astrlink-role: operator
+      x-astrlink-implementation-status: implemented
+      operationId: connectSyncPreview
+      summary: Preview the scoped three-way merge without writing to SQLite.
+      description: Requires the per-start desktop host bearer on the local control listener. The host verifies the signed package and rollback watermark before preview. Returns counts, redacted conflict notices and a digest binding the group, effective scope, local snapshot, baseline, incoming document and merge outcome.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ConnectSyncPreviewRequest" }
+      responses:
+        "200":
+          description: Preview the scoped three-way merge without writing to SQLite.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConnectSyncPreview" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { description: JSON required. }
+        "500": { description: Local sync operation failed. }
+        "503":
+          {
+            description: Sync unavailable or gateway draining. Retry after the indicated delay when draining.,
+          }
+  /control/v1/connect-sync/apply:
+    post:
+      x-astrlink-role: operator
+      x-astrlink-implementation-status: implemented
+      operationId: connectSyncApply
+      summary: Commit an approved Connect document and baseline atomically.
+      description: Requires the per-start desktop host bearer on the local control listener. The host supplies the approved document, digest and revision after verifying the signed package and rollback watermark. Confirmation mode requires the preview approval digest. A changed merge returns 409 approval_stale.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ConnectSyncApplyRequest" }
+      responses:
+        "200":
+          description: Commit an approved Connect document and baseline atomically.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConnectSyncApplyResult" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { description: JSON required. }
+        "500": { description: Local sync operation failed. }
+        "503":
+          {
+            description: Sync unavailable or gateway draining. Retry after the indicated delay when draining.,
+          }
+  /control/v1/idle-status:
+    get:
+      x-astrlink-role: operator
+      x-astrlink-implementation-status: implemented
+      operationId: idleStatus
+      summary: Read gateway activity using the desktop host token.
+      description: Available only on the desktop control listener. Observer sockets and console sessions cannot access update leases.
+      responses:
+        "200":
+          description: Current work and lease status.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IdleStatus" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503": { description: Cannot inspect queued work. }
+  /control/v1/drain-lease:
+    post:
+      x-astrlink-role: operator
+      x-astrlink-implementation-status: implemented
+      operationId: acquireDrainLease
+      summary: Atomically pause admission for a desktop host update when Core is idle.
+      description: The desktop can present the quoted lease_id in If-Match on POST /control/v1/shutdown. Core consumes a valid lease on shutdown and returns 412 for a stale lease.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [ttl_seconds, min_idle_seconds]
+              properties:
+                ttl_seconds: { type: integer, minimum: 1, maximum: 120 }
+                min_idle_seconds: { type: integer, minimum: 60, maximum: 86400 }
+      responses:
+        "200":
+          description: Only acquired grants a new lease. New inference requests receive retryable 503 gateway_draining with Retry-After until release or expiry.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [decision, status]
+                properties:
+                  decision:
+                    enum: [acquired, busy, not_idle, already_draining]
+                  status: { $ref: "#/components/schemas/IdleStatus" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "415": { description: JSON required. }
+        "503": { description: Cannot inspect queued work. }
+  /control/v1/drain-lease/release:
+    post:
+      x-astrlink-role: operator
+      x-astrlink-implementation-status: implemented
+      operationId: releaseDrainLease
+      summary: Restore admission immediately for the desktop host lease.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [lease_id]
+              properties:
+                lease_id: { type: string, minLength: 1 }
+      responses:
+        "204": { description: Lease released. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { description: JSON required. }
+  /control/v1/shutdown:
+    post:
+      x-astrlink-role: operator
+      x-astrlink-implementation-status: implemented
+      operationId: shutdownCore
+      summary: Request a graceful Core shutdown.
+      parameters:
+        - in: header
+          name: If-Match
+          description: Quoted lease_id. Required while a lease is active. Omit for ordinary shutdown without a lease.
+          required: false
+          schema: { type: string }
+      responses:
+        "202": { description: Shutdown accepted. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "412":
+          description: An active lease was omitted or the supplied lease is invalid or expired.
   /control/v1/health:
     get:
       x-astrlink-role: public
@@ -4447,6 +4735,230 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
   schemas:
+    SyncScope:
+      type: object
+      additionalProperties: false
+      description: Omitted groups are off. Credentials and pricing each require services.
+      properties:
+        services: { type: boolean }
+        credentials: { type: boolean }
+        policies: { type: boolean }
+        pricing: { type: boolean }
+        tokens: { type: boolean }
+      if:
+        anyOf:
+          - required: [credentials]
+            properties: { credentials: { const: true } }
+          - required: [pricing]
+            properties: { pricing: { const: true } }
+      then:
+        required: [services]
+        properties: { services: { const: true } }
+    ConnectSyncGroupID:
+      type: string
+      description: Lowercase hexadecimal group identifier from the verified manifest.
+      pattern: "^[0-9a-f]{32}$"
+    ConnectSyncExportID:
+      type: string
+      pattern: "^[0-9a-f]{32}$"
+    ConnectSyncStatus:
+      type: object
+      additionalProperties: false
+      required:
+        [
+          group_id,
+          local_revision,
+          pending_changes,
+          last_applied_revision,
+          last_applied_at,
+          active_remote_kind,
+          webdav_or_s3_auto_active,
+        ]
+      properties:
+        group_id: { $ref: "#/components/schemas/ConnectSyncGroupID" }
+        local_revision: { type: integer, minimum: 0 }
+        pending_changes: { type: integer, minimum: 0 }
+        last_applied_revision: { type: integer, minimum: 0 }
+        last_applied_at: { type: [string, "null"], format: date-time }
+        active_remote_kind: { enum: ["", webdav, s3, connect] }
+        webdav_or_s3_auto_active: { type: boolean }
+    ConnectSyncDocument:
+      type: object
+      description: Sensitive plaintext Core sync document. Hash the compact JSON bytes using the same escaping as the enclosing control message.
+      additionalProperties: false
+      required: [version, device_id, revision, generated_at, entities]
+      properties:
+        version: { type: integer, minimum: 1, maximum: 3 }
+        device_id: { type: string, minLength: 1 }
+        revision: { type: integer, minimum: 1 }
+        generated_at: { type: string, format: date-time }
+        entities:
+          type: object
+          additionalProperties:
+            type: object
+            additionalProperties:
+              type: object
+              additionalProperties: false
+              required: [revision, updated_at, deleted]
+              properties:
+                revision: { type: integer, minimum: 0 }
+                updated_at: { type: string, format: date-time }
+                deleted: { type: boolean }
+                document: { type: object }
+                secret: { type: string, contentEncoding: base64 }
+        order: { type: array, items: { type: string }, uniqueItems: true }
+    ConnectSyncDigest:
+      description: Lowercase hexadecimal SHA-256 digest.
+      type: string
+      pattern: "^[0-9a-f]{64}$"
+    ConnectSyncExportRequest:
+      $ref: "#/components/schemas/ConnectSyncScopeRequest"
+    ConnectSyncScopeRequest:
+      type: object
+      additionalProperties: false
+      required: [group_id, scope]
+      properties:
+        group_id: { $ref: "#/components/schemas/ConnectSyncGroupID" }
+        scope: { $ref: "#/components/schemas/SyncScope" }
+    ConnectSyncExport:
+      type: object
+      additionalProperties: false
+      required:
+        [
+          group_id,
+          export_id,
+          revision,
+          document_json,
+          content_digest,
+          scope,
+          pending_changes,
+        ]
+      properties:
+        group_id: { $ref: "#/components/schemas/ConnectSyncGroupID" }
+        export_id: { $ref: "#/components/schemas/ConnectSyncExportID" }
+        revision: { type: integer, minimum: 1 }
+        document_json: { $ref: "#/components/schemas/ConnectSyncDocument" }
+        content_digest: { $ref: "#/components/schemas/ConnectSyncDigest" }
+        scope: { $ref: "#/components/schemas/SyncScope" }
+        pending_changes: { type: integer, minimum: 0 }
+    ConnectSyncAckRequest:
+      type: object
+      additionalProperties: false
+      required: [group_id, export_id, revision, content_digest, scope]
+      properties:
+        group_id: { $ref: "#/components/schemas/ConnectSyncGroupID" }
+        export_id: { $ref: "#/components/schemas/ConnectSyncExportID" }
+        revision: { type: integer, minimum: 1 }
+        content_digest: { $ref: "#/components/schemas/ConnectSyncDigest" }
+        scope: { $ref: "#/components/schemas/SyncScope" }
+        document_json: { $ref: "#/components/schemas/ConnectSyncDocument" }
+    ConnectSyncResetRequest:
+      type: object
+      additionalProperties: false
+      required: [group_id, previous_group_id]
+      properties:
+        group_id:
+          type: string
+          description: New group ID. An empty string forgets the specified previous group.
+          pattern: "^([0-9a-f]{32})?$"
+        previous_group_id:
+          type: string
+          description: Current group pin. Use the empty string for an unbound installation.
+          pattern: "^([0-9a-f]{32})?$"
+    ConnectSyncClearRequest:
+      type: object
+      additionalProperties: false
+      required: [clear]
+      properties:
+        clear: { type: boolean, const: true }
+    ConnectSyncPreviewRequest:
+      type: object
+      additionalProperties: false
+      required: [group_id, scope, document_json]
+      properties:
+        group_id: { $ref: "#/components/schemas/ConnectSyncGroupID" }
+        scope: { $ref: "#/components/schemas/SyncScope" }
+        document_json: { $ref: "#/components/schemas/ConnectSyncDocument" }
+    ConnectSyncApplyRequest:
+      type: object
+      additionalProperties: false
+      required:
+        [
+          group_id,
+          scope,
+          document_json,
+          expected_digest,
+          source_tag,
+          remote_revision,
+        ]
+      if:
+        required: [confirmation_mode]
+        properties: { confirmation_mode: { const: true } }
+      then:
+        required: [expected_approval_digest]
+      properties:
+        group_id: { $ref: "#/components/schemas/ConnectSyncGroupID" }
+        scope: { $ref: "#/components/schemas/SyncScope" }
+        document_json: { $ref: "#/components/schemas/ConnectSyncDocument" }
+        confirmation_mode: { type: boolean, default: false }
+        expected_approval_digest:
+          { $ref: "#/components/schemas/ConnectSyncDigest" }
+        expected_digest: { $ref: "#/components/schemas/ConnectSyncDigest" }
+        source_tag: { type: string, minLength: 1, maxLength: 256 }
+        remote_revision: { type: integer, minimum: 1 }
+    ConnectSyncDiffSummary:
+      type: object
+      additionalProperties: false
+      required:
+        [services, credentials, policies, pricing, tokens, deletions, conflicts]
+      properties:
+        services: { type: integer, minimum: 0 }
+        credentials: { type: integer, minimum: 0 }
+        policies: { type: integer, minimum: 0 }
+        pricing: { type: integer, minimum: 0 }
+        tokens: { type: integer, minimum: 0 }
+        deletions: { type: integer, minimum: 0 }
+        conflicts: { type: integer, minimum: 0 }
+    ConnectSyncConflicts:
+      type: array
+      items:
+        type: object
+        additionalProperties: false
+        required: [kind, name, resolution, at]
+        properties:
+          kind: { type: string }
+          name: { type: string, description: Non-secret entity identifier. }
+          resolution:
+            { enum: [local_kept, remote_kept, deleted, tie_kept_local] }
+          at: { type: string, format: date-time }
+    ConnectSyncPreview:
+      type: object
+      additionalProperties: false
+      required: [approval_digest, summary, conflicts]
+      properties:
+        approval_digest: { $ref: "#/components/schemas/ConnectSyncDigest" }
+        summary: { $ref: "#/components/schemas/ConnectSyncDiffSummary" }
+        conflicts: { $ref: "#/components/schemas/ConnectSyncConflicts" }
+    ConnectSyncApplyResult:
+      type: object
+      additionalProperties: false
+      required: [applied, local_revision, remote_revision, summary, conflicts]
+      properties:
+        remote_revision: { type: integer, minimum: 1 }
+        applied: { type: boolean }
+        local_revision: { type: integer, minimum: 1 }
+        summary: { $ref: "#/components/schemas/ConnectSyncDiffSummary" }
+        conflicts: { $ref: "#/components/schemas/ConnectSyncConflicts" }
+    IdleStatus:
+      type: object
+      additionalProperties: false
+      required: [in_flight, idle_seconds, draining, lease_id, lease_expires_at]
+      properties:
+        in_flight: { type: integer, minimum: 0 }
+        idle_seconds: { type: integer, minimum: 0 }
+        draining: { type: boolean }
+        lease_id: { type: string }
+        lease_expires_at: { type: [string, "null"], format: date-time }
     PricingStatus:
       type: object
       required:

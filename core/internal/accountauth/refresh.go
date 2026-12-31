@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/astrlink/core/contract"
+	"github.com/QuantumNous/astrlink/core/internal/drain"
 )
 
 // ErrTokenSourceInvalidated reports that the account generation was retired.
@@ -16,6 +17,7 @@ var ErrTokenSourceInvalidated = errors.New("subscription account credentials are
 // TokenSource returns a valid access token, refreshing with singleflight when
 // the stored token is inside the refresh skew window or already expired.
 type TokenSource struct {
+	admission  *drain.Gate
 	mu         sync.Mutex
 	inflight   map[contract.SubscriptionAccountID]*refreshCall
 	lifecycles map[contract.SubscriptionAccountID]tokenLifecycle
@@ -55,6 +57,9 @@ func NewTokenSource(store AccountCredentialStore, client *TokenClient, skew time
 		now:        now,
 	}
 }
+
+// SetAdmission runs during Core startup, before the first token request.
+func (source *TokenSource) SetAdmission(gate *drain.Gate) { source.admission = gate }
 
 func (source *TokenSource) SetHooks(
 	onRotated func(context.Context, contract.SubscriptionAccountID, AccountTokens) error,
@@ -156,6 +161,13 @@ func (source *TokenSource) refresh(ctx context.Context, accountID contract.Subsc
 		source.mu.Unlock()
 		return waitForRefresh(ctx, call)
 	}
+	// Only the leader can rotate credentials. Hold admission from before
+	// the provider request through both persistence hooks and completion.
+	if !source.admission.Begin() {
+		source.mu.Unlock()
+		return AccountTokens{}, errors.New("gateway draining")
+	}
+	defer source.admission.End()
 	call := &refreshCall{
 		done:       make(chan struct{}),
 		generation: lifecycle.generation,

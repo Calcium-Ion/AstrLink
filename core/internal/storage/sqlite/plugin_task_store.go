@@ -157,6 +157,13 @@ func (store *Store) ListPluginTasks(ctx context.Context, plugin, cursor string, 
 	return tasks, next, nil
 }
 
+// PendingPluginTasks includes work queued between background polls.
+func (store *Store) PendingPluginTasks(ctx context.Context) (int, error) {
+	var count int
+	err := store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM plugin_tasks WHERE status NOT IN ('SUCCESS', 'FAILURE')").Scan(&count)
+	return count, err
+}
+
 func (store *Store) CountPluginTasks(ctx context.Context, plugin string) (int, int, error) {
 	var total, running int
 	err := store.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(CASE WHEN status IN ('SUCCESS', 'FAILURE') THEN 0 ELSE 1 END), 0)

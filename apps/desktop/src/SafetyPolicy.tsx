@@ -209,6 +209,8 @@ type PendingModelAction =
     };
 
 export interface SafetyPolicyProps {
+  onDirtyChange?: (dirty: boolean) => void;
+  onRegexDirtyChange?: (dirty: boolean) => void;
   coreSessionKey: string | null;
   /**
    * Opens on a specific tab, as when following a low-confidence warning, a
@@ -1593,6 +1595,8 @@ function PolicySection({
 }
 
 export function SafetyPolicy({
+  onDirtyChange,
+  onRegexDirtyChange,
   coreSessionKey,
   initialView,
   isReady,
@@ -1740,6 +1744,18 @@ export function SafetyPolicy({
           record.policy.allowlist_rules.map((rule) => rule.value),
         ) ||
       allowlistPending);
+
+  const policyDirty = policyDraftDirtyRef.current;
+  useEffect(() => {
+    onDirtyChange?.(policyDirty);
+  }, [onDirtyChange, policyDirty]);
+  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
+  // This draft is retained by the workspace when Safety is unmounted.
+  useEffect(() => {
+    onRegexDirtyChange?.(
+      regexDraft !== null && (record === null || regexDraftDirty || saving),
+    );
+  }, [onRegexDirtyChange, record, regexDraft, regexDraftDirty, saving]);
 
   useEffect(() => {
     setMinConfidenceDraft(

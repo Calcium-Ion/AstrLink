@@ -8,6 +8,10 @@ import {
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { defaultSyncConfig } from "./sync-model";
+import { setConnectTransportForTest } from "./connect-bridge";
+import { disabledConnectSnapshot, localDevice } from "./connect-model";
+import { applyLocale } from "./i18n";
 import { emptyModelStats } from "./model-stats-model";
 import { emptyUsageSummary, emptyUsageTotals } from "./usage-range";
 
@@ -26,6 +30,8 @@ const bridgeMocks = vi.hoisted(() => ({
   hasNativeBridge: () => false,
   getLocalDataStatus: vi.fn(),
   getPreferences: vi.fn(),
+  getSyncConfig: vi.fn(),
+  getSyncStatus: vi.fn(),
   getTrayState: vi
     .fn()
     .mockRejectedValue(new Error("tray unavailable in tests")),
@@ -841,6 +847,8 @@ describe("App workspace navigation", () => {
       root.unmount();
     });
     vi.restoreAllMocks();
+    setConnectTransportForTest(null);
+    await applyLocale("zh-CN");
     vi.useRealTimers();
     container.remove();
   });
@@ -854,6 +862,40 @@ describe("App workspace navigation", () => {
       await Promise.resolve();
     });
   }
+
+  it("keeps a numeric update status in the Japanese devices navigation", async () => {
+    const s = disabledConnectSnapshot();
+    s.enabled = true;
+    s.local_version = "1.2.0";
+    s.peers = Array.from({ length: 12 }, (_, i) => ({
+      ...localDevice(s),
+      device_id: String(i),
+      version: "1.0.0",
+      allow_remote_update: true,
+      install_capability: "unattended",
+    }));
+    setConnectTransportForTest({ getConnectSnapshot: async () => s });
+    await renderApp();
+    await act(async () => applyLocale("ja"));
+    const badge = button("マイデバイス").querySelector("[role=status]");
+    expect(badge?.textContent).toBe("12");
+    expect(badge?.getAttribute("aria-label")).toBe(
+      "12 台のデバイスで更新が可能です",
+    );
+  });
+
+  it("opens My Devices directly below Routing without a running Connect host", async () => {
+    await renderApp();
+    expect(button("路由").nextElementSibling).toBe(button("我的设备"));
+    await act(async () => button("我的设备").click());
+    expect(workspaceHeading().textContent).toBe("我的设备");
+    expect(button("我的设备").getAttribute("aria-current")).toBe("page");
+    expect(
+      container.querySelector('main[data-page="devices"]')?.className,
+    ).toContain("overflow-hidden");
+    expect(container.textContent).toContain("仅直连模式");
+    expect(button("开启 AstrLink Connect").disabled).toBe(true);
+  });
 
   it("gives the desktop pets their own page, not a settings tab", async () => {
     await renderApp();
@@ -2129,7 +2171,9 @@ describe("App workspace navigation", () => {
     expect(bridgeMocks.listServices).toHaveBeenCalled();
   });
 
-  it("opens the desktop settings center", async () => {
+  it("opens the desktop settings center and follows the Connect shortcut", async () => {
+    bridgeMocks.getSyncConfig.mockResolvedValue(defaultSyncConfig());
+    bridgeMocks.getSyncStatus.mockResolvedValue({ force_push_armed: false });
     bridgeMocks.getPreferences.mockResolvedValue({
       values: {
         close_behavior: "hide_to_tray",
@@ -2173,6 +2217,9 @@ describe("App workspace navigation", () => {
     expect(
       container.querySelector('[data-slot="local-data-notice"]'),
     ).toBeNull();
+    await openTab("同步与备份");
+    await act(async () => button("管理我的设备").click());
+    expect(workspaceHeading().textContent).toBe("我的设备");
   });
 
   it("points to providers when saved credentials no longer decrypt", async () => {

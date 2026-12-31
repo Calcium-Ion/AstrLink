@@ -15,6 +15,7 @@ import (
 
 	"github.com/QuantumNous/astrlink/core/contract"
 	"github.com/QuantumNous/astrlink/core/internal/accesstoken"
+	"github.com/QuantumNous/astrlink/core/internal/drain"
 	"github.com/QuantumNous/astrlink/core/internal/secretstore"
 	"github.com/QuantumNous/astrlink/core/internal/storage"
 	"github.com/QuantumNous/astrlink/core/internal/storage/sqlite"
@@ -1062,4 +1063,53 @@ func equalNames(left, right []string) bool {
 		}
 	}
 	return true
+}
+
+type drainSyncStore struct {
+	storage.SyncStore
+	entered chan struct{}
+	calls   int
+}
+
+func (s *drainSyncStore) SyncState(ctx context.Context) (storage.SyncStateRecord, error) {
+	s.calls++
+	if s.calls == 1 {
+		return storage.SyncStateRecord{Config: contract.SyncConfig{Enabled: true}, Configured: true, PassphraseState: "set"}, nil
+	}
+	if s.calls == 2 {
+		close(s.entered)
+		<-ctx.Done()
+	}
+	return storage.SyncStateRecord{}, ctx.Err()
+}
+
+func TestScheduledSyncBlocksDrainUntilExit(t *testing.T) {
+	gate := drain.Coordinator{Gate: drain.New(nil)}
+	store := &drainSyncStore{entered: make(chan struct{})}
+	engine, err := New(Dependencies{Store: store, Admission: gate.Gate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{})
+	go func() { defer close(done); engine.Run(ctx, nil) }()
+	engine.RequestRun()
+	select {
+	case <-store.entered:
+	case <-done:
+		t.Fatal("scheduler exited before run")
+	}
+	r, err := gate.AcquireDrainLease(t.Context(), time.Minute, 0)
+	cancel()
+	<-done
+	if err != nil || r.Decision != contract.DrainBusy {
+		t.Fatal(r, err)
+	}
+	if r, err = gate.AcquireDrainLease(t.Context(), time.Minute, 0); err != nil || r.Decision != contract.DrainAcquired {
+		t.Fatal(r, err)
+	}
+	if _, err = engine.Sync(t.Context()); err != ErrBusy {
+		t.Fatal(err)
+	}
 }

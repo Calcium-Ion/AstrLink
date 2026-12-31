@@ -237,9 +237,17 @@ func (changed LocallyChanged) Has(kind, id string) bool {
 
 // MergeOptions tells a merge what it cannot read from the three documents.
 type MergeOptions struct {
+	// ExplicitRemoteDeletes treats a missing remote entity as unknown.
+	// Connect peers can publish newly enabled groups with no prior snapshot.
+	ExplicitRemoteDeletes bool
+	// KeepTombstones lets an offline peer learn the winning deletion time
+	// from a subsequent Connect export.
+	KeepTombstones bool
 	// FirstContact reports that this device holds no package it last synced with
 	// this remote, so an entity has no common ancestor to be compared against.
 	FirstContact bool
+	// FirstContactKinds identifies newly enabled groups with no merge base.
+	FirstContactKinds map[string]bool
 	// LocallyChanged names the entities this device changed itself, which is how
 	// a first contact tells the user's own work from a row the installation
 	// seeded.
@@ -291,7 +299,7 @@ func Merge(base, local, remote Document, options MergeOptions) (Document, []Noti
 			if notice != nil {
 				notices = append(notices, *notice)
 			}
-			if chosen == nil || chosen.Deleted {
+			if chosen == nil || (chosen.Deleted && !options.KeepTombstones) {
 				continue
 			}
 			merged.Put(kind, id, *chosen)
@@ -319,6 +327,9 @@ func lookup(document Document, kind, id string) *Entity {
 // mergeEntity applies the rule to one entity and returns the chosen copy, or
 // nil for "absent". A notice is returned only for a genuine conflict.
 func mergeEntity(kind, id string, base, local, remote *Entity, options MergeOptions) (*Entity, *Notice) {
+	if options.ExplicitRemoteDeletes && remote == nil {
+		return local, nil
+	}
 	localDiffers := differs(base, local)
 	remoteDiffers := differs(base, remote)
 	switch {
@@ -337,7 +348,7 @@ func mergeEntity(kind, id string, base, local, remote *Entity, options MergeOpti
 	// seeded — a default policy stamped when the device was installed is newer
 	// than the policy the user edited on the other device, so comparing times
 	// alone would revert the remote.
-	if options.FirstContact && base == nil && !options.LocallyChanged.Has(kind, id) {
+	if (options.FirstContact || options.FirstContactKinds[kind]) && base == nil && !options.LocallyChanged.Has(kind, id) {
 		return remote, adoptNotice(kind, id, remote)
 	}
 	// Both sides changed. Compare the two changes by time.

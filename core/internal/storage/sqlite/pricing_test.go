@@ -2,6 +2,9 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -605,5 +608,145 @@ func TestRunningCallCountsWithUsageSoFar(t *testing.T) {
 	check("late update", "1.400000000", 1, 0)
 	if err := s.UpdateLiveUsage(ctx, "request_running_unknown", 1, live); err != nil {
 		t.Fatalf("unknown entry: %v", err)
+	}
+}
+
+func TestDeleteServicePricingAtomic(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t, filepath.Join(t.TempDir(), "pricing.db"))
+	defer s.Close()
+	service := pathTestService("service_priced")
+	record, err := s.CreateService(ctx, service, storage.CredentialMutation{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SavePricingConfig(ctx, service.ID, pricing.DefaultConfig(service.Kind)); err != nil {
+		t.Fatal(err)
+	}
+	check := func(wantRows, wantChanges int) {
+		t.Helper()
+		var services, prices, changes int
+		err := s.db.QueryRowContext(ctx, `SELECT
+(SELECT COUNT(*) FROM services WHERE id = ?1),
+(SELECT COUNT(*) FROM pricing_configs WHERE service_id = ?1),
+(SELECT COUNT(*) FROM config_change_log WHERE entity_kind = 'pricing_config' AND entity_id = ?1)`, service.ID).Scan(&services, &prices, &changes)
+		if err != nil || services != wantRows || prices != wantRows || changes != wantChanges {
+			t.Fatalf("services=%d prices=%d pricing changes=%d err=%v", services, prices, changes, err)
+		}
+	}
+	check(1, 1)
+	// Fail after the pricing delete and its change-log trigger have run.
+	if _, err := s.db.ExecContext(ctx, `CREATE TRIGGER fail_delete BEFORE DELETE ON services
+BEGIN SELECT RAISE(ABORT, 'injected failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteService(ctx, service.ID, record.ETag); err == nil {
+		t.Fatal("service deletion unexpectedly succeeded")
+	}
+	check(1, 1)
+	if _, err := s.db.ExecContext(ctx, "DROP TRIGGER fail_delete"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteService(ctx, service.ID, record.ETag); err != nil {
+		t.Fatal(err)
+	}
+	check(0, 2)
+}
+
+func TestSyncPricingConfigSkipsHistoricalOrphans(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t, filepath.Join(t.TempDir(), "pricing.db"))
+	defer s.Close()
+	service := pathTestService("service_priced")
+	if _, err := s.CreateService(ctx, service, storage.CredentialMutation{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SavePricingConfig(ctx, service.ID, pricing.DefaultConfig(service.Kind)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO pricing_configs VALUES ('service_gone', '{}')`); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.SyncEntities(ctx, syncKindPricingConfig)
+	if err != nil || len(got) != 1 || got[0].LocalID != string(service.ID) || got[0].UpdatedAt.IsZero() {
+		t.Fatalf("expected just the live pricing config, got %d rows, err=%v", len(got), err)
+	}
+}
+
+// The legacy sync session uses the pool. Delete the owner immediately before
+// its pricing write, after all reads from that pool have completed.
+type beforePricingWrite struct {
+	*sql.DB
+	remove func()
+}
+
+func (db beforePricingWrite) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	db.remove()
+	return db.DB.ExecContext(ctx, query, args...)
+}
+
+func TestSyncPricingConfigOwnerRemovedDuringApply(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t, filepath.Join(t.TempDir(), "pricing.db"))
+	defer s.Close()
+	service := pathTestService("service_race")
+	record, err := s.CreateService(ctx, service, storage.CredentialMutation{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := json.Marshal(pricing.DefaultConfig(service.Kind))
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := s.syncSession()
+	session.db = beforePricingWrite{s.db, func() {
+		if err := s.DeleteService(ctx, service.ID, record.ETag); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	if err := session.SyncWriteEntity(ctx, syncKindPricingConfig, string(service.ID), doc); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := s.db.QueryRowContext(ctx, "SELECT (SELECT COUNT(*) FROM services)+(SELECT COUNT(*) FROM pricing_configs)").Scan(&count); err != nil || count != 0 {
+		t.Fatal("legacy apply recreated orphan pricing", count, err)
+	}
+}
+
+func TestDeleteSubscriptionAccountPricingAtomic(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t, filepath.Join(t.TempDir(), "pricing.db"))
+	defer s.Close()
+	account := planTestAccount(time.Unix(1700000000, 0).UTC())
+	if err := s.PutSubscriptionAccount(ctx, account); err != nil {
+		t.Fatal(err)
+	}
+	price := pricing.DefaultConfig(contract.ServiceFromSubscriptionAccount(account).Kind)
+	price.MonthlyBudgetUSD = "35"
+	if err := s.SavePricingConfig(ctx, account.ID, price); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `CREATE TRIGGER fail_pricing_delete BEFORE DELETE ON pricing_configs
+BEGIN SELECT RAISE(ABORT, 'injected failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteSubscriptionAccount(ctx, account.ID); err == nil {
+		t.Fatal("pricing failure did not abort subscription delete")
+	}
+	if got, err := s.PricingConfig(ctx, account.ID); err != nil || got.MonthlyBudgetUSD != price.MonthlyBudgetUSD {
+		t.Fatal("subscription or pricing not rolled back", err)
+	}
+	if _, err := s.db.ExecContext(ctx, "DROP TRIGGER fail_pricing_delete"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteSubscriptionAccount(ctx, account.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetSubscriptionAccount(ctx, account.ID); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatal("subscription not removed", err)
+	}
+	var count int
+	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM pricing_configs WHERE service_id=?", account.ID).Scan(&count); err != nil || count != 0 {
+		t.Fatal("pricing not removed", count, err)
 	}
 }

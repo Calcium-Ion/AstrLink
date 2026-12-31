@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/astrlink/core/contract"
+	"github.com/QuantumNous/astrlink/core/internal/drain"
 	"github.com/QuantumNous/astrlink/core/internal/networkproxy"
 )
 
@@ -42,6 +43,7 @@ type trackedSession struct {
 // at most one current session while independent services may authorize in
 // parallel.
 type SessionManager struct {
+	admission  *drain.Gate
 	mu         sync.Mutex
 	config     OAuthConfig
 	tokens     *TokenClient
@@ -79,6 +81,10 @@ func (manager *SessionManager) Begin(
 	serviceID contract.ServiceID,
 	flow contract.AuthorizationFlow,
 ) (contract.AuthorizationSession, error) {
+	if !manager.admission.Begin() {
+		return contract.AuthorizationSession{}, errors.New("gateway draining")
+	}
+	defer manager.admission.End()
 	if err := serviceID.Validate(); err != nil {
 		return contract.AuthorizationSession{}, err
 	}
@@ -636,6 +642,7 @@ func (manager *SessionManager) closeListenerLocked(session *trackedSession) {
 		_ = session.secrets.listener.Close()
 	}
 	session.secrets = nil
+	manager.admission.Activity()
 }
 
 func cloneAuthorizationSession(session contract.AuthorizationSession) contract.AuthorizationSession {
@@ -664,4 +671,14 @@ func writeCallbackPage(writer http.ResponseWriter, ok bool, message string) {
 func htmlEscape(value string) string {
 	replacer := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;")
 	return replacer.Replace(value)
+}
+
+// SetAdmission runs during Core setup, before any session can start.
+func (manager *SessionManager) SetAdmission(gate *drain.Gate) { manager.admission = gate }
+
+func (manager *SessionManager) PendingAuthorizations() int {
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+	manager.expirePendingLocked()
+	return manager.pendingCountLocked()
 }

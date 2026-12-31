@@ -223,6 +223,7 @@ function Setting({
 }
 
 type Props = {
+  onDirtyChange?: (dirty: boolean) => void;
   active: boolean;
   onProbe: (agent: string, model: string, force?: boolean) => Promise<void>;
   requestedRole?: { id: string };
@@ -429,6 +430,7 @@ function useSessionOptions(
 }
 
 export function ACPRoles({
+  onDirtyChange,
   active,
   onProbe,
   status,
@@ -442,6 +444,11 @@ export function ACPRoles({
   const [handledRequest, setHandledRequest] =
     useState<Props["requestedRole"]>();
   const [draft, edit] = useState<RelayRole | null>(null);
+  const dirty = draft !== null;
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
+  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
   const [narrow, show] = useState(false);
   const [idEdited, setIdEdited] = useState(false);
   const fallbackId = useRef("");

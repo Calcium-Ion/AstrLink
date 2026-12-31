@@ -19,6 +19,7 @@ import (
 
 	"github.com/QuantumNous/astrlink/core/contract"
 	"github.com/QuantumNous/astrlink/core/internal/accountauth"
+	"github.com/QuantumNous/astrlink/core/internal/drain"
 	"github.com/QuantumNous/astrlink/core/internal/networkproxy"
 )
 
@@ -607,6 +608,9 @@ func TestDeviceCodeCancellationPreventsLateCompletion(t *testing.T) {
 		t.Fatalf("Begin() = %v", err)
 	}
 	<-pollStarted
+	if manager.PendingAuthorizations() != 1 {
+		t.Error("device login was not counted")
+	}
 	cancelled, err := manager.Cancel(context.Background(), "service_device_cancel")
 	if err != nil {
 		t.Fatalf("Cancel() = %v", err)
@@ -1235,5 +1239,28 @@ func waitForSessionStatus(
 			t.Fatalf("session did not reach %s: %#v", status, session)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestCodeLoginBlocksDrainUntilCanceled(t *testing.T) {
+	gate := drain.New(nil)
+	manager := accountauth.NewSessionManager(accountauth.OAuthConfig{Provider: contract.SubscriptionProviderClaudeCode}, accountauth.NewMemoryCredentialStore(), nil)
+	manager.SetAdmission(gate)
+	c := drain.Coordinator{Gate: gate, Pending: func(context.Context) (int, error) { return manager.PendingAuthorizations(), nil }}
+	const service = "service_pending"
+	if _, err := manager.Begin(t.Context(), service, contract.AuthorizationFlowCode); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := c.AcquireDrainLease(t.Context(), time.Minute, 0); err != nil || result.Decision != contract.DrainBusy {
+		t.Fatal(result, err)
+	}
+	if _, err := manager.Cancel(t.Context(), service); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := c.AcquireDrainLease(t.Context(), time.Minute, 0); err != nil || result.Decision != contract.DrainAcquired {
+		t.Fatal(result, err)
+	}
+	if _, err := manager.Begin(t.Context(), service, contract.AuthorizationFlowCode); err == nil {
+		t.Fatal("login admitted during drain")
 	}
 }

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 
 import contract from "../../internal/bridge/testdata/desktop-contract.json";
+import { scopeKeys, type ConnectPendingSyncProposal } from "../connect-model";
 import { downloadAppUpdate } from "../update-bridge";
 import { browserUpdateSnapshot } from "../update-model";
 import * as bindings from "./bindings";
@@ -48,7 +49,73 @@ describe("desktop client compatibility", () => {
       "utf8",
     );
     expect(source.match(/^export interface /gm)).toHaveLength(88);
-    expect(source.match(/^export type /gm)).toHaveLength(38);
+    expect(source.match(/^export type /gm)).toHaveLength(39);
+  });
+
+  it("keeps the Connect commands in one-to-one positional correspondence with Go", () => {
+    const scope = {
+      services: true,
+      credentials: false,
+      policies: true,
+      pricing: true,
+      tokens: false,
+    };
+    const previewFields = [
+      ...scopeKeys,
+      "deletions",
+      "conflicts",
+    ] satisfies (keyof ConnectPendingSyncProposal["preview"])[];
+    expect(previewFields).toEqual(contract.connectPreviewFields);
+    const patch = { local_confirm_before_sync: true };
+    const args = {
+      mode: "relay",
+      forget: false,
+      patch,
+      deviceId: "device",
+      name: "Work",
+      role: "restricted",
+      scope,
+      route: "lan",
+      accept: true,
+      uri: "ticket",
+      proposalId: "proposal",
+      approve: false,
+      strategy: "stable",
+      deviceIds: ["device"],
+      queueOffline: true,
+      operationId: "operation",
+    };
+    const expected: Record<string, unknown[]> = {
+      GetSnapshot: [],
+      Enable: ["relay"],
+      Disable: [false],
+      UpdateSettings: [patch],
+      RenameDevice: ["device", "Work"],
+      SetDeviceRole: ["device", "restricted", scope],
+      SetDeviceScope: ["device", scope],
+      SetDeviceRoutePreference: ["device", "lan"],
+      StartPairInvite: ["restricted", scope],
+      CancelPair: [],
+      ConfirmPair: [true],
+      JoinWithPairURI: ["ticket"],
+      RemoveDevice: ["device"],
+      ManualRekey: [],
+      SyncNow: ["device"],
+      ResolveSyncProposal: ["proposal", false],
+      PlanBatchUpdate: ["stable", ["device"]],
+      StartBatchUpdate: ["stable", ["device"], true],
+      CancelRemoteUpdate: ["device", "operation"],
+    };
+    expect(Object.keys(expected)).toHaveLength(19);
+    for (const [method, positional] of Object.entries(expected)) {
+      const command =
+        "connect" +
+        method
+          .replace("URI", "Uri")
+          .replace(/[A-Z]/g, (c) => "_" + c.toLowerCase());
+      commandTable[command](args);
+      expect(send).toHaveBeenLastCalledWith("Connect." + method, ...positional);
+    }
   });
 
   it("exposes only credential history, pending focus and revocation to WebViews", () => {

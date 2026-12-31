@@ -1,0 +1,227 @@
+package service
+
+import (
+	"context"
+	"sync"
+	"time"
+
+	"github.com/QuantumNous/astrlink/contracts/connect"
+	"github.com/QuantumNous/astrlink/desktop/internal/connect/group"
+	"github.com/QuantumNous/astrlink/desktop/internal/connect/transport"
+)
+
+// W1 has no request IDs. Each direction permits one ordered call. A single
+// reader routes typed responses to the waiting caller and sends unsolicited
+// requests to an independent worker (which can itself wait on a peer).
+type stream struct {
+	n        *network
+	s        *transport.Session
+	done     chan struct{}
+	requests chan connect.Message
+	write    sync.Mutex
+	mu       sync.Mutex
+	pending  *pendingCall
+	// Only the responder accesses this proof, for the next inbound frame.
+	winner *group.GroupManifest
+}
+
+type pendingCall struct {
+	method connect.Method
+	push   bool
+	reply  chan answer
+}
+
+type answer struct {
+	value any
+	err   error
+}
+
+func (n *network) stream(s *transport.Session, first *connect.Message) *stream {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if st := n.streams[s]; st != nil {
+		if first != nil {
+			select {
+			case st.requests <- *first:
+			default:
+				n.manager.Drop(s)
+			}
+		}
+		return st
+	}
+	st := &stream{n: n, s: s, done: make(chan struct{}), requests: make(chan connect.Message, 1)}
+	n.streams[s] = st
+	if first != nil {
+		st.requests <- *first
+	}
+	n.run(st.read)
+	n.run(st.respond)
+	n.notify()
+	return st
+}
+
+func (st *stream) read() {
+	n, s := st.n, st.s
+	defer func() {
+		reconnect := s.Healthy() && n.manager.Active(s.Peer.DeviceID) == s
+		n.manager.Failed(s)
+		n.mu.Lock()
+		delete(n.streams, s)
+		close(st.done)
+		n.mu.Unlock()
+		n.notify()
+		if reconnect {
+			// The other end may have released the relay to switch to a
+			// direct route. Give that dial the same head start it gets
+			// in a candidate race. Status and explicit RPCs are already
+			// unblocked, and relay-only peers reconnect immediately.
+			if s.Route == transport.Relay && len(n.currentBindings()) != 0 {
+				if n.cfg.Clock.Wait(n.ctx, transport.Stagger) != nil || n.manager.Active(s.Peer.DeviceID) != nil {
+					return
+				}
+			}
+			n.wakePeer(s.Peer.DeviceID)
+		}
+	}()
+	for n.ctx.Err() == nil {
+		_ = s.SetReadDeadline(time.Now().Add(90 * time.Second))
+		data, err := connect.ReadFrame(s, connect.MaxSyncFrame)
+		if err != nil {
+			return
+		}
+		st.mu.Lock()
+		wait := st.pending
+		st.mu.Unlock()
+		var msg connect.Message
+		if connect.DecodeStrict(data, &msg) != nil {
+			e, err := connect.DecodeError(data)
+			if err != nil || wait == nil || e.Method != wait.method {
+				return
+			}
+			if !st.deliver(wait, answer{err: e.Code}) {
+				return
+			}
+			continue
+		}
+		if msg.Validate(len(data)) != nil {
+			return
+		}
+		if wait != nil && wait.method == msg.Method {
+			if v, err := msg.DecodeResponse(); err == nil {
+				page, isPage := v.(*connect.GroupManifestSyncResponse)
+				// A push receives an empty acknowledgement. History pulls stop
+				// at the key boundary, so a next-key page is always a push,
+				// even if it crosses a pull in the other direction.
+				if !isPage || len(page.Chain) == 0 || !wait.push && !st.isWinnerPage(page) {
+					if !st.deliver(wait, answer{value: v}) {
+						return
+					}
+					continue
+				}
+			}
+		}
+		select {
+		case st.requests <- msg:
+		default:
+			return
+		}
+	}
+}
+
+func (st *stream) deliver(p *pendingCall, a answer) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.pending != p {
+		return false
+	}
+	st.pending = nil
+	p.reply <- a
+	return true
+}
+
+func (st *stream) respond() {
+	for {
+		select {
+		case <-st.done:
+			return
+		case <-st.n.ctx.Done():
+			return
+		case msg := <-st.requests:
+			if !st.s.BeginInbound() {
+				return
+			}
+			end := st.respondTo(msg)
+			st.s.EndInbound()
+			if end {
+				st.n.manager.Drop(st.s)
+				return
+			}
+		}
+	}
+}
+
+// A deadline belongs to one RPC write. Clear it before another writer
+// can acquire the stream, including on error and on the final reply.
+func writeRPC(s *transport.Session, write *sync.Mutex, send func() error) error {
+	write.Lock()
+	defer write.Unlock()
+	if err := s.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		return err
+	}
+	defer s.SetWriteDeadline(time.Time{})
+	return send()
+}
+
+func (st *stream) call(ctx context.Context, method connect.Method, req any) (any, error) {
+	msg, err := message(method, req)
+	if err != nil {
+		return nil, err
+	}
+	p := &pendingCall{method: method, reply: make(chan answer, 1)}
+	if _, err = msg.DecodeRequest(); err != nil {
+		if method != connect.GroupManifestSync {
+			return nil, err
+		}
+		if _, err = msg.DecodeResponse(); err != nil {
+			return nil, err
+		}
+		p.push = true
+	}
+	st.mu.Lock()
+	if st.pending != nil {
+		st.mu.Unlock()
+		return nil, connect.Busy
+	}
+	st.pending = p
+	st.mu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	stop := context.AfterFunc(ctx, func() { st.s.NetConn().Close() })
+	defer stop()
+	err = writeRPC(st.s, &st.write, func() error { return connect.WriteMessage(st.s, msg) })
+	if err == connect.InvalidFrame {
+		// WriteMessage validates the whole frame before writing a byte.
+		st.mu.Lock()
+		st.pending = nil
+		st.mu.Unlock()
+		return nil, err
+	}
+	if err != nil {
+		return nil, transport.ErrOffline
+	}
+	select {
+	case a := <-p.reply:
+		return a.value, a.err
+	case <-ctx.Done():
+		st.n.manager.Drop(st.s)
+		return nil, transport.ErrOffline
+	case <-st.done:
+		// A final acknowledgement and EOF can arrive in the same read.
+		select {
+		case a := <-p.reply:
+			return a.value, a.err
+		default:
+			return nil, transport.ErrOffline
+		}
+	}
+}

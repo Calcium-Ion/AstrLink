@@ -1,4 +1,17 @@
 // Typed desktop services. The frozen bridge contract checks these wire names.
+import type {
+  BatchUpdatePlan,
+  BatchUpdateResult,
+  BatchStrategyWire,
+  ConnectRole,
+  ConnectRoutePreference,
+  ConnectSettingsPatch,
+  ConnectSnapshot,
+  PairInviteView,
+  PairJoinView,
+  SyncScope,
+  SyncTriggerResult,
+} from "../connect-model";
 import { call, event, nativeRuntime } from "./runtime";
 
 // The variadic runtime call treats every argument as data. Keep the signal
@@ -10,6 +23,8 @@ const rpc = {
 };
 
 // ---- Types ----
+
+export type ConnectMode = "direct_only" | "relay" | "resume";
 
 export interface BrokerState {
   grants: {
@@ -1279,6 +1294,7 @@ export type UpdatePhase =
 export interface UpdatePreferences {
   auto_check: boolean;
   auto_download: boolean;
+  idle_auto_update: boolean;
   channel: UpdateChannel;
   /**
    * OfficialMirror checks and downloads updates through the project
@@ -1295,6 +1311,10 @@ export interface UpdateSnapshot {
   platform: string;
   arch: string;
   install_supported: boolean;
+  install_capability: {
+    mode: "unattended" | "local_auth_required" | "manual_only";
+    reason: string;
+  };
   configured: boolean;
   development: boolean;
   preferences: UpdatePreferences;
@@ -1698,6 +1718,90 @@ export const Sync = {
    */
   syncConfig(operation: string, input: unknown): Promise<unknown> {
     return call("Sync.SyncConfig", operation, input);
+  },
+} as const;
+
+/** Connect manages device pairing, sync and remote updates in the main window. */
+export const Connect = {
+  getSnapshot(): Promise<ConnectSnapshot> {
+    return call("Connect.GetSnapshot");
+  },
+  enable(mode: ConnectMode): Promise<ConnectSnapshot> {
+    return call("Connect.Enable", mode);
+  },
+  disable(forget: boolean): Promise<ConnectSnapshot> {
+    return call("Connect.Disable", forget);
+  },
+  updateSettings(patch: ConnectSettingsPatch): Promise<ConnectSnapshot> {
+    return call("Connect.UpdateSettings", patch);
+  },
+  renameDevice(deviceId: string, name: string): Promise<ConnectSnapshot> {
+    return call("Connect.RenameDevice", deviceId, name);
+  },
+  setDeviceRole(
+    deviceId: string,
+    role: ConnectRole,
+    scope: SyncScope | null,
+  ): Promise<ConnectSnapshot> {
+    return call("Connect.SetDeviceRole", deviceId, role, scope);
+  },
+  setDeviceScope(deviceId: string, scope: SyncScope): Promise<ConnectSnapshot> {
+    return call("Connect.SetDeviceScope", deviceId, scope);
+  },
+  setDeviceRoutePreference(
+    deviceId: string,
+    route: ConnectRoutePreference,
+  ): Promise<ConnectSnapshot> {
+    return call("Connect.SetDeviceRoutePreference", deviceId, route);
+  },
+  startPairInvite(
+    role: ConnectRole,
+    scope: SyncScope,
+  ): Promise<PairInviteView> {
+    return call("Connect.StartPairInvite", role, scope);
+  },
+  cancelPair(): Promise<ConnectSnapshot> {
+    return call("Connect.CancelPair");
+  },
+  confirmPair(accept: boolean): Promise<ConnectSnapshot> {
+    return call("Connect.ConfirmPair", accept);
+  },
+  joinWithPairUri(uri: string): Promise<PairJoinView> {
+    return call("Connect.JoinWithPairURI", uri);
+  },
+  removeDevice(deviceId: string): Promise<ConnectSnapshot> {
+    return call("Connect.RemoveDevice", deviceId);
+  },
+  manualRekey(): Promise<ConnectSnapshot> {
+    return call("Connect.ManualRekey");
+  },
+  syncNow(deviceId: string): Promise<SyncTriggerResult> {
+    return call("Connect.SyncNow", deviceId);
+  },
+  resolveSyncProposal(
+    proposalId: string,
+    approve: boolean,
+  ): Promise<ConnectSnapshot> {
+    return call("Connect.ResolveSyncProposal", proposalId, approve);
+  },
+  planBatchUpdate(
+    strategy: BatchStrategyWire,
+    deviceIds: string[],
+  ): Promise<BatchUpdatePlan> {
+    return call("Connect.PlanBatchUpdate", strategy, deviceIds);
+  },
+  startBatchUpdate(
+    strategy: BatchStrategyWire,
+    deviceIds: string[],
+    queueOffline: boolean,
+  ): Promise<BatchUpdateResult> {
+    return call("Connect.StartBatchUpdate", strategy, deviceIds, queueOffline);
+  },
+  cancelRemoteUpdate(
+    deviceId: string,
+    operationId: string,
+  ): Promise<ConnectSnapshot> {
+    return call("Connect.CancelRemoteUpdate", deviceId, operationId);
   },
 } as const;
 
@@ -2692,6 +2796,7 @@ export const Release = {
 
 /** Events sent by the Go side. Subscribe with `events.name.on(listener)`. */
 export const events = {
+  connectSnapshotChanged: event<ConnectSnapshot>("connect-snapshot-changed"),
   credentialBrokerChanged: event<unknown>("credential-broker-changed"),
   /** AppUpdateStatus carries the update snapshot to the main window. */
   appUpdateStatus: event<unknown>("app-update-status"),

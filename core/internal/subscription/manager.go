@@ -13,6 +13,7 @@ import (
 
 	"github.com/QuantumNous/astrlink/core/contract"
 	"github.com/QuantumNous/astrlink/core/internal/accountauth"
+	"github.com/QuantumNous/astrlink/core/internal/drain"
 )
 
 const authorizationBoundary = "Logout is local-only: AstrLink removes locally stored credentials; remote revocation is unavailable."
@@ -26,6 +27,7 @@ type authorizationAttempt struct {
 
 // Manager owns subscription lifecycle and isolates each provider's OAuth client.
 type Manager struct {
+	admission               *drain.Gate
 	resolveProxy            func(context.Context, contract.ServiceID) (context.Context, error)
 	usageObserver           func(context.Context, contract.SubscriptionAccount, contract.SubscriptionUsage) error
 	resetObserver           func(context.Context, contract.SubscriptionAccount) error
@@ -1069,13 +1071,19 @@ func (manager *Manager) RunUsageMonitor(ctx context.Context) {
 		accounts, err := manager.List(ctx)
 		if err == nil {
 			for _, account := range accounts {
-				if account.Status != contract.SubscriptionStatusConnected || account.Official() || time.Now().Before(next[account.ID]) ||
+				if account.Status != contract.SubscriptionStatusConnected || account.Official() || manager.now().Before(next[account.ID]) ||
 					(account.Risk != nil && account.Risk.State == contract.SubscriptionRiskSuspended) {
 					continue
+				}
+				// A skipped tick is not a provider failure. Keep it due for
+				// the first tick after the lease, without touching idle time.
+				if !manager.admission.Begin() {
+					break
 				}
 				child, cancel := context.WithTimeout(ctx, 20*time.Second)
 				_, err := manager.Usage(child, account.ID)
 				cancel()
+				manager.admission.End()
 				delay := 5 * time.Minute
 				if err != nil {
 					failures[account.ID]++
@@ -1083,7 +1091,7 @@ func (manager *Manager) RunUsageMonitor(ctx context.Context) {
 				} else {
 					failures[account.ID] = 0
 				}
-				next[account.ID] = time.Now().Add(delay)
+				next[account.ID] = manager.now().Add(delay)
 			}
 		}
 		select {
@@ -1100,4 +1108,29 @@ func (manager *Manager) ProxyContext(ctx context.Context, id contract.ServiceID)
 		return ctx, nil
 	}
 	return manager.resolveProxy(ctx, id)
+}
+
+// SetAdmission wires login, OAuth rotation and quota monitoring before startup.
+func (manager *Manager) SetAdmission(gate *drain.Gate) {
+	manager.admission = gate
+	for _, tokens := range []*accountauth.TokenSource{
+		manager.tokens, manager.claudeTokens, manager.grokTokens,
+		manager.antigravityTokens, manager.copilotTokens, manager.droidTokens,
+	} {
+		tokens.SetAdmission(gate)
+	}
+	if manager.official != nil {
+		manager.official.logins.SetAdmission(gate)
+	}
+	for _, sessions := range manager.allSessions() {
+		sessions.SetAdmission(gate)
+	}
+}
+
+func (manager *Manager) PendingAuthorizations() int {
+	n := 0
+	for _, sessions := range manager.allSessions() {
+		n += sessions.PendingAuthorizations()
+	}
+	return n
 }

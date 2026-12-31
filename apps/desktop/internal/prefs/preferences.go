@@ -242,9 +242,10 @@ func (c *UpdateChannel) UnmarshalJSON(data []byte) error {
 // UpdatePreferences are the update settings of About, saved apart from the
 // general settings.
 type UpdatePreferences struct {
-	AutoCheck    bool          `json:"auto_check"`
-	AutoDownload bool          `json:"auto_download"`
-	Channel      UpdateChannel `json:"channel"`
+	IdleAutoUpdate bool          `json:"idle_auto_update"`
+	AutoCheck      bool          `json:"auto_check"`
+	AutoDownload   bool          `json:"auto_download"`
+	Channel        UpdateChannel `json:"channel"`
 	// OfficialMirror checks and downloads updates through the project
 	// download site instead of GitHub.
 	OfficialMirror bool `json:"official_mirror"`

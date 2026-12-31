@@ -396,7 +396,7 @@ func (host *Host) maintain(ctx context.Context, services ServiceLister, slots ch
 		if !known {
 			host.providers.next[service.ID] = now.Add(time.Duration(rand.Int64N(int64(scheduledFirstSpan))))
 		}
-		run := known && !now.Before(due) && !host.providers.busy[service.ID]
+		run := known && !now.Before(due) && !host.providers.busy[service.ID] && host.reserveMaintenance(slots)
 		if run {
 			host.providers.busy[service.ID] = true
 		}
@@ -404,16 +404,9 @@ func (host *Host) maintain(ctx context.Context, services ServiceLister, slots ch
 		if !run {
 			continue
 		}
-		select {
-		case slots <- struct{}{}:
-		default:
-			host.providers.mutex.Lock()
-			host.providers.busy[service.ID] = false
-			host.providers.mutex.Unlock()
-			continue
-		}
 		go func(service contract.Service) {
 			defer func() { <-slots }()
+			defer host.admission.End()
 			next := host.RunScheduled(ctx, service)
 			host.providers.mutex.Lock()
 			host.providers.next[service.ID] = time.Now().Add(next)
@@ -421,6 +414,20 @@ func (host *Host) maintain(ctx context.Context, services ServiceLister, slots ch
 			host.providers.mutex.Unlock()
 		}(service)
 	}
+}
+
+// Reserve capacity and admission before dispatch. A skipped tick leaves
+// the provider due and must not reset the gateway's idle time.
+func (host *Host) reserveMaintenance(slots chan struct{}) bool {
+	select {
+	case slots <- struct{}{}:
+		if host.admission.Begin() {
+			return true
+		}
+		<-slots
+	default:
+	}
+	return false
 }
 
 // RunScheduled runs a provider's scheduled hook once and returns when it

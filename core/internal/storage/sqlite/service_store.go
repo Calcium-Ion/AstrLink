@@ -263,6 +263,11 @@ func (store *Store) DeleteService(ctx context.Context, id contract.ServiceID, ex
 	if entityTag([]byte(document)) != expectedETag {
 		return fmt.Errorf("%w: service %q", storagecontract.ErrPrecondition, id)
 	}
+	// Pricing has no foreign key. Its delete trigger records the sync change
+	// in the same transaction as the service deletion.
+	if _, err = transaction.ExecContext(ctx, `DELETE FROM pricing_configs WHERE service_id = ?`, id); err != nil {
+		return fmt.Errorf("delete service pricing: %w", err)
+	}
 	if _, err = transaction.ExecContext(ctx, `DELETE FROM services WHERE id = ?`, id); err != nil {
 		return fmt.Errorf("delete service: %w", err)
 	}

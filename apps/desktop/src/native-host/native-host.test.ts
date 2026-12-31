@@ -8,6 +8,7 @@ import {
   getCurrentWindow,
 } from "./index";
 import { nativeRuntime } from "./runtime";
+import { EditorActivity } from "./update-edits";
 
 function desktop() {
   const messages: Record<string, unknown>[] = [];
@@ -85,6 +86,42 @@ describe("native host", () => {
       );
     }
     expect(messages).toHaveLength(3);
+  });
+
+  it("uses the production Connect transport for calls and main-window snapshots", async () => {
+    const api = await import("../connect-bridge");
+    expect(api.connectAvailable()).toBe(false);
+    const { messages, receive } = desktop();
+    expect(api.connectAvailable()).toBe(true);
+    const handler = vi.fn();
+    const stop = api.subscribeConnectSnapshot(handler);
+    const result = api.startConnectBatchUpdate("match", ["device"], false);
+    expect(messages[1]).toMatchObject({
+      method: "Connect.StartBatchUpdate",
+      args: ["same_version", ["device"], false],
+    });
+    receive({
+      kind: "result",
+      id: messages[1].id,
+      value: { strategy: "same_version", devices: [] },
+    });
+    await expect(result).resolves.toEqual({
+      strategy: "same_version",
+      devices: [],
+    });
+    const event = {
+      kind: "event",
+      name: "connect-snapshot-changed",
+      payload: { enabled: true },
+    };
+    receive(event);
+    expect(handler).toHaveBeenCalledWith(event.payload);
+    stop();
+    receive(event);
+    expect(handler).toHaveBeenCalledTimes(1);
+    delete window.nsgo;
+    expect(api.connectAvailable()).toBe(false);
+    expect((await api.getConnectSnapshot()).enabled).toBe(false);
   });
 
   it("posts one atomic Batch Stop before any owner-scoped cancellation RPC", async () => {
@@ -271,6 +308,62 @@ describe("native host", () => {
     await expect(listen("no-such-event", handler)).rejects.toThrow(
       "unknown desktop event",
     );
+  });
+
+  it("answers an update probe for the current document and fails closed before the main editor is ready", () => {
+    const { messages, receive } = desktop();
+    window.__ASTRLINK_WINDOW_LABEL__ = "main";
+    nativeRuntime();
+    receive({ kind: "event", name: "window:update-probe", payload: "probe-1" });
+    const reply = messages.at(-1)!;
+    expect(reply).toMatchObject({
+      method: "window.control",
+      args: [{ action: "updateProbe", probe: "probe-1", dirty: true }],
+    });
+    receive({ kind: "result", id: reply.id, value: {} });
+  });
+
+  it("defers for nested drafts and locks input before acknowledging commitment", async () => {
+    const { messages, receive } = desktop();
+    window.__ASTRLINK_WINDOW_LABEL__ = "main";
+    nativeRuntime();
+    const activity = new EditorActivity(async () => {});
+    const stop = activity.watch();
+    await Promise.resolve();
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    const lock = (id: string, dirty: boolean) => {
+      receive({ kind: "event", name: "window:update-lock", payload: id });
+      const sent = messages.at(-1)!;
+      expect(sent).toMatchObject({
+        method: "window.control",
+        args: [{ action: "updateProbe", probe: id, dirty }],
+      });
+      receive({ kind: "result", id: sent.id, value: {} });
+    };
+    try {
+      document.body.append(dialog);
+      lock("draft", true);
+      expect(document.documentElement.hasAttribute("inert")).toBe(false);
+      dialog.remove();
+      lock("clean", false);
+      expect(document.documentElement.hasAttribute("inert")).toBe(true);
+      receive({
+        kind: "event",
+        name: "window:update-unlock",
+        payload: "draft",
+      });
+      expect(document.documentElement.hasAttribute("inert")).toBe(true);
+      receive({
+        kind: "event",
+        name: "window:update-unlock",
+        payload: "clean",
+      });
+      expect(document.documentElement.hasAttribute("inert")).toBe(false);
+    } finally {
+      dialog.remove();
+      stop();
+    }
   });
 
   it("uses the preload label, window controls and live focus/resize events", async () => {

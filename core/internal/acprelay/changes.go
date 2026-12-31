@@ -395,7 +395,13 @@ func (r *Relay) approveChange(c *roleChange) error {
 
 func (r *Relay) expireChanges() {
 	now := time.Now()
-	maps.DeleteFunc(r.changes, func(_ string, c *roleChange) bool { return now.After(c.expires) })
+	maps.DeleteFunc(r.changes, func(_ string, c *roleChange) bool {
+		expired := now.After(c.expires)
+		if expired && (c.Status == "pending_approval" || c.Status == "applying") {
+			r.admission.Activity()
+		}
+		return expired
+	})
 }
 func (r *Relay) changeViews() []ChangeView {
 	r.expireChanges()

@@ -18,8 +18,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/astrlink/core/contract"
+	"github.com/QuantumNous/astrlink/core/internal/drain"
 	"github.com/QuantumNous/astrlink/core/internal/storage"
 	"github.com/QuantumNous/astrlink/core/internal/storage/sqlite"
 )
@@ -657,6 +659,8 @@ func TestRegistryDeleteTombstoneBlocksConcurrentRetry(t *testing.T) {
 		repository,
 		blockingStore,
 	)
+	gate := drain.Coordinator{Gate: drain.New(nil)}
+	registry.admission = gate.Gate
 	request := contract.PrivacyModelInstallRequest{
 		RepoID: repository.repoID, Revision: repository.revision,
 		VariantID: "cpu_int8", LabelMapping: emailMapping(),
@@ -666,6 +670,7 @@ func TestRegistryDeleteTombstoneBlocksConcurrentRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-repository.blockStarted
+	during, drainErr := gate.AcquireDrainLease(t.Context(), time.Minute, 0)
 	deleteResult := make(chan error, 1)
 	go func() {
 		deleteResult <- registry.DeleteInstallation(
@@ -686,6 +691,15 @@ func TestRegistryDeleteTombstoneBlocksConcurrentRetry(t *testing.T) {
 	}
 	if _, err := registry.GetInstallation(started.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("installation survived delete: %v", err)
+	}
+	if drainErr != nil || during.Decision != contract.DrainBusy {
+		t.Fatal(during, drainErr)
+	}
+	if r, err := gate.AcquireDrainLease(t.Context(), time.Minute, 0); err != nil || r.Decision != contract.DrainAcquired {
+		t.Fatal(r, err)
+	}
+	if _, err := registry.Install(t.Context(), request); !errors.Is(err, ErrBusy) {
+		t.Fatal(err)
 	}
 }
 
