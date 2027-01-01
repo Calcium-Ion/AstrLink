@@ -83,7 +83,7 @@ func loadBundle(name, version string, needsCLI bool, relatives ...string) *skill
 }
 
 var (
-	privateInputBundle = loadBundle(string(SkillPrivateInput), "0.7.1", false, "SKILL.md", "manifest.json", "scripts/request.sh", "scripts/request.ps1")
+	privateInputBundle = loadBundle(string(SkillPrivateInput), "0.7.2", false, "SKILL.md", "manifest.json", "scripts/request.sh", "scripts/request.ps1")
 	debugBundle        = loadBundle("astrlink-debug", "0.3.0", true,
 		"SKILL.md", "references/trajectory.md", "manifest.json")
 	// Hosts may send skill names and descriptions upstream with every
