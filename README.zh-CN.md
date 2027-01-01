@@ -43,6 +43,11 @@
     src="https://img.shields.io/badge/License-Apache--2.0%20%2F%20AGPL--3.0-2da44e"
     alt="License: Apache-2.0 / AGPL-3.0"
   /></a>
+  <a href="https://awesomensgo.dev/apps/astrlink"><img
+    src="https://awesomensgo.dev/badge.svg"
+    alt="Listed on Awesome NSGo"
+    height="20"
+  /></a>
 </p>
 
 <p align="center">
