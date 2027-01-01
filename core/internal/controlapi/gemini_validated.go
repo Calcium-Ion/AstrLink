@@ -11,11 +11,11 @@ import (
 )
 
 func (h *Handler) resolveGeminiValidatedRejections(w http.ResponseWriter, r *http.Request) {
-	models, scope := h.readModelQuery(w, r, h.requestRecords != nil)
+	query, scope := h.readModelQuery(w, r, h.requestRecords != nil)
 	if scope == nil {
 		return
 	}
-	rejected, err := h.geminiValidatedRejections(r.Context(), models, scope)
+	rejected, err := h.geminiValidatedRejections(r.Context(), query.Models, scope)
 	if err != nil {
 		h.writeStoreError(w, err)
 		return

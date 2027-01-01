@@ -21,7 +21,7 @@ func TestStepCodeWritesAProviderPerProtocolAndTheStartupModel(t *testing.T) {
 	  "local-chat": {"baseUrl": "` + origin + `/v1", "api": "openai-completions", "apiKey": "` + token + `",
 	    "models": [{"id": "deepseek-v4"}]},
 	  "local-anthropic": {"baseUrl": "` + origin + `", "api": "anthropic-messages", "apiKey": "` + token + `",
-	    "models": [{"id": "claude-sonnet-5", "reasoning": true, "contextWindow": 200000, "maxTokens": 64000}]}
+	    "models": [{"id": "claude-sonnet-5", "reasoning": true, "thinkingLevelMap": {"off":null,"minimal":null,"low":"low","medium":null,"high":"high","xhigh":null,"max":null}, "contextWindow": 200000, "maxTokens": 64000}]}
 	}}`
 	if got := readJSON(t, filepath.Join(dir, "models.json")); !reflect.DeepEqual(got, decode(t, want)) {
 		t.Fatalf("%v", got)

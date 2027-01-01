@@ -1,6 +1,8 @@
 package clients
 
 import (
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/QuantumNous/astrlink/desktop/internal/agents"
@@ -22,6 +24,10 @@ type aider struct{}
 // aiderConfig is `.aider.conf.yml`.
 type aiderConfig struct{}
 
+// Aider loads LiteLLM metadata beside its YAML settings, keyed by the
+// complete provider/model name. Preserve unrelated entries and overrides.
+type aiderMetadata struct{}
+
 const (
 	aiderBaseKey  = "openai-api-base"
 	aiderTokenKey = "openai-api-key"
@@ -29,8 +35,9 @@ const (
 	aiderVariable = "OPENAI_BASE_URL"
 	// aiderVariableKey is the `OPENAI_BASE_URL=<address>` item of
 	// `set-env`, by its value.
-	aiderVariableKey = "set-env.OPENAI_BASE_URL"
-	aiderPrefix      = "openai/"
+	aiderVariableKey    = "set-env.OPENAI_BASE_URL"
+	aiderPrefix         = "openai/"
+	aiderMetadataPrefix = "metadata."
 )
 
 var aiderModelKeys = []string{"model", "weak-model", "editor-model"}
@@ -58,10 +65,11 @@ func (aider) Detected(home agents.Home, _ string) bool {
 	return false
 }
 
-func (aider) Files() []cc.File { return []cc.File{aiderConfig{}} }
+func (aider) UsesModelDetails() bool { return true }
+func (aider) Files() []cc.File       { return []cc.File{aiderConfig{}, aiderMetadata{}} }
 
 func (aider) ConfigPaths(home agents.Home, _ string, _ *cc.Record) []string {
-	return []string{home.Join(".aider.conf.yml")}
+	return []string{home.Join(".aider.conf.yml"), home.Join(".aider.model.metadata.json")}
 }
 
 func (aider) ConnectionKeys() []string {
@@ -80,7 +88,7 @@ func (aider) CurrentModels(config *cc.Config) cc.CurrentModels {
 	return models
 }
 
-func (aider) DesiredKeys(connection *cc.Connection, _ cc.Catalog) []cc.Setting {
+func (aider) DesiredKeys(connection *cc.Connection, details cc.Catalog) []cc.Setting {
 	base := Aider.BaseURL(connection.Origin)
 	keys := []cc.Setting{
 		{Key: aiderBaseKey, Value: base},
@@ -88,11 +96,103 @@ func (aider) DesiredKeys(connection *cc.Connection, _ cc.Catalog) []cc.Setting {
 		{Key: aiderTokenKey, Value: connection.Token},
 	}
 	if model, ok := connection.Model("model"); ok {
+		id := aiderPrefix + model
 		for _, key := range aiderModelKeys {
-			keys = append(keys, cc.Setting{Key: key, Value: aiderPrefix + model})
+			keys = append(keys, cc.Setting{Key: key, Value: id})
+		}
+		metadata := aiderModelInfo(details[model])
+		for _, field := range slices.Sorted(maps.Keys(metadata)) {
+			keys = append(keys, cc.Setting{Key: aiderMetadataPrefix + id + "." + field, Value: format.Encode(metadata[field])})
 		}
 	}
 	return keys
+}
+
+func aiderModelInfo(d cc.ModelDetails) map[string]any {
+	info := map[string]any{}
+	if d.InputTokens != nil {
+		info["max_input_tokens"] = number(*d.InputTokens)
+	} else if d.ContextWindow != nil {
+		info["max_input_tokens"] = number(*d.ContextWindow)
+	}
+	if d.MaxTokens != nil {
+		info["max_output_tokens"] = number(*d.MaxTokens)
+		info["max_tokens"] = number(*d.MaxTokens)
+	}
+	if d.ToolCall != nil {
+		info["supports_function_calling"] = *d.ToolCall
+	}
+	if d.StructuredOutput != nil {
+		info["supports_response_schema"] = *d.StructuredOutput
+	}
+	if d.ReasoningKnown {
+		info["supports_reasoning"] = d.HasReasoning
+	}
+	if len(d.Input) > 0 {
+		info["supports_vision"] = slices.Contains(d.Input, "image")
+		info["supports_audio_input"] = slices.Contains(d.Input, "audio")
+	}
+	if len(d.Output) > 0 {
+		info["supports_audio_output"] = slices.Contains(d.Output, "audio")
+	}
+	if d.Cost != nil {
+		for key, rate := range map[string]*float64{
+			"input_cost_per_token": d.Cost.Input, "output_cost_per_token": d.Cost.Output,
+			"cache_read_input_token_cost": d.Cost.CacheRead, "cache_creation_input_token_cost": d.Cost.CacheWrite,
+		} {
+			if rate != nil {
+				info[key] = format.Number(format.FormatFloat(*rate / 1e6))
+			}
+		}
+	}
+	if len(info) > 0 {
+		info["litellm_provider"] = "openai"
+		info["mode"] = "chat"
+	}
+	return info
+}
+
+func (aiderMetadata) Format() format.Format { return format.JSONFormat{} }
+func (aiderConfig) Holds(key string) bool   { return !strings.HasPrefix(key, aiderMetadataPrefix) }
+func (aiderMetadata) Holds(key string) bool { return strings.HasPrefix(key, aiderMetadataPrefix) }
+
+// Only the last dot separates the field. Model names often contain dots.
+func aiderMetadataField(key string) ([]string, string) {
+	path := strings.TrimPrefix(key, aiderMetadataPrefix)
+	i := strings.LastIndexByte(path, '.')
+	if i < 0 {
+		return nil, path
+	}
+	return []string{path[:i]}, path[i+1:]
+}
+
+func (aiderMetadata) Get(document format.Document, key string) (string, bool, bool) {
+	value, ok, present := document.(*format.JSONDocument).Member(aiderMetadataField(key))
+	if !ok {
+		return "", false, present
+	}
+	return format.Encode(value), true, true
+}
+
+func (aiderMetadata) Set(document format.Document, key, value string) error {
+	decoded, err := format.DecodeJSON(value)
+	if err != nil {
+		return err
+	}
+	parents, name := aiderMetadataField(key)
+	return document.(*format.JSONDocument).SetMember(parents, name, decoded, format.NoRank)
+}
+
+func (aiderMetadata) Remove(document format.Document, key string) {
+	json := document.(*format.JSONDocument)
+	parents, name := aiderMetadataField(key)
+	json.RemoveMember(parents, name)
+	if len(parents) == 1 {
+		value, _, _ := json.Member(nil, parents[0])
+		if object, ok := value.(map[string]any); ok && len(object) == 0 {
+			json.RemoveMember(nil, parents[0])
+		}
+	}
 }
 
 func (aider) BaseURLKey() string { return aiderBaseKey }
@@ -141,7 +241,10 @@ func (aiderConfig) Set(document format.Document, key, value string) error {
 	list := []format.YAMLStep{format.YAMLKey(aiderList)}
 	current, hasList := yaml.GetJSON(list...)
 	items, isList := current.([]any)
-	at, _, found := aiderVariableAt(yaml)
+	at, previous, found := aiderVariableAt(yaml)
+	if found && previous == value && at == len(items)-1 {
+		return nil
+	}
 	switch {
 	// A list of the item alone is written anew, keeping its style.
 	case found && isList && len(items) == 1, !found && !(hasList && isList):

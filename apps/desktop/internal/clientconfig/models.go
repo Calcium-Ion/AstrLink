@@ -12,6 +12,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/QuantumNous/astrlink/core/contract"
 )
 
 // The models a client is written with, as the dialog sends them and as a
@@ -336,7 +338,19 @@ func Some[T any](value T) *T { return &value }
 // besides its id.
 type ModelDetails struct {
 	// OfficialProvider names the catalog provider of the routed model, even for aliases.
-	OfficialProvider string
+	OfficialProvider  string
+	OfficialModel     string
+	Family            string
+	ReleaseDate       string
+	Streaming         *bool
+	ToolCall          *bool
+	StructuredOutput  *bool
+	Temperature       *bool
+	Interleaved       string
+	ReasoningOptional bool
+	Output            []string
+	InputTokens       *uint64
+	Cost              *contract.ModelCost
 	// GeminiValidatedRejected is scoped to the selected token's routes.
 	GeminiValidatedRejected bool
 	// CodexCatalog is the upstream declaration for this routed model, when available.
@@ -352,26 +366,36 @@ type ModelDetails struct {
 	MaxTokens     *uint64
 }
 
+// ToolsEnabled preserves the defaults of clients that previously enabled
+// tools for every model. Optional fields should omit an unknown ToolCall.
+func (d ModelDetails) ToolsEnabled() bool {
+	return d.ToolCall == nil || *d.ToolCall
+}
+
+// PromptLimit prefers an explicit input limit. Without one, reserve room
+// for the advertised maximum completion within the context window.
+func (d ModelDetails) PromptLimit() *uint64 {
+	if d.InputTokens != nil && (d.ContextWindow == nil || *d.InputTokens <= *d.ContextWindow) {
+		return d.InputTokens
+	}
+	if d.ContextWindow != nil && d.MaxTokens != nil && *d.ContextWindow > *d.MaxTokens {
+		return Some(*d.ContextWindow - *d.MaxTokens)
+	}
+	return nil
+}
+
 // Catalog is entry details, by model.
 type Catalog map[string]ModelDetails
 
-// officialDetails adds the official reasoning levels and limits of each
-// model the catalog lacks; a model it cannot answer for gets none.
-func officialDetails(ctx context.Context, gateway Gateway, models []string, known Catalog) {
-	for _, model := range models {
-		if _, ok := known[model]; ok {
-			continue
-		}
-		var details ModelDetails
-		metadata, err := gateway.ModelMetadata(ctx, model)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "official details for %s are unavailable: %v\n", model, err)
-		} else {
-			details = detailsOf(metadata)
-		}
-		known[model] = details
-	}
+// Cache only within a single setup batch. The same public ID can route to
+// different upstream models for different protocols or streaming modes.
+type modelRoute struct {
+	tokenID   string
+	protocol  contract.ProtocolID
+	streaming bool
 }
+
+type routeCatalogs map[modelRoute]Catalog
 
 // detailsOf reads the model metadata Core answers.
 func detailsOf(metadata json.RawMessage) ModelDetails {
@@ -384,63 +408,112 @@ func detailsOf(metadata json.RawMessage) ModelDetails {
 		}
 		return &n
 	}
-	var details ModelDetails
-	_ = json.Unmarshal(fields["provider"], &details.OfficialProvider)
-	_ = json.Unmarshal(fields["input"], &details.Input)
-	var reasoning *bool
-	if json.Unmarshal(fields["reasoning"], &reasoning) == nil && reasoning != nil {
-		details.ReasoningKnown = true
+	flag := func(key string) *bool {
+		var value *bool
+		if json.Unmarshal(fields[key], &value) != nil {
+			return nil
+		}
+		return value
 	}
-	if reasoning != nil && *reasoning {
-		details.HasReasoning = true
-		details.Reasoning = []string{}
-		var levels []json.RawMessage
+	details := ModelDetails{
+		Streaming: flag("streaming"), ToolCall: flag("tool_call"), StructuredOutput: flag("structured_output"),
+		Temperature: flag("temperature"), ContextWindow: tokens("context_tokens"),
+		InputTokens: tokens("input_tokens"), MaxTokens: tokens("output_tokens"),
+	}
+	if details.ContextWindow != nil && details.InputTokens != nil && *details.InputTokens > *details.ContextWindow {
+		details.InputTokens = nil
+	}
+	_ = json.Unmarshal(fields["provider"], &details.OfficialProvider)
+	_ = json.Unmarshal(fields["model"], &details.OfficialModel)
+	_ = json.Unmarshal(fields["family"], &details.Family)
+	_ = json.Unmarshal(fields["release_date"], &details.ReleaseDate)
+	_ = json.Unmarshal(fields["input"], &details.Input)
+	_ = json.Unmarshal(fields["output"], &details.Output)
+	_ = json.Unmarshal(fields["interleaved"], &details.Interleaved)
+	var cost contract.ModelCost
+	if json.Unmarshal(fields["cost"], &cost) == nil && cost.Valid() {
+		if cost.ContextOver200K != nil && !cost.ContextOver200K.Valid() {
+			cost.ContextOver200K = nil
+		}
+		details.Cost = &cost
+	}
+	if reasoning := flag("reasoning"); reasoning != nil {
+		details.ReasoningKnown = true
+		details.HasReasoning = *reasoning
+	}
+	if details.HasReasoning {
+		_ = json.Unmarshal(fields["reasoning_optional"], &details.ReasoningOptional)
+		var levels []string
 		_ = json.Unmarshal(fields["reasoning_levels"], &levels)
-		for _, raw := range levels {
-			var level string
-			if json.Unmarshal(raw, &level) == nil {
+		for _, level := range contract.ModelEffortLevels() {
+			if slices.Contains(levels, level) {
 				details.Reasoning = append(details.Reasoning, level)
 			}
 		}
 	}
-	details.ContextWindow = tokens("context_tokens")
-	details.MaxTokens = tokens("output_tokens")
 	return details
-}
-
-// catalogFor is the catalog's details for each listed model, with the
-// limits the user set for Pi's default one.
-func catalogFor(selection *Selection, known Catalog) Catalog {
-	catalog := Catalog{}
-	for _, model := range selection.List {
-		catalog[model] = known[model]
-	}
-	if model, ok := selection.Model(); ok && selection.Limits.set() {
-		entry := catalog[model]
-		entry.ContextWindow, entry.MaxTokens = selection.Limits.ContextWindow, selection.Limits.MaxTokens
-		catalog[model] = entry
-	}
-	return catalog
 }
 
 // selectionDetails resolves the same capabilities for preview, snippets and
 // writes, sharing official lookups for clients in a batch.
-func selectionDetails(ctx context.Context, gateway Gateway, client Client, selection *Selection, known Catalog, tokenID, url string) (Catalog, error) {
+func selectionDetails(ctx context.Context, gateway Gateway, client Client, selection *Selection, known routeCatalogs, tokenID, url string) (Catalog, error) {
+	if !client.usesModelDetails() {
+		return nil, nil
+	}
 	if client.ID() == "codex" {
 		return gateway.CodexModels(ctx, tokenID, url, selection.List)
 	}
-	if client.ListsModels() {
-		officialDetails(ctx, gateway, selection.List, known)
+	ids := selection.List
+	model, hasModel := selection.Model()
+	if len(ids) == 0 && hasModel {
+		ids = []string{model}
 	}
-	catalog := catalogFor(selection, known)
+	// Use exactly the same per-model overrides and defaults as DesiredKeys.
+	connection := selection.Connection("", tokenID, "", "")
+	catalog := make(Catalog, len(ids))
+	var gemini []string
+	for _, protocol := range client.Protocols() {
+		route := modelRoute{tokenID, contract.ProtocolID(protocol), client.ID() == "pi"}
+		if known[route] == nil {
+			known[route] = Catalog{}
+		}
+		cached := known[route]
+		var missing []string
+		for _, id := range ids {
+			if connection.Protocol(client, id) != protocol {
+				continue
+			}
+			if client.ID() == "pi" && protocol == "google.generate_content" {
+				gemini = append(gemini, id)
+			}
+			if d, ok := cached[id]; ok {
+				catalog[id] = d
+			} else {
+				missing = append(missing, id)
+			}
+		}
+		if len(missing) == 0 {
+			continue
+		}
+		metadata, err := gateway.ResolveModels(ctx, contract.ModelMetadataQuery{
+			TokenID: contract.AccessTokenID(tokenID), Models: missing,
+			Protocol: route.protocol, Streaming: route.streaming,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("resolve model metadata for %s: %w", protocol, err)
+		}
+		for _, id := range missing {
+			d := detailsOf(metadata[id])
+			cached[id], catalog[id] = d, d
+		}
+	}
 	if client.ID() != "pi" {
 		return catalog, nil
 	}
-	var gemini []string
-	for _, id := range selection.List {
-		if cmp.Or(selection.Protocols[id], selection.DefaultProtocol) == "google.generate_content" {
-			gemini = append(gemini, id)
-		}
+	if hasModel && selection.Limits.set() {
+		entry := catalog[model]
+		entry.ContextWindow, entry.MaxTokens = selection.Limits.ContextWindow, selection.Limits.MaxTokens
+		catalog[model] = entry
 	}
 	if len(gemini) == 0 {
 		return catalog, nil

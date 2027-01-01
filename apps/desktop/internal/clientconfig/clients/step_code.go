@@ -126,21 +126,7 @@ func (stepCode) DesiredKeys(connection *cc.Connection, details cc.Catalog) []cc.
 			if connection.Protocol(StepCode, model) != route.protocol {
 				continue
 			}
-			entry := map[string]any{"id": model}
-			if d, ok := details[model]; ok {
-				// Pi takes a model it is not told reasons as one that
-				// cannot.
-				if len(d.Reasoning) > 0 {
-					entry["reasoning"] = true
-				}
-				if d.ContextWindow != nil {
-					entry["contextWindow"] = number(*d.ContextWindow)
-				}
-				if d.MaxTokens != nil {
-					entry["maxTokens"] = number(*d.MaxTokens)
-				}
-			}
-			models = append(models, entry)
+			models = append(models, piEntry(model, route.protocol, details[model]))
 		}
 		if len(models) == 0 {
 			continue

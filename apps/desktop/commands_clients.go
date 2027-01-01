@@ -109,8 +109,8 @@ func (g clientGateway) RevealAccessToken(ctx context.Context, tokenID string) (s
 	return control.RevealAccessToken(ctx, g.host, tokenID)
 }
 
-func (g clientGateway) ModelMetadataForModels(ctx context.Context, tokenID string, models []string) (map[string]json.RawMessage, error) {
-	return g.pricing.ResolveCodexModels(ctx, tokenID, models)
+func (g clientGateway) ResolveModels(ctx context.Context, query contract.ModelMetadataQuery) (map[string]json.RawMessage, error) {
+	return control.ResolveModels(ctx, g.pricing.API, query)
 }
 
 func (g clientGateway) GeminiValidatedRejections(ctx context.Context, tokenID string, models []string) ([]string, error) {
@@ -119,14 +119,6 @@ func (g clientGateway) GeminiValidatedRejections(ctx context.Context, tokenID st
 
 func (g clientGateway) CodexModels(ctx context.Context, tokenID, inferenceURL string, models []string) (cc.Catalog, error) {
 	return g.catalog.Load(ctx, g, tokenID, inferenceURL, models)
-}
-
-func (g clientGateway) ModelMetadata(ctx context.Context, model string) (json.RawMessage, error) {
-	input, err := json.Marshal(map[string]string{"model": model})
-	if err != nil {
-		return nil, err
-	}
-	return g.pricing.Pricing(ctx, "model", nil, input)
 }
 
 // Clients writes and removes the config files of the coding clients,

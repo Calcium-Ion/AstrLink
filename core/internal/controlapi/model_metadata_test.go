@@ -27,13 +27,14 @@ func TestModelMetadataFollowsRoutingAndPriceBindings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	tools, noTools := true, false
 	err = store.SavePricingCatalog(ctx, pricing.Catalog{
-		Version: "v1", ActivatedAt: time.Now().UTC(),
+		Version: "v1", MetadataVersion: 2, ActivatedAt: time.Now().UTC(),
 		Prices: []pricing.Price{{Provider: "moonshotai", Model: "kimi-k3", Expression: `tier("standard",p * 1 + c * 4)`}},
 		Models: []modelmeta.Model{
 			{Provider: "moonshotai", Model: "kimi-k3", Reasoning: true, ReasoningLevels: []string{"low", "high", "max"}, Input: []string{}},
-			{Provider: "moonshotai", Model: "kimi-k2.7-code", Reasoning: true, ReasoningLevels: []string{}, Input: []string{"text"}},
-			{Provider: "openai", Model: "gpt-5.6", Reasoning: true, ReasoningLevels: []string{"none", "high"}, ContextTokens: 1050000, Input: []string{"text", "image"}},
+			{Provider: "moonshotai", Model: "kimi-k2.7-code", ToolCall: &noTools, Reasoning: true, ReasoningLevels: []string{}, Input: []string{"text"}},
+			{Provider: "openai", Model: "gpt-5.6", ToolCall: &tools, InputTokens: 922000, Reasoning: true, ReasoningLevels: []string{"none", "high"}, ContextTokens: 1050000, Input: []string{"text", "image"}},
 		},
 	})
 	if err != nil {
@@ -106,6 +107,45 @@ func TestModelMetadataFollowsRoutingAndPriceBindings(t *testing.T) {
 		}
 		if _, ok := entries["unknown"]; ok {
 			t.Fatal("invented unknown model")
+		}
+	}
+	// The same redirect reaches different official models depending on
+	// protocol, streaming and token scope. Unserved names cannot bypass it.
+	for _, tc := range []struct {
+		token     contract.AccessTokenID
+		protocol  contract.ProtocolID
+		streaming bool
+		want      string
+		wantTools bool
+	}{
+		{"token_both", "anthropic.messages", true, "kimi-k2.7-code", false},
+		{"token_both", "openai.responses", false, "kimi-k2.7-code", false},
+		{"token_both", "openai.responses", true, "gpt-5.6", true},
+		{"token_second", "openai.responses", false, "gpt-5.6", true},
+		{"token_first", "openai.responses", true, "", false},
+		{"token_second", "anthropic.messages", true, "", false},
+		{"token_empty", "openai.responses", true, "", false},
+	} {
+		query := contract.ModelMetadataQuery{TokenID: tc.token, Protocol: tc.protocol, Streaming: tc.streaming, Models: []string{"pi-coder", "gpt-5.6"}}
+		input, _ := json.Marshal(query)
+		r := accessTokenRequest(t, handler, "POST", ModelMetadataPath+"/resolve", "application/json", string(input))
+		var entries map[string]routedModel
+		if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &entries) != nil {
+			t.Fatalf("%s: %d %s", input, r.Code, r.Body)
+		}
+		model, ok := entries["pi-coder"]
+		if _, unexpected := entries["gpt-5.6"]; unexpected || ok != (tc.want != "") || model.Model.Model != tc.want ||
+			(ok && (model.Streaming == nil || *model.Streaming != (tc.protocol == "anthropic.messages" || tc.wantTools) || model.ToolCall == nil || *model.ToolCall != tc.wantTools)) ||
+			(tc.wantTools && (model.InputTokens != 922000 || !slices.Equal(model.Input, []string{"text", "image"}))) {
+			t.Fatalf("%s: %s", input, r.Body)
+		}
+	}
+	for _, query := range []string{
+		`{"token_id":"token_both","protocol":"openai.images","models":["pi-coder"]}`,
+		`{"token_id":"token_both","streaming":true,"models":["pi-coder"]}`,
+	} {
+		if r := accessTokenRequest(t, handler, "POST", ModelMetadataPath+"/resolve", "application/json", query); r.Code != 400 {
+			t.Fatalf("bad route %s: %d", query, r.Code)
 		}
 	}
 	if r := accessTokenRequest(t, handler, "POST", ModelMetadataPath+"/resolve", "application/json", `{"token_id":"token_missing","models":["pi-coder"]}`); r.Code != 404 {

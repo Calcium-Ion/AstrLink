@@ -2,6 +2,7 @@ package clients
 
 import (
 	"path/filepath"
+	"slices"
 
 	"github.com/QuantumNous/astrlink/desktop/internal/agents"
 	cc "github.com/QuantumNous/astrlink/desktop/internal/clientconfig"
@@ -61,6 +62,55 @@ func (openClaw) CurrentModels(config *cc.Config) cc.CurrentModels {
 	return models
 }
 
+func openClawModelEntry(id string, d cc.ModelDetails) map[string]any {
+	entry := map[string]any{"id": id, "name": id}
+	if d.ContextWindow != nil {
+		entry["contextWindow"] = number(*d.ContextWindow)
+	}
+	if d.MaxTokens != nil {
+		entry["maxTokens"] = number(*d.MaxTokens)
+	}
+	var inputs []any
+	for _, kind := range d.Input {
+		switch kind {
+		case "text", "image", "audio", "video":
+			inputs = append(inputs, kind)
+		}
+	}
+	if len(inputs) > 0 {
+		entry["input"] = inputs
+	}
+	if d.Cost != nil {
+		entry["cost"] = tokenCost(d.Cost.ModelRates, "cacheRead", "cacheWrite")
+	}
+	compat := map[string]any{}
+	if d.ToolCall != nil {
+		compat["supportsTools"] = *d.ToolCall
+	}
+	if d.Temperature != nil {
+		compat["supportsTemperature"] = *d.Temperature
+	}
+	if d.StructuredOutput != nil {
+		compat["supportsJsonSchemaResponseFormat"] = *d.StructuredOutput
+	}
+	if d.HasReasoning {
+		entry["reasoning"] = true
+		// Suppress OpenClaw's default effort range for budget-only models.
+		if len(d.Reasoning) == 0 {
+			compat["supportsReasoningEffort"] = false
+		} else {
+			compat["supportedReasoningEfforts"] = stringValues(d.Reasoning)
+			if slices.Contains(d.Reasoning, "none") {
+				compat["reasoningEffortMap"] = map[string]any{"off": "none"}
+			}
+		}
+	}
+	if len(compat) > 0 {
+		entry["compat"] = compat
+	}
+	return entry
+}
+
 func (openClaw) DesiredKeys(connection *cc.Connection, details cc.Catalog) []cc.Setting {
 	var keys []cc.Setting
 	for _, kv := range [][2]string{
@@ -74,16 +124,7 @@ func (openClaw) DesiredKeys(connection *cc.Connection, details cc.Catalog) []cc.
 	// tokens without a limit.
 	models := []any{}
 	for _, id := range connection.ModelList() {
-		entry := map[string]any{"id": id, "name": id}
-		if d, ok := details[id]; ok {
-			if d.ContextWindow != nil {
-				entry["contextWindow"] = number(*d.ContextWindow)
-			}
-			if d.MaxTokens != nil {
-				entry["maxTokens"] = number(*d.MaxTokens)
-			}
-		}
-		models = append(models, entry)
+		models = append(models, openClawModelEntry(id, details[id]))
 	}
 	keys = append(keys, cc.Setting{Key: openClawModelsKey, Value: format.Encode(models)})
 	if model, ok := connection.Model("model"); ok {

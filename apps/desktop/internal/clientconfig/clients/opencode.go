@@ -100,6 +100,71 @@ func (openCode) CurrentModels(config *cc.Config) cc.CurrentModels {
 
 func number(n uint64) format.Number { return format.Number(strconv.FormatUint(n, 10)) }
 
+// OpenCode, Kilo and MiniMax use the models.dev names for these fields.
+// MiniMax also requires an output list when modalities are present.
+func catalogModelEntry(id string, d cc.ModelDetails) map[string]any {
+	entry := map[string]any{"name": id}
+	if d.Family != "" {
+		entry["family"] = d.Family
+	}
+	if d.ReleaseDate != "" {
+		entry["release_date"] = d.ReleaseDate
+	}
+	if d.HasReasoning {
+		entry["reasoning"] = true
+	}
+	if d.ToolCall != nil {
+		entry["tool_call"] = *d.ToolCall
+	}
+	if d.Temperature != nil {
+		entry["temperature"] = *d.Temperature
+	}
+	if d.Interleaved == "reasoning_content" {
+		entry["interleaved"] = map[string]any{"field": d.Interleaved}
+	}
+	if len(d.Input) > 0 || len(d.Output) > 0 {
+		modalities := map[string]any{}
+		if len(d.Input) > 0 {
+			modalities["input"] = stringValues(d.Input)
+			entry["attachment"] = slices.ContainsFunc(d.Input, func(kind string) bool { return kind != "text" })
+		}
+		if len(d.Output) > 0 {
+			modalities["output"] = stringValues(d.Output)
+		}
+		entry["modalities"] = modalities
+	}
+	if d.Cost != nil {
+		cost := tokenCost(d.Cost.ModelRates, "cache_read", "cache_write")
+		if tier := d.Cost.ContextOver200K; tier != nil {
+			cost["context_over_200k"] = tokenCost(*tier, "cache_read", "cache_write")
+		}
+		entry["cost"] = cost
+	}
+	// Both limits are required when the limit object is present.
+	if d.ContextWindow != nil && d.MaxTokens != nil {
+		limit := map[string]any{"context": number(*d.ContextWindow), "output": number(*d.MaxTokens)}
+		if d.InputTokens != nil {
+			limit["input"] = number(*d.InputTokens)
+		}
+		entry["limit"] = limit
+	}
+	return entry
+}
+
+// Both OpenAI SDKs take reasoningEffort in the model variant. Naming
+// variants exposes the choices without changing the user's active one.
+func openCodeModelEntry(id, protocol string, d cc.ModelDetails) map[string]any {
+	entry := catalogModelEntry(id, d)
+	if (protocol == "openai.chat" || protocol == "openai.responses") && len(d.Reasoning) > 0 {
+		variants := map[string]any{}
+		for _, level := range d.Reasoning {
+			variants[level] = map[string]any{"reasoningEffort": level}
+		}
+		entry["variants"] = variants
+	}
+	return entry
+}
+
 func (openCode) DesiredKeys(connection *cc.Connection, details cc.Catalog) []cc.Setting {
 	var keys []cc.Setting
 	if model, ok := connection.Model("model"); ok {
@@ -114,14 +179,9 @@ func (openCode) DesiredKeys(connection *cc.Connection, details cc.Catalog) []cc.
 	} {
 		keys = append(keys, cc.Setting{Key: openCodeProviderPrefix + kv[0], Value: kv[1]})
 	}
-	// Without both limits OpenCode never compacts a long session.
 	models := map[string]any{}
 	for _, id := range connection.ModelList() {
-		entry := map[string]any{"name": id}
-		if d, ok := details[id]; ok && d.ContextWindow != nil && d.MaxTokens != nil {
-			entry["limit"] = map[string]any{"context": number(*d.ContextWindow), "output": number(*d.MaxTokens)}
-		}
-		models[id] = entry
+		models[id] = openCodeModelEntry(id, connection.Protocol(OpenCode, id), details[id])
 	}
 	return append(keys, cc.Setting{Key: openCodeModelsKey, Value: format.Encode(models)})
 }

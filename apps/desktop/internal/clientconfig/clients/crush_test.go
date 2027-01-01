@@ -43,11 +43,11 @@ func TestCrushWritesAProviderPerProtocolAndTheLargeAndSmallModels(t *testing.T) 
 		"providers": map[string]any{
 			"local-chat": map[string]any{
 				"name": "AstrLink", "type": "completions", "base_url": origin + "/v1", "api_key": token,
-				"models": []any{map[string]any{"id": "deepseek-v4", "name": "deepseek-v4", "context_window": number(128_000), "default_max_tokens": number(16_000)}},
+				"models": []any{map[string]any{"id": "deepseek-v4", "name": "deepseek-v4", "context_window": number(128_000), "default_max_tokens": number(16_000), "pricing": map[string]any{"input": number(0), "output": number(0)}, "capabilities": map[string]any{"vision": false, "audio": false}, "reasoning": map[string]any{"thinking": "never"}}},
 			},
 			"local-anthropic": map[string]any{
 				"name": "AstrLink", "type": "messages", "base_url": origin, "api_key": token,
-				"models": []any{map[string]any{"id": "claude-sonnet-5", "name": "claude-sonnet-5", "context_window": number(200_000), "default_max_tokens": number(64_000)}},
+				"models": []any{map[string]any{"id": "claude-sonnet-5", "name": "claude-sonnet-5", "context_window": number(200_000), "default_max_tokens": number(64_000), "pricing": map[string]any{"input": number(0), "output": number(0)}, "capabilities": map[string]any{"vision": false, "audio": false}, "reasoning": map[string]any{"thinking": "never"}}},
 			},
 		},
 		"models": map[string]any{"large": picked, "small": picked},

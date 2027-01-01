@@ -116,17 +116,9 @@ func (kiloCode) DesiredKeys(connection *cc.Connection, details cc.Catalog) []cc.
 	}
 	models := map[string]any{}
 	for _, id := range connection.ModelList() {
-		entry := map[string]any{"name": id}
+		entry := openCodeModelEntry(id, connection.Protocol(KiloCode, id), details[id])
 		if npm := kiloSDK(connection.Protocol(KiloCode, id)); npm != "" {
 			entry["provider"] = map[string]any{"npm": npm}
-		}
-		d, ok := details[id]
-		if ok && len(d.Reasoning) > 0 {
-			entry["reasoning"] = true
-		}
-		// Without both limits Kilo never compacts a long session.
-		if ok && d.ContextWindow != nil && d.MaxTokens != nil {
-			entry["limit"] = map[string]any{"context": number(*d.ContextWindow), "output": number(*d.MaxTokens)}
 		}
 		models[id] = entry
 	}

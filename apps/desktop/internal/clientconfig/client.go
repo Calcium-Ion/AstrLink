@@ -36,8 +36,8 @@ type Spec interface {
 	ConnectionKeys() []string
 	// CurrentModels are the models the config holds now.
 	CurrentModels(config *Config) CurrentModels
-	// DesiredKeys is every key AstrLink writes, with its value. details is
-	// what an entry for each listed model says besides its id.
+	// DesiredKeys is every key AstrLink writes, with its value. details
+	// describes the selected models for writers that use model metadata.
 	DesiredKeys(connection *Connection, details Catalog) []Setting
 	// BaseURLKey is the key holding the gateway address, which a sync
 	// rewrites.
@@ -206,6 +206,15 @@ func (c Client) ListsModels() bool {
 		return s.ListsModels()
 	}
 	return false
+}
+
+// Most writers need model metadata exactly when they list models. A
+// single-model provider can also use limits, and some lists need only IDs.
+func (c Client) usesModelDetails() bool {
+	if s, ok := c.spec.(interface{ UsesModelDetails() bool }); ok {
+		return s.UsesModelDetails()
+	}
+	return c.ListsModels()
 }
 
 // Detected reports whether the client is installed: by default, whether

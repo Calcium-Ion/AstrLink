@@ -65,10 +65,20 @@ func vscodeRoute(protocol string) (path, api, header string) {
 
 func vscodeModelEntry(id, protocol string, connection *cc.Connection, details cc.Catalog) map[string]any {
 	path, api, header := vscodeRoute(protocol)
-	d, known := details[id]
+	d := details[id]
 	input, output := uint64(vscodeDefaultInput), uint64(vscodeDefaultOutput)
-	if known && d.ContextWindow != nil && d.MaxTokens != nil && *d.ContextWindow > *d.MaxTokens {
-		input, output = *d.ContextWindow-*d.MaxTokens, *d.MaxTokens
+	if d.MaxTokens != nil {
+		output = *d.MaxTokens
+	}
+	if limit := d.PromptLimit(); limit != nil {
+		input = *limit
+	} else if d.ContextWindow != nil && *d.ContextWindow > 1 {
+		// Both fields are required. Reserve space for input even when the
+		// context is smaller than VS Code's fallback output allowance.
+		if output >= *d.ContextWindow {
+			output = *d.ContextWindow / 2
+		}
+		input = *d.ContextWindow - output
 	}
 	token := connection.Token
 	if header == "Authorization" {
@@ -79,7 +89,7 @@ func vscodeModelEntry(id, protocol string, connection *cc.Connection, details cc
 		"name":            id,
 		"url":             connection.Origin + path,
 		"apiType":         api,
-		"toolCalling":     true,
+		"toolCalling":     d.ToolsEnabled(),
 		"vision":          slices.Contains(d.Input, "image"),
 		"maxInputTokens":  number(input),
 		"maxOutputTokens": number(output),
@@ -91,8 +101,10 @@ func vscodeModelEntry(id, protocol string, connection *cc.Connection, details cc
 			levels = append(levels, level)
 		}
 	}
-	if api != "messages" && len(levels) > 0 {
+	if api != "messages" && d.HasReasoning {
 		entry["thinking"] = true
+	}
+	if api != "messages" && len(levels) > 0 {
 		entry["supportsReasoningEffort"] = levels
 	}
 	// Otherwise VS Code sends only the new turns after a response id.

@@ -31,7 +31,7 @@ func (h *Handler) getModelMetadata(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "invalid_query", "model is required")
 		return
 	}
-	values, err := h.officialModels(r.Context(), []string{model}, nil)
+	values, err := h.officialModels(r.Context(), contract.ModelMetadataQuery{Models: []string{model}}, nil)
 	value, ok := values[model]
 	if err != nil {
 		h.writeStoreError(w, err)
@@ -47,11 +47,11 @@ func (h *Handler) getModelMetadata(w http.ResponseWriter, r *http.Request) {
 // resolveModelMetadata looks up a batch with one snapshot of the price
 // catalog, restricted to providers the selected token can reach.
 func (h *Handler) resolveModelMetadata(w http.ResponseWriter, r *http.Request) {
-	models, scope := h.readModelQuery(w, r, h.pricingStore != nil && h.modelResolver != nil)
+	query, scope := h.readModelQuery(w, r, h.pricingStore != nil && h.modelResolver != nil)
 	if scope == nil {
 		return
 	}
-	values, err := h.officialModels(r.Context(), models, scope)
+	values, err := h.officialModels(r.Context(), *query, scope)
 	if err != nil {
 		h.writeStoreError(w, err)
 		return
@@ -59,21 +59,22 @@ func (h *Handler) resolveModelMetadata(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, values)
 }
 
-func (h *Handler) readModelQuery(w http.ResponseWriter, r *http.Request, available bool) ([]string, *contract.AccessTokenServices) {
+func (h *Handler) readModelQuery(w http.ResponseWriter, r *http.Request, available bool) (*contract.ModelMetadataQuery, *contract.AccessTokenServices) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")
 		writeError(w, 405, "method_not_allowed", "only POST is allowed")
 		return nil, nil
 	}
-	var input struct {
-		TokenID contract.AccessTokenID `json:"token_id"`
-		Models  []string               `json:"models"`
-	}
+	var input contract.ModelMetadataQuery
 	if !requireMediaType(w, r) || !decodeControlJSON(w, r, &input) {
 		return nil, nil
 	}
 	if input.TokenID == "" || len(input.Models) == 0 || len(input.Models) > 500 {
 		writeError(w, 400, "invalid_input", "a token and 1 to 500 models are required")
+		return nil, nil
+	}
+	if (input.Protocol != "" || input.Streaming) && (!input.Protocol.IsModelFormat() || r.URL.Path != ModelMetadataPath+"/resolve") {
+		writeError(w, 400, "invalid_input", "invalid model entry protocol")
 		return nil, nil
 	}
 	for _, model := range input.Models {
@@ -93,7 +94,7 @@ func (h *Handler) readModelQuery(w http.ResponseWriter, r *http.Request, availab
 	}
 	for _, token := range tokens {
 		if token.ID == input.TokenID {
-			return input.Models, &token.Services
+			return &input, &token.Services
 		}
 	}
 	h.writeStoreError(w, storage.ErrNotFound)
@@ -107,7 +108,14 @@ func (h *Handler) modelRoutingSettings(ctx context.Context) (contract.RoutingSet
 	return contract.DefaultRoutingSettings(), nil
 }
 
-func (h *Handler) officialModels(ctx context.Context, models []string, scope *contract.AccessTokenServices) (map[string]modelmeta.Model, error) {
+// Streaming belongs to the selected route, not the published catalog.
+type routedModel struct {
+	modelmeta.Model
+	Streaming *bool `json:"streaming,omitempty"`
+}
+
+func (h *Handler) officialModels(ctx context.Context, query contract.ModelMetadataQuery, scope *contract.AccessTokenServices) (map[string]routedModel, error) {
+	models := query.Models
 	lookup, err := pricing.ReadModelMetadata(ctx, h.pricingStore)
 	if err != nil {
 		return nil, err
@@ -116,9 +124,14 @@ func (h *Handler) officialModels(ctx context.Context, models []string, scope *co
 	if err != nil {
 		return nil, err
 	}
-	found := make(map[string]modelmeta.Model)
+	found := make(map[string]routedModel)
 	if scope != nil {
-		routes, err := endpoint.CodexModelRoutes(endpoint.WithAccessTokenServices(ctx, *scope), h.modelResolver, models, "", settings)
+		req := endpoint.ResolveRequest{Protocol: query.Protocol, Streaming: query.Streaming}
+		if req.Protocol == "" {
+			req.Protocol, req.Streaming = contract.ProtocolOpenAIResponses, true
+		}
+		relays, _ := h.pluginHost.(endpoint.RelayProtocols)
+		routes, err := endpoint.ModelRoutes(endpoint.WithAccessTokenServices(ctx, *scope), h.modelResolver, models, req, settings, relays)
 		if err != nil {
 			return nil, err
 		}
@@ -134,10 +147,12 @@ func (h *Handler) officialModels(ctx context.Context, models []string, scope *co
 				return nil, err
 			}
 			if ok {
-				found[id] = entry
+				found[id] = routedModel{Model: entry, Streaming: &target.Streaming}
 			}
 		}
-		if len(unrouted) == 0 {
+		// Explicit routes never borrow facts from another service, even
+		// when the selected route is unavailable or has no catalog entry.
+		if query.Protocol != "" || len(unrouted) == 0 {
 			return found, nil
 		}
 		// The setup dialog can preview reasoning and limits before enabling
@@ -193,7 +208,7 @@ func (h *Handler) officialModels(ctx context.Context, models []string, scope *co
 				if scope != nil {
 					entry.Input = []string{}
 				}
-				found[id] = entry
+				found[id] = routedModel{Model: entry}
 				break
 			}
 			// For the scoped Codex picker, another service's pricing binding
@@ -205,7 +220,7 @@ func (h *Handler) officialModels(ctx context.Context, models []string, scope *co
 		if scope == nil {
 			if _, ok := found[id]; !ok {
 				if entry, ok, _ := lookup("", model); ok {
-					found[id] = entry
+					found[id] = routedModel{Model: entry}
 				}
 			}
 		}

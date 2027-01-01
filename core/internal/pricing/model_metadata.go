@@ -39,6 +39,9 @@ func ReadModelMetadata(ctx context.Context, store ModelMetadataStore) (func(cont
 			return modelmeta.Model{}, false, b.err
 		}
 		entry, found := b.config.ResolveModel(model, catalog.Models)
+		if catalog.MetadataVersion < metadataVersion && entry.ToolCall != nil && !*entry.ToolCall {
+			entry.ToolCall = nil
+		}
 		return entry, found, nil
 	}, nil
 }

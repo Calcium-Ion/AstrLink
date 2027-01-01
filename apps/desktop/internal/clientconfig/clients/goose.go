@@ -172,17 +172,32 @@ func (goose) DesiredKeys(connection *cc.Connection, details cc.Catalog) []cc.Set
 	var keys []cc.Setting
 	for _, provider := range gooseProviders {
 		var models []any
+		streaming := true
 		for _, id := range list {
 			if gooseProviderFor(connection.Protocol(Goose, id)) != provider {
 				continue
 			}
 			d, known := details[id]
+			// Goose has one streaming switch per provider.
+			if d.Streaming != nil && !*d.Streaming {
+				streaming = false
+			}
 			context := uint64(gooseDefaultContext)
 			if known && d.ContextWindow != nil {
 				context = *d.ContextWindow
 			}
 			model := map[string]any{"name": id, "context_limit": number(context)}
-			if known && len(d.Reasoning) > 0 {
+			if len(d.Input) > 0 {
+				model["supports_vision"] = slices.Contains(d.Input, "image")
+			}
+			if d.Cost != nil {
+				for key, rate := range map[string]*float64{"input_token_cost": d.Cost.Input, "output_token_cost": d.Cost.Output, "cache_read_token_cost": d.Cost.CacheRead, "cache_write_token_cost": d.Cost.CacheWrite} {
+					if rate != nil {
+						model[key] = format.Number(format.FormatFloat(*rate / 1e6))
+					}
+				}
+			}
+			if d.HasReasoning {
 				model["reasoning"] = true
 			}
 			models = append(models, model)
@@ -197,7 +212,7 @@ func (goose) DesiredKeys(connection *cc.Connection, details cc.Catalog) []cc.Set
 			"base_url":           provider.baseURL(connection.Origin),
 			"api_key_env":        gooseKeyName,
 			"requires_auth":      true,
-			"supports_streaming": true,
+			"supports_streaming": streaming,
 			"dynamic_models":     false,
 			"models":             models,
 		}

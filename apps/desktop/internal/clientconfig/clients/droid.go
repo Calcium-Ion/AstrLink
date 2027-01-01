@@ -81,7 +81,15 @@ func droidEntry(id, protocol string, connection *cc.Connection, details cc.Catal
 		"provider":    provider,
 	}
 	if d, ok := details[id]; ok {
-		if d.ContextWindow != nil {
+		if len(d.Input) > 0 {
+			entry["noImageSupport"] = !slices.Contains(d.Input, "image")
+		}
+		if d.OfficialModel != "" && d.OfficialModel != id {
+			entry["baseModelId"] = d.OfficialModel
+		}
+		if d.InputTokens != nil {
+			entry["maxContextLimit"] = number(*d.InputTokens)
+		} else if d.ContextWindow != nil {
 			entry["maxContextLimit"] = number(*d.ContextWindow)
 		}
 		if d.MaxTokens != nil {

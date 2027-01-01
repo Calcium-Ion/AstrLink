@@ -164,13 +164,7 @@ func (copilotCLI) DesiredKeys(connection *cc.Connection, details cc.Catalog) []c
 		}
 		providers = append(providers, provider)
 		for _, id := range used {
-			model := map[string]any{"id": id, "provider": route.name}
-			if d, ok := details[id]; ok && d.ContextWindow != nil && d.MaxTokens != nil && *d.ContextWindow > *d.MaxTokens {
-				model["maxContextWindowTokens"] = number(*d.ContextWindow)
-				model["maxPromptTokens"] = number(*d.ContextWindow - *d.MaxTokens)
-				model["maxOutputTokens"] = number(*d.MaxTokens)
-			}
-			models = append(models, model)
+			models = append(models, copilotModelEntry(id, route.name, details[id]))
 		}
 	}
 	var keys []cc.Setting
@@ -184,6 +178,54 @@ func (copilotCLI) DesiredKeys(connection *cc.Connection, details cc.Catalog) []c
 		keys = append(keys, cc.Setting{Key: copilotModelKey, Value: route.name + "/" + model})
 	}
 	return keys
+}
+
+func copilotModelEntry(id, provider string, d cc.ModelDetails) map[string]any {
+	model := map[string]any{"id": id, "provider": provider}
+	if d.ContextWindow != nil {
+		model["maxContextWindowTokens"] = number(*d.ContextWindow)
+	}
+	if d.MaxTokens != nil && (d.ContextWindow == nil || *d.MaxTokens < *d.ContextWindow) {
+		model["maxOutputTokens"] = number(*d.MaxTokens)
+	}
+	if input := d.PromptLimit(); input != nil {
+		model["maxPromptTokens"] = number(*input)
+	}
+	if d.OfficialModel != "" && d.OfficialModel != id {
+		model["modelId"] = d.OfficialModel
+	}
+
+	// Copilot's picker reads the snake_case list, including "none" when
+	// supported. Leave the choice of effort to the user.
+	supports := map[string]any{}
+	if d.Streaming != nil {
+		supports["streaming"] = *d.Streaming
+	}
+	if d.ToolCall != nil {
+		// This describes model support. Copilot decides which tools to
+		// send independently of the declaration.
+		supports["toolCalls"] = *d.ToolCall
+	}
+	if d.HasReasoning {
+		supports["thinking"] = true
+	}
+	if len(d.Reasoning) > 0 {
+		supports["reasoning_effort"] = stringValues(d.Reasoning)
+	}
+	if len(d.Input) > 0 {
+		supports["vision"] = slices.Contains(d.Input, "image")
+	}
+	capabilities := map[string]any{}
+	if d.Family != "" {
+		capabilities["family"] = d.Family
+	}
+	if len(supports) > 0 {
+		capabilities["supports"] = supports
+	}
+	if len(capabilities) > 0 {
+		model["capabilities"] = capabilities
+	}
+	return model
 }
 
 // BaseURLKey is unused: SyncedKeys points every provider elsewhere.

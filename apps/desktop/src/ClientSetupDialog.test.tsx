@@ -2056,6 +2056,77 @@ describe("ClientSetupDialog", () => {
     expect(later.map((call) => call[2])).toEqual([["typed-model"]]);
   });
 
+  it("keeps Pi limits scoped to the current token and entry even when an older lookup resolves last", async () => {
+    const model = "same-model";
+    bridgeMocks.getClientConfigStatus.mockResolvedValue(
+      overview({
+        pi: ours("configured", { model, defaultProtocol: "openai.responses" }),
+      }),
+    );
+    bridgeMocks.listServices.mockResolvedValue({
+      items: [
+        {
+          ...gateway,
+          models: [model],
+          capabilities: [
+            { protocol: "openai.responses", mode: "native", streaming: true },
+            { protocol: "openai.chat", mode: "native", streaming: true },
+          ],
+        },
+      ],
+    });
+    let finish!: (value: {
+      contextTokens: number;
+      outputTokens: number;
+    }) => void;
+    const late = new Promise<{ contextTokens: number; outputTokens: number }>(
+      (resolve) => {
+        finish = resolve;
+      },
+    );
+    pricingMocks.getOfficialModelLimits.mockImplementation(
+      async (id, route) => {
+        if (id !== model) return null;
+        if (route.tokenId === otherToken.id)
+          return { contextTokens: 98000, outputTokens: 5000 };
+        if (route.protocol === "openai.responses") return late;
+        return { contextTokens: 32000, outputTokens: 2000 };
+      },
+    );
+    await renderDialog();
+    await open("pi");
+    const field = () =>
+      pane().querySelector<HTMLInputElement>("#client-setup-contextWindow")!
+        .value;
+    const protocol = pane().querySelector<HTMLElement>(
+      "#client-setup-pi-protocol",
+    )!;
+    await chooseOption(protocol, "OpenAI Chat Completions");
+    expect(pricingMocks.getOfficialModelLimits).toHaveBeenCalledWith(model, {
+      tokenId: token.id,
+      protocol: "openai.responses",
+      streaming: true,
+    });
+    expect(field()).toBe("32000");
+    await chooseOption(
+      document.querySelector<HTMLElement>("#client-setup-token")!,
+      "家里",
+    );
+    expect(pricingMocks.getOfficialModelLimits).toHaveBeenCalledWith(model, {
+      tokenId: otherToken.id,
+      protocol: "openai.chat",
+      streaming: true,
+    });
+    await act(async () => {
+      finish({ contextTokens: 10000, outputTokens: 1000 });
+      await late;
+    });
+    expect(field()).toBe("98000");
+    await click(box("Pi"));
+    await click(button("写入 1 个客户端"));
+    expect(lastItems()[0].models).not.toHaveProperty("contextWindow");
+  });
+
   it("fills Pi's limits from the official model and writes what the user keeps", async () => {
     pricingMocks.getOfficialModelLimits.mockImplementation(async (model) =>
       model === "gpt-5.6"

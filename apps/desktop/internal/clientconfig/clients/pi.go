@@ -125,8 +125,27 @@ func piEntry(id, protocol string, details cc.ModelDetails) map[string]any {
 			entry["thinkingLevelMap"] = levels
 		}
 	}
-	if protocol == "google.generate_content" {
-		compat := map[string]any{}
+	if details.Cost != nil {
+		cost := tokenCost(details.Cost.ModelRates, "cacheRead", "cacheWrite")
+		// Pi requires all four rates when a custom cost is supplied.
+		for _, key := range []string{"cacheRead", "cacheWrite"} {
+			if cost[key] == nil {
+				cost[key] = number(0)
+			}
+		}
+		entry["cost"] = cost
+	}
+	compat := map[string]any{}
+	switch protocol {
+	case "openai.chat":
+		if details.ReasoningKnown {
+			compat["supportsReasoningEffort"] = len(details.Reasoning) > 0
+		}
+	case "anthropic.messages":
+		if details.Temperature != nil {
+			compat["supportsTemperature"] = *details.Temperature
+		}
+	case "google.generate_content":
 		// Pi guesses a token budget for IDs without a version, including
 		// gemini-helium and aliases. Google lists discrete efforts only for
 		// models that take thinkingLevel.
@@ -136,9 +155,9 @@ func piEntry(id, protocol string, details cc.ModelDetails) map[string]any {
 		if details.GeminiValidatedRejected {
 			compat["supportsStrictMode"] = false
 		}
-		if len(compat) > 0 {
-			entry["compat"] = compat
-		}
+	}
+	if len(compat) > 0 {
+		entry["compat"] = compat
 	}
 	// Pi defaults omitted `input` to `["text"]` and accepts only `"text"` and
 	// `"image"` in its models.json schema.

@@ -43,7 +43,7 @@ func TestZCodeWritesAProviderPerProtocolAndARulePerModel(t *testing.T) {
          "config": {"enabled": true, "properties": {"supportsToolCall": true}}},
         {"providerId": "local-anthropic", "modelId": "claude-sonnet-5",
          "config": {"enabled": true, "properties": {"contextWindow": 200000, "supportsToolCall": true},
-                    "optionSpecs": {"maxOutputTokens": {"max": 64000}}}}
+                    "optionSpecs": {"maxOutputTokens": {"max": 64000},"reasoningLevel":{"values":["low","high"]}}}}
       ],
       "manualProviderModelRules": []
     },

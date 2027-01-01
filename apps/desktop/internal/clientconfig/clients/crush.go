@@ -141,6 +141,44 @@ func (crush) CurrentModels(config *cc.Config) cc.CurrentModels {
 	return models
 }
 
+func crushModelEntry(id string, d cc.ModelDetails) map[string]any {
+	context, output := uint64(crushDefaultContext), uint64(crushDefaultOutput)
+	if d.ContextWindow != nil {
+		context = *d.ContextWindow
+	}
+	if d.MaxTokens != nil {
+		output = *d.MaxTokens
+	}
+	// Crush requires a price even for an unlisted model. Preserve its
+	// zero estimate when the catalog has no applicable USD rates.
+	pricing := map[string]any{"input": number(0), "output": number(0)}
+	if d.Cost != nil {
+		pricing = tokenCost(d.Cost.ModelRates, "cache_hit", "cache_create")
+	}
+	reasoning := map[string]any{"thinking": "never"}
+	if d.HasReasoning {
+		reasoning["thinking"] = "always"
+		if d.ReasoningOptional || slices.Contains(d.Reasoning, "none") {
+			reasoning["thinking"] = "toggleable"
+		}
+		var efforts []any
+		for _, level := range d.Reasoning {
+			if level != "none" && level != "" {
+				efforts = append(efforts, map[string]any{"value": level, "display": strings.ToUpper(level[:1]) + level[1:]})
+			}
+		}
+		if len(efforts) > 0 {
+			reasoning["effort_levels"] = efforts
+		}
+	}
+	return map[string]any{
+		"id": id, "name": id, "context_window": number(context), "default_max_tokens": number(output),
+		"pricing": pricing, "reasoning": reasoning, "capabilities": map[string]any{
+			"vision": slices.Contains(d.Input, "image"), "audio": slices.Contains(d.Input, "audio"),
+		},
+	}
+}
+
 func (crush) DesiredKeys(connection *cc.Connection, details cc.Catalog) []cc.Setting {
 	list := connection.ModelList()
 	var keys []cc.Setting
@@ -150,18 +188,7 @@ func (crush) DesiredKeys(connection *cc.Connection, details cc.Catalog) []cc.Set
 			if connection.Protocol(Crush, model) != route.protocol {
 				continue
 			}
-			context, output := uint64(crushDefaultContext), uint64(crushDefaultOutput)
-			if d, ok := details[model]; ok {
-				if d.ContextWindow != nil {
-					context = *d.ContextWindow
-				}
-				if d.MaxTokens != nil {
-					output = *d.MaxTokens
-				}
-			}
-			models = append(models, map[string]any{
-				"id": model, "name": model, "context_window": number(context), "default_max_tokens": number(output),
-			})
+			models = append(models, crushModelEntry(model, details[model]))
 		}
 		if len(models) == 0 {
 			continue

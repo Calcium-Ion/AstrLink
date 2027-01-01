@@ -43,7 +43,8 @@ func TestKiloWritesOneProviderWithEachModelsSDK(t *testing.T) {
 				"claude-sonnet-5": map[string]any{"name": "claude-sonnet-5", "provider": map[string]any{"npm": "@ai-sdk/anthropic"}},
 				"deepseek-v4":     map[string]any{"name": "deepseek-v4"},
 				"gpt-5.5": map[string]any{"name": "gpt-5.5", "provider": map[string]any{"npm": "@ai-sdk/openai"}, "reasoning": true,
-					"limit": map[string]any{"context": number(400_000), "output": number(128_000)}},
+					"variants": decode(t, `{"low":{"reasoningEffort":"low"},"medium":{"reasoningEffort":"medium"},"high":{"reasoningEffort":"high"}}`),
+					"limit":    map[string]any{"context": number(400_000), "output": number(128_000)}},
 			},
 		}},
 	}

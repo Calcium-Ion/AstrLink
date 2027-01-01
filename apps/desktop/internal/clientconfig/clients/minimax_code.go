@@ -75,20 +75,21 @@ func miniMaxRank(name string) int {
 }
 
 func miniMaxModel(id string, details cc.Catalog) map[string]any {
-	entry := map[string]any{"name": id, "enabled": true}
-	d, ok := details[id]
-	if !ok {
-		return entry
-	}
+	d := details[id]
+	entry := catalogModelEntry(id, d)
+	entry["enabled"] = true
 	if len(d.Reasoning) > 0 {
-		levels := make([]any, len(d.Reasoning))
-		for i, level := range d.Reasoning {
-			levels[i] = level
-		}
-		entry["reasoning"] = true
-		entry["thinking"] = map[string]any{"effortOptions": levels}
+		entry["thinking"] = map[string]any{"effortOptions": stringValues(d.Reasoning)}
 	}
-	if d.ContextWindow != nil || d.MaxTokens != nil {
+	if modalities, ok := entry["modalities"].(map[string]any); ok {
+		if len(d.Input) == 0 {
+			modalities["input"] = []any{"text"}
+		}
+		if len(d.Output) == 0 {
+			modalities["output"] = []any{"text"}
+		}
+	}
+	if (d.ContextWindow != nil || d.MaxTokens != nil || d.InputTokens != nil) && entry["limit"] == nil {
 		context, output := uint64(miniMaxDefaultContext), uint64(miniMaxDefaultOutput)
 		if d.ContextWindow != nil {
 			context = *d.ContextWindow
@@ -96,7 +97,11 @@ func miniMaxModel(id string, details cc.Catalog) map[string]any {
 		if d.MaxTokens != nil {
 			output = *d.MaxTokens
 		}
-		entry["limit"] = map[string]any{"context": number(context), "output": number(output)}
+		limit := map[string]any{"context": number(context), "output": number(output)}
+		if d.InputTokens != nil {
+			limit["input"] = number(*d.InputTokens)
+		}
+		entry["limit"] = limit
 	}
 	return entry
 }

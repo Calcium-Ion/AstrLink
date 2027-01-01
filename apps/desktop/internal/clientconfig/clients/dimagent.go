@@ -156,11 +156,16 @@ func (dimAgent) DesiredKeys(connection *cc.Connection, details cc.Catalog) []cc.
 			if audio {
 				modalities = append(modalities, "audio")
 			}
+			streaming := detail.Streaming == nil || *detail.Streaming
+			structured := true
+			if detail.StructuredOutput != nil {
+				structured = *detail.StructuredOutput
+			}
 			entries = append(entries, map[string]any{
 				"modelId": model, "displayName": model, "status": "active",
 				"capabilities": map[string]any{
-					"modalities": modalities, "toolCalling": true, "streaming": true,
-					"structuredOutput": true, "vision": vision, "audio": audio,
+					"modalities": modalities, "toolCalling": detail.ToolsEnabled(), "streaming": streaming,
+					"structuredOutput": structured, "vision": vision, "audio": audio,
 					"reasoning":       detail.HasReasoning,
 					"contextWindow":   number(context),
 					"maxOutputTokens": number(output),

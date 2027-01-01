@@ -60,7 +60,9 @@ func buddyEntry(id, url, api, token string, details *cc.ModelDetails) string {
 		entry["api"] = api
 	}
 	if details != nil {
-		if details.ContextWindow != nil {
+		if details.InputTokens != nil {
+			entry["maxInputTokens"] = number(*details.InputTokens)
+		} else if details.ContextWindow != nil {
 			entry["maxInputTokens"] = number(*details.ContextWindow)
 		}
 		if details.MaxTokens != nil {

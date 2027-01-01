@@ -28,11 +28,18 @@ export interface OfficialModelLimits {
   reasoningLevels?: string[];
 }
 
-/** `null` when LLM Metadata lists no official model for it. */
+export interface ModelRoute {
+  tokenId: string;
+  protocol: string;
+  streaming: boolean;
+}
+
+/** `null` when the selected route has no official model. */
 export async function getOfficialModelLimits(
   model: string,
+  route: ModelRoute,
 ): Promise<OfficialModelLimits | null> {
-  const value = (await call("model", undefined, { model })) as {
+  const value = (await call("model", undefined, { model, ...route })) as {
     context_tokens?: unknown;
     output_tokens?: unknown;
     reasoning?: unknown;

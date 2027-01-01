@@ -34,6 +34,7 @@ func (claudeDesktop) Protocols() []string          { return []string{"anthropic.
 func (claudeDesktop) BaseURL(origin string) string { return origin }
 func (claudeDesktop) BaseURLKey() string           { return desktopURL }
 func (claudeDesktop) ListsModels() bool            { return true }
+func (claudeDesktop) UsesModelDetails() bool       { return false }
 func (claudeDesktop) RequiresModel() bool          { return false } // Discovery via /v1/models.
 
 // Desktop accepts HTTP only for loopback endpoints.

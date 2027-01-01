@@ -56,6 +56,57 @@ func TestCodexCatalogRoutesRespectConvertedModelCooldown(t *testing.T) {
 	}
 }
 
+func TestModelRoutesSkipCooledPoolsWithoutRotatingKeys(t *testing.T) {
+	first := multiKeyService("first", contract.KeyStrategyRoundRobin,
+		contract.ServiceKey{ID: "key_a", Enabled: true}, contract.ServiceKey{ID: "key_b", Enabled: true})
+	second := multiKeyService("second", contract.KeyStrategyPriority, contract.ServiceKey{ID: "key_c", Enabled: true})
+	resolver, err := NewStoreResolver(rankingStore{services: []contract.Service{first, second}, order: []contract.ServiceID{first.ID, second.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := ResolveRequest{Protocol: contract.ProtocolOpenAIChat, Model: "gpt-4o", Streaming: true}
+	for _, want := range []struct {
+		service contract.ServiceID
+		key     string
+	}{
+		{first.ID, "key_a"}, {first.ID, "key_b"}, {second.ID, "key_c"},
+	} {
+		routes, err := ModelRoutes(t.Context(), resolver, []string{req.Model}, req, contract.DefaultRoutingSettings(), nil)
+		if err != nil || routes[req.Model].Service != want.service {
+			t.Fatalf("routes = %v, want %v, err %v", routes, want, err)
+		}
+		candidate, err := resolver.Resolve(t.Context(), req)
+		if err != nil || candidate.KeyID != want.key {
+			t.Fatalf("key = %s, want %s, err %v", candidate.KeyID, want.key, err)
+		}
+		resolver.RecordRateLimit(candidate, time.Minute)
+	}
+}
+
+func TestModelRoutesRequireTheSelectedConversion(t *testing.T) {
+	first := modelProtocolService()
+	second := modelProtocolService()
+	second.ID = "service_native"
+	second.Capabilities = []contract.Capability{{Protocol: contract.ProtocolOpenAIChat, Mode: contract.CapabilityModeNative, Streaming: true}}
+	resolver, err := NewStoreResolver(rankingStore{services: []contract.Service{first, second}, order: []contract.ServiceID{first.ID, second.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := ResolveRequest{Model: "gpt-x", Protocol: contract.ProtocolOpenAIChat, Streaming: true}
+	for _, tc := range []struct {
+		runtime contract.RuntimeProfile
+		want    contract.ServiceID
+	}{
+		{contract.RuntimeProfile{}, second.ID}, {modelProtocolRuntime, first.ID},
+	} {
+		resolver.WithRuntimeProfile(tc.runtime)
+		routes, err := ModelRoutes(t.Context(), resolver, []string{req.Model}, req, contract.DefaultRoutingSettings(), nil)
+		if err != nil || routes[req.Model].Service != tc.want {
+			t.Fatalf("conversion route %v, want %v, err %v", routes, tc.want, err)
+		}
+	}
+}
+
 func BenchmarkCodexModelRoutes(b *testing.B) {
 	for _, count := range []int{500, contract.MaxServiceModels} {
 		b.Run(fmt.Sprint(count), func(b *testing.B) {

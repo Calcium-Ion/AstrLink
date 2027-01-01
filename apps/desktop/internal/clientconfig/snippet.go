@@ -71,7 +71,7 @@ func SnippetFiles(ctx context.Context, gateway Gateway, host, tokenID string, cl
 	if err != nil {
 		return nil, err
 	}
-	details, err := selectionDetails(ctx, gateway, client, selection, Catalog{}, tokenID, inferenceURL)
+	details, err := selectionDetails(ctx, gateway, client, selection, routeCatalogs{}, tokenID, inferenceURL)
 	if err != nil {
 		return nil, err
 	}

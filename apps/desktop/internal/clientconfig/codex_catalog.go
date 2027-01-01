@@ -110,6 +110,7 @@ func (c *CodexCatalogCache) Load(ctx context.Context, g Gateway, tokenID, url st
 		}
 		var declaration struct {
 			Slug            string            `json:"slug"`
+			ContextWindow   *uint64           `json:"context_window"`
 			Supported       []json.RawMessage `json:"supported_reasoning_levels"`
 			InputModalities json.RawMessage   `json:"input_modalities"`
 		}
@@ -124,14 +125,17 @@ func (c *CodexCatalogCache) Load(ctx context.Context, g Gateway, tokenID, url st
 			info.ReasoningKnown = true
 			info.HasReasoning = len(contract.ModelReasoning(raw, nil).Supported) > 0
 		}
-		if !info.ReasoningKnown || contract.CodexDeclaredInputs(declaration.InputModalities) == nil {
+		if !info.ReasoningKnown || declaration.ContextWindow == nil || contract.CodexDeclaredInputs(declaration.InputModalities) == nil {
 			missing = append(missing, model)
 		}
 		result[model] = info
 	}
 	metadataFailed := false
 	if len(missing) > 0 {
-		metadata, err := g.ModelMetadataForModels(ctx, tokenID, missing)
+		metadata, err := g.ResolveModels(ctx, contract.ModelMetadataQuery{
+			TokenID: contract.AccessTokenID(tokenID), Models: missing,
+			Protocol: contract.ProtocolOpenAIResponses, Streaming: true,
+		})
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -143,7 +147,7 @@ func (c *CodexCatalogCache) Load(ctx context.Context, g Gateway, tokenID, url st
 			info := result[model]
 			official := detailsOf(metadata[model])
 			if info.ReasoningKnown {
-				info.Input = official.Input
+				info.Input, info.ContextWindow = official.Input, official.ContextWindow
 			} else {
 				official.CodexCatalog = info.CodexCatalog
 				info = official

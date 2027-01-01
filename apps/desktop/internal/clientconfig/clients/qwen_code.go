@@ -86,6 +86,16 @@ func qwenEntry(id, list, origin, wire string, details cc.Catalog) map[string]any
 	}
 	if d, ok := details[id]; ok {
 		generation := map[string]any{}
+		modalities := map[string]any{}
+		for _, kind := range d.Input {
+			switch kind {
+			case "image", "audio", "video", "pdf":
+				modalities[kind] = true
+			}
+		}
+		if len(modalities) > 0 {
+			generation["modalities"] = modalities
+		}
 		if d.ContextWindow != nil {
 			generation["contextWindowSize"] = number(*d.ContextWindow)
 		}

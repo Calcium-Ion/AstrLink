@@ -9,6 +9,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/QuantumNous/astrlink/core/contract"
+	"github.com/QuantumNous/astrlink/core/internal/modelmeta"
 )
 
 type memoryCatalog struct{ c Catalog }
@@ -109,6 +112,24 @@ func TestConcurrentSyncIsNotReportedAsSuccess(t *testing.T) {
 	}
 }
 
+func (*memoryCatalog) PricingConfig(context.Context, contract.ServiceID) (Config, error) {
+	return Config{}, nil
+}
+
+func TestLegacyToolFlagsStayUnknownUntilRefreshed(t *testing.T) {
+	for _, supported := range []bool{true, false} {
+		store := &memoryCatalog{c: Catalog{Models: []modelmeta.Model{{Provider: "openai", Model: "alias", ToolCall: &supported}}}}
+		lookup, err := ReadModelMetadata(t.Context(), store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		model, found, err := lookup("", "alias")
+		if err != nil || !found || (supported && (model.ToolCall == nil || !*model.ToolCall)) || (!supported && model.ToolCall != nil) {
+			t.Fatalf("legacy tool_call %v: %+v, %v", supported, model, err)
+		}
+	}
+}
+
 func TestSyncKeepsModelMetadataAndRefetchesOlderCatalogs(t *testing.T) {
 	manifests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -125,7 +146,7 @@ func TestSyncKeepsModelMetadataAndRefetchesOlderCatalogs(t *testing.T) {
 			w.Write([]byte(`{
 "openai":{"models":{
   "gpt-5.6":{"name":"GPT-5.6","reasoning":true,"reasoning_options":[{"type":"effort","values":["none","low","high"]}],"limit":{"context":1050000,"output":128000}},
-  "gpt-4o":{"reasoning":false}}},
+  "gpt-4o":{"reasoning":false,"tool_call":false}}},
 "zai-coding-plan":{"models":{"glm-5.3":{"reasoning":true}}}}`))
 		case "/newapi/providers/openai/ratio_config-v1-base.json":
 			w.Write([]byte(`{"success":true,"data":{"billing_mode":{"gpt-5.6":"tiered_expr"},"billing_expr":{"gpt-5.6":"tier(\"standard\",p * 1 + c * 4)"}}}`))
@@ -135,8 +156,8 @@ func TestSyncKeepsModelMetadataAndRefetchesOlderCatalogs(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	// Saved before model metadata was kept, from the same publication.
-	store := &memoryCatalog{c: Catalog{Version: "old", ETag: "v1", Prices: []Price{{Provider: "openai", Model: "gpt-5.6"}}}}
+	// Same publication, saved before missing and false tool support were distinct.
+	store := &memoryCatalog{c: Catalog{Version: "old", ETag: "v1", Models: []modelmeta.Model{{Provider: "openai", Model: "gpt-4o"}}, Prices: []Price{{Provider: "openai", Model: "gpt-5.6"}}}}
 	m := NewManager(store, server.Client())
 	m.source.Base = server.URL
 	if _, err := m.Sync(context.Background()); err != nil {
@@ -149,6 +170,9 @@ func TestSyncKeepsModelMetadataAndRefetchesOlderCatalogs(t *testing.T) {
 	if strings.Join(ids, " ") != "openai/gpt-4o openai/gpt-5.6" || store.c.Version == "old" ||
 		store.c.Prices[0].Name != "GPT-5.6" || store.c.Models[1].ContextTokens != 1050000 {
 		t.Fatalf("%s %+v %+v", store.c.Version, store.c.Prices, store.c.Models)
+	}
+	if store.c.MetadataVersion != metadataVersion || store.c.Models[0].ToolCall == nil || *store.c.Models[0].ToolCall || store.c.Models[1].ToolCall != nil {
+		t.Fatalf("lost tool availability: %+v", store.c.Models)
 	}
 	version, before := store.c.Version, manifests
 	if _, err := m.Sync(context.Background()); err != nil || manifests != before+1 || store.c.Version != version {

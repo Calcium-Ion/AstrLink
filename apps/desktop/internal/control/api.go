@@ -647,7 +647,13 @@ type Pricing struct{ *API }
 
 // ResolveCodexModels follows each gateway model through the selected token's providers.
 func (p Pricing) ResolveCodexModels(ctx context.Context, tokenID string, models []string) (map[string]json.RawMessage, error) {
-	response, err := p.send(ctx, http.MethodPost, "/control/v1/model-metadata/resolve", map[string]any{"token_id": tokenID, "models": models}, "")
+	return ResolveModels(ctx, p.API, contract.ModelMetadataQuery{TokenID: contract.AccessTokenID(tokenID), Models: models})
+}
+
+// ResolveModels returns the official model details for the selected routes.
+// Keep this internal lookup out of the native host's exported method set.
+func ResolveModels(ctx context.Context, api *API, query contract.ModelMetadataQuery) (map[string]json.RawMessage, error) {
+	response, err := api.send(ctx, http.MethodPost, "/control/v1/model-metadata/resolve", query, "")
 	if err != nil {
 		return nil, err
 	}
@@ -685,6 +691,28 @@ func (p Pricing) Pricing(ctx context.Context, operation string, serviceID *strin
 		model, ok := asString(o["model"])
 		if !ok {
 			return nil, errors.New("model is required")
+		}
+		_, hasToken := o["tokenId"]
+		_, hasProtocol := o["protocol"]
+		_, hasStreaming := o["streaming"]
+		if hasToken || hasProtocol || hasStreaming {
+			token, _ := asString(o["tokenId"])
+			protocol, _ := asString(o["protocol"])
+			streaming, ok := asBool(o["streaming"])
+			if token == "" || !contract.ProtocolID(protocol).IsModelFormat() || !ok {
+				return nil, errors.New("invalid model route")
+			}
+			entries, err := ResolveModels(ctx, p.API, contract.ModelMetadataQuery{
+				TokenID: contract.AccessTokenID(token), Protocol: contract.ProtocolID(protocol),
+				Streaming: streaming, Models: []string{model},
+			})
+			if err != nil {
+				return nil, err
+			}
+			if value := entries[model]; value != nil {
+				return value, nil
+			}
+			return json.RawMessage("null"), nil
 		}
 		path = "/control/v1/model-metadata?model=" + PercentEncodeQuery(model)
 		response, err := p.Caller.Call(ctx, Request{Method: http.MethodGet, Path: path})

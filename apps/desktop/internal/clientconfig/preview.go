@@ -397,7 +397,7 @@ func PreviewChanges(ctx context.Context, gateway SetupGateway, homes *agents.Hom
 		if err != nil {
 			return nil, err
 		}
-		details, err := selectionDetails(ctx, gateway, place.Client, selection, Catalog{}, *tokenID, inferenceURL)
+		details, err := selectionDetails(ctx, gateway, place.Client, selection, routeCatalogs{}, *tokenID, inferenceURL)
 		if err != nil {
 			return nil, err
 		}

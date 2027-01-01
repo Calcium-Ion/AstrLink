@@ -58,7 +58,7 @@ func qoderRank(name string) int {
 }
 
 func qoderModel(id string, details cc.Catalog) map[string]any {
-	capabilities := map[string]any{"tools": true}
+	capabilities := map[string]any{"tools": details[id].ToolsEnabled()}
 	entry := map[string]any{"model": id}
 	if d, ok := details[id]; ok {
 		var levels []any
@@ -66,6 +66,9 @@ func qoderModel(id string, details cc.Catalog) map[string]any {
 			if slices.Contains(qoderEfforts, level) {
 				levels = append(levels, level)
 			}
+		}
+		if d.HasReasoning && len(levels) == 0 {
+			capabilities["thinking"] = map[string]any{"modes": []any{"enabled"}, "supportsEffort": false}
 		}
 		if len(levels) > 0 {
 			capabilities["thinking"] = map[string]any{
