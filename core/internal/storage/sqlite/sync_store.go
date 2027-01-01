@@ -21,12 +21,16 @@ import (
 // value copied onto another row does not open.
 const syncKeyAADKey = "sync"
 
-// syncBaselineKey is the primary key of the one stored merge base.
+// syncBaselineKey is the WebDAV/S3 merge base.
 const syncBaselineKey = "baseline"
 
 // SyncState reads the one row of sync settings and status, creating the
 // defaults on first read. The row is always present after that.
 func (store *Store) SyncState(ctx context.Context) (storage.SyncStateRecord, error) {
+	return store.syncSession().SyncState(ctx)
+}
+
+func (store *syncSession) SyncState(ctx context.Context) (storage.SyncStateRecord, error) {
 	record := storage.SyncStateRecord{Config: contract.DefaultSyncConfig()}
 	// Only new installations opt in by default. A saved configuration from
 	// before token sync existed must keep its original scope on upgrade.
@@ -51,6 +55,9 @@ FROM sync_state WHERE id = 1`).Scan(
 	)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
+		if store.readOnly {
+			return storage.SyncStateRecord{Config: contract.DefaultSyncConfig()}, nil
+		}
 		if err := store.ensureSyncState(ctx); err != nil {
 			return storage.SyncStateRecord{}, err
 		}
@@ -74,6 +81,10 @@ FROM sync_state WHERE id = 1`).Scan(
 
 // ensureSyncState writes the one row once, with a fresh device identity.
 func (store *Store) ensureSyncState(ctx context.Context) error {
+	return store.syncSession().ensureSyncState(ctx)
+}
+
+func (store *syncSession) ensureSyncState(ctx context.Context) error {
 	random, err := randomHex(16)
 	if err != nil {
 		return err
@@ -93,6 +104,9 @@ SELECT 1, ?, ? WHERE NOT EXISTS (SELECT 1 FROM sync_state WHERE id = 1)`,
 
 // UpdateSyncConfig replaces the settings row.
 func (store *Store) UpdateSyncConfig(ctx context.Context, config contract.SyncConfig) error {
+	if config.Remote.Kind == contract.SyncRemoteConnect && config.Trigger.Mode == "" {
+		config.Trigger.Mode = contract.SyncTriggerManual
+	}
 	if err := contract.ValidateSyncConfig(config); err != nil {
 		return fmt.Errorf("%w: %v", storage.ErrInvalidArgument, err)
 	}
@@ -271,11 +285,23 @@ func formatChangeStamp(at time.Time) string {
 // ChangesSince returns the log rows newer than since, oldest first. It also
 // collapses repeated edits of one entity, keeping the newest.
 func (store *Store) ChangesSince(ctx context.Context, since time.Time) ([]storage.ChangeRecord, error) {
-	rows, err := store.db.QueryContext(ctx, `SELECT entity_kind, entity_id, MAX(changed_at)
+	return store.syncSession().ChangesSince(ctx, since)
+}
+
+func (store *syncSession) ChangesSince(ctx context.Context, since time.Time) ([]storage.ChangeRecord, error) {
+	query := `SELECT entity_kind, entity_id, MAX(changed_at), MAX(id)
 FROM config_change_log
 WHERE changed_at > ?
 GROUP BY entity_kind, entity_id
-ORDER BY MAX(changed_at)`, formatChangeStamp(since))
+ORDER BY MAX(changed_at)`
+	if store.connect() {
+		// Use the stamp from the last write, even if an older write in
+		// another group had a later timestamp due to clock skew.
+		query = `SELECT entity_kind, entity_id, changed_at, id FROM config_change_log
+WHERE id IN (SELECT MAX(id) FROM config_change_log WHERE changed_at > ? GROUP BY entity_kind, entity_id)
+ORDER BY id`
+	}
+	rows, err := store.db.QueryContext(ctx, query, formatChangeStamp(since))
 	if err != nil {
 		return nil, fmt.Errorf("read changed entities: %w", err)
 	}
@@ -284,7 +310,7 @@ ORDER BY MAX(changed_at)`, formatChangeStamp(since))
 	for rows.Next() {
 		var record storage.ChangeRecord
 		var changedAt string
-		if err := rows.Scan(&record.Kind, &record.EntityID, &changedAt); err != nil {
+		if err := rows.Scan(&record.Kind, &record.EntityID, &changedAt, &record.ID); err != nil {
 			return nil, fmt.Errorf("read changed entity: %w", err)
 		}
 		if parsed, err := time.Parse(changeStampLayout, changedAt); err == nil {
@@ -301,8 +327,7 @@ ORDER BY MAX(changed_at)`, formatChangeStamp(since))
 // ClearChangesThrough removes log rows at or before through, so a successful
 // sync does not schedule another one.
 func (store *Store) ClearChangesThrough(ctx context.Context, through time.Time) error {
-	if _, err := store.db.ExecContext(ctx, `DELETE FROM config_change_log WHERE changed_at <= ?`,
-		formatChangeStamp(through)); err != nil {
+	if err := store.clearSyncChanges(ctx, through); err != nil {
 		return fmt.Errorf("clear change log: %w", err)
 	}
 	return nil
@@ -311,6 +336,10 @@ func (store *Store) ClearChangesThrough(ctx context.Context, through time.Time) 
 // PutTombstone records a deletion. The newest deletion for one entity wins, so
 // a re-delete after a failed run does not fight an earlier one.
 func (store *Store) PutTombstone(ctx context.Context, kind, syncID string, deletedAt time.Time) error {
+	return store.syncSession().PutTombstone(ctx, kind, syncID, deletedAt)
+}
+
+func (store *syncSession) PutTombstone(ctx context.Context, kind, syncID string, deletedAt time.Time) error {
 	if kind == "" || syncID == "" {
 		return fmt.Errorf("%w: tombstone", storage.ErrInvalidArgument)
 	}
@@ -325,6 +354,10 @@ ON CONFLICT(entity_kind, sync_id) DO UPDATE SET deleted_at = MAX(deleted_at, exc
 
 // Tombstones lists deletions newer than since, oldest first.
 func (store *Store) Tombstones(ctx context.Context, since time.Time) ([]storage.Tombstone, error) {
+	return store.syncSession().Tombstones(ctx, since)
+}
+
+func (store *syncSession) Tombstones(ctx context.Context, since time.Time) ([]storage.Tombstone, error) {
 	rows, err := store.db.QueryContext(ctx, `SELECT entity_kind, sync_id, deleted_at FROM sync_tombstone
 WHERE deleted_at > ? ORDER BY deleted_at`, formatChangeStamp(since))
 	if err != nil {
@@ -349,6 +382,10 @@ WHERE deleted_at > ? ORDER BY deleted_at`, formatChangeStamp(since))
 
 // DeleteTombstone drops one deletion, once the entity is back on this device.
 func (store *Store) DeleteTombstone(ctx context.Context, kind, syncID string) error {
+	return store.syncSession().DeleteTombstone(ctx, kind, syncID)
+}
+
+func (store *syncSession) DeleteTombstone(ctx context.Context, kind, syncID string) error {
 	if _, err := store.db.ExecContext(ctx, `DELETE FROM sync_tombstone WHERE entity_kind = ? AND sync_id = ?`, kind, syncID); err != nil {
 		return fmt.Errorf("delete tombstone: %w", err)
 	}
@@ -368,10 +405,14 @@ func (store *Store) DeleteTombstonesBefore(ctx context.Context, cutoff time.Time
 // secrets key, so a copy of the database does not read it without the local
 // key. It is the merge base three-way merges compare against.
 func (store *Store) PutBaseline(ctx context.Context, payload []byte, revision int64) error {
+	return store.syncSession().putBaseline(ctx, syncBaselineKey, payload, revision)
+}
+
+func (store *syncSession) putBaseline(ctx context.Context, key string, payload []byte, revision int64) error {
 	if len(payload) == 0 {
 		return fmt.Errorf("%w: empty baseline", storage.ErrInvalidArgument)
 	}
-	sealed, err := store.keys.sealColumn(syncBaselineTable, syncBaselineKey, payload)
+	sealed, err := store.keys.sealColumn(syncBaselineTable, key, payload)
 	if err != nil {
 		return fmt.Errorf("seal sync baseline: %w", err)
 	}
@@ -379,7 +420,7 @@ func (store *Store) PutBaseline(ctx context.Context, payload []byte, revision in
 	if _, err := store.db.ExecContext(ctx, `INSERT INTO sync_baseline (key, payload_blob, revision, updated_at, sealed)
 VALUES (?, ?, ?, ?, 1)
 ON CONFLICT(key) DO UPDATE SET payload_blob = excluded.payload_blob, revision = excluded.revision, updated_at = excluded.updated_at, sealed = 1`,
-		syncBaselineKey, sealed, revision, now); err != nil {
+		key, sealed, revision, now); err != nil {
 		return fmt.Errorf("write sync baseline: %w", err)
 	}
 	return nil
@@ -388,15 +429,19 @@ ON CONFLICT(key) DO UPDATE SET payload_blob = excluded.payload_blob, revision = 
 // Baseline returns the stored package. A device that has never synced reports
 // ErrNotFound.
 func (store *Store) Baseline(ctx context.Context) (payload []byte, revision int64, err error) {
+	return store.syncSession().baseline(ctx, syncBaselineKey)
+}
+
+func (store *syncSession) baseline(ctx context.Context, key string) (payload []byte, revision int64, err error) {
 	var sealed []byte
 	if err := store.db.QueryRowContext(ctx, `SELECT payload_blob, revision FROM sync_baseline WHERE key = ?`,
-		syncBaselineKey).Scan(&sealed, &revision); err != nil {
+		key).Scan(&sealed, &revision); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, 0, fmt.Errorf("%w: sync baseline", secretstore.ErrNotFound)
 		}
 		return nil, 0, fmt.Errorf("read sync baseline: %w", err)
 	}
-	payload, err = store.openSecret(syncBaselineTable, syncBaselineKey, sealed, true)
+	payload, err = store.openSecret(syncBaselineTable, key, sealed, true)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -442,6 +487,10 @@ func parseSyncServiceKeyID(localID string) (contract.ServiceID, string, bool) {
 // ExportCredential returns one credential's plaintext for re-sealing into a
 // package. Only the closed set of sealed tables is accepted.
 func (store *Store) ExportCredential(ctx context.Context, table, key string) ([]byte, error) {
+	return store.syncSession().ExportCredential(ctx, table, key)
+}
+
+func (store *syncSession) ExportCredential(ctx context.Context, table, key string) ([]byte, error) {
 	if !syncExportableTable(table) {
 		return nil, fmt.Errorf("%w: %s is not exportable", storage.ErrInvalidArgument, table)
 	}
@@ -471,6 +520,10 @@ func (store *Store) ExportCredential(ctx context.Context, table, key string) ([]
 // The owning service must exist first: every credential table cascades from
 // the services table.
 func (store *Store) ImportCredential(ctx context.Context, table, key string, plaintext []byte) error {
+	return store.syncSession().ImportCredential(ctx, table, key, plaintext)
+}
+
+func (store *syncSession) ImportCredential(ctx context.Context, table, key string, plaintext []byte) error {
 	if !syncExportableTable(table) {
 		return fmt.Errorf("%w: %s is not importable", storage.ErrInvalidArgument, table)
 	}
@@ -515,7 +568,14 @@ ON CONFLICT(service_id, key_id) DO UPDATE SET credential_value = excluded.creden
 		}
 		// A rotated or newly imported key supersedes any local suspension risk
 		// recorded against the previous secret on this device.
-		if _, clearErr := store.ClearServiceKeyRisk(ctx, serviceKeyServiceID, serviceKeyID); clearErr != nil && !errors.Is(clearErr, storage.ErrNotFound) {
+		if store.connect() {
+			// The transactional rebind clears the corresponding risk in
+			// the same commit. A nested writer would deadlock here.
+			if store.rotated[serviceKeyServiceID] == nil {
+				store.rotated[serviceKeyServiceID] = map[string]bool{}
+			}
+			store.rotated[serviceKeyServiceID][serviceKeyID] = true
+		} else if _, clearErr := store.ClearServiceKeyRisk(ctx, serviceKeyServiceID, serviceKeyID); clearErr != nil && !errors.Is(clearErr, storage.ErrNotFound) {
 			return clearErr
 		}
 		return nil

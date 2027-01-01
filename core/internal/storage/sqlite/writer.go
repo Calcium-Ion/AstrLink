@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/QuantumNous/astrlink/core/internal/drain"
 	sqlitedriver "modernc.org/sqlite"
 )
 
@@ -15,14 +16,15 @@ import (
 // context cancellation. Queue this pool's writers before entering SQLite, then
 // retry short BUSY waits for other pools/processes within the original budget.
 // Reads keep using the WAL concurrently, including while a writer is queued.
-func openWriterDatabase(dsn string) *sql.DB {
-	return sql.OpenDB(&writerConnector{dsn: dsn, gate: make(chan struct{}, 1)})
+func openWriterDatabase(dsn string, admission *drain.Gate) *sql.DB {
+	return sql.OpenDB(&writerConnector{admission: admission, dsn: dsn, gate: make(chan struct{}, 1)})
 }
 
 type writerConnector struct {
-	dsn  string
-	gate chan struct{}
-	drv  sqlitedriver.Driver
+	admission *drain.Gate
+	dsn       string
+	gate      chan struct{}
+	drv       sqlitedriver.Driver
 }
 
 func (connector *writerConnector) Driver() driver.Driver { return &connector.drv }
@@ -34,10 +36,11 @@ func (connector *writerConnector) Connect(ctx context.Context) (driver.Conn, err
 	if err != nil {
 		return nil, err
 	}
-	return &writerConn{Conn: conn, gate: connector.gate}, nil
+	return &writerConn{Conn: conn, admission: connector.admission, gate: connector.gate}, nil
 }
 
 type writerConn struct {
+	admission *drain.Gate
 	driver.Conn
 	gate          chan struct{}
 	inTransaction bool
@@ -47,12 +50,21 @@ func (conn *writerConn) acquire(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if !conn.admission.Begin() {
+		return errors.New("gateway draining")
+	}
 	select {
 	case conn.gate <- struct{}{}:
 		return nil
 	case <-ctx.Done():
+		conn.admission.End()
 		return ctx.Err()
 	}
+}
+
+func (conn *writerConn) release() {
+	<-conn.gate
+	conn.admission.End()
 }
 
 func (conn *writerConn) Begin() (driver.Tx, error) {
@@ -75,7 +87,7 @@ func (conn *writerConn) BeginTx(ctx context.Context, options driver.TxOptions) (
 		return conn.Conn.(driver.ConnBeginTx).BeginTx(ctx, options)
 	})
 	if err != nil {
-		<-conn.gate
+		conn.release()
 		return nil, err
 	}
 	conn.inTransaction = true
@@ -97,7 +109,7 @@ func (conn *writerConn) exec(ctx context.Context, canRetry bool, run func() (dri
 	if err := conn.acquire(ctx); err != nil {
 		return nil, err
 	}
-	defer func() { <-conn.gate }()
+	defer conn.release()
 	if !canRetry {
 		// A SQL batch can commit an earlier statement before a later one
 		// encounters BUSY. Replaying it would duplicate that committed work.
@@ -146,7 +158,7 @@ type writerTx struct {
 func (tx *writerTx) release() {
 	tx.conn.inTransaction = false
 	if tx.ownsWriter {
-		<-tx.conn.gate
+		tx.conn.release()
 	}
 }
 

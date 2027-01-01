@@ -547,12 +547,19 @@ func TestGitHubRetryAfterAutomaticMirrorDownloadFails(t *testing.T) {
 	}
 	service := NewRelease(nil)
 	Attach(service, h.m)
+	before := h.m.Coordinator().Status()
 	if _, err := service.DownloadAppUpdate(t.Context(), new(DownloadSource("unknown"))); err == nil {
 		t.Fatal("accepted an unknown download source")
+	}
+	if got := h.m.Coordinator().Status(); got != before {
+		t.Fatalf("invalid retry changed coordinator status: %+v", got)
 	}
 	requests := h.releases.count("download.astrlink.com")
 	h.releases.publish("1.2.0", false)
 	s, err := service.DownloadAppUpdate(t.Context(), new(SourceGitHub))
+	if got := h.m.Coordinator().Status(); got.Source != SourceManual || got.State != string(PhaseReady) || got.OperationID == before.OperationID {
+		t.Fatalf("GitHub retry did not complete as a new manual operation: %+v", got)
+	}
 	if err != nil || s.Phase != PhaseReady || s.Release.Version != "1.1.0" ||
 		s.DownloadSource == nil || *s.DownloadSource != SourceGitHub ||
 		h.releases.count("github.com") != 1 || h.releases.count("download.astrlink.com") != requests ||
@@ -995,10 +1002,18 @@ func TestTheSchedulerChecksWhenDueAndStopsWhenCancelled(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the scheduler did not check")
 	}
-	// The check ends by planning the next one; take the operation the
-	// check held to wait for it.
-	h.m.operation <- struct{}{}
-	h.m.endOperation()
+	// The check schedules the next one before releasing ownership.
+	c := h.m.Coordinator()
+	c.mu.Lock()
+	op := c.owner
+	c.mu.Unlock()
+	if op != nil {
+		select {
+		case <-op.done:
+		case <-done:
+			t.Fatal("scheduler returned during check")
+		}
+	}
 	if delay, _ := h.m.automaticCheckDelay(); delay != checkInterval {
 		t.Fatalf("next check in %v", delay)
 	}
@@ -1068,6 +1083,97 @@ func (h *harness) publishWithDelta(full []byte) manifest {
 	h.releases.files[file] = []byte("good")
 	h.releases.files[name], _ = json.Marshal(m)
 	return m
+}
+
+func TestCachedDeltaRetryUpdatesFullArchiveSource(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		first    DownloadSource
+		retry    *DownloadSource
+		wantHost string
+	}{
+		{"saved preference", SourceDownloadSite, nil, "github.com"},
+		{"new override", SourceGitHub, new(SourceDownloadSite), "download.astrlink.com"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, "1.0.0", func(cfg *Config) { cfg.Updater = ArchiveUpdater{AppPath: t.TempDir()} })
+			m := h.publishWithDelta(nil)
+			// Both hosts serve the signed delta, but only the retry host has the full archive.
+			delta := m.Deltas[0].URL
+			h.releases.files[strings.TrimPrefix(delta, repository)] = h.releases.files[strings.TrimPrefix(delta, "https://github.com")]
+			if tc.first == SourceDownloadSite {
+				delete(h.releases.files, strings.TrimPrefix(m.URL, repository))
+			} else {
+				delete(h.releases.files, strings.TrimPrefix(m.URL, "https://github.com"))
+			}
+			h.check()
+			if s, err := h.m.download(t.Context(), &tc.first); err != nil || s.Phase != PhaseReady || h.m.pending.file.URL != delta {
+				t.Fatalf("delta download: %+v %v", s, err)
+			}
+			if s, err := h.m.Install(t.Context()); err != nil || deref(s.ErrorCode) != "install" {
+				t.Fatalf("expected failed archive fallback: %+v %v", s, err)
+			}
+			requests := h.releases.count(tc.wantHost)
+			if s, err := h.m.download(t.Context(), tc.retry); err != nil || s.Phase != PhaseReady || h.releases.count(tc.wantHost) != requests {
+				t.Fatalf("cached delta retry: %+v %v", s, err)
+			}
+			full, err := h.m.openPackage(t.Context(), m.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			full.Close()
+			if h.releases.count(tc.wantHost) != requests+1 || h.m.pending.file.URL != m.URL {
+				t.Fatalf("expected full archive from %s, requests %v", tc.wantHost, h.releases.requests)
+			}
+		})
+	}
+}
+
+func TestRemoteApplyFallbackReportsDownloading(t *testing.T) {
+	h := newHarness(t, "1.0.0", func(cfg *Config) {
+		cfg.Updater = ArchiveUpdater{AppPath: t.TempDir()}
+		cfg.ProbeInstall = func() InstallCapability { return InstallCapability{Unattended, "user_directory"} }
+	})
+	// The delta cannot be applied. The signed full archive verifies but cannot be unpacked.
+	h.publishWithDelta(nil)
+	h.releases.hold = make(chan struct{})
+	h.releases.served = make(chan struct{}, 1)
+	c := h.m.Coordinator()
+	var afterDownload string
+	h.m.cfg.Publish = func(s UpdateSnapshot) {
+		if s.Phase == PhaseError {
+			afterDownload = c.Status().State
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan OperationStatus, 1)
+	go func() {
+		status, err := c.RequestRemoteUpdate(ctx, "fallback")
+		if err != nil {
+			t.Errorf("remote update: %v", err)
+		}
+		done <- status
+	}()
+	select {
+	case <-h.releases.served:
+		if got := c.Status(); got.OperationID != "fallback" || got.State != "downloading" {
+			t.Errorf("during full archive download: %+v", got)
+		}
+		close(h.releases.hold)
+	case got := <-done:
+		t.Fatalf("remote update finished without fallback: %+v", got)
+	case <-time.After(10 * time.Second):
+		t.Fatal("full archive download did not start")
+	}
+	select {
+	case got := <-done:
+		if got.State != "failed" || got.Reason != "install" || afterDownload != "verifying" {
+			t.Fatalf("after full archive download: %q, result %+v", afterDownload, got)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("remote update did not finish")
+	}
 }
 
 func TestFailedDeltaDownloadUsesVerifiedFullPackage(t *testing.T) {

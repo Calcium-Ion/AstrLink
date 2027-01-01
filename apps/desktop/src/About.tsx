@@ -2,6 +2,7 @@ import { useEffect, useId, useState } from "react";
 import { isDesktopHost } from "./native-host/core";
 import { ActionGroup } from "@/components/ActionGroup";
 import { Panel, PanelHeader } from "@/components/Panel";
+import { SettingSwitchRow } from "@/components/SettingRow";
 import { DataField, DataRow } from "@/components/DataRow";
 import { Badge } from "@/components/ui/badge";
 import { StatusBadge } from "@/components/StatusBadge";
@@ -85,6 +86,13 @@ export function About({
     return () => clearInterval(timer);
   }, [retryAt]);
   const expanded = preferencesOpen ?? false;
+  const mode = snapshot.install_capability?.mode ?? "manual_only";
+  const idleHint =
+    mode !== "unattended"
+      ? mode
+      : snapshot.preferences.auto_check
+        ? "unattended"
+        : "checks_off";
   const preferencesDisabled =
     !native || busy || snapshot.phase === "installing";
 
@@ -540,6 +548,20 @@ export function About({
                         />
                       </DataRow>
                     ))}
+                    <SettingSwitchRow
+                      label={t("about.idle_auto_update")}
+                      hint={t(`about.idleHint.${idleHint}`)}
+                      checked={snapshot.preferences.idle_auto_update ?? false}
+                      disabled={
+                        preferencesDisabled ||
+                        mode !== "unattended" ||
+                        (!snapshot.preferences.auto_check &&
+                          !snapshot.preferences.idle_auto_update)
+                      }
+                      onCheckedChange={(idle_auto_update) =>
+                        save({ idle_auto_update })
+                      }
+                    />
                   </div>
                 ) : null}
               </div>{" "}

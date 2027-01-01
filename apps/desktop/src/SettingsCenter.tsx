@@ -274,12 +274,16 @@ function SettingsPanelHeader({
 }
 
 export function SettingsCenter({
+  initialTab = "general",
+  onOpenConnect,
   snapshot,
   localDataNotice,
   onCoreSnapshot,
   onDirtyChange,
 }: {
   snapshot: AppSnapshot | null;
+  initialTab?: SettingsTab;
+  onOpenConnect?: () => void;
   /** Shown above the other notices when saved data no longer decrypts. */
   localDataNotice?: ReactNode;
   onCoreSnapshot: (snapshot: AppSnapshot) => void;
@@ -321,7 +325,8 @@ export function SettingsCenter({
   const [busy, setBusy] = useState<
     "prefs" | "port" | "listen" | "start" | "stop" | "restart" | null
   >(null);
-  const [tab, setTab] = useState<SettingsTab>("general");
+  const [tab, setTab] = useState<SettingsTab>(initialTab);
+  useEffect(() => setTab(initialTab), [initialTab]);
   const [syncDirty, setSyncDirty] = useState(false);
   const [trayState, setTrayState] = useState<TrayState | null>(null);
   const [trayStateError, setTrayStateError] = useState<string | null>(null);
@@ -1431,7 +1436,10 @@ export function SettingsCenter({
             data-tab-scroller
             value="sync"
           >
-            <SyncSettings onDirtyChange={setSyncDirty} />
+            <SyncSettings
+              onDirtyChange={setSyncDirty}
+              onOpenConnect={onOpenConnect}
+            />
           </TabsContent>
 
           <TabsContent

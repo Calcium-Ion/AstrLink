@@ -4,6 +4,7 @@ import { i18n } from "@/i18n";
 import { useExitSnapshot } from "@/lib/exit-snapshot";
 
 import { BadgeAlert } from "@/components/icons";
+import { LoadingState } from "@/components/LoadingState";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -20,6 +21,10 @@ type ConfirmDialogTone = "default" | "warning";
 
 interface ConfirmDialogProps {
   cancelLabel?: string;
+  /** A second explicit decision when dismissing must leave the request pending. */
+  secondaryAction?: ReactNode;
+  /** Replace the confirm action while waiting for another participant. */
+  pendingLabel?: string;
   confirmLabel: string;
   confirmDisabled?: boolean;
   description: ReactNode;
@@ -42,6 +47,8 @@ export function ConfirmDialog(props: ConfirmDialogProps) {
   // exit animation keeps what was being confirmed instead of another prompt.
   const {
     cancelLabel = i18n.t("common.cancel"),
+    secondaryAction,
+    pendingLabel,
     confirmLabel,
     confirmDisabled = false,
     description,
@@ -68,7 +75,7 @@ export function ConfirmDialog(props: ConfirmDialogProps) {
       <AlertDialogContent
         className={
           scrollBody
-            ? "grid-rows-[minmax(0,1fr)_auto] overflow-hidden gap-3 data-[size=default]:sm:max-w-xl"
+            ? "top-[calc(50%+var(--window-chrome-height)/2)] max-h-[calc(100dvh-2rem-var(--window-chrome-height))] grid-rows-[minmax(0,1fr)_auto] overflow-hidden gap-3 data-[size=default]:sm:max-w-xl"
             : wide
               ? "data-[size=default]:sm:max-w-3xl"
               : undefined
@@ -109,18 +116,23 @@ export function ConfirmDialog(props: ConfirmDialogProps) {
           <AlertDialogCancel disabled={disabled}>
             {cancelLabel}
           </AlertDialogCancel>
-          <AlertDialogAction
-            disabled={disabled || confirmDisabled}
-            onClick={() => {
-              // onConfirm reads the caller's already-cleared state while closing.
-              if (!open) return;
-              actionPendingRef.current = true;
-              onConfirm();
-            }}
-            variant={destructive ? "destructive" : "default"}
-          >
-            {confirmLabel}
-          </AlertDialogAction>
+          {secondaryAction}
+          {pendingLabel ? (
+            <LoadingState label={pendingLabel} className="text-xs" />
+          ) : (
+            <AlertDialogAction
+              disabled={disabled || confirmDisabled}
+              onClick={() => {
+                // onConfirm reads the caller's already-cleared state while closing.
+                if (!open) return;
+                actionPendingRef.current = true;
+                onConfirm();
+              }}
+              variant={destructive ? "destructive" : "default"}
+            >
+              {confirmLabel}
+            </AlertDialogAction>
+          )}
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

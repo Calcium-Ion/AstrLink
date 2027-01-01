@@ -27,6 +27,7 @@ import (
 	"github.com/QuantumNous/astrlink/core/internal/autoclassifier"
 	"github.com/QuantumNous/astrlink/core/internal/autotext"
 	"github.com/QuantumNous/astrlink/core/internal/builtintools"
+	"github.com/QuantumNous/astrlink/core/internal/drain"
 	"github.com/QuantumNous/astrlink/core/internal/endpoint"
 	"github.com/QuantumNous/astrlink/core/internal/imagecompress"
 	"github.com/QuantumNous/astrlink/core/internal/planner"
@@ -76,6 +77,7 @@ func (function AccessTokenAuthenticatorFunc) AuthenticateAccessToken(ctx context
 }
 
 type Dependencies struct {
+	Admission                *drain.Gate
 	ValidACPCall             func(id, proof string) bool
 	ModelMetadata            pricing.ModelMetadataStore
 	ProxyCredentials         secretstore.SecretStore
@@ -159,6 +161,7 @@ func (function PolicyWarningReporterFunc) ReportPolicyWarning(warning privacy.Wa
 }
 
 type Handler struct {
+	admission        *drain.Gate
 	modelMetadata    pricing.ModelMetadataStore
 	validACPCall     func(id, proof string) bool
 	requestMetadata  MetadataResolver
@@ -347,6 +350,7 @@ func NewWithDependencies(dependencies Dependencies) *Handler {
 		claudeOfficialForwarder = transport.New(dependencies.ClaudeOfficial)
 	}
 	return &Handler{
+		admission:         dependencies.Admission,
 		modelMetadata:     dependencies.ModelMetadata,
 		providerTransport: providerTransport,
 		validACPCall:      dependencies.ValidACPCall,
@@ -375,6 +379,20 @@ func NewWithDependencies(dependencies Dependencies) *Handler {
 }
 
 func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
+	// Cover the entire handler, including the inspection queue, streaming
+	// response, hijacked socket and final record writes. A socket owns its
+	// individual turns. Browser preflights and reachability probes are idle.
+	if request.Method != http.MethodOptions && request.URL.Path != ReachabilityPath &&
+		responsesWSTurnFromContext(request.Context()) == nil && builtinInternalFrom(request.Context()) == nil {
+		if !handler.admission.Begin() {
+			writer.Header().Set("Access-Control-Allow-Origin", "*")
+			writer.Header().Set("Access-Control-Expose-Headers", "Retry-After")
+			writer.Header().Set("Retry-After", "5")
+			writeInferenceError(writer, http.StatusServiceUnavailable, "gateway_draining", "gateway update in progress", true, nil)
+			return
+		}
+		defer handler.admission.End()
+	}
 	request = consumeACPHeaders(request)
 	// The policy warning header is owned by this local response boundary.
 	// Strip any client-supplied value so it cannot be spoofed upstream.

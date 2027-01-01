@@ -323,3 +323,18 @@ func TestDoReusesConnectionsAcrossConcurrentBursts(t *testing.T) {
 		t.Fatalf("opened %d connections for bursts of %d; idle ones were not kept", got, burst)
 	}
 }
+
+func TestLeasedShutdownDistinguishesDroppedReplyFromDialFailure(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		panic(http.ErrAbortHandler)
+	}))
+	defer server.Close()
+	c := NewClient()
+	if err := c.Shutdown(t.Context(), server.URL, "local", "lease"); !IsTransportError(err) {
+		t.Fatalf("expected ambiguous shutdown: %v", err)
+	}
+	server.Close()
+	if err := c.Shutdown(t.Context(), server.URL, "local", "lease"); err == nil || IsTransportError(err) {
+		t.Fatalf("expected a definite dial failure: %v", err)
+	}
+}

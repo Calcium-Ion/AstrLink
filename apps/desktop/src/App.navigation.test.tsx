@@ -8,6 +8,10 @@ import {
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { defaultSyncConfig } from "./sync-model";
+import { setConnectTransportForTest } from "./connect-bridge";
+import { disabledConnectSnapshot, localDevice } from "./connect-model";
+import { applyLocale } from "./i18n";
 import { emptyModelStats } from "./model-stats-model";
 import { emptyUsageSummary, emptyUsageTotals } from "./usage-range";
 
@@ -22,10 +26,14 @@ const bridgeMocks = vi.hoisted(() => ({
   getAgentDebugStatus: vi.fn(),
   getAuditSettings: vi.fn(),
   getCoreStatus: vi.fn(),
+  listenProviderImport: vi.fn(async () => () => {}),
+  getPendingProviderImport: vi.fn(async () => null),
   // A browser test has no native window to fit to the overview.
   hasNativeBridge: () => false,
   getLocalDataStatus: vi.fn(),
   getPreferences: vi.fn(),
+  getSyncConfig: vi.fn(),
+  getSyncStatus: vi.fn(),
   getTrayState: vi
     .fn()
     .mockRejectedValue(new Error("tray unavailable in tests")),
@@ -191,6 +199,11 @@ import { defaultFailurePolicy } from "./failure-policy-model";
 import { defaultPrivacyKindRules } from "./privacy-policy-model";
 import { ONBOARDING_STORAGE_KEY } from "./use-onboarding";
 import {
+  SKILL_IDS,
+  type AgentInstallStatus,
+  type AgentSkillId,
+} from "./agent-install-model";
+import {
   ASTRLINK_GUARD_CATALOG_ID,
   ASTRLINK_GUARD_REPO_ID,
   GUARD_LOW_CONFIDENCE_DISMISSED_KEY,
@@ -268,6 +281,32 @@ function recordClientWrites(): void {
       };
     },
   );
+}
+
+function agentStatus(
+  installed: readonly AgentSkillId[],
+  codex: readonly AgentSkillId[] = installed,
+): AgentInstallStatus {
+  return {
+    cli_binary:
+      installed.includes("astrlink-debug") || codex.includes("astrlink-debug"),
+    shared_paths: [],
+    wsl_unchecked: [],
+    tools: (["cursor", "codex"] as const).map((id) => ({
+      id,
+      wsl: null,
+      detected: true,
+      skills: SKILL_IDS.map((skill) => ({
+        id: skill,
+        installed: (id === "codex" ? codex : installed).includes(skill),
+        preview_paths: [`/tmp/.${id}/skills/${skill}`],
+      })),
+      cli_access: id === "codex" ? "exec_policy" : "prompt",
+      cli_access_installed: id === "codex" && codex.includes("astrlink-debug"),
+      guard: id === "codex" ? "instructions" : "skill_only",
+      guard_installed: id === "codex" && codex.includes("astrlink-debug"),
+    })),
+  };
 }
 
 /** The bootstrap token and one created later, listed newest first. */
@@ -788,47 +827,9 @@ describe("App workspace navigation", () => {
       content_retention_days: 7,
       agent_raw_access_enabled: true,
     });
-    const agentSkills = (debug: boolean) => [
-      { id: "astrlink-debug", installed: debug, preview_paths: [] },
-      { id: "redaction-placeholders", installed: false, preview_paths: [] },
-    ];
-    bridgeMocks.getAgentDebugStatus.mockResolvedValue({
-      cli_binary: false,
-      tools: [
-        {
-          id: "cursor",
-          wsl: null,
-          detected: true,
-          skills: agentSkills(false),
-          cli_access: "prompt",
-          cli_access_installed: false,
-          guard: "skill_only",
-          guard_installed: false,
-        },
-        {
-          id: "claude",
-          wsl: null,
-          detected: false,
-          skills: agentSkills(false),
-          cli_access: "allow_rules",
-          cli_access_installed: false,
-          guard: "deny_rules",
-          guard_installed: false,
-        },
-        {
-          id: "codex",
-          wsl: null,
-          detected: true,
-          skills: agentSkills(true),
-          cli_access: "exec_policy",
-          cli_access_installed: true,
-          guard: "instructions",
-          guard_installed: true,
-        },
-      ],
-      shared_paths: [],
-      wsl_unchecked: [],
-    });
+    bridgeMocks.getAgentDebugStatus.mockResolvedValue(
+      agentStatus([], ["astrlink-debug"]),
+    );
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
@@ -841,6 +842,8 @@ describe("App workspace navigation", () => {
       root.unmount();
     });
     vi.restoreAllMocks();
+    setConnectTransportForTest(null);
+    await applyLocale("zh-CN");
     vi.useRealTimers();
     container.remove();
   });
@@ -854,6 +857,144 @@ describe("App workspace navigation", () => {
       await Promise.resolve();
     });
   }
+
+  it.each([
+    { revision: 3, pending: false, reads: 2 },
+    { revision: 3, pending: true, reads: 2 },
+    { revision: 0, pending: false, reads: 1 },
+  ])(
+    "handles a late first Connect snapshot (revision $revision, provider read pending: $pending)",
+    async ({ revision, pending, reads }) => {
+      let deliver!: () => void;
+      setConnectTransportForTest({
+        getConnectSnapshot: () =>
+          new Promise((resolve) => {
+            deliver = () =>
+              resolve({
+                ...disabledConnectSnapshot(),
+                enabled: true,
+                group_id: "group",
+                key_gen: 1,
+                sync_revision: revision,
+              });
+          }),
+      });
+      const { listServices, listAccessTokens } = bridgeMocks;
+      let finish!: () => void;
+      if (pending) {
+        listServices.mockReturnValueOnce(
+          new Promise((resolve) => {
+            finish = () => resolve({ items: [] });
+          }),
+        );
+      }
+      await renderApp();
+      expect(listServices).toHaveBeenCalledTimes(1);
+      expect(listAccessTokens).toHaveBeenCalledTimes(1);
+      await act(async () => deliver());
+      if (pending) {
+        expect(listServices).toHaveBeenCalledTimes(1);
+        await act(async () => finish());
+      }
+      expect(listServices).toHaveBeenCalledTimes(reads);
+      expect(listAccessTokens).toHaveBeenCalledTimes(reads);
+    },
+  );
+
+  it("silently refreshes providers and tokens once per applied Connect snapshot", async () => {
+    const initial = {
+      ...disabledConnectSnapshot(),
+      enabled: true,
+      group_id: "group",
+      key_gen: 1,
+      sync_revision: 4,
+    };
+    const native = await import("./native-host/core");
+    vi.spyOn(native, "isDesktopHost").mockReturnValue(true);
+    vi.spyOn(native, "invoke").mockResolvedValue(initial);
+    eventMocks.listen.mockResolvedValue(() => {});
+    await renderApp();
+    const emit = eventMocks.listen.mock.calls.find(
+      ([name]) => name === "connect-snapshot-changed",
+    )![1];
+    const { listServices, listAccessTokens } = bridgeMocks;
+    expect(listServices).toHaveBeenCalledTimes(1);
+    expect(listAccessTokens).toHaveBeenCalledTimes(1);
+    await act(async () => button("提供商").click());
+    const [service] = (await listServices.mock.results[0].value).items;
+    const [token] = (await listAccessTokens.mock.results[0].value).items;
+    let finish!: (result: unknown) => void;
+    listServices.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    listAccessTokens.mockResolvedValueOnce({
+      items: [{ ...token, name: "Synced token" }],
+    });
+
+    const synced = { ...initial, sync_revision: 5 };
+    await act(async () => emit({ payload: synced }));
+    expect(listServices).toHaveBeenCalledTimes(2);
+    expect(listAccessTokens).toHaveBeenCalledTimes(2);
+    expect(button("刷新列表").disabled).toBe(false);
+    expect(container.textContent).toContain("Primary gateway");
+    await act(async () =>
+      finish({ items: [{ ...service, name: "Synced provider" }] }),
+    );
+    expect(container.textContent).toContain("Synced provider");
+    await act(async () => button("令牌").click());
+    expect(container.textContent).toContain("Synced token");
+
+    await act(async () => emit({ payload: { ...synced, paused: true } }));
+    expect(listServices).toHaveBeenCalledTimes(2);
+    expect(listAccessTokens).toHaveBeenCalledTimes(2);
+
+    const rotated = { ...synced, key_gen: 2 };
+    await act(async () => emit({ payload: rotated }));
+    await act(async () =>
+      emit({ payload: { ...rotated, group_id: "another-group" } }),
+    );
+    expect(listServices).toHaveBeenCalledTimes(4);
+    expect(listAccessTokens).toHaveBeenCalledTimes(4);
+    await act(async () => emit({ payload: disabledConnectSnapshot() }));
+    expect(listServices).toHaveBeenCalledTimes(4);
+    expect(listAccessTokens).toHaveBeenCalledTimes(4);
+  });
+
+  it("keeps a numeric update status in the Japanese devices navigation", async () => {
+    const s = disabledConnectSnapshot();
+    s.enabled = true;
+    s.local_version = "1.2.0";
+    s.peers = Array.from({ length: 12 }, (_, i) => ({
+      ...localDevice(s),
+      device_id: String(i),
+      version: "1.0.0",
+      allow_remote_update: true,
+      install_capability: "unattended",
+    }));
+    setConnectTransportForTest({ getConnectSnapshot: async () => s });
+    await renderApp();
+    await act(async () => applyLocale("ja"));
+    const badge = button("マイデバイス").querySelector("[role=status]");
+    expect(badge?.textContent).toBe("12");
+    expect(badge?.getAttribute("aria-label")).toBe(
+      "12 台のデバイスで更新が可能です",
+    );
+  });
+
+  it("opens My Devices directly below Routing without a running Connect host", async () => {
+    await renderApp();
+    expect(button("路由").nextElementSibling).toBe(button("我的设备"));
+    await act(async () => button("我的设备").click());
+    expect(workspaceHeading().textContent).toBe("我的设备");
+    expect(button("我的设备").getAttribute("aria-current")).toBe("page");
+    expect(
+      container.querySelector('main[data-page="devices"]')?.className,
+    ).toContain("overflow-hidden");
+    expect(container.textContent).toContain("仅直连模式");
+    expect(button("开始使用").disabled).toBe(true);
+  });
 
   it("gives the desktop pets their own page, not a settings tab", async () => {
     await renderApp();
@@ -1085,7 +1226,8 @@ describe("App workspace navigation", () => {
     });
     await renderApp();
     expect(workspaceHeading().textContent).toBe("开始使用 AstrLink");
-    expect(container.textContent).toContain("已完成 0 / 3 步");
+    expect(container.textContent).toContain("已完成 0 / 4 步");
+    expect(container.textContent).toContain("安装 Agent Skill");
     expect(container.querySelector("#usage-heading")).toBeNull();
     expect(localStorage.getItem(ONBOARDING_STORAGE_KEY)).toBe("active");
     await act(async () => button("添加 API 提供商").click());
@@ -1141,7 +1283,7 @@ describe("App workspace navigation", () => {
 
     expect(workspaceHeading().textContent).toBe("开始使用 AstrLink");
     expect(localStorage.getItem(ONBOARDING_STORAGE_KEY)).toBe("active");
-    expect(container.textContent).toContain("已完成 1 / 3 步");
+    expect(container.textContent).toContain("已完成 1 / 4 步");
     expect(
       container.querySelector('[aria-current="step"]')?.textContent,
     ).toContain("接入 API 提供商");
@@ -1238,7 +1380,7 @@ describe("App workspace navigation", () => {
     expect(container.textContent).not.toContain("test-secret");
   });
 
-  it("sets clients up with the default token, which the token list then marks", async () => {
+  it("sets up a client, then offers every skill for confirmation before finishing", async () => {
     localStorage.setItem(ONBOARDING_STORAGE_KEY, "active");
     const success = vi.spyOn(notify, "success");
     // Listed newest first, as right after creating a token.
@@ -1276,9 +1418,63 @@ describe("App workspace navigation", () => {
     await act(async () => dialogButton("完成").click());
     await settleClosedLayer();
     await settle();
+    expect(localStorage.getItem(ONBOARDING_STORAGE_KEY)).toBe("active");
+    expect(container.textContent).toContain("已完成 3 / 4 步");
+    expect(
+      container.querySelector('[aria-current="step"]')?.textContent,
+    ).toContain("安装 Agent Skill");
+    const skillRows = [
+      ...container.querySelectorAll(
+        '[data-slot="onboarding-content"] [data-slot="data-row"]',
+      ),
+    ];
+    expect(skillRows[0].textContent).toContain("1 / 2 个 Agent 已完成安装");
+    expect(skillRows[1].textContent).toContain("0 / 2 个 Agent 已完成安装");
+    expect(container.textContent).toContain("默认勾选全部 Skill");
+    await act(async () => button("访问权限说明").click());
+    const permissions = document.querySelector(
+      '[data-slot="popover-content"]',
+    )!;
+    expect(permissions.textContent).toContain("读取原文还需单独授权");
+    expect(permissions.textContent).toContain(
+      "默认由发起任务的 AI 确认工具操作",
+    );
+    expect(permissions.textContent).toContain("私密输入会启用本地请求服务");
+    await act(async () => button("访问权限说明").click());
+    await settleClosedLayer();
+    expect(button("选择并安装 Skill").dataset.variant).toBe("default");
+    await act(async () => button("选择并安装 Skill").click());
+    const dialog = document.querySelector('[role="alertdialog"]')!;
+    const skills = [
+      "astrlink-debug",
+      "redaction-placeholders",
+      "acp-delegate",
+      "astrlink-private-input",
+    ];
+    for (const id of skills) {
+      expect(
+        dialog
+          .querySelector(`#agent-skill-${id}`)
+          ?.getAttribute("aria-checked"),
+      ).toBe("true");
+    }
+    expect(dialog.textContent).toContain("默认由发起任务的 AI 确认工具操作");
+    expect(bridgeMocks.installAgentDebug).not.toHaveBeenCalled();
+    bridgeMocks.getAgentDebugStatus.mockResolvedValue(agentStatus(SKILL_IDS));
+    await act(async () => button("安装到 2 个 Agent").click());
+    await settleClosedLayer();
+    expect(bridgeMocks.installAgentDebug).toHaveBeenCalledExactlyOnceWith(
+      skills,
+      [
+        { id: "cursor", wsl: null },
+        { id: "codex", wsl: null },
+      ],
+    );
     expect(localStorage.getItem(ONBOARDING_STORAGE_KEY)).toBe("complete");
     expect(workspaceHeading().textContent).toBe("运行概览");
-    expect(success).toHaveBeenCalledWith("首次接入已完成");
+    expect(success).toHaveBeenCalledWith(
+      "已为 2 个 Agent 安装所选的 4 项 Skill。新开会话即可使用。",
+    );
 
     await act(async () => button("令牌").click());
     await settle();
@@ -1290,7 +1486,208 @@ describe("App workspace navigation", () => {
     ).toBeNull();
   });
 
-  it("finishes the guide when the token list sets a client up with another token", async () => {
+  it("keeps the skill selection on failure and finishes with only the confirmed subset", async () => {
+    localStorage.setItem(ONBOARDING_STORAGE_KEY, "active");
+    const success = vi.spyOn(notify, "success");
+    bridgeMocks.getClientConfigStatus.mockResolvedValue(
+      claudeOverview("token_01"),
+    );
+    bridgeMocks.getAgentDebugStatus.mockResolvedValue(agentStatus([]));
+    await renderApp();
+    await act(async () => button("选择并安装 Skill").click());
+    await act(async () => button("取消").click());
+    await settleClosedLayer();
+    expect(bridgeMocks.installAgentDebug).not.toHaveBeenCalled();
+    expect(localStorage.getItem(ONBOARDING_STORAGE_KEY)).toBe("active");
+
+    await act(async () => button("选择并安装 Skill").click());
+    for (const id of [
+      "agent-skill-astrlink-debug",
+      "agent-skill-redaction-placeholders",
+      "agent-install-cursor",
+    ]) {
+      await act(async () => document.getElementById(id)!.click());
+    }
+    const dialog = document.querySelector('[role="alertdialog"]')!;
+    expect(dialog.textContent).toContain("/tmp/.codex/skills/acp-delegate");
+    expect(dialog.textContent).not.toContain(
+      "/tmp/.codex/skills/astrlink-debug",
+    );
+    bridgeMocks.installAgentDebug.mockRejectedValueOnce(
+      new Error("Install failed"),
+    );
+    await act(async () => button("安装到 1 个 Agent").click());
+    expect(dialog.textContent).toContain("Install failed");
+    expect(localStorage.getItem(ONBOARDING_STORAGE_KEY)).toBe("active");
+
+    // A write that leaves a skill missing must not dismiss the guide either.
+    await act(async () => button("安装到 1 个 Agent").click());
+    expect(dialog.textContent).toContain("部分 Skill 未安装或未更新");
+    expect(dialog.textContent).not.toContain("缺失的调试组件");
+    expect(localStorage.getItem(ONBOARDING_STORAGE_KEY)).toBe("active");
+    bridgeMocks.getAgentDebugStatus.mockResolvedValue(
+      agentStatus([], ["acp-delegate", "astrlink-private-input"]),
+    );
+    await act(async () => button("安装到 1 个 Agent").click());
+    await settleClosedLayer();
+    expect(bridgeMocks.installAgentDebug).toHaveBeenLastCalledWith(
+      ["acp-delegate", "astrlink-private-input"],
+      [{ id: "codex", wsl: null }],
+    );
+    expect(success).toHaveBeenCalledWith(
+      "已为 1 个 Agent 安装所选的 2 项 Skill。新开会话即可使用。",
+    );
+    expect(localStorage.getItem(ONBOARDING_STORAGE_KEY)).toBe("complete");
+    expect(workspaceHeading().textContent).toBe("运行概览");
+  });
+
+  it("only reports a custom selection as complete while it is still installed", async () => {
+    localStorage.setItem(ONBOARDING_STORAGE_KEY, "active");
+    bridgeMocks.getAgentDebugStatus.mockResolvedValue(agentStatus([]));
+    await renderApp();
+    // Visit the optional step before connecting the client.
+    const step = container.querySelectorAll<HTMLButtonElement>(
+      '[aria-label="接入步骤"] button',
+    )[3];
+    await act(async () => step.click());
+    await act(async () => button("选择并安装 Skill").click());
+    await act(async () =>
+      document.getElementById("agent-skill-astrlink-debug")!.click(),
+    );
+    const subset = SKILL_IDS.filter((id) => id !== "astrlink-debug");
+    bridgeMocks.getAgentDebugStatus.mockResolvedValue(agentStatus(subset));
+    await act(async () => button("安装到 2 个 Agent").click());
+    await settleClosedLayer();
+    expect(container.textContent).toContain(
+      "已为 2 个 Agent 安装所选的 3 项 Skill",
+    );
+    expect(container.textContent).toContain("已完成 3 / 4 步");
+    expect(container.textContent).not.toContain("都已安装全部 Skill");
+    expect(container.textContent).not.toContain("缺少调试命令行工具");
+
+    // A fresh snapshot taken on reopening can supersede the successful write.
+    bridgeMocks.getAgentDebugStatus.mockResolvedValue(agentStatus([], subset));
+    await act(async () => button("安装 / 更新").click());
+    await act(async () => button("取消").click());
+    await settleClosedLayer();
+    expect(container.textContent).toContain("已完成 2 / 4 步");
+    expect(container.textContent).not.toContain("已为 2 个 Agent 安装");
+    expect(container.textContent).toContain("1 / 2 个 Agent 已完成安装");
+  });
+
+  it("lets users finish without skills when no agent is detected", async () => {
+    localStorage.setItem(ONBOARDING_STORAGE_KEY, "active");
+    bridgeMocks.getClientConfigStatus.mockResolvedValue(
+      claudeOverview("token_01"),
+    );
+    bridgeMocks.getAgentDebugStatus.mockResolvedValue({
+      ...agentStatus([]),
+      tools: [],
+      wsl_unchecked: ["Ubuntu"],
+    });
+    await renderApp();
+    expect(container.textContent).toContain("暂未检测到支持的 Agent");
+    expect(container.textContent).not.toContain("0 / 0 个 Agent");
+    await act(async () => button("选择并安装 Skill").click());
+    expect(button("安装 Skill").disabled).toBe(true);
+    expect(
+      document.querySelector('[role="alertdialog"]')?.textContent,
+    ).not.toContain("安装到 0 个 Agent");
+    expect(
+      document.querySelector('[role="alertdialog"]')?.textContent,
+    ).toContain("暂未检测到支持的工具");
+    expect(
+      document.querySelector('[role="alertdialog"]')?.textContent,
+    ).toContain("Ubuntu 未运行");
+    await act(async () =>
+      document.getElementById("agent-skill-astrlink-debug")!.click(),
+    );
+    bridgeMocks.getAgentDebugStatus.mockResolvedValue(agentStatus([]));
+    await act(async () => button("重新检测").click());
+    expect(button("安装到 2 个 Agent").disabled).toBe(false);
+    expect(
+      document
+        .getElementById("agent-skill-astrlink-debug")!
+        .getAttribute("aria-checked"),
+    ).toBe("false");
+    await act(async () => button("取消").click());
+    await settleClosedLayer();
+    expect(container.textContent).not.toContain("暂未检测到支持的 Agent");
+    expect(container.textContent).toContain("0 / 2 个 Agent 已完成安装");
+    await act(async () => button("跳过并进入概览").click());
+    expect(localStorage.getItem(ONBOARDING_STORAGE_KEY)).toBe("complete");
+    expect(bridgeMocks.installAgentDebug).not.toHaveBeenCalled();
+  });
+
+  it("distinguishes a failed check from no agents and preserves choices when rechecking", async () => {
+    localStorage.setItem(ONBOARDING_STORAGE_KEY, "active");
+    bridgeMocks.getClientConfigStatus.mockResolvedValue(
+      claudeOverview("token_01"),
+    );
+    bridgeMocks.getAgentDebugStatus.mockRejectedValueOnce(
+      new Error("Unavailable"),
+    );
+    await renderApp();
+    expect(container.textContent).toContain("暂时无法获取安装状态");
+    expect(container.textContent).not.toContain("暂未检测到支持的 Agent");
+    await act(async () => button("选择并安装 Skill").click());
+    const dialog = document.querySelector('[role="alertdialog"]')!;
+    expect(dialog.textContent).toContain("在此窗口点击「重新检测」");
+    await act(async () =>
+      document.getElementById("agent-install-cursor")!.click(),
+    );
+    await act(async () =>
+      document.getElementById("agent-skill-acp-delegate")!.click(),
+    );
+    bridgeMocks.getAgentDebugStatus.mockRejectedValueOnce(
+      new Error("Unavailable"),
+    );
+    await act(async () => button("重新检测").click());
+    expect(dialog.textContent).toContain("无法检测 Agent 和 Skill 的安装状态");
+    expect(button("安装到 1 个 Agent").disabled).toBe(true);
+    await act(async () => button("重新检测").click());
+    expect(button("安装到 1 个 Agent").disabled).toBe(false);
+    expect(dialog.textContent).toContain("选择 Skill（3 / 4）");
+    expect(dialog.textContent).not.toContain(
+      "无法检测 Agent 和 Skill 的安装状态",
+    );
+    await act(async () => button("取消").click());
+    await settleClosedLayer();
+    expect(container.textContent).toContain("1 / 2 个 Agent 已完成安装");
+    expect(bridgeMocks.installAgentDebug).not.toHaveBeenCalled();
+  });
+
+  it("offers the remaining skills after a debug install and checks the host rules after writing", async () => {
+    localStorage.setItem(ONBOARDING_STORAGE_KEY, "active");
+    bridgeMocks.getClientConfigStatus.mockResolvedValue(
+      claudeOverview("token_01"),
+    );
+    bridgeMocks.getAgentDebugStatus.mockResolvedValue(
+      agentStatus(["astrlink-debug", "redaction-placeholders"]),
+    );
+    await renderApp();
+    expect(container.textContent).toContain("已完成 3 / 4 步");
+    await act(async () => button("选择并安装 Skill").click());
+    const partial = agentStatus(SKILL_IDS);
+    partial.tools[1].guard_installed = false;
+    bridgeMocks.getAgentDebugStatus.mockResolvedValue(partial);
+    await act(async () => button("安装到 2 个 Agent").click());
+    expect(
+      document.querySelector('[role="alertdialog"]')?.textContent,
+    ).toContain("部分 Skill 未安装或未更新");
+    expect(
+      document.getElementById("agent-install-cursor")!.closest("label")
+        ?.textContent,
+    ).toContain("已安装");
+    await act(async () => button("取消").click());
+    await settleClosedLayer();
+    expect(container.textContent).toContain("1 / 2 个 Agent 已完成安装");
+    expect(container.textContent).toContain("缺少文件访问说明");
+    expect(container.textContent).not.toContain("都已安装全部 Skill");
+    expect(localStorage.getItem(ONBOARDING_STORAGE_KEY)).toBe("active");
+  });
+
+  it("points back to skills when the token list sets a client up with another token", async () => {
     localStorage.setItem(ONBOARDING_STORAGE_KEY, "active");
     bridgeMocks.listAccessTokens.mockResolvedValue({
       items: [defaultToken, laptopToken],
@@ -1302,7 +1699,7 @@ describe("App workspace navigation", () => {
     try {
       await renderApp();
       await settle();
-      expect(container.textContent).toContain("已完成 2 / 3 步");
+      expect(container.textContent).toContain("已完成 2 / 4 步");
 
       await act(async () => button("令牌").click());
       await settle();
@@ -1319,9 +1716,9 @@ describe("App workspace navigation", () => {
       );
 
       expect(
-        container.querySelector('[data-slot="onboarding-return"]'),
-      ).toBeNull();
-      expect(localStorage.getItem(ONBOARDING_STORAGE_KEY)).toBe("complete");
+        container.querySelector('[data-slot="onboarding-return"]')?.textContent,
+      ).toContain("安装 Agent Skill");
+      expect(localStorage.getItem(ONBOARDING_STORAGE_KEY)).toBe("active");
       expect(
         tokenRow("Work laptop").querySelector(
           '[aria-label="已配置到 Claude Code"]',
@@ -1331,6 +1728,9 @@ describe("App workspace navigation", () => {
       await settleClosedLayer();
       await act(async () => button("概览").click());
       await settle();
+      await act(async () => button("跳过并进入概览").click());
+      expect(bridgeMocks.installAgentDebug).not.toHaveBeenCalled();
+      expect(localStorage.getItem(ONBOARDING_STORAGE_KEY)).toBe("complete");
       expect(workspaceHeading().textContent).toBe("运行概览");
       expect(focus).not.toHaveBeenCalled();
     } finally {
@@ -1338,7 +1738,7 @@ describe("App workspace navigation", () => {
     }
   });
 
-  it("finishes the guide once a config pasted from the manual setup appears", async () => {
+  it("offers skills once a config pasted from the manual setup appears", async () => {
     localStorage.setItem(ONBOARDING_STORAGE_KEY, "active");
     bridgeMocks.listAccessTokens.mockResolvedValue({
       items: [defaultToken, laptopToken],
@@ -1348,7 +1748,7 @@ describe("App workspace navigation", () => {
     const success = vi.spyOn(notify, "success");
     await renderApp();
     await settle();
-    expect(container.textContent).toContain("已完成 2 / 3 步");
+    expect(container.textContent).toContain("已完成 2 / 4 步");
 
     // The user pastes the snippet into Claude Code and comes back. The
     // host's answer goes through the same check as a real one.
@@ -1363,9 +1763,11 @@ describe("App workspace navigation", () => {
       window.dispatchEvent(new Event("focus"));
     });
     await settle();
-    expect(localStorage.getItem(ONBOARDING_STORAGE_KEY)).toBe("complete");
-    expect(workspaceHeading().textContent).toBe("运行概览");
-    expect(success).toHaveBeenCalledWith("首次接入已完成");
+    expect(localStorage.getItem(ONBOARDING_STORAGE_KEY)).toBe("active");
+    expect(
+      container.querySelector('[aria-current="step"]')?.textContent,
+    ).toContain("安装 Agent Skill");
+    expect(success).not.toHaveBeenCalledWith("首次接入已完成");
 
     await act(async () => button("令牌").click());
     await settle();
@@ -1378,8 +1780,7 @@ describe("App workspace navigation", () => {
   });
 
   it("closes a guide left open by an earlier run once its steps are done", async () => {
-    // An older build kept the guide open until a request succeeded, even
-    // after a client was set up.
+    bridgeMocks.getAgentDebugStatus.mockResolvedValue(agentStatus(SKILL_IDS));
     localStorage.setItem(ONBOARDING_STORAGE_KEY, "active");
     bridgeMocks.listAccessTokens.mockResolvedValue({
       items: [defaultToken],
@@ -1398,6 +1799,7 @@ describe("App workspace navigation", () => {
   });
 
   it("keeps a guide reopened after setup open until the user leaves it", async () => {
+    bridgeMocks.getAgentDebugStatus.mockResolvedValue(agentStatus(SKILL_IDS));
     localStorage.setItem(ONBOARDING_STORAGE_KEY, "complete");
     bridgeMocks.listAccessTokens.mockResolvedValue({
       items: [defaultToken],
@@ -1414,8 +1816,11 @@ describe("App workspace navigation", () => {
     await act(async () => button("上手引导").click());
     await settle();
     expect(workspaceHeading().textContent).toBe("开始使用 AstrLink");
-    expect(container.textContent).toContain("已完成 3 / 3 步");
-    expect(button("配置客户端").dataset.variant).toBe("outline");
+    expect(container.textContent).toContain("已完成 4 / 4 步");
+    expect(container.textContent).toContain(
+      "所有已检测到的 Agent 都已安装全部 Skill",
+    );
+    expect(button("安装 / 更新").dataset.variant).toBe("outline");
     expect(button("进入运行概览").dataset.variant).toBe("default");
     expect(localStorage.getItem(ONBOARDING_STORAGE_KEY)).toBe("active");
     expect(success).not.toHaveBeenCalledWith("首次接入已完成");
@@ -1425,7 +1830,7 @@ describe("App workspace navigation", () => {
     expect(workspaceHeading().textContent).toBe("运行概览");
   });
 
-  it("uses protocol-specific client URLs and completes by itself after a success", async () => {
+  it("uses protocol-specific client URLs and offers skills after a successful request", async () => {
     localStorage.setItem(ONBOARDING_STORAGE_KEY, "active");
     await renderApp();
     await act(async () => button("其他工具").click());
@@ -1448,8 +1853,10 @@ describe("App workspace navigation", () => {
       totals: { ...summary.totals, requests: 1, failed_requests: 1 },
     });
     await act(async () => button("检查连接结果").click());
-    expect(localStorage.getItem(ONBOARDING_STORAGE_KEY)).toBe("complete");
-    expect(workspaceHeading().textContent).toBe("运行概览");
+    expect(localStorage.getItem(ONBOARDING_STORAGE_KEY)).toBe("active");
+    expect(
+      container.querySelector('[aria-current="step"]')?.textContent,
+    ).toContain("安装 Agent Skill");
   });
 
   it("does not mistake an unread or failed catalog for a first launch", async () => {
@@ -2129,7 +2536,9 @@ describe("App workspace navigation", () => {
     expect(bridgeMocks.listServices).toHaveBeenCalled();
   });
 
-  it("opens the desktop settings center", async () => {
+  it("opens the desktop settings center and follows the Connect shortcut", async () => {
+    bridgeMocks.getSyncConfig.mockResolvedValue(defaultSyncConfig());
+    bridgeMocks.getSyncStatus.mockResolvedValue({ force_push_armed: false });
     bridgeMocks.getPreferences.mockResolvedValue({
       values: {
         close_behavior: "hide_to_tray",
@@ -2173,6 +2582,9 @@ describe("App workspace navigation", () => {
     expect(
       container.querySelector('[data-slot="local-data-notice"]'),
     ).toBeNull();
+    await openTab("同步与备份");
+    await act(async () => button("管理我的设备").click());
+    expect(workspaceHeading().textContent).toBe("我的设备");
   });
 
   it("points to providers when saved credentials no longer decrypt", async () => {

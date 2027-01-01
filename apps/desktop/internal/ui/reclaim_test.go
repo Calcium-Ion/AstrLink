@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"testing"
 	"time"
 )
@@ -171,5 +172,39 @@ func TestReclaimKeepsAWindowBroughtBackAnotherWay(t *testing.T) {
 	}
 	if len(timers) != 0 {
 		t.Fatal("a window shown again kept its timer")
+	}
+}
+
+func TestUpdateChecksAllWindowHoldsAndPendingApprovals(t *testing.T) {
+	a := &App{reclaim: NewReclaim(func(string) ReclaimedWindow { return nil })}
+	if !a.HasUnsavedEdits() {
+		t.Fatal("missing probe allowed update")
+	}
+	a.probeWindows = func(ctx context.Context) bool { _, bounded := ctx.Deadline(); return bounded }
+	a.reclaim.Show("main")
+	if !a.HasUnsavedEdits() {
+		t.Fatal("building window allowed update")
+	}
+	a.reclaim.Built("main")
+	if a.HasUnsavedEdits() {
+		t.Fatal("unexpected initial hold")
+	}
+	a.reclaim.Hold("main", true)
+	a.reclaim.Hold("editor", true)
+	a.reclaim.Hold("main", false)
+	if !a.HasUnsavedEdits() {
+		t.Fatal("clearing main lost the other window")
+	}
+	a.reclaim.Destroyed("editor")
+	if a.HasUnsavedEdits() {
+		t.Fatal("closed window still blocks updates")
+	}
+	a.badges.setPlugin(1)
+	if !a.HasUnsavedEdits() {
+		t.Fatal("pending approval lost")
+	}
+	a.badges.setPlugin(0)
+	if a.HasUnsavedEdits() {
+		t.Fatal("stale hold")
 	}
 }

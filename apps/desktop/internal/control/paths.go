@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/QuantumNous/astrlink/core/contract"
 )
 
 // Control API paths the timeout and retry rules single out.
@@ -150,6 +152,17 @@ func isBuiltinToolTest(method, path string) bool {
 
 // retries reports whether a transport failure of this call is sent again.
 func retries(method, path string) bool {
+	if method == http.MethodPost {
+		switch pathOnly(path) {
+		case connectSyncPath + "export", connectSyncPath + "ack-export", connectSyncPath + "apply", connectSyncPath + "reset-group":
+			// A lost reply may represent a committed publication or import.
+			return false
+		}
+	}
+	// A lost response may already have activated or released the lease.
+	if method == http.MethodPost && (path == drainLeasePath || path == releaseLeasePath) {
+		return false
+	}
 	// Core may already have saved the key and scheduled a sync when a reply is lost.
 	return !(method == http.MethodPost && pathOnly(path) == ACPRelayPath) && !isSyncPassphraseSave(method, path) && !isBuiltinToolTest(method, path) &&
 		!isRequestPurge(method, path) && !IsProofRequest(method, path)
@@ -163,6 +176,10 @@ func Timeout(method, path string) time.Duration {
 	path = pathOnly(path)
 	post := method == http.MethodPost
 	switch {
+	case method == http.MethodGet && path == connectSyncPath+"status":
+		return RequestListTimeout
+	case post && (path == connectSyncPath+"export" || path == connectSyncPath+"preview" || path == connectSyncPath+"apply" || path == connectSyncPath+"ack-export" || path == connectSyncPath+"reset-group"):
+		return PrivacyMutationTimeout
 	case post && path == RawPasswordPath:
 		return RequestPurgeTimeout
 	case IsProofRequest(method, path):
@@ -232,6 +249,9 @@ func Timeout(method, path string) time.Duration {
 
 // BodyLimit is the largest response body accepted from path.
 func BodyLimit(path string) int64 {
+	if path == connectSyncPath+"export" {
+		return contract.MaxConnectEnvelopeBytes
+	}
 	if isRequestAuditReadPath(path) {
 		return MaxAuditContentBody
 	}

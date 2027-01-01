@@ -32,29 +32,32 @@ const mac = runtime.GOOS == "darwin"
 // approval window, and answers a second launch, links and the session
 // lock.
 type App struct {
-	h           *host.Host
-	startup     Startup
-	reclaim     *Reclaim
-	tray        *trayController
-	quotaHotkey quotaHotkey
-	inspectors  inspectorRegistry
-	rates       atomic.Pointer[currency.Rates]
+	h            *host.Host
+	startup      Startup
+	reclaim      *Reclaim
+	probeWindows func(context.Context) bool
+	tray         *trayController
+	quotaHotkey  quotaHotkey
+	inspectors   inspectorRegistry
+	rates        atomic.Pointer[currency.Rates]
 	// toys is the desktop pet, once the host started.
 	toys atomic.Pointer[toys.Runtime]
 
-	builds             atomic.Int32
-	deferredStartup    atomic.Bool
-	setDockVisible     func(bool)
-	badges             approvalBadges
-	acpNotices         acpNotices
-	pluginPresentation pluginPresentation
-	credentialApproval *credentialSession // ordered shell callback worker only
-	rawNotice          rawNotice
-	rawApproval        rawApprovalState
-	approvalMu         sync.Mutex
-	approvalUpdates    []*approvalUpdate
-	notifyApproval     func(context.Context, shell.NotificationOptions) error
-	returnForeground   func(*shell.Surface, int) bool
+	builds              atomic.Int32
+	deferredStartup     atomic.Bool
+	setDockVisible      func(bool)
+	badges              approvalBadges
+	acpNotices          acpNotices
+	pluginPresentation  pluginPresentation
+	newCredentialWindow func(string, shell.NativeWindowOptions, shell.NativeMount) *shell.Surface
+	credentialSlot      credentialSlot
+	credentialApproval  *credentialSession // ordered shell callback worker only
+	rawNotice           rawNotice
+	rawApproval         rawApprovalState
+	approvalMu          sync.Mutex
+	approvalUpdates     []*approvalUpdate
+	notifyApproval      func(context.Context, shell.NotificationOptions) error
+	returnForeground    func(*shell.Surface, int) bool
 	// notices are the notices shown once.
 	notices notices
 	// legacyStorage is the main window's script handing the pages what
@@ -70,11 +73,13 @@ func New(h *host.Host) *App {
 	a := &App{
 		h: h, badges: newApprovalBadges(shell.SetBadge),
 		setDockVisible: shell.SetDockVisible, notifyApproval: shell.Notify,
-		returnForeground: returnApprovalForeground,
-		legacyRun:        systemLegacyRunEntries(),
+		returnForeground:    returnApprovalForeground,
+		newCredentialWindow: shell.NewNativeWindow,
+		legacyRun:           systemLegacyRunEntries(),
 	}
 	current.Store(a)
 	a.reclaim = NewReclaim(a.lookup)
+	a.probeWindows = shell.WebViewsReadyForUpdate
 	a.tray = newTray(a)
 	a.legacyStorage = sync.OnceValue(func() string { return legacyStorageScript(readLegacyStorage(h.Instance().Identifier())) })
 	h.OnMainWindowPreload(a.legacyStorage)

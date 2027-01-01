@@ -13,6 +13,8 @@ import (
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
+	"github.com/QuantumNous/astrlink/contracts/connect"
+	"github.com/QuantumNous/astrlink/desktop/internal/agentinput"
 	"github.com/QuantumNous/astrlink/desktop/internal/credentialbroker"
 	"github.com/QuantumNous/astrlink/desktop/internal/nativeui"
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
@@ -239,7 +241,7 @@ func TestCredentialApprovalLayout(t *testing.T) {
 		for _, locale := range []prefs.Locale{prefs.LocaleEn, prefs.LocaleZhCN, prefs.LocaleJa} {
 			t.Run(fmt.Sprintf("%vx%v/%v", size.sw, size.sh, locale), func(t *testing.T) {
 				r := request("basic", "keychain", "Passwords")
-				r.Session, r.SwitchAccount = "Claude Code · b0a826fb", true
+				r.Session, r.SwitchAccount, r.AllowRemember = "Claude Code · b0a826fb", true, true
 				r.Fields = fields()
 				r.Reason = strings.Repeat("x", 180)
 				r.Resource = "/v1/" + strings.Repeat("long-path/", 30) + "?limit=2"
@@ -289,7 +291,7 @@ func TestApprovalFailureAllowsCorrection(t *testing.T) {
 
 func TestSelectKeyboardEnterAndEscape(t *testing.T) {
 	r := request("bearer", "onepassword")
-	r.Session = "Claude Code · b0a826fb"
+	r.Session, r.AllowRemember = "Claude Code · b0a826fb", true
 	r.Fields = []credentialbroker.InputField{
 		{Label: "Region", Header: "X-Region", Type: "select", Options: []string{"eu", "us"}},
 	}
@@ -307,7 +309,7 @@ func TestSelectKeyboardEnterAndEscape(t *testing.T) {
 		Decide: func(a credentialbroker.BrokerAnswer) error { answers <- a; return nil },
 	}
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		return Mount(cx, r, review, prefs.Default(0), func(apply func(prefs.Preferences)) {
+		return Mount(cx, r, review, prefs.Default(0), func(apply func(prefs.Preferences), _ func(error)) {
 			update = apply
 		})
 	}, nsgotest.Size(496, 720), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
@@ -480,5 +482,201 @@ func TestVaultSearchAndUnknownCallerAlert(t *testing.T) {
 	app.Press("id:credential.choice.0")
 	if !app.Exists("id:credential.unlinkedWarning") {
 		t.Fatal("missing warning after selecting unlinked filtered item")
+	}
+}
+
+func remoteRequest(t *testing.T, local credentialbroker.BrokerApproval) credentialbroker.BrokerApproval {
+	t.Helper()
+	local.Expires = time.Now().Add(time.Minute).UnixMilli()
+	local.RemoteResource = "Linux"
+	body, ok, err := credentialbroker.ExportRemoteInput(local, strings.Repeat("a", 32), 1, strings.Repeat("b", 64))
+	if !ok || err != nil {
+		t.Fatal("export", err)
+	}
+	r, err := credentialbroker.ImportRemoteInput(body, "verified", "Build Mac", "follower", "01234567-89ABCDEF-12345678")
+	if err != nil || r.Input != nil || r.AllowRemember || r.Session != "" {
+		t.Fatal("remote view", err)
+	}
+	return r
+}
+
+func TestRemoteCredentialLayout(t *testing.T) {
+	for _, size := range []struct{ w, h, sw, sh core.Points }{{496, 656, 1280, 720}, {496, 536, 1024, 600}, {380, 456, 412, 520}} {
+		for _, l := range []prefs.Locale{prefs.LocaleZhCN, prefs.LocaleEn, prefs.LocaleJa} {
+			t.Run(fmt.Sprintf("%vx%v/%v", size.sw, size.sh, l), func(t *testing.T) {
+				local := request("basic", "keychain", "Passwords")
+				local.Session, local.SwitchAccount, local.Fields = "private", true, fields()
+				local.Reason = strings.Repeat("test ", 35) + "end"
+				r := remoteRequest(t, local)
+				r.Sources = append(r.Sources, "Passwords", "keychain")
+				display := core.Bounds{Size: core.Size{Width: size.sw, Height: size.sh}}
+				app := nsgotest.StartApp(t, func(cx *core.Scope) {
+					desktop.OpenWindow(cx, desktop.WindowOptions{Width: size.w, Height: size.h, TitleBar: desktop.TitleBarDefault}, func(cx *core.Scope) core.Node {
+						return Mount(cx, r, credentialbroker.Review{}, prefs.Preferences{Locale: l}, nil)
+					})
+				}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Displays: []core.DisplayInfo{{ID: "main", Main: true, Frame: display, VisibleFrame: display, Scale: 1}}}))
+				s := app.Surface("id:credential.root")
+				header, body, footer := s.Find("id:credential.header").Frame, s.Find("id:credential.scroll"), s.Find("id:credential.footer").Frame
+				t.Logf("header %.1f, review %.1f / %.1f pt, footer %.1f", header.Size.Height, body.Frame.Size.Height, size.h, footer.Size.Height)
+				if body.Frame.Size.Height < size.h*.6 || footer.Origin.Y+footer.Size.Height != size.h ||
+					!s.Exists("id:credential.allow") || !s.Exists("id:credential.deny") || !s.Exists("id:credential.dismiss") {
+					t.Fatal("remote review clipped")
+				}
+				for _, msg := range []string{
+					prefs.T(l, "broker.remoteBanner", "device", "Build Mac", "role", prefs.T(l, "connect.role.follower")),
+					prefs.T(l, "broker.remoteFingerprint", "fingerprint", "01234567-89ABCDEF") + "\n" + prefs.T(l, "broker.remoteWarning"),
+					prefs.T(l, "broker.remoteManualEntry"), prefs.T(l, "broker.remotePledge", "device", "Build Mac"),
+					prefs.T(l, "broker.remoteSwitchAccount", "device", "Build Mac"),
+				} {
+					if len(s.QueryMounted("text:"+msg)) == 0 {
+						t.Fatalf("missing %q", msg)
+					}
+				}
+				for _, id := range []string{"remember", "manager.0", "source.keychain", "sources"} {
+					if len(s.QueryMounted("id:credential."+id)) > 0 {
+						t.Fatal("local control shown", id)
+					}
+				}
+				s.Scroll("id:credential.scroll", body.Content.Height)
+				if body.Offset.Y <= 0 || s.Find("id:credential.header").Frame != header || s.Find("id:credential.footer").Frame != footer || !s.Exists("id:credential.field.3") {
+					t.Fatal("banner or decisions moved, or last input unreachable")
+				}
+			})
+		}
+	}
+}
+
+func TestRemoteCommandForm(t *testing.T) {
+	local := inputRequest(t, true)
+	in, err := agentinput.Parse([]byte(`{"reason":"Verify","fields":[{"id":"team","label":"Team","type":"text"},{"id":"pass","label":"Pass","type":"secret"},{"id":"pin","label":"Pin","type":"secret"}],"target":{"type":"process","program":"verify","args":["{team}",{"field":"team"}],"stdin":[{"field":"pin"},{"field":"pass"}],"output":"filtered"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	local.Input, local.Fields = in, in.Fields
+	r := remoteRequest(t, local)
+	app, answers := fixture(t, r, credentialbroker.Review{})
+	args, stdin := app.Find("id:credential.args"), app.Find("id:credential.stdin").Text
+	if app.Find("id:credential.program").Text != "verify" || strings.NewReplacer("\uFFFC", "", "\u2060", "").Replace(args.Text) != `"{team}" {team}` ||
+		!strings.Contains(stdin, "{pin}") || strings.Index(stdin, "{pin}") >= strings.Index(stdin, "{pass}") ||
+		!app.Find("id:credential.allow").Props.Disabled || !app.Find("id:credential.output").Props.Checked {
+		t.Fatalf("incorrect command %q, args %q, stdin %q, disabled %v, output %v", app.Find("id:credential.program").Text, args.Text, stdin, app.Find("id:credential.allow").Props.Disabled, app.Find("id:credential.output").Props.Checked)
+	}
+	marked := 0
+	for _, span := range args.Spans {
+		if core.Color(span.Background.Color) == nativeui.Theme(false).Mark {
+			marked++
+			if !strings.Contains(args.Text[span.Start:span.End], "{team}") || strings.Contains(args.Text[span.Start:span.End], "\"") {
+				t.Fatal("highlighted literal")
+			}
+		}
+	}
+	if marked != 1 {
+		t.Fatal("expected just the bound argument to be marked")
+	}
+	app.Type("id:credential.field.0", "team")
+	app.Type("id:credential.field.1", " pass ")
+	app.Type("id:credential.field.2", "fixture")
+	if app.Exists("id:credential.field.1.issue") {
+		t.Fatal("lost stdin whitespace semantics")
+	}
+	app.Press("id:credential.output")
+	app.Press("id:credential.trust")
+	app.Press("id:credential.allow")
+	got := decision(t, app, answers)
+	if !got.TrustProgram || got.FilteredOutput || !r.ValidInput(got) || got.Values[1] != " pass " {
+		t.Fatal("incorrect process answer")
+	}
+}
+
+func TestRemotePromptAndSudo(t *testing.T) {
+	for _, sudo := range []bool{false, true} {
+		t.Run(fmt.Sprint(sudo), func(t *testing.T) {
+			spec := `{"reason":"Select project","fields":[{"id":"team","type":"text","label":"Team"},{"id":"project","type":"text","label":"Project","placeholder":"<PRIVATE_CUSTOM_INPUT_0123456789abcdef>"}],"target":{"type":"terminal","program":"example","prompts":[{"field":"team","via":"stdin","match":"Team:"},{"field":"project","via":"stdin","match":"Project:"}]}}`
+			if sudo {
+				spec = `{"reason":"Check identity","target":{"type":"terminal","program":"sudo","args":["/usr/bin/id","-u"]}}`
+			}
+			in, err := agentinput.Parse([]byte(spec))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !sudo {
+				in = in.ReviewStep(1)
+			}
+			local := request("fields")
+			local.Input, local.Fields, local.Host = in, in.Fields, in.Program
+			r := remoteRequest(t, local)
+			app, answers := fixture(t, r, credentialbroker.Review{})
+			l := prefs.Default(0).Locale
+			line := app.Find("id:credential.prompt").Text
+			if app.Exists("id:credential.trust") || app.Exists("id:credential.manager.0") {
+				t.Fatal("incorrect command controls")
+			}
+			if sudo {
+				if !app.Exists("text:"+prefs.T(l, "broker.remoteSudoWarning", "device", r.RemoteDeviceName)) || !strings.Contains(line, "Password:") || !app.Find("id:credential.field.0").Input.Masked {
+					t.Fatal("missing sudo warning or password prompt")
+				}
+				app.Type("id:credential.field.0", "fixture")
+			} else if !app.Exists("text:"+prefs.T(l, "broker.promptStep", "current", "2", "total", "2")) ||
+				!app.Exists("text:"+prefs.T(l, "broker.remoteProtectedSource", "device", r.RemoteDeviceName)) ||
+				app.Exists("id:credential.field.0") || !strings.Contains(line, "Project:") {
+				t.Fatal("missing protected prompt")
+			}
+			app.Press("id:credential.allow")
+			if !r.ValidInput(decision(t, app, answers)) {
+				t.Fatal("invalid terminal answer")
+			}
+		})
+	}
+}
+
+func TestRemoteAnswerLimitKeepsAllInputs(t *testing.T) {
+	r := request("fields")
+	for i := range 6 {
+		r.Fields = append(r.Fields, credentialbroker.InputField{Label: fmt.Sprintf("Token %d", i), Header: fmt.Sprintf("X-Token-%d", i), Type: "secret"})
+	}
+	r = remoteRequest(t, r)
+	answers := make(chan credentialbroker.BrokerAnswer, 1)
+	var form *form
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		form = newForm(cx, r, credentialbroker.Review{Decide: func(a credentialbroker.BrokerAnswer) error { answers <- a; return nil }})
+		for _, value := range form.values {
+			value.Set(strings.Repeat("v", 8192))
+		}
+		v := view{form, nativeui.Theme(false), prefs.LocaleEn}
+		return nativeui.WindowScaffold(cx, nativeui.WindowScaffoldProps{Palette: v.p, Footer: v.footer(cx)})
+	}, nsgotest.Size(496, 540))
+	app.Press("id:credential.allow")
+	if len(answers) != 0 || app.Find("id:credential.error").Text != prefs.T(prefs.LocaleEn, "broker.remoteAnswerTooLarge") {
+		t.Fatal("oversize accepted or missing inline error")
+	}
+	for _, value := range form.values {
+		if len(value.Get()) != 8192 {
+			t.Fatal("input erased")
+		}
+	}
+	form.values[0].Set(strings.Repeat("v", connect.MaxInputValuesBytes-5*8192))
+	app.Press("id:credential.allow")
+	if got := decision(t, app, answers); !got.FitsRemoteInput() || len(got.Values) != 6 {
+		t.Fatal("boundary-sized answer lost")
+	}
+}
+
+func TestCredentialSourcesIndependentOfRemember(t *testing.T) {
+	for _, tc := range []struct{ name, method, device string }{
+		{"sessionless", "", ""}, {"api", "POST", ""}, {"remote", "", "Laptop"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := request("basic", "onepassword", "keychain", "Passwords")
+			r.Method, r.RemoteDeviceName = tc.method, tc.device
+			app, _ := fixture(t, r, credentialbroker.Review{})
+			if r.AllowRemember || app.Exists("id:credential.remember") || !app.Exists("id:credential.secret") {
+				t.Fatal("expected manual entry without Remember")
+			}
+			for _, id := range []string{"source.onepassword", "source.keychain", "manager.0"} {
+				if app.Exists("id:credential."+id) != (tc.device == "") {
+					t.Fatal("wrong source visibility", id)
+				}
+			}
+		})
 	}
 }

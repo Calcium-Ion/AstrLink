@@ -475,3 +475,17 @@ func TestHostBinarySecretsUseExistingServiceAndAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestConnectSaveNotificationsExcludeReadsAndImports(t *testing.T) {
+	for _, tc := range []struct {
+		method, path string
+		want         bool
+	}{
+		{"POST", "services", true}, {"PUT", "policies/local", true}, {"PATCH", "pricing?version=1", true}, {"DELETE", "access-tokens/local", true},
+		{"GET", "services", false}, {"POST", "connect-sync/apply", false}, {"POST", "connect-sync/preview", false}, {"DELETE", "requests", false},
+	} {
+		if changesSyncConfig(control.Request{Method: tc.method, Path: "/control/v1/" + tc.path}) != tc.want {
+			t.Fatal("wrong save notification", tc.method, tc.path)
+		}
+	}
+}

@@ -41,6 +41,7 @@ type aptRuns struct {
 // returns the runs of pkexec.
 func runAsDeb(t *testing.T) *aptRuns {
 	t.Helper()
+	simulateContainer(t, false)
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -280,4 +281,96 @@ func exitError(t *testing.T, code int) error {
 		t.Fatal("the command did not fail")
 	}
 	return err
+}
+
+func TestDebPreflightAndDismissalLeaveGatewayLive(t *testing.T) {
+	runs := runAsDeb(t)
+	h, d := idleHarness(t)
+	h.m.cfg.ProbeInstall = nil
+	h.releases.publishDeb("1.1.0", nil)
+	c := h.m.Coordinator()
+	if plan := c.Plan(); plan.Mode != LocalAuthRequired || plan.Reason != "debian_package" {
+		t.Fatal(plan)
+	}
+	if status, err := c.RunLocal(t.Context()); err != nil || status.State != "deferred" {
+		t.Fatal(status, err)
+	}
+	if status, err := c.RequestRemoteUpdate(t.Context(), "remote"); err != nil || status.State != "deferred" {
+		t.Fatal(status, err)
+	}
+	if len(runs.args) != 0 || h.core.begins != 0 || d.acquires != 0 {
+		t.Fatal("unattended installation reached pkexec or Core")
+	}
+	if s, err := h.m.Download(t.Context()); err != nil || s.Phase != PhaseReady {
+		t.Fatal(s, err)
+	}
+	actualInstall := runPrivileged
+	runPrivileged = func(ctx context.Context, path string, args ...string) ([]byte, error) {
+		if h.core.begins != 0 {
+			t.Fatal("reserved before authorization")
+		}
+		if _, err := os.Stat(h.m.statePath(pendingMarkerFile)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("marker created before authorization", err)
+		}
+		return actualInstall(ctx, path, args...)
+	}
+	runs.fail = exitError(t, 126)
+	if s, err := h.m.Install(t.Context()); err != nil || s.Phase != PhaseReady {
+		t.Fatal(s, err)
+	}
+	if s := c.Status(); s.State != "canceled" || h.core.begins != 0 {
+		t.Fatal(s, h.core)
+	}
+	if len(runs.args) != 1 || h.core.stops != 0 || h.core.starts != 0 || !h.core.running {
+		t.Fatal("dismissal interrupted Core")
+	}
+}
+
+func TestDebCapabilityChecksContainerAndPkexec(t *testing.T) {
+	runAsDeb(t)
+	h := newHarness(t, "1.0.0", nil)
+	simulateContainer(t, true)
+	if got := h.m.Coordinator().Plan(); got.Mode != ManualOnly || got.Reason != "container" || InstallSupported() {
+		t.Fatal(got)
+	}
+	simulateContainer(t, false)
+	pkexecPath = func() (string, error) { return "", exec.ErrNotFound }
+	if got := h.m.Coordinator().Plan(); got.Mode != ManualOnly || got.Reason != "pkexec_missing" || got != h.m.Snapshot().InstallCapability {
+		t.Fatal(got)
+	}
+	simulateContainer(t, true)
+	if got := h.m.Coordinator().Plan(); got.Reason != "container" {
+		t.Fatal(got)
+	}
+}
+
+func TestDebReplacementSurvivesCancellationAfterApt(t *testing.T) {
+	runs := runAsDeb(t)
+	h := newHarness(t, "1.0.0", nil)
+	h.releases.publish("1.1.0", false)
+	h.releases.publishDeb("1.1.0", nil)
+	h.check()
+	if s, err := h.m.Download(t.Context()); err != nil || s.Phase != PhaseReady {
+		t.Fatal(s, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	apt := runPrivileged
+	runPrivileged = func(req context.Context, pkexec string, args ...string) ([]byte, error) {
+		data, err := apt(req, pkexec, args...)
+		cancel()
+		return data, err
+	}
+	s, err := h.m.Install(ctx)
+	status := h.m.Coordinator().Status()
+	if err != nil || s.Phase != PhaseInstalling || status.State != "committed" || ctx.Err() == nil ||
+		len(runs.args) != 1 || h.core.stops != 1 || h.relaunched != 1 {
+		t.Fatal(s, status, err, h.core)
+	}
+	data, err := os.ReadFile(h.m.statePath(pendingMarkerFile))
+	var marker PendingUpdate
+	if err != nil || json.Unmarshal(data, &marker) != nil || marker.ExpectedVersion != "1.1.0" ||
+		marker.PreviousVersion != "1.0.0" || !marker.CoreWasRunning || marker.OperationID != status.OperationID {
+		t.Fatalf("missing verification after apt: %s %v", data, err)
+	}
 }

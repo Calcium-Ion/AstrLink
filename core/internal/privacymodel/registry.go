@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/astrlink/core/contract"
+	"github.com/QuantumNous/astrlink/core/internal/drain"
 	"github.com/QuantumNous/astrlink/core/internal/storage"
 )
 
@@ -61,6 +62,7 @@ func (failure *assetDownloadFailure) Unwrap() error {
 }
 
 type RegistryConfig struct {
+	Admission            *drain.Gate
 	RootDirectory        string
 	MetadataBaseURL      string
 	HTTPClient           HTTPClient
@@ -70,6 +72,7 @@ type RegistryConfig struct {
 }
 
 type Registry struct {
+	admission        *drain.Gate
 	lifetime         context.Context
 	rootDirectory    string
 	installationsDir string
@@ -128,7 +131,8 @@ func NewRegistry(
 		return nil, err
 	}
 	registry := &Registry{
-		lifetime: lifetime, rootDirectory: root,
+		admission: config.Admission,
+		lifetime:  lifetime, rootDirectory: root,
 		installationsDir: filepath.Join(root, "installations"),
 		stagingDir:       filepath.Join(root, "staging"),
 		httpClient:       probe.client, store: config.Store, probe: probe,
@@ -218,6 +222,16 @@ func (registry *Registry) Install(
 	if err := contract.ValidatePrivacyModelInstallRequest(request); err != nil {
 		return contract.PrivacyModelInstallation{}, ErrInvalidConfig
 	}
+	if !registry.admission.Begin() {
+		return contract.PrivacyModelInstallation{}, ErrBusy
+	}
+	// Transfer admission to the download before the initiating request returns.
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			registry.admission.End()
+		}
+	}()
 	plan, err := registry.prepareInstallation(ctx, request)
 	if err != nil {
 		return contract.PrivacyModelInstallation{}, err
@@ -276,6 +290,7 @@ func (registry *Registry) Install(
 	}
 	started := cloneInstallation(plan.installation)
 	registry.mu.Unlock()
+	handedOff = true
 	go registry.download(operationContext, operation, plan)
 	return started, nil
 }
@@ -1043,6 +1058,7 @@ func (registry *Registry) download(
 		registry.mu.Lock()
 		operation.cancel()
 		delete(registry.operations, id)
+		registry.admission.End()
 		close(operation.done)
 		registry.mu.Unlock()
 	}()

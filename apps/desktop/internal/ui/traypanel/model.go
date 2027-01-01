@@ -39,8 +39,9 @@ type Notice struct {
 
 type ACPPending struct{ TurnCount, ConfigCount int }
 type PendingCredential struct {
-	ID, Agent, Host, Kind, Scheme string
-	ExpiresAt                     *time.Time
+	RemoteDeviceName, RemoteDeviceRole string
+	ID, Agent, Host, Kind, Scheme      string
+	ExpiresAt                          *time.Time
 }
 type RawGrant struct {
 	ID, ClientName, ScopeLabel, ExpiresLabel string
@@ -131,6 +132,6 @@ type Actions struct {
 	CopyURL, Refresh                                                          func()
 	StartCore, StopCore, RestartCore                                          func()
 	OpenFailures, OpenPrivacy, OpenRawAccess, OpenACPActivity, OpenACPChanges func()
-	OpenCredentialApproval, DenyCredentialApproval                            func()
+	OpenCredentialApproval, DenyCredentialApproval                            func(requestID string)
 	RevokeRawGrant                                                            func(grantID string)
 }

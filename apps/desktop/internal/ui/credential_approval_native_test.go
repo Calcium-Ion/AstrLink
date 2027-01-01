@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,13 +35,14 @@ func newCredentialFixture(t *testing.T) *credentialFixture {
 	m, a, run := windowModelWithRouter(t, core.Environment{OS: core.OSLinux, Idiom: core.IdiomDesktop}, router)
 	shell.Current().OnLaunch(a.ShowMain, a.secondInstance, a.openURL, a.notificationPressed)
 	shell.Current().OnNotificationAction(func(e shell.NotificationActionEvent) { a.notificationAction(a.h, e) })
+	a.newCredentialWindow = shell.NewNativeWindow
 	return &credentialFixture{m, a, run, router}
 }
 
 func credentialRequest(id string) credentialbroker.BrokerApproval {
 	return credentialbroker.BrokerApproval{
 		ID: id, Host: "api.example.org", Resource: "/v1/list?limit=3", Reason: "Check invoices",
-		Agent: "Claude Code", Session: "Claude Code · b0a826fb", ReusePath: "/v1/*",
+		Agent: "Claude Code", Session: "Claude Code · b0a826fb", AllowRemember: true, ReusePath: "/v1/*",
 		Scheme: "bearer", Sources: []string{"manual"},
 	}
 }
@@ -60,7 +62,7 @@ func (f *credentialFixture) presentRequest(t *testing.T, request credentialbroke
 		cancel()
 		return nil
 	}}
-	shell.Enqueue(func() { f.a.presentCredentialApproval(ctx, request, review, inactive) })
+	f.a.presentCredentialApproval(ctx, request, review, inactive)
 	f.m.WaitUntil(time.Second, func() bool {
 		return f.m.Badge == 1 && len(f.m.Notifications) == 1 && f.m.Notifications[0].ID == CredentialApprovalPrefix+request.ID
 	})
@@ -212,7 +214,7 @@ func TestCredentialApprovalKeepsMainWindowBehind(t *testing.T) {
 			}
 			switch via {
 			case "tray":
-				f.a.FocusCredentialApproval()
+				f.a.FocusCredentialApproval("panel")
 			case "notification":
 				m.PressNotification(CredentialApprovalPrefix + "panel")
 			}
@@ -487,11 +489,211 @@ func TestFocusAndDenyPendingCredential(t *testing.T) {
 	if len(f.m.Opened) != 0 {
 		t.Fatal("unexpected automatic window")
 	}
-	f.a.FocusCredentialApproval()
+	f.a.FocusCredentialApproval("tray-open")
 	f.m.WaitUntil(time.Second, func() bool { return len(f.m.Opened) == 1 && ordered(f.m.Surface("id:credential.root")) })
-	f.a.denyCurrentCredentialApproval()
+	f.a.denyCurrentCredentialApproval("tray-open")
 	f.cleared(t)
 	if ctx.Err() == nil {
 		t.Fatal("denyCurrentCredentialApproval did not cancel pending request")
 	}
+}
+
+func (a *App) presentCredentialApproval(ctx context.Context, request credentialbroker.BrokerApproval, review credentialbroker.Review, inactive bool) {
+	a.reserveCredential(ctx, request, review, false, func() bool { return inactive })
+}
+
+func remoteCredential(id string) credentialbroker.BrokerApproval {
+	r := credentialRequest(id)
+	r.Session, r.AllowRemember = "", false
+	r.RemoteDeviceName, r.RemoteDeviceRole, r.RemoteFingerprint = "Build Mac", "follower", "01234567-89ABCDEF"
+	r.Agent, r.Reason, r.Host, r.BodyPreview = "private caller", "private purpose", "/private/tool", "private body"
+	return r
+}
+
+func TestCredentialSlotAdmissionBeforeEnqueue(t *testing.T) {
+	f := newCredentialFixture(t)
+	local, stop := context.WithCancel(t.Context())
+	defer stop()
+	f.a.presentCredentialApproval(local, credentialRequest("local"), credentialbroker.Review{Dismiss: stop}, true)
+	if show, busy := f.a.ReserveRemoteApproval(t.Context(), remoteCredential("busy"), credentialbroker.Review{}); !busy || show != nil {
+		t.Fatal("remote reservation overwrote a local prompt")
+	}
+	f.m.WaitUntil(time.Second, func() bool { return len(f.m.Notifications) == 1 })
+	w := f.m.Surface("id:credential.root")
+	w.Type("id:credential.secret", "fixture")
+	if show, busy := f.a.ReserveRemoteApproval(t.Context(), remoteCredential("busy2"), credentialbroker.Review{}); !busy || show != nil || w.Find("id:credential.secret").Text != "fixture" {
+		t.Fatal("active local input disturbed")
+	}
+	stop()
+	f.cleared(t)
+}
+
+func TestRemoteCredentialPromotionAndStaleTray(t *testing.T) {
+	f := newCredentialFixture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	unexpected := make(chan string, 3)
+	remote := remoteCredential("remote")
+	show, busy := f.a.reserveCredential(ctx, remote, credentialbroker.Review{
+		Dismiss:     func() { unexpected <- "dismiss" },
+		Unavailable: func() { unexpected <- "unavailable" },
+		Decide:      func(a credentialbroker.BrokerAnswer) error { unexpected <- a.Source; return nil },
+	}, true, func() bool { return true })
+	if busy || show == nil {
+		t.Fatal("remote admission failed")
+	}
+	// No badge, surface or notice while Connect writes the ACK.
+	f.cleared(t)
+	if _, busy := f.a.ReserveRemoteApproval(t.Context(), remoteCredential("other"), credentialbroker.Review{}); !busy {
+		t.Fatal("second remote accepted")
+	}
+	show()
+	f.m.WaitUntil(time.Second, func() bool { return len(f.m.Notifications) == 1 })
+	n := f.m.Notifications[0]
+	locale := f.a.locale()
+	if n.Title != prefs.T(locale, "host.credentialApproval.remoteNotificationTitle", "device", remote.RemoteDeviceName) ||
+		n.Body != prefs.T(locale, "host.credentialApproval.remoteNotificationBody") {
+		t.Fatal("unexpected remote notification content")
+	}
+	p := f.a.tray.projection().model().PendingCredential
+	if p == nil || p.RemoteDeviceRole != "follower" || p.Agent != "" || p.Host != "" || p.ID != remote.ID {
+		t.Fatal("private data in tray projection or wrong owner")
+	}
+	model := f.a.tray.currentModel()
+	items, _ := f.a.tray.menu(model)
+	if items[0].Label != model.Tooltip || !strings.Contains(model.Tooltip, prefs.T(locale, "tray.remoteCredentialPendingSummary", "device", remote.RemoteDeviceName)) ||
+		!strings.Contains(model.Tooltip, prefs.T(locale, "tray.remoteCredentialPendingTitle", "device", remote.RemoteDeviceName)) {
+		t.Fatal("missing remote-specific menu or tooltip")
+	}
+	local, stop := context.WithTimeout(t.Context(), time.Minute)
+	defer stop()
+	deadline, _ := local.Deadline()
+	r := credentialRequest("waiting")
+	r.Expires = deadline.UnixMilli()
+	answers := make(chan string, 2)
+	f.a.presentCredentialApproval(local, r, credentialbroker.Review{
+		Decide:  func(a credentialbroker.BrokerAnswer) error { answers <- a.Source; stop(); return nil },
+		Dismiss: func() { unexpected <- "local dismissal" },
+	}, false)
+	if _, busy := f.a.ReserveRemoteApproval(t.Context(), remoteCredential("other"), credentialbroker.Review{}); !busy {
+		t.Fatal("bypassed waiting local")
+	}
+	f.m.Surface("id:credential.root").Type("id:credential.secret", "fixture")
+	cancel()
+	f.m.WaitUntil(time.Second, func() bool {
+		return len(f.m.Surfaces()) == 0 && len(f.m.Notifications) == 1 && f.m.Notifications[0].ID == CredentialApprovalPrefix+r.ID
+	})
+	if pending := f.a.tray.projection().model().PendingCredential; pending == nil || pending.ID != r.ID || pending.ExpiresAt.UnixMilli() != r.Expires || f.m.Badge != 1 {
+		t.Fatal("promotion replaced deadline or failed to transfer badge")
+	}
+	items[1].OnSelect()
+	items[2].OnSelect()
+	shell.Enqueue(func() { f.a.notificationPressed(n.ID) })
+	f.a.denyCurrentCredentialApproval(r.ID)
+	f.cleared(t)
+	if len(f.m.Opened) != 1 || len(answers) != 1 || <-answers != "deny" || len(unexpected) != 0 {
+		t.Fatal("stale action, spurious dismissal or missing tray denial")
+	}
+}
+
+func TestCredentialAbandonedReservationAndExpiredQueue(t *testing.T) {
+	f := newCredentialFixture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	show, busy := f.a.ReserveRemoteApproval(ctx, remoteCredential("no-ack"), credentialbroker.Review{})
+	if show == nil || busy {
+		t.Fatal("reservation rejected")
+	}
+	expired, expire := context.WithCancel(t.Context())
+	f.a.presentCredentialApproval(expired, credentialRequest("expired"), credentialbroker.Review{}, true)
+	expire()
+	next, stop := context.WithCancel(t.Context())
+	defer stop()
+	f.a.presentCredentialApproval(next, credentialRequest("next"), credentialbroker.Review{}, false)
+	cancel()
+	show()
+	f.m.WaitUntil(time.Second, func() bool {
+		return len(f.m.Notifications) == 1 && f.m.Notifications[0].ID == CredentialApprovalPrefix+"next"
+	})
+	if len(f.m.Opened) != 0 {
+		t.Fatal("canceled prompt presented")
+	}
+	stop()
+	f.cleared(t)
+}
+
+func TestCredentialUnavailableIsNotDismissal(t *testing.T) {
+	for _, deferred := range []bool{false, true} {
+		t.Run(map[bool]string{true: "wayland", false: "inactive"}[deferred], func(t *testing.T) {
+			f := newCredentialFixture(t)
+			f.a.newCredentialWindow = func(string, shell.NativeWindowOptions, shell.NativeMount) *shell.Surface { return nil }
+			event := make(chan string, 2)
+			f.a.presentCredentialApproval(t.Context(), credentialRequest("failure"), credentialbroker.Review{
+				Unavailable: func() { event <- "unavailable" },
+				Dismiss:     func() { event <- "dismiss" },
+			}, !deferred)
+			if deferred {
+				f.m.WaitUntil(time.Second, func() bool { return len(event) > 0 || len(f.m.Notifications) == 1 })
+				if len(event) != 0 {
+					t.Fatal("deferred creation treated as failure")
+				}
+				f.m.PressNotification(CredentialApprovalPrefix + "failure")
+			}
+			f.m.WaitUntil(time.Second, func() bool { return len(event) > 0 })
+			f.cleared(t)
+			if len(event) != 1 || <-event != "unavailable" {
+				t.Fatal("display failure dismissed review")
+			}
+		})
+	}
+}
+
+func TestRemoteTrayDenyFailureKeepsPending(t *testing.T) {
+	f := newCredentialFixture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	r := remoteCredential("retry")
+	var attempts atomic.Int32
+	release := make(chan struct{})
+	show, busy := f.a.reserveCredential(ctx, r, credentialbroker.Review{
+		Decide: func(a credentialbroker.BrokerAnswer) error {
+			if a.Source != "deny" {
+				t.Error("tray did not submit deny")
+			}
+			if attempts.Add(1) == 1 {
+				select {
+				case <-release:
+					return context.DeadlineExceeded
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			cancel()
+			return nil
+		},
+	}, true, func() bool { return false })
+	if busy || show == nil {
+		t.Fatal("remote admission failed")
+	}
+	show()
+	f.m.WaitUntil(time.Second, func() bool { return len(f.m.Notifications) == 1 })
+	f.a.denyCurrentCredentialApproval(r.ID)
+	f.m.WaitUntil(time.Second, func() bool { return attempts.Load() == 1 })
+	// The ordered shell worker must still make progress during the RPC.
+	var tick atomic.Bool
+	shell.Enqueue(func() { tick.Store(true) })
+	f.m.WaitUntil(time.Second, tick.Load)
+	close(release)
+	f.m.WaitUntil(time.Second, func() bool {
+		if len(f.m.Opened) != 1 {
+			return false
+		}
+		w := f.m.Surface("id:credential.root")
+		return ordered(w) && w.Exists("id:credential.error") && !w.Find("id:credential.deny").Props.Disabled
+	})
+	if p := f.a.tray.projection().model().PendingCredential; p == nil || p.ID != r.ID || f.m.Badge != 1 {
+		t.Fatal("failed tray denial lost the pending review")
+	}
+	f.a.denyCurrentCredentialApproval(r.ID)
+	f.cleared(t)
 }

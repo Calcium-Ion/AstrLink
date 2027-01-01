@@ -5,7 +5,7 @@
  */
 
 export type SyncTriggerMode = "interval" | "cron" | "manual";
-export type SyncRemoteKind = "webdav" | "s3";
+export type SyncRemoteKind = "webdav" | "s3" | "connect";
 export type SyncS3Addressing = "path" | "suffix";
 
 export const syncTriggerModes: SyncTriggerMode[] = [
@@ -196,11 +196,12 @@ export function parseSyncConfig(value: unknown): SyncConfig {
   const trigger = object(config.trigger, "sync_config.trigger");
   const scope = object(config.scope, "sync_config.scope");
   const remote = object(config.remote, "sync_config.remote");
-  const mode = text(trigger.mode, "sync_config.trigger.mode");
+  const kind = text(remote.kind, "sync_config.remote.kind");
+  const rawMode = text(trigger.mode, "sync_config.trigger.mode");
+  const mode = kind === "connect" && rawMode === "" ? "manual" : rawMode;
   if (mode !== "interval" && mode !== "cron" && mode !== "manual")
     throw new Error("sync_config.trigger.mode: unknown trigger");
-  const kind = text(remote.kind, "sync_config.remote.kind");
-  if (kind !== "" && kind !== "webdav" && kind !== "s3")
+  if (kind !== "" && kind !== "webdav" && kind !== "s3" && kind !== "connect")
     throw new Error("sync_config.remote.kind: unknown remote");
   const addressing = text(
     remote.addressing ?? "path",

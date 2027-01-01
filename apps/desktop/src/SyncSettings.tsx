@@ -4,6 +4,7 @@ import { ActionGroup } from "@/components/ActionGroup";
 import { ChoiceCard } from "@/components/ChoiceCard";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { DataRow } from "@/components/DataRow";
+import { EmptyState } from "@/components/EmptyState";
 import { Field } from "@/components/Field";
 import { FormMessage } from "@/components/FormMessage";
 import { Panel, PanelHeader } from "@/components/Panel";
@@ -24,9 +25,16 @@ import {
   runSync,
   setSyncPassphrase,
 } from "./bridge";
+import {
+  effectiveSyncScope,
+  requiresServices,
+  scopeKeys,
+} from "./connect-model";
+import { useConnectSnapshot } from "./use-connect";
 import { currentLocale, i18n, useT } from "./i18n";
 import { notify } from "./notify";
 import {
+  defaultSyncConfig,
   defaultSyncFolder,
   maxSyncDebounceSeconds,
   maxSyncDeviceNameLength,
@@ -45,23 +53,6 @@ import {
 
 /** How often the status panel re-reads while the tab is open. */
 const STATUS_REFRESH_MS = 15_000;
-
-const scopeKeys = [
-  "services",
-  "credentials",
-  "policies",
-  "pricing",
-  "tokens",
-] as const satisfies readonly (keyof SyncScope)[];
-
-// A group that names another is only meaningful with it: a credential without
-// its provider, or a price binding without its service, would land on the other
-// device as a dangling reference. The engine intersects the two devices' scopes,
-// so showing the dependency here matches what a run will actually do.
-const scopeDependencies: Partial<Record<keyof SyncScope, keyof SyncScope>> = {
-  credentials: "services",
-  pricing: "services",
-};
 
 function messageOf(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
@@ -100,29 +91,91 @@ function matchesStoredPassphraseError(error: unknown): boolean {
   );
 }
 
-/**
- * A WebDAV remote is configured through the endpoint alone, so the folder it
- * writes under is filled in here rather than left blank, which would put the
- * package at the server root.
- */
-function filledRemote(config: SyncConfig): SyncConfig {
-  if (config.remote.kind === "webdav" && config.remote.path.trim() === "") {
-    return {
+// Track the WebDAV default separately from the saved or edited path. An S3
+// bucket can legitimately have the same name as the generated folder.
+function syncDraft(
+  config: SyncConfig,
+  kind = config.remote.kind,
+  autoFilledFolder = false,
+) {
+  const { remote } = config;
+  // A fresh host also seeds the WebDAV folder before a backend is chosen.
+  const initialFolder = !remote.kind && kind !== "";
+  const path = initialFolder || autoFilledFolder ? "" : remote.path;
+  const fill = kind === "webdav" && path.trim() === "";
+  return {
+    config: {
       ...config,
-      remote: { ...config.remote, path: defaultSyncFolder },
-    };
-  }
-  return config;
+      remote: { ...remote, kind, path: fill ? defaultSyncFolder : path },
+    },
+    autoFilledFolder: fill,
+  };
+}
+
+function SyncConflicts({ conflicts }: { conflicts: SyncStatus["conflicts"] }) {
+  const t = useT();
+  return (
+    <Panel className="min-w-0">
+      <PanelHeader>
+        <SectionKicker>{t("settings.sync.title")}</SectionKicker>
+        <strong className="mt-1 block text-sm font-semibold tracking-tight">
+          {t("settings.sync.conflictsTitle")}
+        </strong>
+        <p className="mt-1 text-xs text-text-secondary">
+          {t("settings.sync.conflictsHint")}
+        </p>
+      </PanelHeader>
+      <div className="px-4 py-3">
+        {conflicts.length === 0 ? (
+          <p className="text-xs text-muted-foreground">
+            {t("settings.sync.conflictsEmpty")}
+          </p>
+        ) : (
+          <ul className="grid gap-1.5">
+            {conflicts.map((conflict, index) => (
+              <li
+                className="flex min-w-0 flex-wrap items-center gap-2 text-xs"
+                key={`${conflict.kind}-${conflict.name}-${conflict.at}-${index}`}
+              >
+                <span className="text-muted-foreground">
+                  {t(`settings.sync.kind.${conflict.kind}`, {
+                    defaultValue: conflict.kind,
+                  })}
+                </span>
+                <code className="min-w-0 font-mono [overflow-wrap:anywhere]">
+                  {conflict.name}
+                </code>
+                <span className="text-muted-foreground">
+                  {t(`settings.sync.resolution.${conflict.resolution}`, {
+                    defaultValue: conflict.resolution,
+                  })}
+                </span>
+                <span className="ml-auto text-muted-foreground">
+                  {timestampLabel(conflict.at)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </Panel>
+  );
 }
 
 export function SyncSettings({
   onDirtyChange,
+  onOpenConnect,
 }: {
+  onOpenConnect?: () => void;
   onDirtyChange: (dirty: boolean) => void;
 }) {
   const t = useT();
+  // Browsing Connect must leave the remote draft and passphrase intact.
+  const [showConnect, setShowConnect] = useState(false);
+  const [switchOpen, setSwitchOpen] = useState(false);
+  const connect = useConnectSnapshot();
   const [stored, setStored] = useState<SyncConfig | null>(null);
-  const [draft, setDraft] = useState<SyncConfig | null>(null);
+  const [form, setForm] = useState<ReturnType<typeof syncDraft> | null>(null);
   const [status, setStatus] = useState<SyncStatus | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -134,10 +187,11 @@ export function SyncSettings({
   const passphraseId = useId();
 
   const baseline = useMemo(
-    () => (stored === null ? "" : JSON.stringify(stored)),
+    () => (stored === null ? "" : JSON.stringify(syncDraft(stored).config)),
     [stored],
   );
-  const dirty = draft !== null && JSON.stringify(draft) !== baseline;
+  const dirty = form !== null && JSON.stringify(form.config) !== baseline;
+  const hasUnsavedEdits = dirty || passphrase !== "";
 
   /**
    * Reads the stored configuration again, so a flag a run just spent stops
@@ -145,27 +199,26 @@ export function SyncSettings({
    */
   const reloadStored = useCallback(async (): Promise<void> => {
     try {
-      const next = filledRemote(await getSyncConfig());
+      const next = await getSyncConfig();
       setStored(next);
-      setDraft(next);
+      setForm(syncDraft(next));
     } catch {
       // Leave the form as it stands; reopening the page reads it again.
     }
   }, []);
 
   useEffect(() => {
-    onDirtyChange(dirty);
+    onDirtyChange(hasUnsavedEdits);
     return () => onDirtyChange(false);
-  }, [dirty, onDirtyChange]);
+  }, [hasUnsavedEdits, onDirtyChange]);
 
   useEffect(() => {
     let cancelled = false;
     void getSyncConfig()
       .then((config) => {
         if (cancelled) return;
-        const filled = filledRemote(config);
-        setStored(filled);
-        setDraft(filled);
+        setStored(config);
+        setForm(syncDraft(config));
         setLoadError(null);
       })
       .catch((error) => {
@@ -224,44 +277,33 @@ export function SyncSettings({
       </FormMessage>
     );
   }
-  if (draft === null) {
+  if (form === null) {
     return (
       <p className="p-4 text-xs text-text-secondary">{t("settings.loading")}</p>
     );
   }
 
+  const { config: draft, autoFilledFolder } = form;
   const issue = syncConfigIssue(draft);
   const passphraseTooShort =
     passphrase.length > 0 && [...passphrase].length < minSyncPassphraseLength;
 
   const patch = (next: Partial<SyncConfig>): void => {
-    setDraft({ ...draft, ...next });
+    setForm({ ...form, config: { ...draft, ...next } });
   };
   const patchRemote = (next: Partial<SyncConfig["remote"]>): void => {
-    setDraft({ ...draft, remote: { ...draft.remote, ...next } });
-  };
-  // Switching the remote kind fills the fields the new kind reads but the old
-  // one left blank, so an S3 remote does not inherit a folder name as its
-  // bucket and a WebDAV remote does not inherit a bucket as its folder.
-  const patchRemoteKind = (kind: SyncConfig["remote"]["kind"]): void => {
-    const path =
-      draft.remote.path.trim() === ""
-        ? kind === "webdav"
-          ? defaultSyncFolder
-          : ""
-        : draft.remote.path;
-    setDraft({ ...draft, remote: { ...draft.remote, kind, path } });
+    setForm({
+      config: { ...draft, remote: { ...draft.remote, ...next } },
+      autoFilledFolder: autoFilledFolder && next.path === undefined,
+    });
   };
   const patchTrigger = (next: Partial<SyncConfig["trigger"]>): void => {
-    setDraft({ ...draft, trigger: { ...draft.trigger, ...next } });
+    patch({ trigger: { ...draft.trigger, ...next } });
   };
   /** Turning a group off takes the groups that depend on it with it. */
   const patchScope = (key: keyof SyncScope, enabled: boolean): void => {
-    const scope: SyncScope = { ...draft.scope, [key]: enabled };
-    if (!enabled)
-      for (const [dependent, source] of Object.entries(scopeDependencies))
-        if (source === key) scope[dependent as keyof SyncScope] = false;
-    setDraft({ ...draft, scope });
+    const scope = effectiveSyncScope({ ...draft.scope, [key]: enabled });
+    patch({ scope });
   };
   // Arming a force push overwrites the remote, so the switch asks first;
   // disarming it takes nothing away.
@@ -273,13 +315,13 @@ export function SyncSettings({
     patch({ force_push: false });
   };
 
-  const save = async (): Promise<void> => {
+  const save = async (config: SyncConfig = draft): Promise<void> => {
     setBusy("save");
     setActionError(null);
     try {
-      const next = await configureSync(draft);
+      const next = await configureSync(config);
       setStored(next);
-      setDraft(next);
+      setForm(syncDraft(next));
       notify.success(t("settings.sync.saved"));
       void getSyncStatus().then(setStatus, () => undefined);
     } catch (error) {
@@ -349,8 +391,119 @@ export function SyncSettings({
   const s3 = draft.remote.kind === "s3";
   const busyAny = busy !== null;
 
+  const backend = showConnect ? "connect" : draft.remote.kind || "connect";
+  const selector = (
+    <RadioGroup
+      aria-label={t("settings.sync.remoteKind")}
+      className="grid-cols-1 gap-2 @[460px]/sync:grid-cols-[1.6fr_1fr_1fr]"
+      disabled={busyAny}
+      onValueChange={(kind) => {
+        setShowConnect(kind === "connect");
+        if (kind === "webdav" || kind === "s3") {
+          setForm(syncDraft(draft, kind, autoFilledFolder));
+        } else if (
+          stored &&
+          (!stored.remote.kind || stored.remote.kind === "connect")
+        ) {
+          // A visit to an untouched storage form can add its default folder.
+          // Undo just that visit, retaining any actual edits for later.
+          const untouched = syncDraft(stored, draft.remote.kind);
+          if (
+            untouched.autoFilledFolder === autoFilledFolder &&
+            JSON.stringify(untouched.config) === JSON.stringify(draft)
+          )
+            setForm(syncDraft(stored));
+        }
+      }}
+      value={backend}
+    >
+      {(["connect", "webdav", "s3"] as const).map((kind) => (
+        <ChoiceCard
+          key={kind}
+          className="items-center px-3 py-2"
+          disabled={busyAny}
+          label={t(`settings.sync.remoteKinds.${kind}`)}
+          selected={backend === kind}
+          value={kind}
+        />
+      ))}
+    </RadioGroup>
+  );
+  if (backend === "connect") {
+    const hasExternalRemote =
+      stored?.remote.kind === "webdav" || stored?.remote.kind === "s3";
+    const canSwitch =
+      hasExternalRemote &&
+      connect?.enabled &&
+      connect.group_id &&
+      !connect.keystore_locked &&
+      !connect.review_required &&
+      !connect.paused;
+    return (
+      <div className="@container/sync grid gap-3 pr-1 pb-2">
+        {selector}
+        <EmptyState
+          title={t("connect.settings.title")}
+          description={t("connect.settings.hint")}
+          action={
+            <ActionGroup className="justify-center">
+              {canSwitch && (
+                <Button
+                  disabled={busyAny || hasUnsavedEdits}
+                  onClick={() => setSwitchOpen(true)}
+                >
+                  {t("connect.settings.use")}
+                </Button>
+              )}
+              <Button
+                variant={canSwitch ? "outline" : "default"}
+                disabled={!onOpenConnect || busyAny}
+                onClick={onOpenConnect}
+              >
+                {t("connect.settings.manage")}
+              </Button>
+            </ActionGroup>
+          }
+        />
+        {!!status?.conflicts?.length && (
+          <SyncConflicts conflicts={status.conflicts} />
+        )}
+        {hasUnsavedEdits && (
+          <FormMessage tone="warning">{t("settings.sync.dirty")}</FormMessage>
+        )}
+        {actionError && <FormMessage tone="error">{actionError}</FormMessage>}
+        <ConfirmDialog
+          open={switchOpen}
+          title={t("connect.settings.use")}
+          description={<p>{t("connect.settings.switchBody")}</p>}
+          confirmLabel={t("common.save")}
+          confirmDisabled={!canSwitch || hasUnsavedEdits}
+          tone="warning"
+          onCancel={() => setSwitchOpen(false)}
+          onConfirm={() => {
+            setSwitchOpen(false);
+            if (!canSwitch || hasUnsavedEdits) return;
+            void save({
+              ...draft,
+              enabled: true,
+              force_push: false,
+              remote_password_set: false,
+              remote_secret_key_set: false,
+              scope: effectiveSyncScope(connect.local_scope),
+              remote: {
+                ...defaultSyncConfig().remote,
+                kind: "connect",
+                path: "",
+              },
+            });
+          }}
+        />
+      </div>
+    );
+  }
   return (
     <div className="@container/sync grid gap-3 pb-2 pr-1">
+      {selector}
       <div className="grid items-start gap-3 @[920px]/sync:grid-cols-2">
         <div className="flex min-w-0 flex-col gap-3">
           <Panel className="min-w-0">
@@ -359,34 +512,10 @@ export function SyncSettings({
               <strong className="mt-1 block text-sm font-semibold tracking-tight">
                 {t("settings.sync.remoteTitle")}
               </strong>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {t(`settings.sync.remoteKindHints.${backend}`)}
+              </p>
             </PanelHeader>
-
-            <div className="border-b px-4 py-3">
-              <RadioGroup
-                aria-label={t("settings.sync.remoteKind")}
-                className="grid grid-cols-2 gap-2"
-                disabled={busyAny}
-                onValueChange={(value) =>
-                  patchRemoteKind(value as SyncConfig["remote"]["kind"])
-                }
-                value={draft.remote.kind}
-              >
-                <ChoiceCard
-                  description={t("settings.sync.remoteKindHints.webdav")}
-                  disabled={busyAny}
-                  label={t("settings.sync.remoteKinds.webdav")}
-                  selected={webdav}
-                  value="webdav"
-                />
-                <ChoiceCard
-                  description={t("settings.sync.remoteKindHints.s3")}
-                  disabled={busyAny}
-                  label={t("settings.sync.remoteKinds.s3")}
-                  selected={s3}
-                  value="s3"
-                />
-              </RadioGroup>
-            </div>
 
             <div className="grid gap-3 border-b px-4 py-3">
               <Field
@@ -675,8 +804,7 @@ export function SyncSettings({
               </p>
               <div className="grid gap-2">
                 {scopeKeys.map((key) => {
-                  const source = scopeDependencies[key];
-                  const locked = source !== undefined && !draft.scope[source];
+                  const locked = requiresServices(key) && !draft.scope.services;
                   return (
                     <DataRow
                       className={cn(
@@ -897,50 +1025,7 @@ export function SyncSettings({
         </div>
       </div>
 
-      <Panel className="min-w-0">
-        <PanelHeader>
-          <SectionKicker>{t("settings.sync.title")}</SectionKicker>
-          <strong className="mt-1 block text-sm font-semibold tracking-tight">
-            {t("settings.sync.conflictsTitle")}
-          </strong>
-          <p className="mt-1 text-xs text-text-secondary">
-            {t("settings.sync.conflictsHint")}
-          </p>
-        </PanelHeader>
-        <div className="px-4 py-3">
-          {(status?.conflicts.length ?? 0) === 0 ? (
-            <p className="text-xs text-muted-foreground">
-              {t("settings.sync.conflictsEmpty")}
-            </p>
-          ) : (
-            <ul className="grid gap-1.5">
-              {status?.conflicts.map((conflict, index) => (
-                <li
-                  className="flex min-w-0 flex-wrap items-center gap-2 text-xs"
-                  key={`${conflict.kind}-${conflict.name}-${conflict.at}-${index}`}
-                >
-                  <span className="text-muted-foreground">
-                    {t(`settings.sync.kind.${conflict.kind}`, {
-                      defaultValue: conflict.kind,
-                    })}
-                  </span>
-                  <code className="min-w-0 font-mono [overflow-wrap:anywhere]">
-                    {conflict.name}
-                  </code>
-                  <span className="text-muted-foreground">
-                    {t(`settings.sync.resolution.${conflict.resolution}`, {
-                      defaultValue: conflict.resolution,
-                    })}
-                  </span>
-                  <span className="ml-auto text-muted-foreground">
-                    {timestampLabel(conflict.at)}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      </Panel>
+      <SyncConflicts conflicts={status?.conflicts ?? []} />
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p
@@ -969,7 +1054,7 @@ export function SyncSettings({
         <ActionGroup className="shrink-0">
           <Button
             disabled={!dirty || busyAny}
-            onClick={() => setDraft(stored)}
+            onClick={() => setForm(stored && syncDraft(stored))}
             type="button"
             variant="outline"
           >

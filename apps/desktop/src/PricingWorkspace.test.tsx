@@ -93,6 +93,32 @@ it("does not present failed data loading as a zero bill", async () => {
   expect(document.body.textContent).not.toContain("$0.00");
 });
 
+it("keeps the report and scroll position when a Connect refresh fails", async () => {
+  const render = (key: number) =>
+    act(async () =>
+      root.render(
+        <WorkspaceSnapshotProvider
+          sessionKey="core-1"
+          connectSyncRefreshKey={key}
+        >
+          <PricingWorkspace services={[service]} onClose={() => {}} />
+        </WorkspaceSnapshotProvider>,
+      ),
+    );
+  await render(0);
+  const selector = '[data-testid="pricing-period-scroller"]';
+  const scroller = document.querySelector<HTMLElement>(selector)!;
+  expect(scroller.textContent).toContain("$18.42");
+  scroller.scrollTop = 120;
+  mocks.getServiceBilling.mockRejectedValueOnce(new Error("offline"));
+  await render(1);
+  expect(mocks.getServiceBilling).toHaveBeenCalledTimes(2);
+  expect(document.querySelector(selector)).toBe(scroller);
+  expect(scroller.textContent).toContain("$18.42");
+  expect(scroller.scrollTop).toBe(120);
+  expect(scroller.textContent).not.toContain("金额暂不可用");
+});
+
 it("keeps the fee and billing period stable during navigation and usage refreshes", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-09-23T00:00:00Z"));

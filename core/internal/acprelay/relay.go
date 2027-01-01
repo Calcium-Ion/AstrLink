@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/astrlink/core/clientcatalog"
+	"github.com/QuantumNous/astrlink/core/internal/drain"
 	"github.com/QuantumNous/astrlink/core/internal/storage"
 )
 
@@ -24,6 +25,7 @@ type DesktopStore interface {
 }
 
 type Relay struct {
+	admission             *drain.Gate
 	roleEditUnlockedUntil time.Time
 	roleEditUnlockGen     uint64
 
@@ -149,15 +151,15 @@ type Action struct {
 
 // StartDesktop starts the desktop instance's local delegation endpoint. It
 // has its own credential; neither control-plane credential authorizes a run.
-func StartDesktop(ctx context.Context, instance, settingsDir string, cipher DesktopStore) (*Relay, error) {
+func StartDesktop(ctx context.Context, instance, settingsDir string, cipher DesktopStore, admission *drain.Gate) (*Relay, error) {
 	path, err := descriptorPath(instance)
 	if err != nil {
 		return nil, err
 	}
-	return start(ctx, instance, path, filepath.Join(settingsDir, "acp-agents.json"), cipher, resolveExecutable)
+	return start(ctx, instance, path, filepath.Join(settingsDir, "acp-agents.json"), cipher, resolveExecutable, admission)
 }
 
-func start(ctx context.Context, instance, path, settings string, cipher DesktopStore, locate func(string) string) (*Relay, error) {
+func start(ctx context.Context, instance, path, settings string, cipher DesktopStore, locate func(string) string, admission ...*drain.Gate) (*Relay, error) {
 	routes, err := loadCatalog(settings, cipher)
 	if err != nil {
 		return nil, err
@@ -173,6 +175,9 @@ func start(ctx context.Context, instance, path, settings string, cipher DesktopS
 	}
 	ctx, stop := context.WithCancel(ctx)
 	r := &Relay{instance: instance, routes: routes, cipher: cipher, probes: map[string]*Probe{}, settings: settings, path: path, key: key, listener: ln, ctx: ctx, stop: stop, live: map[*connection]struct{}{}, locate: locate}
+	if len(admission) != 0 {
+		r.admission = admission[0]
+	}
 	if err := r.loadRoles(); err != nil {
 		r.Close()
 		return nil, err
@@ -251,6 +256,14 @@ func (r *Relay) connect(socket net.Conn) {
 	}
 	h.Token = ""
 	out := json.NewEncoder(socket)
+	switch h.Mode {
+	case "stdio", "start", "run", "config", "permit", "cancel", "approve", "deny", "ask":
+		if !r.admission.Begin() {
+			_ = out.Encode(reply{Error: "gateway_draining"})
+			return
+		}
+		defer r.admission.End()
+	}
 	if h.Mode == "config" {
 		r.serveConfig(socket, h)
 		return
@@ -562,7 +575,28 @@ func (r *Relay) finish(t *turn, state string) {
 	r.finishLocked(t, state)
 }
 
+// PendingWork covers background runs between calls, including turns
+// awaiting tool permission, and changes awaiting operator confirmation.
+func (r *Relay) PendingWork() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.expireChanges()
+	n := 0
+	for _, t := range r.recent {
+		if t.Ended == nil {
+			n++
+		}
+	}
+	for _, c := range r.changes {
+		if c.Status == "pending_approval" || c.Status == "applying" {
+			n++
+		}
+	}
+	return n
+}
+
 func (r *Relay) finishLocked(t *turn, state string) {
+	r.admission.Activity()
 	if t.State != "cancelled" {
 		t.State = state
 	}

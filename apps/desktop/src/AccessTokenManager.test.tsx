@@ -203,6 +203,7 @@ describe("AccessTokenManager", () => {
     container.remove();
   });
 
+  const onDirtyChange = vi.fn();
   const renderManager = async (
     catalog: AccessTokenCatalog,
     session = "session-1",
@@ -210,6 +211,7 @@ describe("AccessTokenManager", () => {
     await act(async () => {
       reactRoot.render(
         <AccessTokenManager
+          onDirtyChange={onDirtyChange}
           catalog={catalog}
           coreSessionKey={session}
           inferenceURL="http://127.0.0.1:8317"
@@ -635,6 +637,7 @@ describe("AccessTokenManager", () => {
 
     bridgeMocks.createAccessToken.mockRejectedValueOnce(refusal("conflict"));
     await setInput("#access-token-name", "vs code");
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true);
     expect(nameInput().hasAttribute("aria-invalid")).toBe(false);
     await submit();
 
@@ -660,6 +663,7 @@ describe("AccessTokenManager", () => {
     expect(nameInput().hasAttribute("aria-invalid")).toBe(false);
 
     await act(async () => button("取消", dialog()!).click());
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false);
     await act(async () => button("创建令牌").click());
     expect(dialog()?.querySelector('[role="alert"]')).toBeNull();
     expect(nameInput().value).toBe("");
@@ -906,6 +910,7 @@ describe("AccessTokenManager", () => {
       await act(async () => {
         reactRoot.render(
           <AccessTokenManager
+            onDirtyChange={onDirtyChange}
             catalog={readyCatalog(tokens)}
             coreSessionKey="session-1"
             inferenceURL="http://127.0.0.1:8317"
@@ -953,7 +958,9 @@ describe("AccessTokenManager", () => {
       );
       expect(dialog().textContent).toContain("已选 1 / 2");
 
+      expect(onDirtyChange).toHaveBeenLastCalledWith(false);
       await act(async () => providerBox("张三的 new-api").click());
+      expect(onDirtyChange).toHaveBeenLastCalledWith(true);
       await act(async () => {
         button("保存", dialog()).click();
         await Promise.resolve();
@@ -973,6 +980,7 @@ describe("AccessTokenManager", () => {
         { service_scope: "selected", service_ids: [li.id] },
       );
       expect(onTokenUpdated).toHaveBeenCalledWith(saved);
+      expect(onDirtyChange).toHaveBeenLastCalledWith(false);
     });
 
     it("drops deleted providers when editing and can widen back to all", async () => {

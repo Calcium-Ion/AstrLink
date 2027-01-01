@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
-import { useWorkspaceSnapshot } from "./workspace-snapshots";
+import {
+  useConnectSyncRefreshKey,
+  useWorkspaceSnapshot,
+} from "./workspace-snapshots";
 import { getBillingSummary } from "./pricing-bridge";
 import type { BillingSummary } from "./pricing-model";
 
@@ -17,6 +20,7 @@ export function useBillingSummary({
   ready: boolean;
   revision: unknown;
 }): { status: BillingStatus; summary: BillingSummary | null } {
+  const connectSyncRefreshKey = useConnectSyncRefreshKey();
   const [summary, setSummary] = useWorkspaceSnapshot<BillingSummary | null>(
     `billing-summary:${from ?? ""}:${to ?? ""}`,
     null,
@@ -44,6 +48,6 @@ export function useBillingSummary({
     return () => {
       cancelled = true;
     };
-  }, [from, to, ready, revision, setSummary]);
+  }, [from, to, ready, revision, setSummary, connectSyncRefreshKey]);
   return { status: summary ? "ready" : status, summary };
 }

@@ -76,9 +76,10 @@ func registerCommands(router bridge.Router, h *host.Host, app *shell.App) error 
 	if err := registerClientCommands(router, h, &catalog); err != nil {
 		return err
 	}
+	inputs := &inputCoordinator{windows: windows}
 	broker := &CredentialBroker{
 		host:        h,
-		present:     windows.PresentCredentialApproval,
+		present:     inputs.present,
 		openPending: windows.FocusCredentialApproval,
 	}
 	if err := router.Bind(broker); err != nil {
@@ -89,7 +90,11 @@ func registerCommands(router bridge.Router, h *host.Host, app *shell.App) error 
 	if err := registerAgentCommands(router, h, broker.refresh); err != nil {
 		return err
 	}
-	if err := registerReleaseCommands(router, h); err != nil {
+	verified, err := registerReleaseCommands(router, h, windows.HasUnsavedEdits)
+	if err != nil {
+		return err
+	}
+	if err := registerConnectCommands(router, h, app, verified, inputs); err != nil {
 		return err
 	}
 	return app.RegisterWindowMethods()

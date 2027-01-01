@@ -188,9 +188,17 @@ func (t *trayController) coreView() core.View {
 func (t *trayController) currentModel() TrayModel {
 	values := t.preferences()
 	t.mu.Lock()
-	digest := t.digest
+	digest, pending := t.digest, t.credentialPending
 	t.mu.Unlock()
-	return trayModel(t.view(), values.Tray, digest, values.Locale, values.QuotaDisplayMode, t.a.display(), mac)
+	model := trayModel(t.view(), values.Tray, digest, values.Locale, values.QuotaDisplayMode, t.a.display(), mac)
+	if pending != nil {
+		model.credentialID = pending.ID
+		if device := pending.RemoteDeviceName; device != "" {
+			model.Tooltip = prefs.T(values.Locale, "tray.remoteCredentialPendingTitle", "device", device) + "\n" +
+				prefs.T(values.Locale, "tray.remoteCredentialPendingSummary", "device", device)
+		}
+	}
+	return model
 }
 
 func (t *trayController) widgetFeed() *widget.Feed {
@@ -253,6 +261,11 @@ func (t *trayController) menu(model TrayModel) ([]shell.MenuItem, string) {
 	phase := t.view().Phase
 	item := func(key string, click func()) shell.MenuItem { return shell.Action(prefs.T(locale, key), click) }
 	items := []shell.MenuItem{{Label: model.Tooltip, Disabled: true}}
+	if id := model.credentialID; id != "" {
+		items = append(items,
+			item("tray.credentialOpen", func() { t.a.FocusCredentialApproval(id) }),
+			item("tray.credentialDeny", func() { t.a.denyCurrentCredentialApproval(id) }))
+	}
 	if values.Tray.GatewayControls {
 		switch phase {
 		case core.PhaseReady:
@@ -269,7 +282,7 @@ func (t *trayController) menu(model TrayModel) ([]shell.MenuItem, string) {
 		item("host.tray.show", t.a.ShowMain),
 		item("host.tray.settings", func() { t.navigate("settings") }),
 		item("host.tray.quit", shell.Quit))
-	key := string(locale) + "\x00" + model.Tooltip + "\x00" + string(phase)
+	key := string(locale) + "\x00" + model.Tooltip + "\x00" + string(phase) + "\x00" + model.credentialID
 	if values.Tray.GatewayControls {
 		key += "\x00controls"
 	}

@@ -21,6 +21,7 @@ import { projectConfig } from "./desktop-profile.mjs";
 export const desktop = fileURLToPath(new URL("../", import.meta.url));
 export const version = "v0.8.0";
 export const moduleName = "github.com/nsgo-dev/nsgo";
+export const localModules = ["core", "convo", "contracts"];
 // These Go packages embed JSON shared with the frontend.
 export const embeddedJSONRoots = ["src/i18n/locales", "src/toys/pet-art"];
 
@@ -196,7 +197,7 @@ function replaceModules(root, work, source) {
       "edit",
       "-modfile=" + path.join(work, "go.mod"),
       `-replace=${moduleName}=${source}`,
-      ...["core", "convo"].map(
+      ...localModules.map(
         (name) =>
           `-replace=github.com/QuantumNous/astrlink/${name}=${path.resolve(root, "../..", name)}`,
       ),

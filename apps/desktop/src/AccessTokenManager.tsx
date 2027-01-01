@@ -1,6 +1,9 @@
 import { useDisplayCurrency } from "./currency-display";
 import type { ConversionEngineCapability } from "./core-model";
-import { useWorkspaceSnapshot } from "./workspace-snapshots";
+import {
+  useConnectSyncRefreshKey,
+  useWorkspaceSnapshot,
+} from "./workspace-snapshots";
 import { ActionGroup } from "@/components/ActionGroup";
 import {
   type FormEvent,
@@ -191,6 +194,7 @@ export function AccessTokenManager({
   inferenceURL,
   isReady,
   onRefresh,
+  onDirtyChange,
   onTokenCreated,
   onTokenDeleted,
   onTokenUpdated,
@@ -203,6 +207,7 @@ export function AccessTokenManager({
   inferenceURL: string;
   isReady: boolean;
   onRefresh: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
   onTokenCreated: (token: AccessTokenSummary) => void;
   onTokenDeleted: (tokenId: string) => void;
   onTokenUpdated: (token: AccessTokenSummary) => void;
@@ -242,6 +247,7 @@ export function AccessTokenManager({
     useClientConfigs(inferenceURL);
   const [removeConfigs, setRemoveConfigs] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const connectSyncRefreshKey = useConnectSyncRefreshKey();
   const [usageByToken, setUsageByToken] = useWorkspaceSnapshot<
     Record<string, TokenUsageStats>
   >(`token-usage:${coreSessionKey}`, {});
@@ -249,6 +255,21 @@ export function AccessTokenManager({
   const revealGeneration = useRef(0);
   const usageGeneration = useRef(0);
   const nameInput = useRef<HTMLInputElement | null>(null);
+
+  const selected = editing?.service_ids ?? [];
+  const tokenDirty =
+    setupToken !== null ||
+    (createOpen &&
+      (creating ||
+        name !== (editing?.name ?? "") ||
+        servicesDraft.scope !== (editing?.service_scope ?? "all") ||
+        (servicesDraft.scope === "selected" &&
+          (selected.length !== servicesDraft.ids.length ||
+            servicesDraft.ids.some((id) => !selected.includes(id))))));
+  useEffect(() => {
+    onDirtyChange?.(tokenDirty);
+  }, [onDirtyChange, tokenDirty]);
+  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
 
   useEffect(() => {
     sessionGeneration.current += 1;
@@ -350,7 +371,7 @@ export function AccessTokenManager({
       usageGeneration.current += 1;
       window.clearInterval(timer);
     };
-  }, [refreshTokenUsage, coreSessionKey]);
+  }, [refreshTokenUsage, coreSessionKey, connectSyncRefreshKey]);
 
   const closeCreate = () => {
     setCreateOpen(false);

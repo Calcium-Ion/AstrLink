@@ -122,6 +122,9 @@
 ### 观测记录与多端形态
 
 - 查看实时并发会话、子 Agent 分支、工具调用轨迹、重试原因、Token 用量与估算费用。
+- 在「我的设备」中通过 AstrLink
+  Connect 同步多台设备的配置并远程更新应用，也可自建中继
+  [astrlink-relay](https://github.com/Calcium-Ion/astrlink-relay/blob/main/README.zh-CN.md)。
 - 提供 macOS、Windows、Linux 桌面端（托盘面板、macOS 额度小组件、桌宠），以及内置 Web 控制台的 Docker 服务端镜像。
 
 ## 安装
@@ -199,14 +202,15 @@ worker 运行见 [docker-compose.acp.yml](docker-compose.acp.yml)。
 
 ## 文档
 
-| 文档                                   | 说明                                                                                     |
-| -------------------------------------- | ---------------------------------------------------------------------------------------- |
-| [使用指南](docs/guides/README.md)      | 按量付费与 Coding Plan 接入、模型测试、Responses WebSocket、会话复用、费用估算与续传兼容 |
-| [桌面设置](apps/desktop/README.md)     | 网关端口、系统代理、托盘面板、隐私模型安装与诊断工具                                     |
-| [插件 API](docs/plugins/plugin-api.md) | 编写与发布 New API 兼容插件及 AstrLink 扩展插件                                          |
-| [Core 说明](core/README.md)            | 独立运行 `astrlink-core`、`astrlink-mcp` 与命令行参数                                    |
-| [convo 模块](convo/README.md)          | 无状态 LLM 流量的会话与用户轮次识别库                                                    |
-| [参与开发](CONTRIBUTING.md)            | 开发环境、源码运行、测试与三端打包                                                       |
+| 文档                                                                                                  | 说明                                                                                     |
+| ----------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| [使用指南](docs/guides/README.md)                                                                     | 按量付费与 Coding Plan 接入、模型测试、Responses WebSocket、会话复用、费用估算与续传兼容 |
+| [桌面设置](apps/desktop/README.md)                                                                    | 网关端口、系统代理、托盘面板、隐私模型安装与诊断工具                                     |
+| [自建中继（astrlink-relay）](https://github.com/Calcium-Ion/astrlink-relay/blob/main/README.zh-CN.md) | 开源加密中继服务，支持 Docker Compose 与 systemd 自托管 AstrLink Connect                 |
+| [插件 API](docs/plugins/plugin-api.md)                                                                | 编写与发布 New API 兼容插件及 AstrLink 扩展插件                                          |
+| [Core 说明](core/README.md)                                                                           | 独立运行 `astrlink-core`、`astrlink-mcp` 与命令行参数                                    |
+| [convo 模块](convo/README.md)                                                                         | 无状态 LLM 流量的会话与用户轮次识别库                                                    |
+| [参与开发](CONTRIBUTING.md)                                                                           | 开发环境、源码运行、测试与三端打包                                                       |
 
 ## 常见问题
 

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"sync"
 	"time"
 )
@@ -113,6 +114,7 @@ func (p *phases) expire(label string, generation uint64) expiry {
 }
 
 func (p *phases) destroyed(label string) bool {
+	delete(p.held, label)
 	phase, ok := p.phases[label]
 	if !ok {
 		return false
@@ -200,6 +202,33 @@ func (r *Reclaim) Destroyed(label string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.phases.destroyed(label)
+}
+
+// HasUnsavedEdits includes holds in hidden windows and prompts that
+// cannot be restored after a process restart.
+func (a *App) HasUnsavedEdits() bool {
+	if a.probeWindows == nil || a.reclaim.busy() || a.badges.total() > 0 {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	return !a.probeWindows(ctx) || a.reclaim.busy() || a.badges.total() > 0
+}
+
+func (r *Reclaim) busy() bool {
+	if !r.mu.TryLock() {
+		return true
+	}
+	defer r.mu.Unlock()
+	if len(r.phases.held) > 0 {
+		return true
+	}
+	for _, p := range r.phases.phases {
+		if p.kind == phaseBuilding {
+			return true
+		}
+	}
+	return false
 }
 
 // Hold keeps label while it holds something it cannot rebuild, such as

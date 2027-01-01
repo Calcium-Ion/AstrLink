@@ -2,9 +2,15 @@ import { useEffect, useState } from "react";
 
 import type { AccessTokenSummary } from "./access-token-model";
 import type { AccessTokenCatalog } from "./AccessTokenManager";
+import {
+  allSkillsInstalled,
+  type AgentInstallStatus,
+  type InstallSelection,
+} from "./agent-install-model";
 import { i18n } from "./i18n";
 import { notify } from "./notify";
 import type { ServiceCatalog } from "./Overview";
+import { selectionApplied } from "./skill-updates";
 import { anyTokenConfigured, useClientConfigs } from "./use-client-configs";
 import type { UsageState } from "./usage-range";
 
@@ -37,11 +43,8 @@ export function onboardingToken(
 }
 
 /**
- * The first-run guide. Its last step is done once a client holds one of this
- * installation's tokens, as the token list marks it, or a request succeeded.
- * With every step done the guide closes by itself unless something holds it
- * open. A guide the user reopens closes so only after they finish a step it
- * still had open; opened with every step done, it stays until they leave.
+ * After a client connects, offer the skills unless already installed. A guide
+ * reopened with every step done stays open until the user leaves.
  */
 export function useOnboarding({
   isReady,
@@ -49,6 +52,7 @@ export function useOnboarding({
   tokenCatalog,
   usage,
   inferenceURL,
+  skillStatus,
   enabled,
 }: {
   isReady: boolean;
@@ -57,12 +61,15 @@ export function useOnboarding({
   usage: UsageState;
   /** The address clients reach the gateway at, as the client configs name it. */
   inferenceURL: string;
+  skillStatus: AgentInstallStatus | null | undefined;
   /** False in the web edition, which has no guide and no local clients. */
   enabled: boolean;
 }) {
   const [status, setStatus] = useState(readStatus);
   // Set while the guide shows something the user still reads.
   const [held, setHeld] = useState(false);
+  // Installing just the user's selection also finishes this run of the guide.
+  const [selection, setSelection] = useState<InstallSelection | null>(null);
   // Whether the guide may close by itself. A guide left open from an earlier
   // run may; one the user reopens waits until it sees a step still open once
   // every source was read, so a finished guide can be looked at again.
@@ -130,23 +137,38 @@ export function useOnboarding({
   const requestReady =
     usage.status === "ready" && (usage.summary?.totals.requests ?? 0) > 0;
   const connected = clientReady || requestReady;
-  const step = !serviceReady ? 0 : !tokenReady ? 1 : 2;
-  const finished = catalogsReady && serviceReady && tokenReady && connected;
+  const step = !serviceReady ? 0 : !tokenReady ? 1 : !connected ? 2 : 3;
+  const readyToFinish =
+    catalogsReady && serviceReady && tokenReady && connected;
+  // If the user removes a skill before returning to the guide, a previous
+  // selection must no longer be reported as installed.
+  const installedSelection =
+    skillStatus && selection && selectionApplied(skillStatus, selection)
+      ? selection
+      : null;
+  const skillsReady = Boolean(
+    installedSelection || (skillStatus && allSkillsInstalled(skillStatus)),
+  );
+  const finished = readyToFinish && skillsReady;
 
   const settled =
     catalogsReady &&
     clientsLoaded &&
+    skillStatus !== undefined &&
     (usage.status === "ready" || usage.status === "error");
 
   useEffect(() => {
-    if (!active) setArmed(false);
-    else if (settled && !finished) setArmed(true);
+    if (!active) {
+      setArmed(false);
+      setSelection(null);
+    } else if (settled && !finished) setArmed(true);
   }, [active, settled, finished]);
   useEffect(() => {
     if (!active || !armed || !finished || held) return;
     save("complete");
-    notify.success(i18n.t("onboarding.done"));
-  }, [active, armed, finished, held]);
+    // An explicit install has its own success notice.
+    if (!installedSelection) notify.success(i18n.t("onboarding.done"));
+  }, [active, armed, finished, held, installedSelection]);
 
   return {
     active,
@@ -154,7 +176,11 @@ export function useOnboarding({
     serviceReady,
     tokenReady,
     connected,
-    finished,
+    readyToFinish,
+    skillsReady,
+    skillStatus,
+    installedSelection,
+    onSkillsInstalled: setSelection,
     step,
     /** Keeps a finished guide open while `true`. */
     hold: setHeld,

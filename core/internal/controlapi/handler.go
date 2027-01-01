@@ -16,6 +16,7 @@ import (
 
 	"github.com/QuantumNous/astrlink/core/contract"
 	"github.com/QuantumNous/astrlink/core/internal/accesstoken"
+	"github.com/QuantumNous/astrlink/core/internal/drain"
 	"github.com/QuantumNous/astrlink/core/internal/endpoint"
 	"github.com/QuantumNous/astrlink/core/internal/pricing"
 	"github.com/QuantumNous/astrlink/core/internal/privacy"
@@ -45,6 +46,9 @@ const (
 )
 
 type Dependencies struct {
+	// Admission is shared with inference and storage in desktop Core only.
+	Admission    *drain.Gate
+	PendingTasks func(context.Context) (int, error)
 	// ACPRelay manages local agent processes. Only desktop operators can use it.
 	ACPRelay           http.HandlerFunc
 	BuiltinToolTester  BuiltinToolTester
@@ -105,7 +109,8 @@ type Dependencies struct {
 	ConsoleSessions ConsoleSessions
 	// Sync is the configuration engine. Optional; without it the sync surface
 	// reports 503.
-	Sync SyncManager
+	Sync        SyncManager
+	ConnectSync ConnectSyncManager
 	// Plugins and PluginStore serve the plugin page. Optional; without them
 	// the plugin routes report 503.
 	Plugins     PluginRegistry
@@ -166,6 +171,7 @@ type PrivacyModelRegistry interface {
 }
 
 type Handler struct {
+	admission         *drain.Gate
 	builtinToolTester BuiltinToolTester
 	pricingStore      PricingStore
 	pricingManager    *pricing.Manager
@@ -316,6 +322,14 @@ func newHandler(version contract.VersionResponse, dependencies Dependencies) (*H
 		mux:              http.NewServeMux(),
 		observers:        newObserverTracker(),
 	}
+	if dependencies.Admission != nil && handler.consoleSessions == nil && len(handler.controlToken) != 0 {
+		handler.admission = dependencies.Admission
+		handler.rawGrants.pendingExpired = handler.admission.Activity
+		handler.registerDrainRoutes(dependencies.PendingTasks)
+	}
+	if len(handler.controlToken) != 0 {
+		handler.registerConnectSyncRoutes(dependencies.ConnectSync)
+	}
 	handler.observers.pending = handler.rawGrants.pendingCount
 	handler.observers.active = handler.rawGrants.activeCount
 	handler.observers.passwordRequired = handler.rawPasswordRequired
@@ -360,6 +374,24 @@ func newHandler(version contract.VersionResponse, dependencies Dependencies) (*H
 			if request.Method != http.MethodPost {
 				writer.Header().Set("Allow", http.MethodPost)
 				writeError(writer, http.StatusMethodNotAllowed, "method_not_allowed", "only POST is allowed")
+				return
+			}
+			// An idle installer may have been suspended past its lease.
+			// Check the precondition at the same gate as new admissions.
+			var leaseID string
+			if match := request.Header.Get("If-Match"); match != "" {
+				if consoleSessionAuthenticated(request) || LocalSocketAuthenticated(request) {
+					writeError(writer, http.StatusForbidden, "forbidden", "desktop host required")
+					return
+				}
+				if len(match) < 3 || match[0] != '"' || match[len(match)-1] != '"' {
+					writeError(writer, http.StatusPreconditionFailed, "lease_mismatch", "drain lease expired or does not match")
+					return
+				}
+				leaseID = match[1 : len(match)-1]
+			}
+			if !handler.admission.CommitShutdown(leaseID) {
+				writeError(writer, http.StatusPreconditionFailed, "lease_mismatch", "active drain lease required or does not match")
 				return
 			}
 			writeJSON(writer, http.StatusAccepted, map[string]string{"status": "shutting_down"})

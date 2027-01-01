@@ -19,7 +19,7 @@ import (
 // Approval callbacks stay on the host, scoped to one broker request.
 type CredentialBroker struct {
 	present     credentialbroker.Present
-	openPending func()
+	openPending func(string)
 	host        *host.Host
 	mu          sync.Mutex
 	broker      *credentialbroker.Broker
@@ -109,11 +109,12 @@ func (c *CredentialBroker) State(ctx context.Context) (credentialbroker.BrokerSt
 }
 
 func (c *CredentialBroker) OpenPending(ctx context.Context) error {
-	if _, err := c.current(ctx); err != nil {
+	b, err := c.current(ctx)
+	if err != nil || b == nil {
 		return err
 	}
-	if c.openPending != nil {
-		c.openPending()
+	if pending := b.Pending(); pending != nil && c.openPending != nil {
+		c.openPending(pending.ID)
 	}
 	return nil
 }

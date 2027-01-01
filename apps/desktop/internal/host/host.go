@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/url"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -63,6 +64,7 @@ type Host struct {
 	stop            context.CancelFunc
 	stopped         chan struct{}
 	deferMainWindow func(prefs.Preferences) bool
+	verifyUpdate    func(context.Context) bool
 	// mainOpened takes over each main window as it is built
 	// (OnMainWindowOpened).
 	mainOpened func(w *shell.Surface)
@@ -79,6 +81,7 @@ type Host struct {
 	// after Core's (the tray, updates).
 	started            []func()
 	recordsChanged     []func()
+	configChanged      []func()
 	preferencesChanged []func(previous, current prefs.Preferences)
 	privacyPolicy      []func()
 	privacyReleases    []func()
@@ -97,6 +100,10 @@ func New() *Host {
 		stopped:            make(chan struct{}),
 	}
 }
+
+// BeforeCoreAutoStart registers the post-install verifier during setup.
+// Returning true means the marker determined whether to start Core.
+func (h *Host) BeforeCoreAutoStart(verify func(context.Context) bool) { h.verifyUpdate = verify }
 
 // OnStarted registers fn to run on a worker once Start finished.
 // Areas register in their register*Commands function.
@@ -208,7 +215,34 @@ func (h *Host) Call(ctx context.Context, req control.Request) (control.Response,
 	if h.core == nil {
 		return control.Response{}, errors.New("AstrLink is not running")
 	}
-	return h.core.Call(ctx, req)
+	res, err := h.core.Call(ctx, req)
+	if err == nil && res.OK() && changesSyncConfig(req) {
+		h.run(&h.configChanged)
+	}
+	return res, err
+}
+
+// OnConfigChanged wakes Connect after writes to synchronized categories.
+// Connect's own preview, apply and receipt traffic must not feed this hook.
+func (h *Host) OnConfigChanged(fn func()) {
+	h.mu.Lock()
+	h.configChanged = append(h.configChanged, fn)
+	h.mu.Unlock()
+}
+
+func changesSyncConfig(req control.Request) bool {
+	switch req.Method {
+	case "POST", "PUT", "PATCH", "DELETE":
+	default:
+		return false
+	}
+	path, _, _ := strings.Cut(req.Path, "?")
+	category, _, _ := strings.Cut(strings.TrimPrefix(path, "/control/v1/"), "/")
+	switch category {
+	case "services", "service-order", "service-packages", "builtin-tools", "policies", "pricing", "access-tokens", "privacy":
+		return true
+	}
+	return false
 }
 
 // Raw returns the raw content service.
@@ -347,10 +381,16 @@ func (h *Host) Start() {
 	ctx, stop := context.WithCancel(shell.Context())
 	h.stop = stop
 	go h.pollObservers(ctx)
-	if values.CoreAutoStart && ctx.Err() == nil {
+	if (values.CoreAutoStart || h.verifyUpdate != nil) && ctx.Err() == nil {
 		// The start may wait on a keychain prompt; keep it off the main
 		// thread.
 		go func() {
+			if h.verifyUpdate != nil && h.verifyUpdate(ctx) {
+				return
+			}
+			if !values.CoreAutoStart || ctx.Err() != nil {
+				return
+			}
 			if err := h.core.Start(); err != nil {
 				log.Printf("astrlink: unable to start astrlink-core: %v", err)
 			}

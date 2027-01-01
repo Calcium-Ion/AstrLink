@@ -1,11 +1,9 @@
-// Package remote stores one sealed sync package on an untrusted store and
-// holds the single write lock that keeps two devices from writing at once.
+// Package remote stores one sealed sync package on an untrusted store.
 //
-// Two transports are supported: WebDAV and an S3-compatible object store. Both
-// expose the same conditional writes, so the engine's compare-and-swap is
-// written once. The lock is one small object next to the package: it carries
-// the owner, an expiry, and a nonce, and every write to it uses a condition so
-// an expired holder cannot take it back.
+// All transports use conditional writes to prevent concurrent updates from
+// overwriting each other. WebDAV and S3 also store a lease object next to the
+// package. Connect mailboxes keep the lease local to the client and rely on
+// the relay's ETag precondition to arbitrate writes across devices.
 package remote
 
 import (

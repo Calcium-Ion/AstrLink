@@ -28,8 +28,11 @@ const (
 	MethodWindowDragRegions = "window.dragRegions"
 	MethodPluginAsset       = "plugin.asset"
 
-	EventWindowFocus   = "window:focus"
-	EventWindowResized = "window:resized"
+	EventWindowFocus        = "window:focus"
+	EventWindowResized      = "window:resized"
+	EventWindowUpdateProbe  = "window:update-probe"
+	EventWindowUpdateLock   = "window:update-lock"
+	EventWindowUpdateUnlock = "window:update-unlock"
 )
 
 const (
@@ -78,10 +81,13 @@ const (
 	WindowControlIsFocused      WindowControlAction = "isFocused"
 	WindowControlIsMaximized    WindowControlAction = "isMaximized"
 	WindowControlIsFullscreen   WindowControlAction = "isFullscreen"
+	WindowControlUpdateProbe    WindowControlAction = "updateProbe"
 )
 
 type WindowControlRequest struct {
 	Action string `json:"action"`
+	Probe  string `json:"probe,omitempty"`
+	Dirty  *bool  `json:"dirty,omitzero"`
 }
 
 type WindowControlResponse struct {

@@ -112,6 +112,16 @@ func (handler *Handler) authenticatedBy(next http.HandlerFunc, required func(*ht
 			)
 			return
 		}
+		// Keep control writes, including approvals, admitted through their
+		// final response. The host must still be able to stop and release.
+		if !isSafeMethod(request.Method) && request.URL.Path != ShutdownPath &&
+			request.URL.Path != DrainLeasePath && request.URL.Path != ReleaseDrainLeasePath {
+			if !handler.admission.Begin() {
+				writeDraining(writer)
+				return
+			}
+			defer handler.admission.End()
+		}
 		next(writer, request.WithContext(contextWithRole(request.Context(), role)))
 	}
 }
@@ -126,4 +136,12 @@ func contextWithRole(ctx context.Context, role Role) context.Context {
 func requestRole(request *http.Request) Role {
 	role, _ := request.Context().Value(roleContextKey{}).(Role)
 	return role
+}
+
+func writeDraining(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "5")
+	writeJSON(w, http.StatusServiceUnavailable, errorEnvelope{
+		Error:     controlError{Code: "gateway_draining", Message: "gateway update in progress", Retryable: true, Details: []errorDetail{}},
+		RequestID: newRequestID(),
+	})
 }

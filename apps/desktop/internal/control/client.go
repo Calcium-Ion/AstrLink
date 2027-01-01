@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"strings"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/QuantumNous/astrlink/core/contract"
@@ -239,9 +241,12 @@ func (c *Client) GetJSON(ctx context.Context, baseURL, path string, out any) err
 	return nil
 }
 
+// ErrDrainLeaseLost is a definitive refusal. Core has not started shutdown.
+var ErrDrainLeaseLost = errors.New("Core refused an expired or superseded drain lease")
+
 // Shutdown asks Core to stop gracefully. Core accepts with 202 and exits on
-// its own.
-func (c *Client) Shutdown(ctx context.Context, baseURL, token string) error {
+// its own. For idle installs, Core must still hold the specified lease.
+func (c *Client) Shutdown(ctx context.Context, baseURL, token, leaseID string) error {
 	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(baseURL, "/")+"/control/v1/shutdown", nil)
@@ -249,12 +254,26 @@ func (c *Client) Shutdown(ctx context.Context, baseURL, token string) error {
 		return err
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
+	var sent atomic.Bool
+	if leaseID != "" {
+		request.Header.Set("If-Match", `"`+leaseID+`"`)
+		// A dial failure leaves the gateway untouched. Once headers have
+		// been written, a lost reply may hide an accepted shutdown.
+		trace := &httptrace.ClientTrace{WroteHeaders: func() { sent.Store(true) }}
+		request = request.WithContext(httptrace.WithClientTrace(ctx, trace))
+	}
 	response, err := c.http.Do(request)
 	if err != nil {
+		if sent.Load() {
+			return sendError(request.Method, request.URL.Path, err)
+		}
 		return err
 	}
 	defer response.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maxErrorBody))
+	if leaseID != "" && response.StatusCode == http.StatusPreconditionFailed {
+		return ErrDrainLeaseLost
+	}
 	if response.StatusCode != http.StatusAccepted {
 		return fmt.Errorf("returned %s", statusText(response.StatusCode))
 	}

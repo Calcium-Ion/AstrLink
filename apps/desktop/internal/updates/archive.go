@@ -50,40 +50,16 @@ func Arch() string {
 // pkexec can ask the user to authorize it; other packages a package
 // manager installed cannot.
 func InstallSupported() bool {
+	if detectContainer() {
+		return false
+	}
 	if debInstalled() {
 		return debInstallSupported()
 	}
 	if file, ok := appImageFile(); ok {
 		return writable(filepath.Dir(file))
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		return false
-	}
-	if real, err := realpath.Resolve(exe); err == nil {
-		exe = real
-	}
-	target := filepath.Dir(exe)
-	if runtime.GOOS == "darwin" {
-		target = filepath.Dir(filepath.Dir(target))
-		if !strings.HasSuffix(target, ".app") {
-			return false
-		}
-	}
-	if os.Getenv("APPIMAGE") != "" {
-		return false
-	}
-	return writable(filepath.Dir(target))
-}
-
-// writable reports whether the user can create files in dir.
-func writable(dir string) bool {
-	probe, err := os.MkdirTemp(dir, ".astrlink-update-")
-	if err != nil {
-		return false
-	}
-	os.Remove(probe)
-	return true
+	return probeExecutable("").Mode == Unattended
 }
 
 // ArchiveUpdater verifies and installs signed AstrLink update archives.

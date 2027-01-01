@@ -24,7 +24,7 @@ export function SetupSteps({
   return (
     <ol
       aria-label={label}
-      className="grid grid-cols-3 gap-1 @min-[720px]/workspace-surface:grid-cols-1 @min-[720px]/workspace-surface:gap-2"
+      className="grid auto-cols-fr grid-flow-col gap-1 @min-[720px]/workspace-surface:grid-flow-row @min-[720px]/workspace-surface:grid-cols-1 @min-[720px]/workspace-surface:gap-2"
     >
       {steps.map((step, index) => (
         <li key={step.title}>
@@ -63,7 +63,7 @@ export function SetupSteps({
                 ) : null}
               </span>
               {step.description && (
-                <span className="mt-1 hidden text-xs font-normal leading-relaxed text-muted-foreground @min-[720px]/workspace-surface:block">
+                <span className="mt-1 hidden text-xs font-normal leading-relaxed text-muted-foreground @min-[720px]/workspace-surface:[@media(min-height:760px)]:block">
                   {step.description}
                 </span>
               )}

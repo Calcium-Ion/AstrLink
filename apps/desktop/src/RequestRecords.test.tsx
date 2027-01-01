@@ -562,10 +562,12 @@ describe("RequestRecords", () => {
   });
 
   // These tests read the trace; the conversation default has its own test.
+  const onDirtyChange = vi.fn();
   const renderRecords = async (session = "session-1", services = [service]) => {
     await act(async () => {
       reactRoot.render(
         <RequestRecords
+          onDirtyChange={onDirtyChange}
           accessTokens={[]}
           accessTokensReady
           coreSessionKey={session}
@@ -6364,7 +6366,9 @@ describe("RequestRecords", () => {
     expect(agentSwitch.getAttribute("aria-checked")).toBe("true");
 
     await act(async () => agentSwitch.click());
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true);
     await act(async () => exactButton("保存", dialog).click());
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false);
     expect(bridgeMocks.updateAuditSettings).toHaveBeenCalledWith({
       agent_raw_access_enabled: false,
     });

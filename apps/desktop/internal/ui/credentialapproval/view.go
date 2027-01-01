@@ -25,21 +25,21 @@ type view struct {
 
 // Mount keeps the form alive across appearance changes. Changes to input
 // values update only their own controls, preserving focus while typing.
-func Mount(cx *core.Scope, request credentialbroker.BrokerApproval, review credentialbroker.Review, initial prefs.Preferences, bind func(func(prefs.Preferences))) core.Node {
+func Mount(cx *core.Scope, request credentialbroker.BrokerApproval, review credentialbroker.Review, initial prefs.Preferences, bind func(apply func(prefs.Preferences), fail func(error))) core.Node {
 	f := newForm(cx, request, review)
 	locale, theme := core.NewSignal(cx, initial.Locale), core.NewSignal(cx, initial.Theme)
 	if bind != nil {
 		bind(func(next prefs.Preferences) {
 			locale.Set(next.Locale)
 			theme.Set(next.Theme)
-		})
+		}, f.fail)
 	}
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		dark := theme.Get() == prefs.ThemeDark || theme.Get() != prefs.ThemeLight && cx.Env().Dark()
 		v := view{f, nativeui.Theme(dark), locale.Get()}
 		return nativeui.WindowScaffold(cx, nativeui.WindowScaffoldProps{
 			TestID: "credential.root", Label: prefs.T(v.locale, "host.window.credentialApproval"),
-			Palette: v.p, Locale: v.locale, Body: v.body(cx), Footer: v.footer(cx),
+			Palette: v.p, Locale: v.locale, Header: v.remoteHeader(cx), Body: v.body(cx), Footer: v.footer(cx),
 		})
 	})
 }
@@ -56,8 +56,35 @@ func (v view) hint(s string) core.Text {
 	return core.Text{Content: s, Style: core.Style{FontSize: v.p.Font.XS, Color: v.p.Secondary, LineHeightMultiple: 1.35}}
 }
 
+// Keep the manifest identity outside the scrollable, peer-authored content.
+func (v view) remoteHeader(cx *core.Scope) core.Node {
+	r := v.request
+	if r.RemoteDeviceName == "" {
+		return nil
+	}
+	role := prefs.T(v.locale, "connect.role."+r.RemoteDeviceRole)
+	body := v.t("remoteWarning")
+	if fp := r.RemoteFingerprint; fp != "" {
+		// Two complete groups from IdentityPublicKey.Fingerprint.
+		short := fp[:min(len(fp), 17)]
+		body = v.t("remoteFingerprint", "fingerprint", short) + "\n" + body
+	}
+	return nativeui.RiskCallout(cx, v.p, nativeui.RiskCalloutProps{
+		TestID: "credential.remote", Compact: true,
+		Title: v.t("remoteBanner", "role", role, "device", r.RemoteDeviceName),
+		Body:  body, Tone: nativeui.ToneWarning,
+	})
+}
+
+func (v view) entryHint() string {
+	if v.request.RemoteDeviceName != "" {
+		return v.t("remoteManualEntry")
+	}
+	return v.t("enter")
+}
+
 func (v view) heading() string {
-	if v.request.Input.IsSudo() {
+	if v.command.IsSudo() {
 		if v.request.Agent != "" {
 			return v.request.Agent + " · " + v.t("sudoRequest")
 		}
@@ -68,6 +95,12 @@ func (v view) heading() string {
 			return v.t("terminalRequest")
 		}
 		return v.t("agentTerminal", "agent", v.request.Agent)
+	}
+	if v.request.RemoteDeviceName != "" {
+		if v.request.Agent != "" {
+			return v.t("agentRequest", "agent", v.request.Agent)
+		}
+		return prefs.T(v.locale, "host.window.credentialApproval")
 	}
 	if v.request.IsProcess() {
 		if v.request.Agent == "" {
@@ -122,6 +155,9 @@ func (v view) reusePathAndKey() (string, string) {
 }
 
 func (v view) splitSources() (providers []string, managers []string) {
+	if v.request.RemoteDeviceName != "" {
+		return []string{"manual"}, nil
+	}
 	for _, name := range v.request.Sources {
 		switch name {
 		case "manual", "onepassword", "keychain":
@@ -134,12 +170,16 @@ func (v view) splitSources() (providers []string, managers []string) {
 }
 
 func (v view) isRoutineAPIGet() bool {
-	return v.request.Input == nil && (v.request.Method == "" || v.request.Method == "GET")
+	return v.command == nil && (v.request.Method == "" || v.request.Method == "GET")
 }
 
 func (v view) commandDetails(cx *core.Scope) core.Group {
 	r, p := v.request, v.p
 	entry, resolved, linked := strings.Cut(r.Host, " → ")
+	if r.RemoteCommand != nil {
+		entry, resolved = r.RemoteCommand.Program, r.Host
+		linked = entry != resolved
+	}
 	program := v.text(entry)
 	program.TestID, program.Style.FontWeight, program.Selectable = "credential.program", core.FontWeightSemibold, core.SelectableOn
 	info := core.Group{nativeui.Divider(p), v.hint(v.t("program")), program}
@@ -148,7 +188,7 @@ func (v view) commandDetails(cx *core.Scope) core.Group {
 		actual.TestID, actual.Selectable = "credential.resolved", core.SelectableOn
 		info = append(info, actual)
 	}
-	if args := r.Input.PreviewArguments(); len(args) != 0 {
+	if args := v.command.Arguments; len(args) != 0 {
 		line := v.text("")
 		line.TestID, line.Selectable = "credential.args", core.SelectableOn
 		for i, arg := range args {
@@ -163,7 +203,7 @@ func (v view) commandDetails(cx *core.Scope) core.Group {
 		}
 		info = append(info, v.hint(v.t("arguments")), line)
 	}
-	if ids := r.Input.StdinIDs(); len(ids) > 0 {
+	if ids := v.command.StdinIDs; len(ids) > 0 {
 		line := v.text("")
 		line.TestID, line.Selectable = "credential.stdin", core.SelectableOn
 		for i, id := range ids {
@@ -174,17 +214,17 @@ func (v view) commandDetails(cx *core.Scope) core.Group {
 		}
 		info = append(info, line)
 	}
-	if prompt := r.Input.Prompt; prompt != nil && !r.Input.IsSudo() {
+	if prompt := v.command.Prompt; prompt != nil && (r.RemoteCommand != nil || !v.command.IsSudo()) {
 		line := v.text("")
 		line.TestID, line.Selectable = "credential.prompt", core.SelectableOn
 		line.Spans = []core.Span{{Content: strconv.Quote(prompt.Match) + "  →  "}, nativeui.Mark(p, "{"+prompt.Field+"}")}
 		title := v.t("promptMatch")
-		if n := len(r.Input.Prompts); n > 1 {
-			title = v.t("promptStep", "current", strconv.Itoa(r.Input.Destinations[0].Position), "total", strconv.Itoa(n))
+		if n := v.command.PromptCount; n > 1 {
+			title = v.t("promptStep", "current", strconv.Itoa(v.command.Destinations[0].Position), "total", strconv.Itoa(n))
 		}
 		info = append(info, v.hint(title), line)
 	}
-	if r.Input.FilteredOutput {
+	if r.OffersFilteredOutput() {
 		info = append(info, nativeui.CheckboxRow(cx, p, nativeui.CheckboxRowProps{
 			TestID: "credential.output", Title: v.t("filteredOutput"), Description: v.t("filteredOutputHint"),
 			Checked: v.filteredOutput.Get, OnChange: v.filteredOutput.Set, Disabled: v.busy.Get,
@@ -278,11 +318,15 @@ func (v view) callerHeader(cx *core.Scope) core.Node {
 		row.Children = append(row.Children, timer)
 	}
 
+	warning := v.t("warning")
+	if r.RemoteDeviceName != "" {
+		warning = v.t("remoteWarning")
+	}
 	help := nativeui.HelpPopover(cx, p, nativeui.HelpPopoverProps{
 		TestID: "credential.help", Label: v.t("helpLabel"),
 		Content: []core.Node{
 			core.Text{Content: v.t("helpLabel"), Style: core.Style{FontSize: p.Font.XS, FontWeight: core.FontWeightSemibold, Color: p.Foreground}},
-			v.hint(v.t("warning")),
+			v.hint(warning),
 		},
 	})
 	row.Children = append(row.Children, help)
@@ -315,17 +359,24 @@ func (v view) requestDetails(cx *core.Scope) core.Group {
 	r, p := v.request, v.p
 	nodes := core.Group{v.callerHeader(cx)}
 
-	if r.Input != nil {
-		topChildren := core.Group{nativeui.Badge(p, v.t(r.Input.Kind)+" · "+r.Resource, nativeui.ToneNeutral)}
+	if v.command != nil {
+		kind := v.t(v.command.Kind)
+		if r.RemoteCommand != nil && !r.IsTerminal() {
+			kind = v.t("program")
+		}
+		topChildren := core.Group{nativeui.Badge(p, kind+" · "+r.Resource, nativeui.ToneNeutral)}
 		warning := "placeholderWarning"
 		if r.IsProcess() {
 			topChildren = append(topChildren, v.commandDetails(cx)...)
 			warning = "processWarning"
 			if r.IsTerminal() {
 				warning = "terminalWarning"
-				if r.Input.IsSudo() {
+				if v.command.IsSudo() {
 					warning = "sudoWarning"
-				} else if r.Input.Prompt != nil {
+					if r.RemoteDeviceName != "" {
+						warning = "remoteSudoWarning"
+					}
+				} else if v.command.Prompt != nil {
 					warning = "promptWarning"
 				}
 			}
@@ -342,7 +393,7 @@ func (v view) requestDetails(cx *core.Scope) core.Group {
 			},
 		}
 		return append(nodes, card, nativeui.RiskCallout(cx, p, nativeui.RiskCalloutProps{
-			TestID: "credential.warning", Icon: lucide.TriangleAlert, Body: v.t(warning), Tone: nativeui.ToneDanger,
+			TestID: "credential.warning", Icon: lucide.TriangleAlert, Body: v.t(warning, "device", r.RemoteDeviceName), Tone: nativeui.ToneDanger,
 		}))
 	}
 
@@ -352,7 +403,7 @@ func (v view) requestDetails(cx *core.Scope) core.Group {
 	if method == "" {
 		method = "GET"
 	}
-	if method == "GET" && r.Agent == "" {
+	if method == "GET" && r.Agent == "" && r.RemoteDeviceName == "" {
 		nodes = append(nodes, nativeui.RiskCallout(cx, p, nativeui.RiskCalloutProps{
 			TestID: "credential.unknownAgent", Icon: lucide.TriangleAlert,
 			Body: v.t("unknownCallerWarning"), Tone: nativeui.ToneDanger,
@@ -446,11 +497,19 @@ func (v view) body(cx *core.Scope) core.Node {
 	hasOnePasswordCLI := slices.Contains(providers, "onepassword")
 
 	body := v.requestDetails(cx)
-	if r.SwitchAccount && r.Session != "" {
+	if r.SwitchAccount && (r.Session != "" || r.RemoteDeviceName != "") {
+		warning := v.t("switchAccount")
+		if r.RemoteDeviceName != "" {
+			warning = v.t("remoteSwitchAccount", "device", r.RemoteDeviceName)
+		}
 		body = append(body, nativeui.RiskCallout(cx, p, nativeui.RiskCalloutProps{
 			TestID: "credential.switchAccount", Icon: lucide.TriangleAlert,
-			Body: v.t("switchAccount"), Tone: nativeui.ToneWarning,
+			Body: warning, Tone: nativeui.ToneWarning,
 		}))
+	}
+
+	if r.RemoteDeviceName != "" {
+		body = append(body, v.hint(v.t("remoteManualEntry")))
 	}
 
 	// Primary authentication credential comes first so the main entry matches
@@ -466,6 +525,9 @@ func (v view) body(cx *core.Scope) core.Node {
 			TestID: "credential.trust", Title: v.t("trustProgram"),
 			Checked: v.trustProgram.Get, Disabled: v.busy.Get, OnChange: v.trustProgram.Set,
 		}))
+	}
+	if r.RemoteDeviceName != "" {
+		body = append(body, v.hint(v.t("remotePledge", "device", r.RemoteDeviceName)))
 	}
 	return body
 }
@@ -513,7 +575,7 @@ func (v view) authSection(cx *core.Scope, providers, managers []string, hasOnePa
 			OnChange: func(s string) {
 				if !v.busy.Get() {
 					v.username.Set(s)
-					if v.errorKey.Get() == "errors.invalid_input" {
+					if v.errorKey.Get() == "errors.invalid_input" || v.errorKey.Get() == "remoteAnswerTooLarge" {
 						v.errorKey.Set("")
 					}
 				}
@@ -564,13 +626,13 @@ func (v view) manualSecretSection(cx *core.Scope, switcher core.Node, managers [
 		head.Children = append(head.Children, switcher)
 	}
 	input := nativeui.PasswordInput(cx, v.p, nativeui.PasswordInputProps{
-		Ref: v.secretRef, TestID: "credential.secret", Label: label, Placeholder: v.t("enter"),
+		Ref: v.secretRef, TestID: "credential.secret", Label: label, Placeholder: v.entryHint(),
 		Value: v.secret.Get, Disabled: v.busy.Get,
 		Invalid: func() bool { return v.secretIssue() != credentialbroker.IssueNone },
 		OnChange: func(s string) {
 			if !v.busy.Get() {
 				v.secret.Set(s)
-				if v.errorKey.Get() == "errors.invalid_input" {
+				if v.errorKey.Get() == "errors.invalid_input" || v.errorKey.Get() == "remoteAnswerTooLarge" {
 					v.errorKey.Set("")
 				}
 			}
@@ -833,8 +895,8 @@ func (v view) fieldsSection(cx *core.Scope, managers []string, hasOnePasswordCLI
 		if i < len(r.BodyPaths) && r.BodyPaths[i] != "" {
 			delivery = "JSON · " + r.BodyPaths[i]
 		}
-		if r.Input != nil {
-			dest := r.Input.Destinations[i]
+		if v.command != nil {
+			dest := v.command.Destinations[i]
 			delivery = v.t("toPlaceholder")
 			switch dest.Kind {
 			case agentinput.Argument:
@@ -843,10 +905,10 @@ func (v view) fieldsSection(cx *core.Scope, managers []string, hasOnePasswordCLI
 				delivery = v.t("toStdin", "position", strconv.Itoa(dest.Position))
 			case agentinput.Prompt:
 				delivery = v.t("toPrompt")
-				if r.Input.IsSudo() {
+				if v.command.IsSudo() {
 					field.Label = v.t("password")
 				}
-				if r.Input.Prompt.Via == agentinput.Askpass {
+				if v.command.Prompt.Via == agentinput.Askpass {
 					delivery = v.t("toAskpass")
 				}
 			}
@@ -854,9 +916,13 @@ func (v view) fieldsSection(cx *core.Scope, managers []string, hasOnePasswordCLI
 				delivery = field.ID + " · " + delivery
 			}
 		}
-		if field.Placeholder != "" {
+		if r.IsProtected(i) {
+			source := v.t("protectedSource")
+			if r.RemoteDeviceName != "" {
+				source = v.t("remoteProtectedSource", "device", r.RemoteDeviceName)
+			}
 			group = append(group, nativeui.DetailCard(p, "credential.protected."+strconv.Itoa(i),
-				v.text(field.Label), v.destination(field, delivery), v.hint(v.t("protectedSource"))))
+				v.text(field.Label), v.destination(field, delivery), v.hint(source)))
 			continue
 		}
 		group = append(group, v.fieldInput(cx, i, field, delivery))
@@ -878,7 +944,7 @@ func (v view) fieldInput(cx *core.Scope, index int, field credentialbroker.Input
 	change := func(s string) {
 		if !v.busy.Get() {
 			value.Set(s)
-			if v.errorKey.Get() == "errors.invalid_input" {
+			if v.errorKey.Get() == "errors.invalid_input" || v.errorKey.Get() == "remoteAnswerTooLarge" {
 				v.errorKey.Set("")
 			}
 		}
@@ -903,7 +969,7 @@ func (v view) fieldInput(cx *core.Scope, index int, field credentialbroker.Input
 		})
 	case "secret":
 		control = nativeui.PasswordInput(cx, v.p, nativeui.PasswordInputProps{
-			Ref: ref, TestID: id, Label: field.Label, Placeholder: v.t("enter"),
+			Ref: ref, TestID: id, Label: field.Label, Placeholder: v.entryHint(),
 			Value: value.Get, OnChange: change, OnSubmit: advance, Disabled: v.busy.Get, Invalid: invalid,
 			Revealable: true, RevealTestID: id + ".reveal",
 			RevealLabel: v.t("showValue"), HideLabel: v.t("hideValue"),
@@ -1031,7 +1097,7 @@ func (v view) footer(cx *core.Scope) core.Node {
 	r, p := v.request, v.p
 	var rows core.Group
 
-	if r.Session != "" && r.Method == "" {
+	if v.canRemember() {
 		path, key := v.reusePathAndKey()
 		scopeDesc := v.t(key, "path", path)
 		scopeBadge := core.View{
@@ -1154,7 +1220,7 @@ func (v view) footer(cx *core.Scope) core.Node {
 				return v.t("sendOnce", "method", r.Method)
 			}
 			if r.IsTerminal() {
-				if r.Input.Prompt != nil {
+				if v.command.Prompt != nil {
 					return v.t("fillOnce")
 				}
 				return v.t("fillAndRun")
@@ -1179,6 +1245,17 @@ func (v view) footer(cx *core.Scope) core.Node {
 	actions := core.View{
 		Style:    core.Style{Direction: core.Row, Gap: 8, FlexShrink: core.Shrink(0)},
 		Children: []core.Node{deny, allow},
+	}
+	if r.RemoteDeviceName != "" {
+		dismiss := nativeui.ActionButton(cx, p, nativeui.ActionButtonProps{
+			TestID: "credential.dismiss", Label: v.t("remoteDismiss"), Variant: nativeui.Outline,
+			OnPress: v.dismiss,
+		})
+		dismiss.Disabled = v.busy.Get
+		actions.Style.JustifyContent = core.JustifyEnd
+		actions.Style.Wrap = core.Wrap
+		actions.Children = []core.Node{dismiss, deny, allow}
+		return append(rows, actions)
 	}
 	rows = append(rows, core.View{
 		Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10, MinWidth: core.Pt(0)},

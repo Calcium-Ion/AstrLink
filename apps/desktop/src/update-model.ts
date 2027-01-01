@@ -2,6 +2,7 @@ export type UpdateChannel = "stable" | "preview";
 export interface UpdatePreferences {
   auto_check: boolean;
   auto_download: boolean;
+  idle_auto_update?: boolean;
   channel: UpdateChannel;
   official_mirror: boolean;
 }
@@ -37,6 +38,10 @@ export interface UpdateSnapshot {
   platform: string;
   arch: string;
   install_supported: boolean;
+  install_capability?: {
+    mode: "unattended" | "local_auth_required" | "manual_only";
+    reason: string;
+  };
   configured: boolean;
   development: boolean;
   preferences: UpdatePreferences;
@@ -59,8 +64,11 @@ function object(value: unknown): Record<string, unknown> {
 export function parseUpdatePreferences(value: unknown): UpdatePreferences {
   const v = object(value);
   if (
-    Object.keys(v).sort().join() !==
-      "auto_check,auto_download,channel,official_mirror" ||
+    Object.keys(v)
+      .filter((key) => key !== "idle_auto_update")
+      .sort()
+      .join() !== "auto_check,auto_download,channel,official_mirror" ||
+    ("idle_auto_update" in v && typeof v.idle_auto_update !== "boolean") ||
     typeof v.auto_check !== "boolean" ||
     typeof v.auto_download !== "boolean" ||
     !["stable", "preview"].includes(String(v.channel)) ||
@@ -90,6 +98,19 @@ export function parseUpdateHistory(value: unknown): UpdateRelease[] {
 }
 export function parseUpdateSnapshot(value: unknown): UpdateSnapshot {
   const v = object(value);
+  if (v.install_capability !== undefined) {
+    const capability = object(v.install_capability);
+    if (
+      Object.keys(capability).sort().join() !== "mode,reason" ||
+      typeof capability.mode !== "string" ||
+      !["unattended", "local_auth_required", "manual_only"].includes(
+        String(capability.mode),
+      ) ||
+      typeof capability.reason !== "string" ||
+      capability.reason.trim() === ""
+    )
+      throw new Error("Invalid install capability");
+  }
   if (!UPDATE_PHASES.includes(v.phase as UpdatePhase))
     throw new Error("Invalid update phase");
   for (const key of ["current_version", "platform", "arch"])

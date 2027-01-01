@@ -30,8 +30,32 @@ describe("update IPC", () => {
   it("accepts browser snapshots and optional download lengths", () => {
     const value = browserUpdateSnapshot();
     expect(parseUpdateSnapshot(value)).toEqual(value);
+    expect(() =>
+      parseUpdateSnapshot({
+        ...value,
+        install_capability: { ...value.install_capability, unexpected: true },
+      }),
+    ).toThrow();
     expect(updateBusy({ ...value, phase: "downloading" })).toBe(true);
     expect(updateBusy({ ...value, phase: "ready" })).toBe(false);
+  });
+  it("preserves the idle policy and install capability in desktop snapshots", () => {
+    const base = browserUpdateSnapshot();
+    const value = {
+      ...base,
+      preferences: { ...base.preferences, idle_auto_update: true },
+      install_capability: { mode: "unattended", reason: "app_bundle" },
+    };
+    expect(parseUpdateSnapshot(value)).toEqual(value);
+    expect(() =>
+      parseUpdatePreferences({ ...value.preferences, idle_auto_update: "yes" }),
+    ).toThrow();
+    expect(() =>
+      parseUpdatePreferences({ ...value.preferences, unexpected: true }),
+    ).toThrow();
+    expect(() =>
+      parseUpdateSnapshot({ ...value, install_capability: { mode: "auto" } }),
+    ).toThrow();
   });
   it("rejects malformed states, preferences and external release URLs", () => {
     for (const patch of [

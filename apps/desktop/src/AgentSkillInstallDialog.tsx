@@ -12,14 +12,13 @@ import { Label } from "@/components/ui/label";
 import { getAgentDebugStatus, installAgentDebug } from "./bridge";
 import {
   SKILL_IDS,
-  debugSkills,
-  installableSkills,
-  missingParts,
+  missingDebugParts,
   toolKey,
   toolRows,
   type AgentInstallStatus,
   type AgentSkillId,
   type AgentToolTarget,
+  type InstallSelection,
 } from "./agent-install-model";
 import {
   catalogClientName,
@@ -29,12 +28,19 @@ import {
 } from "./client-catalog";
 import { i18n, useT } from "./i18n";
 import { notify } from "./notify";
-import { skillUpdateLabel, type UpdateGroup } from "./skill-updates";
+import {
+  selectionApplied,
+  skillUpdateLabel,
+  type UpdateGroup,
+} from "./skill-updates";
 
-export interface InstallSelection {
-  skills: AgentSkillId[];
-  tools: AgentToolTarget[];
+export function selectionInstalledMessage({ skills, tools }: InstallSelection) {
+  return i18n.t("onboarding.selectionInstalled", {
+    count: tools.length,
+    skills: i18n.t("onboarding.selectedSkills", { count: skills.length }),
+  });
 }
+
 function titleFor(skill?: AgentSkillId) {
   if (skill === "astrlink-private-input")
     return i18n.t("broker.install", {
@@ -53,64 +59,100 @@ export function QuickSkillInstall({
   skill,
   onClose,
   onStatus,
+  onInstalled,
 }: {
-  skill: AgentSkillId;
+  skill: AgentSkillId | "all";
   onClose: () => void;
   onStatus: (status: AgentInstallStatus, seen: boolean) => void;
+  onInstalled?: (selection: InstallSelection) => void;
 }) {
   const t = useT();
   const [status, setStatus] = useState<AgentInstallStatus | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [detection, setDetection] = useState<"checking" | "failed" | "ready">(
+    "checking",
+  );
   const [attempt, setAttempt] = useState(0);
+  const [installing, setInstalling] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const single = skill === "all" ? undefined : skill;
   useEffect(() => {
     let active = true;
     void getAgentDebugStatus().then(
       (next) => {
-        if (active) setStatus(next);
+        if (!active) return;
+        setStatus(next);
+        setDetection("ready");
+        if (!single) onStatus(next, false);
       },
       () => {
-        if (active) setFailed(true);
+        if (active) setDetection("failed");
       },
     );
     return () => {
       active = false;
     };
-  }, [attempt]);
-  const install = async ({ skills, tools }: InstallSelection) => {
-    onClose();
+  }, [attempt, onStatus, single]);
+  const retry = () => {
+    setError(null);
+    setDetection("checking");
+    setAttempt((n) => n + 1);
+  };
+  const install = async (selection: InstallSelection) => {
+    const { skills, tools } = selection;
+    // Single-skill shortcuts run in the background. The guide stays open
+    // until the selected skills are verified, so a failed install is retryable.
+    if (single) onClose();
+    else {
+      setInstalling(true);
+      setError(null);
+    }
     try {
       await installAgentDebug(skills, tools);
-      notify.success(i18n.t("agentDebug.notifyInstalled"));
+      if (single) notify.success(t("agentDebug.notifyInstalled"));
+      const next = await getAgentDebugStatus();
+      onStatus(next, false);
+      if (single) return;
+      // A successful write can still leave a locally edited copy in place.
+      if (!selectionApplied(next, selection)) {
+        setStatus(next);
+        setError(t("agentDebug.skillsIncomplete"));
+        return;
+      }
+      onInstalled?.(selection);
+      onClose();
+      notify.success(selectionInstalledMessage(selection));
     } catch (error) {
-      notify.error(
-        error instanceof Error ? error.message : i18n.t("agentDebug.failed"),
-      );
-      return;
+      const message =
+        error instanceof Error ? error.message : t("agentDebug.failed");
+      if (single) notify.error(message);
+      else setError(message);
+    } finally {
+      if (!single) setInstalling(false);
     }
-    void getAgentDebugStatus().then(
-      (next) => onStatus(next, false),
-      () => notify.error(i18n.t("agentDebug.failed")),
-    );
   };
+  const failed = detection === "failed";
   if (!status)
     return (
       <ConfirmDialog
         open
-        title={titleFor(skill)}
-        description={failed ? t("agentDebug.failed") : t("common.checking")}
+        title={titleFor(single)}
+        description={
+          failed ? t("agentDebug.detectionFailed") : t("agentDebug.statusHint")
+        }
         onCancel={onClose}
         confirmLabel={failed ? t("common.retry") : t("common.checking")}
         confirmDisabled={!failed}
-        onConfirm={() => {
-          setFailed(false);
-          setAttempt((n) => n + 1);
-        }}
+        onConfirm={retry}
       />
     );
   return (
     <AgentSkillInstallDialog
       status={status}
-      skill={skill}
+      skill={single}
+      installing={installing}
+      error={failed ? t("agentDebug.detectionFailed") : error}
+      detection={detection}
+      onRefresh={retry}
       onCancel={onClose}
       onInstall={(selection) => void install(selection)}
     />
@@ -140,18 +182,26 @@ export function AgentSkillInstallDialog({
   status,
   update,
   skill = update?.id,
+  installing = false,
+  detection = "ready",
+  error,
+  onRefresh,
   onInstall,
   onCancel,
 }: {
   status: AgentInstallStatus;
   skill?: AgentSkillId;
   update?: UpdateGroup;
+  installing?: boolean;
+  detection?: "checking" | "failed" | "ready";
+  error?: string | null;
+  onRefresh?: () => void;
   onInstall: (selection: InstallSelection) => void;
   onCancel: () => void;
 }) {
   const t = useT();
   const [skills, setSkills] = useState<AgentSkillId[]>(() =>
-    skill ? [skill] : [...debugSkills],
+    skill ? [skill] : [...SKILL_IDS],
   );
   const toolAt = (row: AgentToolTarget) =>
     status.tools.find((tool) => toolKey(tool) === toolKey(row));
@@ -177,20 +227,20 @@ export function AgentSkillInstallDialog({
       (skills.includes("astrlink-debug") &&
         tools.some(
           (tool) =>
-            tool &&
-            missingParts(tool).some(
-              (part) => part === "guard" || part === "cliAccess",
-            ),
+            tool && missingDebugParts(tool, status.cli_binary).length > 0,
         ))
     )
       return "partial";
     return "installed";
   };
-  const [selected, setSelected] = useState(() =>
+  // Keep manual choices on recheck, even when the installer is opened
+  // before the first agent is detected.
+  const [chosen, setSelected] = useState<string[] | null>(null);
+  const selected =
+    chosen ??
     detected
       .filter((group) => groupStatus(group) !== "updates.modified")
-      .map(rowKey),
-  );
+      .map(rowKey);
   const picked = detected.filter((group) => selected.includes(rowKey(group)));
   const keys = new Set(picked.flat().map(toolKey));
   const tools = toolRows(status).filter((row) => keys.has(toolKey(row)));
@@ -237,12 +287,12 @@ export function AgentSkillInstallDialog({
           <Checkbox
             id={id}
             disabled={disabled}
-            checked={selected.includes(key)}
+            checked={!disabled && selected.includes(key)}
             onCheckedChange={(checked) =>
-              setSelected((prev) =>
+              setSelected(
                 checked === true
-                  ? [...prev, key]
-                  : prev.filter((item) => item !== key),
+                  ? [...selected, key]
+                  : selected.filter((item) => item !== key),
               )
             }
           />
@@ -280,7 +330,9 @@ export function AgentSkillInstallDialog({
       </DataRow>
     );
   };
-  const all = selected.length === detected.length;
+  const all = picked.length === detected.length;
+  const checking = detection === "checking";
+  const canInstall = skills.length > 0 && tools.length > 0;
 
   return (
     <ConfirmDialog
@@ -293,12 +345,26 @@ export function AgentSkillInstallDialog({
             })
           : titleFor(skill)
       }
-      confirmLabel={t(
-        updating ? "agentDebug.updates.confirm" : "agentDebug.installSelected",
-        { count: tools.length },
-      )}
-      confirmDisabled={!skills.length || !tools.length}
-      onCancel={onCancel}
+      confirmLabel={
+        canInstall
+          ? t(
+              updating
+                ? "agentDebug.updates.confirm"
+                : "agentDebug.installSelected",
+              { count: tools.length },
+            )
+          : t(updating ? "agentDebug.updates.update" : "agentDebug.install")
+      }
+      confirmDisabled={!canInstall || detection !== "ready"}
+      pendingLabel={
+        installing
+          ? t("agentDebug.installing")
+          : checking
+            ? t("common.checking")
+            : undefined
+      }
+      disabled={installing}
+      onCancel={() => !installing && onCancel()}
       onConfirm={() =>
         onInstall({
           skills: SKILL_IDS.filter((id) => skills.includes(id)),
@@ -306,7 +372,15 @@ export function AgentSkillInstallDialog({
         })
       }
       description={
-        <div className="grid min-w-0 gap-2.5">
+        <div className="grid min-w-0 gap-2.5" inert={installing || checking}>
+          {error && (
+            <FormMessage
+              tone="error"
+              className="sticky top-0 z-10 [overflow-wrap:anywhere]"
+            >
+              {error}
+            </FormMessage>
+          )}
           {skill ? (
             <p className="text-xs leading-relaxed text-text-secondary">
               {update && (
@@ -325,10 +399,13 @@ export function AgentSkillInstallDialog({
           ) : (
             <fieldset className="grid min-w-0 gap-1">
               <legend className="mb-1 text-xs font-medium text-foreground">
-                {t("agentDebug.selectSkills")}
+                {t("agentDebug.selectSkills", {
+                  count: skills.length,
+                  total: SKILL_IDS.length,
+                })}
               </legend>
               <Panel>
-                {installableSkills.map((id) => (
+                {SKILL_IDS.map((id) => (
                   <DataRow asChild key={id} className="gap-2 px-3 py-2">
                     <Label
                       className="cursor-pointer leading-snug text-foreground hover:bg-muted/50"
@@ -337,18 +414,21 @@ export function AgentSkillInstallDialog({
                       <Checkbox
                         id={`agent-skill-${id}`}
                         checked={skills.includes(id)}
-                        onCheckedChange={(checked) =>
+                        onCheckedChange={(checked) => {
+                          if (detected.length) setSelected(selected);
                           setSkills((prev) =>
                             checked === true
                               ? [...prev, id]
                               : prev.filter((item) => item !== id),
-                          )
-                        }
+                          );
+                        }}
                       />
                       <span className="grid min-w-0 flex-1 items-center gap-x-3 gap-y-0.5 sm:grid-cols-[9rem_minmax(0,1fr)]">
                         <span>{t(`agentDebug.skills.${id}.name`)}</span>
                         <span className="min-w-0 font-normal text-muted-foreground">
                           {t(`agentDebug.skills.${id}.scope`)}
+                          {id === "acp-delegate" &&
+                            " " + t("agentDebug.delegateApproval")}
                         </span>
                       </span>
                     </Label>
@@ -366,17 +446,38 @@ export function AgentSkillInstallDialog({
               <span className="text-xs font-medium text-foreground">
                 {t("agentDebug.selectTools")}
               </span>
-              {detected.length > 0 && (
-                <Button
-                  size="sm"
-                  type="button"
-                  variant="ghost"
-                  onClick={() => setSelected(all ? [] : detected.map(rowKey))}
-                >
-                  {t(all ? "agentDebug.selectNone" : "agentDebug.selectAll")}
-                </Button>
-              )}
+              <div className="flex items-center gap-1">
+                {detected.length > 0 && (
+                  <Button
+                    size="sm"
+                    type="button"
+                    variant="ghost"
+                    onClick={() => setSelected(all ? [] : detected.map(rowKey))}
+                  >
+                    {t(all ? "agentDebug.selectNone" : "agentDebug.selectAll")}
+                  </Button>
+                )}
+                {onRefresh && (
+                  <Button
+                    size="sm"
+                    type="button"
+                    variant="ghost"
+                    onClick={onRefresh}
+                  >
+                    {t("agentDebug.refresh")}
+                  </Button>
+                )}
+              </div>
             </div>
+            {onRefresh && status.wsl_unchecked.length > 0 && (
+              <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                {t("agentDebug.wslUnchecked", {
+                  names: status.wsl_unchecked.join(
+                    t("agentDebug.partsSeparator"),
+                  ),
+                })}
+              </p>
+            )}
             {detected.length ? (
               <Panel>{detected.map(renderGroup)}</Panel>
             ) : (
@@ -391,7 +492,7 @@ export function AgentSkillInstallDialog({
             (group) => groupStatus(group) === "updates.modified",
           ) && (
             <FormMessage tone="warning">
-              {t("agentDebug.overwriteWarning")}
+              {t("agentDebug.localEditsWarning")}
             </FormMessage>
           )}
           <div className="flex min-w-0 flex-wrap items-start justify-between gap-x-4 gap-y-2">
@@ -402,7 +503,13 @@ export function AgentSkillInstallDialog({
                 })}
               >
                 <Panel>{absent.map(renderGroup)}</Panel>
-                <p>{t("agentDebug.undetectedHint")}</p>
+                <p>
+                  {t(
+                    onRefresh
+                      ? "agentDebug.recheckHint"
+                      : "agentDebug.undetectedHint",
+                  )}
+                </p>
               </HelpDisclosure>
             )}
             {paths.length > 0 && (

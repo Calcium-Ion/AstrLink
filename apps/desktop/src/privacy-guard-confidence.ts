@@ -200,6 +200,7 @@ export function useGuardLowConfidenceDismissed(): readonly [
 export function useGuardLowConfidenceWarning(
   coreSessionKey: string | null,
   isReady: boolean,
+  connectSyncRefreshKey = 0,
 ) {
   const [dismissed, dismiss] = useGuardLowConfidenceDismissed();
   const [activeWarning, setActiveWarning] =
@@ -258,7 +259,7 @@ export function useGuardLowConfidenceWarning(
     return () => {
       cancelled = true;
     };
-  }, [coreSessionKey, dismissed, isReady]);
+  }, [coreSessionKey, dismissed, isReady, connectSyncRefreshKey]);
 
   return {
     warning: dismissed ? null : activeWarning,

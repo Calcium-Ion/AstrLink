@@ -228,9 +228,33 @@ func DiagnoseSecret(scheme, value string) InputIssue {
 	return IssueNone
 }
 
-// DiagnoseField validates one custom InputField value, respecting destination
-// rules when input is a declarative agentinput request.
+func validCommandSecret(value string) bool {
+	return len(value) > 0 && len(value) <= maxKeyBytes && utf8.ValidString(value) && !strings.ContainsAny(value, "\x00\r\n")
+}
+
+func (v BrokerApproval) destinationKind(index int) string {
+	if v.RemoteCommand != nil && index >= 0 && index < len(v.RemoteCommand.Destinations) {
+		return v.RemoteCommand.Destinations[index].Kind
+	}
+	if v.Input != nil && index >= 0 && index < len(v.Input.Destinations) {
+		return v.Input.Destinations[index].Kind
+	}
+	return ""
+}
+
+// DiagnoseField applies the same destination rules to local and remote input.
+func (v BrokerApproval) DiagnoseField(index int, value string) InputIssue {
+	if v.IsProtected(index) {
+		return IssueNone
+	}
+	return diagnoseField(v.destinationKind(index), v.Fields[index], value)
+}
+
 func DiagnoseField(input *agentinput.Request, index int, field InputField, value string) InputIssue {
+	return diagnoseField(BrokerApproval{Input: input}.destinationKind(index), field, value)
+}
+
+func diagnoseField(dest string, field InputField, value string) InputIssue {
 	if field.Placeholder != "" {
 		return IssueNone
 	}
@@ -243,8 +267,7 @@ func DiagnoseField(input *agentinput.Request, index int, field InputField, value
 		}
 		return IssueNone
 	}
-	if input != nil && index >= 0 && index < len(input.Destinations) {
-		dest := input.Destinations[index].Kind
+	if dest != "" {
 		if (dest == agentinput.Stdin || dest == agentinput.Prompt) && field.Type == "secret" {
 			// Single-line passwords preserve leading/trailing spaces.
 			if len(value) > maxKeyBytes {
@@ -253,7 +276,7 @@ func DiagnoseField(input *agentinput.Request, index int, field InputField, value
 			if strings.ContainsAny(value, "\r\n") {
 				return IssueWhitespace
 			}
-			if !utf8.ValidString(value) || strings.ContainsRune(value, '\x00') {
+			if !validCommandSecret(value) {
 				return IssueInvalidChars
 			}
 			return IssueNone
@@ -300,13 +323,18 @@ func CleanSecret(scheme, value string) string {
 
 // CleanFieldValue strips line breaks and, unless the destination preserves
 // password spaces, surrounding whitespace on explicit user action.
+func (v BrokerApproval) CleanFieldValue(index int, value string) string {
+	return cleanFieldValue(v.destinationKind(index), v.Fields[index], value)
+}
+
 func CleanFieldValue(input *agentinput.Request, index int, field InputField, value string) string {
+	return cleanFieldValue(BrokerApproval{Input: input}.destinationKind(index), field, value)
+}
+
+func cleanFieldValue(dest string, field InputField, value string) string {
 	cleaned := strings.NewReplacer("\r", "", "\n", "").Replace(value)
-	if input != nil && index >= 0 && index < len(input.Destinations) {
-		dest := input.Destinations[index].Kind
-		if (dest == agentinput.Stdin || dest == agentinput.Prompt) && field.Type == "secret" {
-			return cleaned
-		}
+	if (dest == agentinput.Stdin || dest == agentinput.Prompt) && field.Type == "secret" {
+		return cleaned
 	}
 	return strings.TrimSpace(cleaned)
 }
