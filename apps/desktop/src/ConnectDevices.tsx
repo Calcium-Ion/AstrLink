@@ -157,7 +157,7 @@ export function ConnectDevices({
 }) {
   const t = useT();
   const snapshot = useConnectSnapshot();
-  const { run, pending, operations, retryMode, retryRelay } =
+  const { run, clearActivities, pending, operations, retryMode, retryRelay } =
     useConnectActions();
   const [selectedMode, setSelectedMode] = useState<ConnectMode>("relay");
   const [relayDraft, setRelayDraft] = useState<string | null>();
@@ -328,7 +328,9 @@ export function ConnectDevices({
                   onClick={() => sync()}
                 >
                   <RefreshCw aria-hidden="true" />
-                  {t("connect.syncAll")}
+                  <span className="@max-[380px]/workspace-surface:sr-only">
+                    {t("connect.syncAll")}
+                  </span>
                 </Button>
               </span>
               <Button
@@ -418,7 +420,13 @@ export function ConnectDevices({
             value="activity"
             className="min-h-0 flex-1 overflow-hidden"
           >
-            <ConnectActivity items={snapshot.activities} />
+            <ConnectActivity
+              items={snapshot.activities}
+              onClear={clearActivities}
+              clearDisabled={
+                pending || snapshot.keystore_locked || !connectAvailable()
+              }
+            />
           </TabsContent>
         </Tabs>
       )}

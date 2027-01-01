@@ -1,5 +1,6 @@
 import { useRef, useState, useSyncExternalStore } from "react";
 import {
+  clearConnectActivities,
   enableConnect,
   updateConnectSettings,
   getConnectSnapshot,
@@ -154,7 +155,7 @@ export interface ConnectActions {
 export function useConnectActions() {
   const [pending, setPending] = useState(false);
   const inFlight = useRef(false);
-  const run: ConnectActions["run"] = async (command, feedback) => {
+  const execute: ConnectActions["run"] = async (command, feedback) => {
     if (inFlight.current) return false;
     inFlight.current = true;
     setPending(true);
@@ -166,18 +167,28 @@ export function useConnectActions() {
       if (feedback) notify.success(feedback);
       return true;
     } catch (error) {
-      notify.error(i18n.t(connectFailure(error)));
       // Enabling can fail because the keychain is locked. Read the safe flags
       // even when the mutation itself did not return a snapshot.
       if (ticket === revision) await refreshConnect();
-      return false;
+      throw error;
     } finally {
       setPending(false);
       inFlight.current = false;
     }
   };
+  const run: ConnectActions["run"] = async (command, feedback) => {
+    try {
+      return await execute(command, feedback);
+    } catch (error) {
+      notify.error(i18n.t(connectFailure(error)));
+      return false;
+    }
+  };
   return {
     run,
+    async clearActivities() {
+      await execute(clearConnectActivities);
+    },
     pending,
     operations,
     retryRelay: current?.keystore_locked ? attemptedRelay : undefined,

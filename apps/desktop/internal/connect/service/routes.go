@@ -261,6 +261,10 @@ func (c *Config) setTimingDefaults() {
 	if c.StatusInterval <= 0 {
 		c.StatusInterval = monitorInterval
 	}
+	if c.DirectKeepAlive <= 0 {
+		c.DirectKeepAlive = 25 * time.Second
+	}
+	c.DirectKeepAlive = min(c.DirectKeepAlive, c.StatusInterval)
 	if c.BoxPollInterval <= 0 {
 		c.BoxPollInterval = boxPollInterval
 	}
@@ -951,6 +955,7 @@ func (n *network) refreshInterfaces() {
 		n.run(func() { n.listen(l) })
 	}
 	if !slices.Equal(kept, previous) {
+		n.manager.ResetCooldown("")
 		n.mu.Lock()
 		n.listeners = kept
 		n.bindings = bounds

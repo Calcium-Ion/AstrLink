@@ -204,6 +204,9 @@ func (s *Service) markForget() error {
 // Keep the key until every local file is gone so a failed unlink leaves the
 // pending installation readable. Never recursively remove a host directory.
 func (s *Service) forget(ctx context.Context) error {
+	// Admission jobs outlive the network. Invalidate their claims under
+	// s.mu before the store can be detached, even if cleanup later fails.
+	clear(s.operations)
 	if s.cfg.Directory == "" {
 		if s.cfg.ResetStore == nil {
 			return connect.NotAllowed

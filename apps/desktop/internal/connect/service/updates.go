@@ -15,8 +15,22 @@ import (
 )
 
 type operation struct {
+	host   *store.Store
 	claim  store.ClaimID
-	status connect.OperationStatus
+	status connect.OperationStatus // guarded by Service.mu
+}
+
+// Keep the original store and claim together. A delayed admission or
+// completion must never look up its store in a replacement installation.
+func (n *network) trackOperation(id string, claim store.ClaimID) *operation {
+	n.Service.mu.Lock()
+	defer n.Service.mu.Unlock()
+	op := n.operations[id]
+	if op == nil || op.host != n.host || op.claim != claim {
+		op = &operation{host: n.host, claim: claim, status: connect.OperationPending}
+		n.operations[id] = op
+	}
+	return op
 }
 
 func version(v string) string    { return "v" + strings.TrimPrefix(v, "v") }
@@ -60,26 +74,20 @@ func (n *network) update(ctx context.Context, s *crypto.Session, req any) (any, 
 				st = connect.OperationCanceled
 			}
 			if status == store.Pending {
-				n.Service.mu.Lock()
-				op := n.operations[id]
-				op.claim = claim
-				n.operations[id] = op
-				n.Service.mu.Unlock()
-				if op.status.Valid() {
-					st = op.status
-				}
+				op := n.trackOperation(id, claim)
+				n.Service.mu.RLock()
+				st = op.status
+				n.Service.mu.RUnlock()
 			}
 			return connect.UpdateStartResponse{OperationID: id, Status: st}, nil
 		}
-		n.Service.mu.Lock()
-		n.operations[id] = operation{claim, connect.OperationPending}
-		n.Service.mu.Unlock()
+		op := n.trackOperation(id, claim)
 		// Admission can involve a release lookup. A disconnected stream may
 		// leave without delaying a transport reload or canceling the claimed job.
 		req := *v
 		done := make(chan answer, 1)
 		n.jobs.Go(func() {
-			value, err := n.startUpdate(req, claim)
+			value, err := n.startUpdate(req, op)
 			n.updateMu.Unlock()
 			done <- answer{value, err}
 		})
@@ -90,7 +98,8 @@ func (n *network) update(ctx context.Context, s *crypto.Session, req any) (any, 
 			return nil, ctx.Err()
 		}
 	case *connect.UpdateStatusRequest:
-		durable, found := n.recoverOperation(ctx, v.OperationID)
+		durable, op := n.recoverOperation(ctx, v.OperationID)
+		found := durable != ""
 		if found && durable != connect.OperationPending {
 			return connect.UpdateStatusResponse{OperationID: v.OperationID, Status: durable}, nil
 		}
@@ -104,11 +113,11 @@ func (n *network) update(ctx context.Context, s *crypto.Session, req any) (any, 
 		if err != nil || r.OperationID != v.OperationID || r.Validate() != nil {
 			return nil, connect.NotAllowed
 		}
-		n.finishUpdate(r.OperationID, r.Status)
+		n.finishUpdate(r.OperationID, op, r.Status)
 		return r, nil
 	case *connect.UpdateCancelRequest:
-		status, found := n.recoverOperation(ctx, v.OperationID)
-		if !found {
+		status, op := n.recoverOperation(ctx, v.OperationID)
+		if status == "" {
 			id, err := store.ParseOperationID(v.OperationID)
 			if err != nil {
 				return nil, err
@@ -128,13 +137,13 @@ func (n *network) update(ctx context.Context, s *crypto.Session, req any) (any, 
 		if err != nil || r.OperationID != v.OperationID || r.Validate() != nil {
 			return nil, connect.NotAllowed
 		}
-		n.finishUpdate(r.OperationID, r.Status)
+		n.finishUpdate(r.OperationID, op, r.Status)
 		return r, nil
 	}
 	return nil, connect.InvalidFrame
 }
 
-func (n *network) startUpdate(req connect.UpdateStartRequest, claim store.ClaimID) (any, error) {
+func (n *network) startUpdate(req connect.UpdateStartRequest, op *operation) (any, error) {
 	id := req.OperationID
 	u := n.cfg.Updater
 	// A successful start belongs to the host lifetime, independent of the
@@ -148,54 +157,60 @@ func (n *network) startUpdate(req connect.UpdateStartRequest, claim store.ClaimI
 				n.updateMu.Lock()
 				defer n.updateMu.Unlock()
 				if latest, e := a.Status(id); e == nil {
-					n.finishUpdate(id, latest.Status)
+					n.finishUpdate(id, op, latest.Status)
 				}
 			})
 		})
 	} else {
 		r, err = u.RequestRemoteUpdate(n.lifetime, req)
 	}
+	n.Service.mu.RLock()
+	current := op != nil && op.host != nil && n.operations[id] == op
+	n.Service.mu.RUnlock()
 	if errors.Is(err, connect.Busy) {
-		oid, _ := store.ParseOperationID(id)
-		n.Service.mu.Lock()
-		defer n.Service.mu.Unlock()
-		if n.operations[id].claim != claim {
+		if !current {
 			return nil, connect.Busy
 		}
-		if err := n.host.ReleaseUnstartedOperation(context.WithoutCancel(n.lifetime), oid, claim); err != nil {
+		oid, _ := store.ParseOperationID(id)
+		if err := op.host.ReleaseUnstartedOperation(context.WithoutCancel(n.lifetime), oid, op.claim); err != nil {
 			return nil, err
 		}
-		delete(n.operations, id)
+		n.Service.mu.Lock()
+		if n.operations[id] == op {
+			delete(n.operations, id)
+		}
+		n.Service.mu.Unlock()
 		return nil, connect.Busy
 	}
 	if err != nil || r.OperationID != id || r.Validate() != nil {
-		n.finishUpdate(id, connect.OperationFailed)
+		n.finishUpdate(id, op, connect.OperationFailed)
 		return nil, connect.UnsupportedInstall
 	}
-	n.finishUpdate(id, r.Status)
+	// Only a newly claimed, accepted start reaches here. A duplicate
+	// update.start returns the existing operation without starting a job.
+	if current {
+		n.recordActivity(op.host, store.UpdateStarted)
+		n.finishUpdate(id, op, r.Status)
+	}
 	return r, nil
 }
 
-func (n *network) recoverOperation(ctx context.Context, id string) (connect.OperationStatus, bool) {
+func (n *network) recoverOperation(ctx context.Context, id string) (connect.OperationStatus, *operation) {
 	oid, err := store.ParseOperationID(id)
 	if err != nil {
-		return "", false
+		return "", nil
 	}
 	status, claim, err := n.host.Operation(ctx, oid)
 	if err != nil {
-		return "", false
+		return "", nil
 	}
 	if status == store.Cancelled {
-		return connect.OperationCanceled, true
+		return connect.OperationCanceled, nil
 	}
 	if status == store.Pending {
-		n.Service.mu.Lock()
-		op := n.operations[id]
-		op.claim = claim
-		n.operations[id] = op
-		n.Service.mu.Unlock()
+		return connect.OperationPending, n.trackOperation(id, claim)
 	}
-	return connect.OperationStatus(status), true
+	return connect.OperationStatus(status), nil
 }
 
 func (n *network) reconcileReceipt(ctx context.Context) error {
@@ -226,51 +241,74 @@ func (n *network) reconcileReceipt(ctx context.Context) error {
 			case errors.Is(err, connect.NotAllowed):
 				// A crash between claiming and handing off to P0 left no owner.
 				status = connect.OperationFailed
-			case err == nil && live.OperationID == id && live.Validate() == nil && terminalUpdate(live.Status):
+			case err == nil && live.OperationID == id && live.Validate() == nil:
 				status = live.Status
 			default:
 				continue
 			}
 		}
-		n.Service.mu.Lock()
-		n.operations[id] = operation{claim, status}
-		n.Service.mu.Unlock()
-		if err := n.finishUpdate(id, status); err != nil {
+		op := n.trackOperation(id, claim)
+		if err := n.finishUpdate(id, op, status); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (n *network) finishUpdate(id string, status connect.OperationStatus) error {
+func (n *network) finishUpdate(id string, op *operation, status connect.OperationStatus) error {
 	n.Service.mu.Lock()
-	defer n.Service.mu.Unlock()
-	op, ok := n.operations[id]
-	if !ok || op.claim == (store.ClaimID{}) {
+	if op == nil || op.host == nil || n.operations[id] != op || op.claim == (store.ClaimID{}) {
+		n.Service.mu.Unlock()
 		return nil
 	}
 	defer n.notify()
-	op.status = status
-	var final store.Status
-	switch status {
-	case connect.OperationSucceeded:
-		final = store.Succeeded
-	case connect.OperationCanceled:
-		final = store.Cancelled
-	case connect.OperationFailed, connect.OperationDeferred, connect.OperationRecoveryRequired:
-		final = store.Status(status)
-	}
-	if final != "" {
-		oid, _ := store.ParseOperationID(id)
-		if err := n.host.FinishOperation(context.WithoutCancel(n.ctx), oid, op.claim, final); err != nil {
-			n.operations[id] = op
-			return err
-		}
-		delete(n.operations, id)
+	if !terminalUpdate(status) {
+		op.status = status
+		n.Service.mu.Unlock()
 		return nil
 	}
-	n.operations[id] = op
+	n.Service.mu.Unlock()
+
+	// Consuming the durable pending claim is the target-side transition,
+	// including on startup after installation. Only one caller can win.
+	final := store.Status(status)
+	if status == connect.OperationCanceled {
+		final = store.Cancelled
+	}
+	oid, _ := store.ParseOperationID(id)
+	if err := op.host.FinishOperation(context.WithoutCancel(n.ctx), oid, op.claim, final); err != nil {
+		return err
+	}
+	n.Service.mu.Lock()
+	if n.operations[id] == op {
+		delete(n.operations, id)
+	}
+	n.Service.mu.Unlock()
+	n.recordActivity(op.host, updateResult(status))
 	return nil
+}
+
+func updateResult(status connect.OperationStatus) store.EventKind {
+	switch status {
+	case connect.OperationSucceeded:
+		return store.UpdateSucceeded
+	case connect.OperationFailed:
+		return store.UpdateFailed
+	}
+	return ""
+}
+
+// Select the event under Service.mu, then record it after releasing the lock.
+// The pending placeholder installed by restoreIntents is not a live status.
+func (p *PeerView) setUpdate(id string, status connect.OperationStatus, started bool) store.EventKind {
+	tracked := started || p.UpdateOperationID == id && p.updateObserved
+	p.UpdateOperationID = id
+	p.UpdateState = status
+	p.updateObserved = !terminalUpdate(status)
+	if tracked {
+		return updateResult(status)
+	}
+	return ""
 }
 
 type BatchItem struct {
@@ -485,15 +523,29 @@ func (n *network) sendUpdate(ctx context.Context, q intent, start bool) (BatchIt
 	item.State = string(r.Status)
 	n.Service.mu.Lock()
 	peer := n.peers[id]
-	peer.UpdateOperationID = q.OperationID
-	peer.UpdateState = r.Status
+	// A queued intent may already have been consumed by the target.
+	started := peer.UpdateOperationID != q.OperationID && !(q.inBox && terminalUpdate(r.Status))
+	event := peer.setUpdate(q.OperationID, r.Status, started)
 	peer.UpdateTarget = item.TargetVersion
 	n.peers[id] = peer
 	n.Service.mu.Unlock()
+	if started {
+		n.recordActivity(n.host, store.UpdateStarted)
+	}
+	n.recordActivity(n.host, event)
 	if n.box != nil {
 		q.Target = item.TargetVersion
 		q.Active = true
-		_ = n.writeIntent(ctx, q, false)
+		// A status poll may have finished this operation while the start
+		// reply was being handled. Never republish a retired intent.
+		n.change.Lock()
+		n.Service.mu.RLock()
+		current := n.peers[id]
+		n.Service.mu.RUnlock()
+		if current.UpdateOperationID == q.OperationID {
+			_ = n.writeIntentLocked(ctx, q, terminalUpdate(current.UpdateState))
+		}
+		n.change.Unlock()
 	}
 	n.notify()
 	return item, nil
@@ -613,10 +665,10 @@ func (n *network) sendCancellation(ctx context.Context, id, op string) error {
 	n.Service.mu.Lock()
 	delete(n.cancellations, id)
 	p := n.peers[id]
-	p.UpdateOperationID = op
-	p.UpdateState = status
+	event := p.setUpdate(op, status, false)
 	n.peers[id] = p
 	n.Service.mu.Unlock()
+	n.recordActivity(n.host, event)
 	n.notify()
 	return nil
 }
@@ -643,11 +695,18 @@ func (n *network) refreshUpdate(ctx context.Context, id string) {
 		return
 	}
 	n.Service.mu.Lock()
-	defer n.Service.mu.Unlock()
 	current := n.peers[id]
-	if current.UpdateOperationID == p.UpdateOperationID && current.UpdateState == p.UpdateState {
-		current.UpdateState = status.Status
-		n.notify()
-		n.peers[id] = current
+	if current.UpdateOperationID != p.UpdateOperationID || current.UpdateState != p.UpdateState ||
+		current.updateObserved && current.UpdateState == status.Status {
+		n.Service.mu.Unlock()
+		return
+	}
+	event := current.setUpdate(status.OperationID, status.Status, false)
+	n.peers[id] = current
+	n.Service.mu.Unlock()
+	n.recordActivity(n.host, event)
+	n.notify()
+	if n.box != nil && terminalUpdate(status.Status) {
+		_ = n.writeIntent(ctx, intent{DeviceID: id, OperationID: status.OperationID}, true)
 	}
 }

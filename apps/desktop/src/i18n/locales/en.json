@@ -7765,6 +7765,11 @@
       "update": "Updates",
       "member": "Members & routes"
     },
+    "clearActivity": "Clear activity",
+    "clearingActivity": "Clearing…",
+    "clearActivityTitle": "Clear all activity?",
+    "clearActivityBody": "Removes all Connect activity history stored on this device. Paired devices and sync settings are not affected.",
+    "clearActivityConfirm": "Clear all",
     "noActivity": "No activity yet",
     "remove": "Remove device",
     "removeBody": "Removing “{{name}}” automatically changes the group key. This device will no longer receive new settings. If you lost it, replace any synced API keys with your providers.",

@@ -45,6 +45,7 @@ type PeerView struct {
 	UpdateOperationID  string `json:"update_operation_id,omitempty"`
 	syncedKeyGen       uint64
 	consentKnown       bool
+	updateObserved     bool                      // saw live progress, not just a recovered mailbox intent
 	DeviceID           string                    `json:"device_id"`
 	Fingerprint        string                    `json:"fingerprint"`
 	Name               string                    `json:"name"`

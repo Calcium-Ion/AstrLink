@@ -193,6 +193,7 @@ describe("My Devices", () => {
   });
   const api = {
     getConnectSnapshot: vi.fn(async () => current),
+    clearConnectActivities: vi.fn(async () => patch({ activities: [] })),
     subscribeConnectSnapshot: vi.fn((listener) => {
       emit = listener;
       return () => {};
@@ -629,6 +630,69 @@ describe("My Devices", () => {
     expect(container.textContent).toContain("添加第一台设备后");
     expect(container.textContent).toContain("仅本用户可读");
   });
+  it("confirms clearing all activity while paused, even from an empty filter", async () => {
+    await applyLocale("en");
+    patch({ enabled: false, paused: true, peers: [] });
+    await render();
+    await tab("Activity");
+    await click("Updates");
+    const clear = findButton("Clear activity");
+    expect(
+      clear
+        .closest("[data-slot=panel-header]")
+        ?.querySelector("[data-slot=segmented-control]"),
+    ).toBeTruthy();
+    expect(clear.disabled).toBe(false);
+    await click(clear);
+    expect(dialog().textContent).toContain("Clear all activity?");
+    expect(dialog().textContent).toContain(
+      "Paired devices and sync settings are not affected.",
+    );
+    await close("Cancel");
+    expect(api.clearConnectActivities).not.toHaveBeenCalled();
+    let finish!: (snapshot: ConnectSnapshot) => void;
+    api.clearConnectActivities.mockImplementationOnce(
+      () =>
+        new Promise<ConnectSnapshot>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    await click(clear);
+    const confirm = findButton("Clear all", dialog());
+    await click(confirm);
+    expect(clear.disabled).toBe(true);
+    expect(dialog().textContent).toContain("Clearing…");
+    expect(dialog().contains(confirm)).toBe(false);
+    expect(findButton("Cancel", dialog()).disabled).toBe(true);
+    expect(api.clearConnectActivities).toHaveBeenCalledOnce();
+    await act(async () => finish(patch({ activities: [] })));
+    await settleClosedLayer();
+    expect(dialog()).toBeNull();
+    expect(clear.disabled).toBe(true);
+    await click("All");
+    expect(container.textContent).toContain("No activity yet");
+    expect(container.querySelector("time")).toBeNull();
+    await click(clear);
+    expect(dialog()).toBeNull();
+  });
+
+  it("keeps activity on a clear error and disables clearing with a locked vault", async () => {
+    await render();
+    await tab("活动记录");
+    api.clearConnectActivities.mockRejectedValueOnce(
+      new Error("private diagnostic"),
+    );
+    await click("清空记录");
+    await close("确认清空");
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      "操作未完成",
+    );
+    expect(container.textContent).not.toContain("private diagnostic");
+    expect(container.querySelectorAll("time")).toHaveLength(2);
+    await publish({ keystore_locked: true });
+    expect(findButton("清空记录").disabled).toBe(true);
+  });
+
   it("keeps the local device first, filters, searches and shows only known activity", async () => {
     await render();
     expect(

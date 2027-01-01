@@ -87,6 +87,7 @@ describe("desktop client compatibility", () => {
     };
     const expected: Record<string, unknown[]> = {
       GetSnapshot: [],
+      ClearActivities: [],
       Enable: ["relay"],
       Disable: [false],
       UpdateSettings: [patch],
@@ -106,7 +107,7 @@ describe("desktop client compatibility", () => {
       StartBatchUpdate: ["stable", ["device"], true],
       CancelRemoteUpdate: ["device", "operation"],
     };
-    expect(Object.keys(expected)).toHaveLength(19);
+    expect(Object.keys(expected)).toHaveLength(20);
     for (const [method, positional] of Object.entries(expected)) {
       const command =
         "connect" +

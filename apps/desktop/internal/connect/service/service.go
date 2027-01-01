@@ -42,6 +42,7 @@ type Service struct {
 	latest                        *connect.SyncPackage
 	export                        *pendingExport
 	proposal                      *pendingProposal
+	syncActivity                  syncActivity // guarded by change
 	queue                         map[string]intent
 	cancellations                 map[string]string
 	lifetime                      context.Context
@@ -52,7 +53,7 @@ type Service struct {
 	events                        chan struct{}
 	observerMu                    sync.Mutex
 	observer                      func(ConnectSnapshot)
-	operations                    map[string]operation
+	operations                    map[string]*operation
 }
 
 func initialSettings(cfg Config) settings {
@@ -84,7 +85,7 @@ func New(cfg Config) (*Service, error) {
 		cfg: cfg, host: cfg.Store, ports: make(map[netip.Addr]uint16), removeFile: os.Remove,
 		peers:      make(map[string]PeerView),
 		queue:      make(map[string]intent),
-		operations: make(map[string]operation),
+		operations: make(map[string]*operation),
 		settings:   initialSettings(cfg),
 	}
 	if cfg.Directory != "" {
@@ -145,6 +146,7 @@ type network struct {
 	revoked, forked     atomic.Bool
 	deliveringRekey     atomic.Bool
 	lastBoxID, lastETag string
+	lastBoxGen          uint64 // manifest generation used to verify the mailbox, guarded by change
 	auto, confirm       atomic.Bool
 	*Service
 	ctx             context.Context
@@ -465,6 +467,22 @@ func (s *Service) enable(ctx context.Context, mode string) error {
 	return s.start(ctx, opt, false)
 }
 
+// Activity belongs to the local installation, including while paused.
+func (s *Service) clearActivities(ctx context.Context) error {
+	s.lifecycle.Lock()
+	defer s.lifecycle.Unlock()
+	if s.lifetime.Err() != nil {
+		return context.Canceled
+	}
+	if err := s.openExisting(ctx); err != nil {
+		return err
+	}
+	if s.host == nil {
+		return connect.NotAllowed
+	}
+	return s.host.ClearEvents(ctx)
+}
+
 func (s *Service) currentSettings() settings {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -559,6 +577,7 @@ func (s *Service) finishForget(ctx context.Context, review bool) error {
 	s.latest = nil
 	s.export = nil
 	s.proposal = nil
+	s.syncActivity = syncActivity{}
 	s.revision = 0
 	s.boxRevision = 0
 	s.boxDigest = ""
@@ -568,7 +587,6 @@ func (s *Service) finishForget(ctx context.Context, review bool) error {
 	clear(s.peers)
 	clear(s.queue)
 	clear(s.cancellations)
-	clear(s.operations)
 	return nil
 }
 
@@ -721,6 +739,15 @@ func (s *Service) OnSnapshotChanged(fn func(ConnectSnapshot)) {
 	s.observer = fn
 	s.observerMu.Unlock()
 	s.notify()
+}
+
+// Activity is best-effort and must never cause an operation to be retried.
+// A background update can outlive its network. Use the store that owned
+// the claim, and never hold Service.mu during the transaction.
+func (n *network) recordActivity(host *store.Store, kind store.EventKind) {
+	if host != nil && kind != "" && host.Record(n.lifetime, kind) == nil {
+		n.notify()
+	}
 }
 
 func (s *Service) notify() {

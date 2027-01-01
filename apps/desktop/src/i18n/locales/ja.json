@@ -7765,6 +7765,11 @@
       "update": "アップデート",
       "member": "メンバーと経路"
     },
+    "clearActivity": "履歴をクリア",
+    "clearingActivity": "クリア中…",
+    "clearActivityTitle": "すべての履歴をクリアしますか？",
+    "clearActivityBody": "このデバイスに保存されたアクティビティ履歴をすべて削除します。ペアリング済みデバイスや同期設定には影響しません。",
+    "clearActivityConfirm": "すべてクリア",
     "noActivity": "アクティビティはありません",
     "remove": "デバイスを削除",
     "removeBody": "「{{name}}」を削除するとグループの鍵が自動で更新され、このデバイスは新しい設定を取得できなくなります。紛失した場合は、同期した API キーを各プロバイダーで再発行してください。",

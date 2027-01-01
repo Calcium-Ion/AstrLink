@@ -14,14 +14,16 @@ import (
 // reader routes typed responses to the waiting caller and sends unsolicited
 // requests to an independent worker (which can itself wait on a peer).
 type stream struct {
-	n          *network
-	s          *transport.Session
-	done       chan struct{}
-	requests   chan connect.Message
-	write      sync.Mutex
-	mu         sync.Mutex
-	pending    *pendingCall
-	statusTier statusTier // serialized by the per-peer outbound call lock
+	n             *network
+	s             *transport.Session
+	done          chan struct{}
+	requests      chan connect.Message
+	write         sync.Mutex
+	mu            sync.Mutex
+	pending       *pendingCall
+	lastActivity  time.Time // protected by mu
+	stopKeepAlive context.CancelFunc
+	statusTier    statusTier // serialized by the per-peer outbound call lock
 	// Protected by n.mu. Work and negotiation belong to this epoch.
 	stopProbes                   context.CancelFunc
 	probed                       bool
@@ -62,16 +64,52 @@ func (n *network) stream(s *transport.Session, first *connect.Message) *stream {
 	if first != nil {
 		st.requests <- *first
 	}
+	if s.Route != transport.Relay && !s.MigrationOnly {
+		st.lastActivity = n.cfg.Clock.Now()
+		ctx, cancel := context.WithCancel(n.ctx)
+		st.stopKeepAlive = cancel
+		n.run(func() { st.keepAlive(ctx) })
+	}
 	n.run(st.read)
 	n.run(st.respond)
 	n.notify()
 	return st
 }
 
+// The dialer owns direct keepalives. A longer responder interval covers
+// older dialers, and is continuously postponed by an upgraded dialer.
+func (st *stream) keepAlive(ctx context.Context) {
+	n, s := st.n, st.s
+	interval := n.cfg.DirectKeepAlive
+	if !s.Outbound {
+		interval = min(2*interval, 45*time.Second)
+	}
+	clock := n.cfg.Clock
+	for wait := interval; clock.Wait(ctx, wait) == nil && ctx.Err() == nil; {
+		if n.manager.Active(s.Peer.DeviceID) != s {
+			return
+		}
+		st.mu.Lock()
+		last := st.lastActivity
+		st.mu.Unlock()
+		// Re-arm for the remaining idle time. Skipping a whole tick after
+		// other traffic could leave a direct stream idle for almost 50s.
+		wait = interval - clock.Now().Sub(last)
+		if wait <= 0 {
+			if s.Healthy() {
+				n.queueStatus(s)
+			}
+			wait = interval
+		}
+	}
+}
+
 func (st *stream) read() {
 	n, s := st.n, st.s
 	defer func() {
-		reconnect := s.Healthy() && n.manager.Active(s.Peer.DeviceID) == s
+		if st.stopKeepAlive != nil {
+			st.stopKeepAlive()
+		}
 		n.manager.Failed(s)
 		n.invalidateInputs(s)
 		n.mu.Lock()
@@ -87,6 +125,7 @@ func (st *stream) read() {
 		if len(n.presence[s.Peer.DeviceID]) == 0 {
 			delete(n.presence, s.Peer.DeviceID)
 		}
+		worker := n.waking[s.Peer.DeviceID]
 		close(st.done)
 		// If the responder has already stopped, wipe the one queued body.
 		select {
@@ -97,17 +136,28 @@ func (st *stream) read() {
 		n.mu.Unlock()
 		n.notify()
 		n.notifyTopology()
-		if reconnect {
+		if s.ShouldReconnect() {
+			// A deadline in the current status worker must not swallow
+			// the wakeup. Wait for its slot after releasing st.done.
+			if worker != nil {
+				select {
+				case <-worker:
+				case <-n.ctx.Done():
+					return
+				}
+			}
 			// The other end may have released the relay to switch to a
 			// direct route. Give that dial the same head start it gets
 			// in a candidate race. Status and explicit RPCs are already
 			// unblocked, and relay-only peers reconnect immediately.
 			if s.Route == transport.Relay && len(n.currentBindings()) != 0 {
-				if n.cfg.Clock.Wait(n.ctx, transport.Stagger) != nil || n.manager.Active(s.Peer.DeviceID) != nil {
+				if n.cfg.Clock.Wait(n.ctx, transport.Stagger) != nil {
 					return
 				}
 			}
-			n.wakePeer(s.Peer.DeviceID)
+			if n.manager.Active(s.Peer.DeviceID) == nil {
+				n.wakePeer(s.Peer.DeviceID)
+			}
 		}
 	}()
 	for n.ctx.Err() == nil {
@@ -117,6 +167,7 @@ func (st *stream) read() {
 			return
 		}
 		st.mu.Lock()
+		st.lastActivity = n.cfg.Clock.Now()
 		wait := st.pending
 		st.mu.Unlock()
 		var msg connect.Message
@@ -124,6 +175,11 @@ func (st *stream) read() {
 			e, err := connect.DecodeError(data)
 			clear(data)
 			if err != nil || wait == nil || e.Method != wait.method {
+				return
+			}
+			if e.Code == connect.StaleGeneration {
+				n.manager.Drop(s)
+				st.deliver(wait, answer{err: e.Code})
 				return
 			}
 			if !st.deliver(wait, answer{err: e.Code}) {
@@ -144,6 +200,10 @@ func (st *stream) read() {
 				// even if it crosses a pull in the other direction.
 				if !isPage || len(page.Chain) == 0 || !wait.push && !st.isWinnerPage(page) {
 					clear(msg.Body)
+					// Re-arm before the reader can see a following EOF.
+					if msg.Method == connect.StatusGet {
+						n.manager.ConfirmStatus(s)
+					}
 					if !st.deliver(wait, answer{value: v}) {
 						return
 					}
@@ -183,8 +243,12 @@ func (st *stream) respond() {
 				clear(msg.Body)
 				return
 			}
-			end := st.respondTo(msg)
+			end, err := st.respondTo(msg)
 			st.s.EndInbound()
+			if err != nil {
+				st.n.manager.Failed(st.s)
+				return
+			}
 			if end {
 				st.n.manager.Drop(st.s)
 				return
@@ -195,14 +259,21 @@ func (st *stream) respond() {
 
 // A deadline belongs to one RPC write. Clear it before another writer
 // can acquire the stream, including on error and on the final reply.
-func writeRPC(s *transport.Session, write *sync.Mutex, send func() error) error {
-	write.Lock()
-	defer write.Unlock()
+func (st *stream) writeRPC(send func() error) error {
+	st.write.Lock()
+	defer st.write.Unlock()
+	s := st.s
 	if err := s.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
 		return err
 	}
 	defer s.SetWriteDeadline(time.Time{})
-	return send()
+	if err := send(); err != nil {
+		return err
+	}
+	st.mu.Lock()
+	st.lastActivity = st.n.cfg.Clock.Now()
+	st.mu.Unlock()
+	return nil
 }
 
 func (st *stream) call(ctx context.Context, method connect.Method, req any) (any, error) {
@@ -240,10 +311,14 @@ func (st *stream) callIf(ctx context.Context, method connect.Method, req any, re
 	st.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	stop := context.AfterFunc(ctx, func() { st.s.NetConn().Close() })
+	if method == connect.GroupRekey || method == connect.GroupLeave {
+		// The peer may close immediately after applying the change.
+		st.s.MarkRetiring()
+	}
+	stop := context.AfterFunc(ctx, func() { st.n.abortRPC(ctx, st.s) })
 	defer stop()
 	var started bool
-	err = writeRPC(st.s, &st.write, func() error {
+	err = st.writeRPC(func() error {
 		if ready != nil && !ready() {
 			return connect.Expired
 		}
@@ -257,12 +332,14 @@ func (st *stream) callIf(ctx context.Context, method connect.Method, req any, re
 			st.mu.Lock()
 			st.pending = nil
 			st.mu.Unlock()
-		} else {
-			// A failed TLS write may have sent a partial frame.
-			st.n.manager.Drop(st.s)
 		}
 		if err == connect.InvalidFrame || err == connect.Expired {
 			return nil, err
+		}
+		// A setup error on a live context leaves the ordered input RPC
+		// retryable. A partial write or an expired wire context does not.
+		if started || ctx.Err() != nil {
+			st.n.abortRPC(ctx, st.s)
 		}
 		return nil, transport.ErrOffline
 	}
@@ -270,7 +347,7 @@ func (st *stream) callIf(ctx context.Context, method connect.Method, req any, re
 	case a := <-p.reply:
 		return a.value, a.err
 	case <-ctx.Done():
-		st.n.manager.Drop(st.s)
+		st.n.abortRPC(ctx, st.s)
 		return nil, transport.ErrOffline
 	case <-st.done:
 		// A final acknowledgement and EOF can arrive in the same read.

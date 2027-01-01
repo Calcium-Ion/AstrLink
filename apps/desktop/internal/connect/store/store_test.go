@@ -320,6 +320,37 @@ func TestOperationClaimsAndRetention(t *testing.T) {
 	}
 }
 
+func TestClearEvents(t *testing.T) {
+	ctx := t.Context()
+	s := newStore(t)
+	kinds := []EventKind{SessionOpened, SyncApplied, SyncPending, SyncFailed, UpdateStarted, UpdateSucceeded, UpdateFailed}
+	for _, kind := range kinds {
+		if err := s.Record(ctx, kind); err != nil {
+			t.Fatal(kind, err)
+		}
+	}
+	if err := s.Record(ctx, "sync.unknown"); err != connect.InvalidFrame {
+		t.Fatal("invalid event accepted", err)
+	}
+	events, err := s.Events(ctx)
+	if err != nil || len(events) != len(kinds) {
+		t.Fatal("missing activity", err)
+	}
+	for i, kind := range kinds {
+		if events[len(events)-1-i].Kind != kind {
+			t.Fatal("wrong kind", kind)
+		}
+	}
+	for range 2 {
+		if err := s.ClearEvents(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if events, err := s.Events(ctx); err != nil || len(events) != 0 {
+			t.Fatal("activity remains", err)
+		}
+	}
+}
+
 func TestEventsAreBoundedAndRedacted(t *testing.T) {
 	ctx := t.Context()
 	s := newStore(t)

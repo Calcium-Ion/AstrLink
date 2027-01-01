@@ -9,6 +9,7 @@ export function SegmentedControl<T extends string>({
   value,
   onValueChange,
   disabled = false,
+  scrollable = false,
   variant = "default",
 }: {
   label: string;
@@ -23,6 +24,7 @@ export function SegmentedControl<T extends string>({
   value: T;
   onValueChange: (value: T) => void;
   disabled?: boolean;
+  scrollable?: boolean;
   variant?: "default" | "line";
 }) {
   return (
@@ -31,7 +33,10 @@ export function SegmentedControl<T extends string>({
       data-slot="segmented-control"
       disabled={disabled}
       className={cn(
-        "inline-flex max-w-full flex-wrap items-center",
+        "inline-flex max-w-full items-center",
+        scrollable
+          ? "overflow-x-auto whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>[data-slot=segmented-control-item]]:flex-none"
+          : "flex-wrap",
         variant === "line"
           ? "gap-4"
           : "gap-0.5 rounded-md bg-muted p-0.5 [&>[data-slot=segmented-control-item][data-state=off]+[data-slot=segmented-control-item][data-state=off]]:before:opacity-100",

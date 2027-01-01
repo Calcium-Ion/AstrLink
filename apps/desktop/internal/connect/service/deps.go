@@ -121,6 +121,7 @@ type Config struct {
 
 	// Zero durations select the production schedule.
 	StatusInterval  time.Duration
+	DirectKeepAlive time.Duration
 	BoxPollInterval time.Duration
 	SaveDebounce    time.Duration
 	RelayRetryBase  time.Duration

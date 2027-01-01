@@ -141,7 +141,7 @@ func TestServiceSignatures(t *testing.T) {
 		}
 		signatures[m[3]] = "(" + strings.Join(args, ", ") + ") => " + m[2]
 	}
-	if len(signatures) != 185 {
+	if len(signatures) != 186 {
 		t.Fatalf("read %d method signatures", len(signatures))
 	}
 	for _, dir := range []string{"../..", "../host", "../ui", "../control", "../raw", "../updates"} {

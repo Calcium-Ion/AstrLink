@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -21,6 +23,30 @@ type SyncTriggerResult struct {
 	DeviceID string `json:"device_id"`
 	Revision uint64 `json:"revision"`
 	Pending  bool   `json:"pending"`
+}
+
+// Multiple primaries can retry interleaved documents at new revisions.
+// Keep a bounded history of event identities without retaining plaintext.
+type syncEvent struct {
+	digest [sha256.Size]byte
+	kind   store.EventKind
+}
+
+type syncActivity struct {
+	recent [32]syncEvent
+	next   int
+}
+
+// Called under change. This only suppresses duplicate activity entries.
+func (n *network) recordSync(kind store.EventKind, digest [sha256.Size]byte) {
+	a := &n.syncActivity
+	event := syncEvent{digest: digest, kind: kind}
+	if slices.Contains(a.recent[:], event) {
+		return
+	}
+	a.recent[a.next] = event
+	a.next = (a.next + 1) % len(a.recent)
+	n.recordActivity(n.host, kind)
 }
 
 type pendingExport struct {
@@ -71,9 +97,13 @@ func (n *network) ackLocked(ctx context.Context, p connect.SyncPackage, e *pendi
 	out.DocumentJSON = doc
 	// Core accepts only its current pending baseline. A newer local export
 	// or merge can legitimately supersede this receipt before its reply.
-	if err := n.cfg.Sync.AckExport(ctx, out); err != nil &&
-		!(errors.Is(err, connect.StaleRevision) && n.currentRevision(h.KeyGen) > h.SyncRevision) {
-		return connect.VerifyFailed
+	if err := n.cfg.Sync.AckExport(ctx, out); err != nil {
+		if !errors.Is(err, connect.StaleRevision) || n.currentRevision(h.KeyGen) <= h.SyncRevision {
+			return connect.VerifyFailed
+		}
+	} else if out.PendingChanges > 0 {
+		// Only the first acknowledgement advances the local baseline.
+		n.recordSync(store.SyncApplied, sha256.Sum256(doc))
 	}
 	e.acked = true
 	if n.export == e {
@@ -285,7 +315,7 @@ func (n *network) publishMerged(ctx context.Context, state store.State, merged [
 	n.export = &export
 	n.recordPackage(p, n.box != nil)
 	if n.box != nil {
-		return p, n.ackUpload(ctx, tag)
+		return p, n.ackUpload(ctx, tag, state.Manifest.Generation)
 	}
 	return p, nil
 }
@@ -341,7 +371,14 @@ func (n *network) stagePackage(ctx context.Context, p connect.SyncPackage, origi
 	if err != nil {
 		return err
 	}
-	return n.mergePackage(ctx, p, doc, origin.FromBox)
+	previous := n.proposal
+	if err := n.mergePackage(ctx, p, doc, origin.FromBox); err != nil {
+		return err
+	}
+	if n.proposal != nil && n.proposal != previous {
+		n.recordSync(store.SyncPending, n.proposal.digest)
+	}
+	return nil
 }
 
 func (n *network) mergePackage(ctx context.Context, p connect.SyncPackage, doc []byte, fromBox bool) error {
@@ -399,18 +436,30 @@ func (n *network) merge(ctx context.Context, h crypto.SyncHeader, doc []byte) er
 }
 
 func (n *network) apply(ctx context.Context, scope connect.SyncScope, h crypto.SyncHeader, doc []byte, groupID, approval string) error {
-	if err := n.applyCore(ctx, scope, h, doc, groupID, approval); err != nil {
+	// A sibling at the same revision is merged into Core, then published
+	// as a successor by the caller. It has no staged watermark to consume.
+	sibling := h.SyncRevision == n.currentRevision(h.KeyGen)
+	err := n.applyCore(ctx, scope, h, doc, groupID, approval)
+	if err == nil && !sibling {
+		err = n.host.CommitSyncApplied(ctx, h.KeyGen, h.SyncRevision)
+	}
+	if err != nil {
+		// Stale approval refreshes an existing review. Repeated delivery
+		// of a failing package is still a single failure in the log.
+		if err != connect.StaleRevision && ctx.Err() == nil {
+			n.recordSync(store.SyncFailed, sha256.Sum256(doc))
+		}
 		return err
 	}
-	if err := n.host.CommitSyncApplied(ctx, h.KeyGen, h.SyncRevision); err != nil {
-		return err
+	if !sibling {
+		n.Service.mu.Lock()
+		n.keyGen = h.KeyGen
+		n.revision = h.SyncRevision
+		n.proposal = nil
+		n.Service.mu.Unlock()
+		defer n.notifySyncApplied()
 	}
-	n.Service.mu.Lock()
-	n.keyGen = h.KeyGen
-	n.revision = h.SyncRevision
-	n.proposal = nil
-	n.Service.mu.Unlock()
-	n.notifySyncApplied()
+	n.recordSync(store.SyncApplied, sha256.Sum256(doc))
 	return nil
 }
 
@@ -523,7 +572,7 @@ func (n *network) resolve(ctx context.Context, id string, approve bool) error {
 			return connect.NotAllowed
 		}
 		if approve {
-			if err := n.applyCore(ctx, me.Scope, p.header, doc, state.Manifest.GroupID, p.Preview.ApprovalDigest); err != nil {
+			if err := n.apply(ctx, me.Scope, p.header, doc, state.Manifest.GroupID, p.Preview.ApprovalDigest); err != nil {
 				return err
 			}
 		}
@@ -571,14 +620,13 @@ func (n *network) resolve(ctx context.Context, id string, approve bool) error {
 	return nil
 }
 
-// Bind conditional request tags to the configured relay. Tags are opaque
-// and must never be forwarded to another endpoint after a settings change.
-func (n *network) tagPrefix() string {
+// A restored tag is usable only for the same relay and manifest generation.
+func (n *network) tagPrefix(generation uint64) string {
 	endpoint := n.cfg.RelayURL
 	if opt := n.currentOptions(); opt.RelayMode == "custom" {
 		endpoint = opt.CustomRelayURL
 	}
-	sum := sha256.Sum256([]byte(endpoint))
+	sum := sha256.Sum256([]byte(endpoint + "\x00" + strconv.FormatUint(generation, 10)))
 	return hex.EncodeToString(sum[:]) + ":"
 }
 
@@ -605,12 +653,12 @@ func (n *network) recoverSync(ctx context.Context, state store.State) error {
 		n.boxDigest = w.BoxDigest
 	}
 	n.Service.mu.Unlock()
-	if tag, ok := strings.CutPrefix(w.CacheTag, n.tagPrefix()); ok && n.box != nil && tag != "" {
+	if tag, ok := strings.CutPrefix(w.CacheTag, n.tagPrefix(state.Manifest.Generation)); ok && n.box != nil && tag != "" {
 		b, err := boxFor(state)
 		if err != nil {
 			return err
 		}
-		n.lastBoxID, n.lastETag = b.id, tag
+		n.lastBoxID, n.lastETag, n.lastBoxGen = b.id, tag, b.generation
 	}
 	if n.cfg.Sync == nil || received == applied {
 		return nil
@@ -956,16 +1004,17 @@ func (n *network) mergeSibling(ctx context.Context, state store.State, p connect
 		return connect.StaleRevision
 	}
 	if n.confirm.Load() {
+		previous := n.proposal
 		if err := n.merge(ctx, crypto.SyncHeader(p.Header), doc); err != nil {
 			return err
 		}
 		n.proposal.ciphertext = &p
+		if n.proposal != previous {
+			n.recordSync(store.SyncPending, n.proposal.digest)
+		}
 		return nil
 	}
-	if n.cfg.Sync.Apply(ctx, me.Scope, doc, "connect", state.Manifest.GroupID, "") != nil {
-		return connect.VerifyFailed
-	}
-	return nil
+	return n.apply(ctx, me.Scope, crypto.SyncHeader(p.Header), doc, state.Manifest.GroupID, "")
 }
 
 // Every retry rereads the CAS winner. Re-export after Apply so the new

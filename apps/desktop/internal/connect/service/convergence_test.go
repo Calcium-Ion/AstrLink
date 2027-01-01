@@ -309,7 +309,87 @@ func TestIndependentOutboxAndIntentCAS(t *testing.T) {
 	}
 }
 
-func TestPrimaryMailboxOperationVisibility(t *testing.T) {
+func TestStalePrimaryPreservesUnknownMailboxIntent(t *testing.T) {
+	ctx := t.Context()
+	cfg := Config{Clock: isolatedClock()}
+	a, b := joined(t, cfg, connect.Primary)
+	c := newDevice(t, cfg, "new member")
+	state := checkpoint(t, a)
+	defer state.GroupKeys.Clear()
+	history, err := a.s.host.ActiveHistory(ctx, state.Manifest.KeyGen)
+	must(t, err)
+	third := checkpoint(t, c)
+	defer third.GroupKeys.Clear()
+	next, err := state.Manifest.Add(state.Device.Identity, group.Member{
+		PublicDevice: third.Device.Public(), Role: connect.Follower, Scope: group.DefaultScope(connect.Follower),
+	})
+	must(t, err)
+	must(t, a.s.host.CommitManifest(ctx, next))
+	clear(state.GroupWriteSecret[:])
+	must(t, c.s.host.Join(ctx, next, state.GroupKeys, a.id, history...))
+	// B still has the original manifest. It can write to the same mailbox
+	// but cannot yet verify an intent whose target is C.
+	box := new(memoryBox)
+	useBox(a, box)
+	useBox(b, box)
+	q := intent{DeviceID: c.id, OperationID: store.NewOperationID().String(), Strategy: "stable", Target: "stable", Expires: time.Now().Add(intentTTL).Unix()}
+	must(t, a.s.net.writeIntent(ctx, q, false))
+	mb, err := boxFor(checkpoint(t, a))
+	must(t, err)
+	original, err := box.Get(ctx, mb.id, mb.read, "")
+	must(t, err)
+	must(t, b.s.net.poll(ctx))
+	after, err := box.Get(ctx, mb.id, mb.read, "")
+	must(t, err)
+	if after.ETag != original.ETag || !bytes.Equal(original.Body, after.Body) {
+		t.Fatal("polling a stale manifest rewrote the new member's intent")
+	}
+	// Exercise both CAS paths and snapshot publication while still stale.
+	other := q
+	other.DeviceID = a.id
+	other.OperationID = store.NewOperationID().String()
+	must(t, b.s.net.writeIntent(ctx, other, false))
+	if _, err := b.CancelRemoteUpdate(ctx, a.id, other.OperationID); !errors.Is(err, transport.ErrOffline) {
+		t.Fatal("expected cancellation to remain pending", err)
+	}
+	_, err = b.s.net.publish(ctx, checkpoint(t, b))
+	must(t, err)
+	must(t, b.s.net.poll(ctx))
+	after, err = box.Get(ctx, mb.id, mb.read, "")
+	must(t, err)
+	contents, err := decodeBox(after.Body)
+	must(t, err)
+	if len(contents.Intents) != 1 {
+		t.Fatalf("expected only C's intent after cancellation, got %d", len(contents.Intents))
+	}
+	if got, ok := a.s.net.openIntent(checkpoint(t, a), contents.Intents[0]); !ok || got != q {
+		t.Fatal("the original signed intent was lost or changed")
+	}
+
+	// The mailbox stays byte-identical as B learns C's membership.
+	// First establish a conditional hit under the stale manifest.
+	hits, writes := box.conditional, box.writes
+	must(t, b.s.net.poll(ctx))
+	if box.conditional != hits+1 {
+		t.Fatal("unchanged generation did not reuse the ETag")
+	}
+	must(t, b.s.host.CommitManifest(ctx, next))
+	must(t, b.s.net.poll(ctx))
+	b.s.mu.RLock()
+	got := b.s.queue[c.id]
+	b.s.mu.RUnlock()
+	q.owner, q.inBox = a.id, true
+	if got != q || box.writes != writes || box.conditional != hits+1 {
+		t.Fatal("same-key membership change did not recover C's unchanged intent")
+	}
+	must(t, b.s.net.poll(ctx))
+	if box.conditional != hits+2 {
+		t.Fatal("conditional polling did not resume under the new generation")
+	}
+}
+
+func threePrimaries(t *testing.T) (*device, *device, *device) {
+	t.Helper()
 	ctx := t.Context()
 	a, b := joined(t, Config{Clock: isolatedClock()}, connect.Primary)
 	c := newDevice(t, Config{Clock: isolatedClock()}, "third")
@@ -325,6 +405,109 @@ func TestPrimaryMailboxOperationVisibility(t *testing.T) {
 	must(t, b.s.host.CommitManifest(ctx, next))
 	must(t, c.s.host.Join(ctx, next, state.GroupKeys, a.id, history...))
 	c.enable(t, "direct_only")
+	return a, b, c
+}
+
+func TestMailboxRejectsConflictingPrimaryIntent(t *testing.T) {
+	ctx := t.Context()
+	a, b, c := threePrimaries(t)
+	box := new(memoryBox)
+	useBox(a, box)
+	useBox(b, box)
+	mb, err := boxFor(checkpoint(t, a))
+	must(t, err)
+	q := intent{DeviceID: c.id, Strategy: "stable", Target: "stable", Expires: time.Now().Add(intentTTL).Unix()}
+	for _, active := range []bool{false, true} {
+		// A can replace its own queued request. B cannot displace either
+		// a queued request or a running operation on the same device.
+		q.OperationID = store.NewOperationID().String()
+		q.Active = active
+		if active {
+			q.Target = "2.1.0"
+		}
+		must(t, a.s.net.writeIntent(ctx, q, false))
+		before, err := box.Get(ctx, mb.id, mb.read, "")
+		must(t, err)
+		other := q
+		other.OperationID = store.NewOperationID().String()
+		if err := b.s.net.writeIntent(ctx, other, false); !errors.Is(err, connect.Busy) {
+			t.Fatalf("conflicting intent with active=%t returned %v", active, err)
+		}
+		after, err := box.Get(ctx, mb.id, mb.read, "")
+		must(t, err)
+		if after.ETag != before.ETag || !bytes.Equal(after.Body, before.Body) {
+			t.Fatal("conflicting primary changed the mailbox")
+		}
+	}
+	// B may still remove the exact operation it observed.
+	must(t, b.s.net.writeIntent(ctx, q, true))
+	obj, err := box.Get(ctx, mb.id, mb.read, "")
+	must(t, err)
+	contents, err := decodeBox(obj.Body)
+	must(t, err)
+	if len(contents.Intents) != 0 {
+		t.Fatal("matching cancellation did not retire the intent")
+	}
+}
+
+func TestStalePrimaryRejectsIntentFromUnknownSigner(t *testing.T) {
+	ctx := t.Context()
+	a, b, c := threePrimaries(t)
+	d := newDevice(t, Config{Clock: isolatedClock()}, "new primary")
+	state := checkpoint(t, a)
+	defer state.GroupKeys.Clear()
+	history, err := a.s.host.ActiveHistory(ctx, state.Manifest.KeyGen)
+	must(t, err)
+	fourth := checkpoint(t, d)
+	defer fourth.GroupKeys.Clear()
+	next, err := state.Manifest.Add(state.Device.Identity, group.Member{
+		PublicDevice: fourth.Device.Public(), Role: connect.Primary, Scope: group.DefaultScope(connect.Primary),
+	})
+	must(t, err)
+	must(t, a.s.host.CommitManifest(ctx, next))
+	must(t, d.s.host.Join(ctx, next, state.GroupKeys, a.id, history...))
+	d.enable(t, "direct_only")
+	box := new(memoryBox)
+	useBox(d, box)
+	useBox(b, box)
+	mb, err := boxFor(state)
+	must(t, err)
+	q := intent{DeviceID: c.id, OperationID: store.NewOperationID().String(), Strategy: "stable", Target: "stable", Expires: time.Now().Add(intentTTL).Unix()}
+	must(t, d.s.net.writeIntent(ctx, q, false))
+	before, err := box.Get(ctx, mb.id, mb.read, "")
+	must(t, err)
+
+	// B knows C but cannot authorize D until the manifest catches up.
+	must(t, b.s.net.poll(ctx))
+	b.s.mu.RLock()
+	_, queued := b.s.queue[c.id]
+	b.s.mu.RUnlock()
+	if queued {
+		t.Fatal("restored an intent from an unknown primary")
+	}
+	other := q
+	other.OperationID = store.NewOperationID().String()
+	if err := b.s.net.writeIntent(ctx, other, false); !errors.Is(err, connect.Busy) {
+		t.Fatal("stale primary did not reject a second operation for C", err)
+	}
+	after, err := box.Get(ctx, mb.id, mb.read, "")
+	must(t, err)
+	if after.ETag != before.ETag || !bytes.Equal(after.Body, before.Body) {
+		t.Fatal("stale primary changed D's intent")
+	}
+	must(t, b.s.host.CommitManifest(ctx, next))
+	must(t, b.s.net.poll(ctx))
+	b.s.mu.RLock()
+	got := b.s.queue[c.id]
+	b.s.mu.RUnlock()
+	if got.owner != d.id || got.OperationID != q.OperationID {
+		t.Fatal("failed to restore D's original intent after convergence")
+	}
+}
+
+func TestPrimaryMailboxOperationVisibility(t *testing.T) {
+	ctx := t.Context()
+	a, b, c := threePrimaries(t)
 	box := &memoryBox{}
 	useBox(a, box)
 	useBox(b, box)

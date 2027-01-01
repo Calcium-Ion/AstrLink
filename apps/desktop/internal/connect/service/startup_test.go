@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/QuantumNous/astrlink/contracts/connect"
+	"github.com/QuantumNous/astrlink/desktop/internal/connect/crypto"
+	"github.com/QuantumNous/astrlink/desktop/internal/connect/group"
 	"github.com/QuantumNous/astrlink/desktop/internal/connect/relayclient"
 	"github.com/QuantumNous/astrlink/desktop/internal/connect/store"
 	"github.com/QuantumNous/astrlink/desktop/internal/connect/transport"
@@ -250,6 +252,76 @@ func (v *transientDeleteVault) Delete(account string) error {
 		return store.ErrKeystoreLocked
 	}
 	return v.testVault.Delete(account)
+}
+
+func TestFailedForgetInvalidatesDelayedUpdate(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	u := &heldUpdater{new(testUpdates), make(chan context.Context, 1), make(chan struct{}), make(chan struct{})}
+	s := installation(t, Config{Directory: t.TempDir(), DeviceName: "target", Vault: new(transientDeleteVault), Updater: u, Clock: isolatedClock()})
+	_, err := s.Bridge().Enable(ctx, "direct_only")
+	must(t, err)
+	must(t, s.host.CreateGroup(ctx))
+	state, err := s.host.Snapshot(ctx)
+	must(t, err)
+	defer state.GroupKeys.Clear()
+	primary := checkpoint(t, newDevice(t, Config{}, "primary"))
+	defer primary.GroupKeys.Clear()
+	m, err := state.Manifest.Add(state.Device.Identity, group.Member{
+		PublicDevice: primary.Device.Public(), Role: connect.Primary, Scope: group.DefaultScope(connect.Primary),
+	})
+	must(t, err)
+	must(t, s.host.CommitManifest(ctx, m))
+	n := s.net
+	id := store.NewOperationID().String()
+	auth := &crypto.Session{Peer: primary.Device.Public(), KeyGen: m.KeyGen}
+	msg, err := message(connect.UpdateStart, connect.UpdateStartRequest{OperationID: id, TargetVersion: "2.0.0"})
+	must(t, err)
+	reply := make(chan error, 1)
+	go func() {
+		_, err := s.Dispatch(ctx, auth, msg)
+		reply <- err
+	}()
+	select {
+	case <-u.entered:
+	case err := <-reply:
+		t.Fatal("admission returned early", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	s.mu.RLock()
+	op := s.operations[id]
+	s.mu.RUnlock()
+	if op == nil || op.host != s.host {
+		t.Fatal("claim did not retain the admitting store")
+	}
+	if _, err := s.Bridge().Disable(ctx, true); !errors.Is(err, store.ErrKeystoreLocked) {
+		t.Fatal("expected vault cleanup failure after detaching the store", err)
+	}
+	if s.host != nil || len(s.operations) != 0 {
+		t.Fatal("failed cleanup left a detached claim live")
+	}
+	close(u.release)
+	select {
+	case <-u.done:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	// Admission holds updateMu until it has handled the delayed result.
+	s.updateMu.Lock()
+	s.updateMu.Unlock()
+	must(t, n.finishUpdate(id, op, connect.OperationSucceeded))
+	if _, err := s.Bridge().Disable(ctx, true); err != nil {
+		t.Fatal("could not retry cleanup", err)
+	}
+	_, err = s.Bridge().Enable(ctx, "direct_only")
+	must(t, err)
+	must(t, n.finishUpdate(id, op, connect.OperationFailed))
+	events, err := s.host.Events(ctx)
+	must(t, err)
+	if len(events) != 0 || len(s.operations) != 0 {
+		t.Fatal("old job reached the new installation")
+	}
 }
 
 func TestForgetRetriesVaultAfterRestart(t *testing.T) {

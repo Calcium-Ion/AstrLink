@@ -1,4 +1,7 @@
 import { useState } from "react";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { FormMessage } from "@/components/FormMessage";
+import { Shredder as Trash2 } from "@/components/icons";
 import { DataRow } from "@/components/DataRow";
 import { EmptyState } from "@/components/EmptyState";
 import { Panel, PanelBody, PanelHeader } from "@/components/Panel";
@@ -112,15 +115,60 @@ export function RecentActivity({
   );
 }
 
-export function ConnectActivity({ items }: { items: ConnectActivityItem[] }) {
+export function ConnectActivity({
+  items,
+  onClear,
+  clearDisabled,
+}: {
+  items: ConnectActivityItem[];
+  onClear?: () => Promise<void>;
+  clearDisabled?: boolean;
+}) {
   const t = useT();
   const [filter, setFilter] = useState<"all" | (typeof categories)[number]>(
     "all",
   );
+  const [confirming, setConfirming] = useState(false);
+  const [clearing, setClearing] = useState(false);
+  const [clearFailed, setClearFailed] = useState(false);
+  const disabled = clearDisabled || items.length === 0 || clearing;
+  async function clear() {
+    if (!onClear || disabled) return;
+    setClearing(true);
+    setClearFailed(false);
+    try {
+      await onClear();
+    } catch {
+      setClearFailed(true);
+    } finally {
+      setClearing(false);
+      setConfirming(false);
+    }
+  }
   return (
     <Panel className="flex h-full min-h-0 flex-col">
-      <PanelHeader size="sm">
+      <PanelHeader
+        size="sm"
+        actions={
+          onClear && (
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={disabled}
+              aria-label={t("connect.clearActivity")}
+              title={t("connect.clearActivity")}
+              onClick={() => setConfirming(true)}
+            >
+              <Trash2 aria-hidden="true" />
+              <span className="@max-[480px]/workspace-surface:hidden">
+                {t("connect.clearActivity")}
+              </span>
+            </Button>
+          )
+        }
+      >
         <SegmentedControl
+          scrollable
           label={t("connect.tabs.activity")}
           value={filter}
           onValueChange={setFilter}
@@ -133,6 +181,11 @@ export function ConnectActivity({ items }: { items: ConnectActivityItem[] }) {
           ]}
         />
       </PanelHeader>
+      {clearFailed && (
+        <FormMessage tone="error" className="m-3">
+          {t("connect.failed")}
+        </FormMessage>
+      )}
       <PanelBody className="p-0">
         <ActivityRows
           items={items.filter(
@@ -140,6 +193,18 @@ export function ConnectActivity({ items }: { items: ConnectActivityItem[] }) {
           )}
         />
       </PanelBody>
+      <ConfirmDialog
+        open={confirming}
+        title={t("connect.clearActivityTitle")}
+        description={t("connect.clearActivityBody")}
+        confirmLabel={t("connect.clearActivityConfirm")}
+        pendingLabel={clearing ? t("connect.clearingActivity") : undefined}
+        destructive
+        disabled={clearing}
+        confirmDisabled={disabled}
+        onCancel={() => setConfirming(false)}
+        onConfirm={() => void clear()}
+      />
     </Panel>
   );
 }

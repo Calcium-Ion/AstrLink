@@ -24,6 +24,7 @@ type boxObject struct {
 
 type mailbox struct {
 	id, read, write string
+	generation      uint64
 }
 
 func (mailbox) String() string   { return "[redacted]" }
@@ -37,7 +38,7 @@ func boxFor(state store.State) (mailbox, error) {
 	if err != nil {
 		return mailbox{}, err
 	}
-	box := mailbox{id: r.MailboxID, read: encode(r.ReadToken[:])}
+	box := mailbox{id: r.MailboxID, read: encode(r.ReadToken[:]), generation: m.Generation}
 	if state.GroupKeys.Valid(connect.Primary) {
 		token, err := crypto.DeriveWriteToken(state.GroupWriteSecret, m.GroupID, m.KeyGen)
 		defer clear(token[:])
@@ -108,13 +109,13 @@ func (n *network) putObject(ctx context.Context, b mailbox, etag string, payload
 // A failed acknowledgement must still be retried by reading the full object.
 // Keep the writer's tag on this network only. A new endpoint or cold start
 // must recover the actual ciphertext before a primary can serve Mesh pulls.
-func (n *network) ackUpload(ctx context.Context, tag string) error {
+func (n *network) ackUpload(ctx context.Context, tag string, generation uint64) error {
 	n.lastBoxID, n.lastETag = "", ""
 	if err := n.ackLocked(ctx, *n.latest, n.export); err != nil {
 		return err
 	}
 	if tag != "" {
-		n.lastBoxID, n.lastETag = n.latest.Header.MailboxID, tag
+		n.lastBoxID, n.lastETag, n.lastBoxGen = n.latest.Header.MailboxID, tag, generation
 	}
 	return nil
 }
@@ -302,7 +303,9 @@ func (n *network) pollOne(ctx context.Context, state store.State) (bool, error) 
 		return false, err
 	}
 	etag := ""
-	if n.lastBoxID == b.id {
+	// A same-key membership change can make a previously opaque intent
+	// verifiable without changing the mailbox ID or its contents.
+	if n.lastBoxID == b.id && n.lastBoxGen == b.generation {
 		etag = n.lastETag
 	}
 	obj, err := n.getBox(ctx, b, etag)
@@ -360,19 +363,14 @@ func (n *network) pollOne(ctx context.Context, state store.State) (bool, error) 
 		return true, nil
 	}
 	// A target can wake up and read its intent before a session exists.
-	// Remove canceled intents on startup and every changed mailbox, even
-	// when sync is disabled or stalled. Only a target reply retires the
-	// durable cancellation. Re-read after CAS to use the new ETag.
+	// Prune canceled and completed intents even when sync is disabled or
+	// stalled. Only a target reply retires the durable cancellation.
+	// Re-read after CAS to use the new ETag.
 	if b.write != "" && len(o.Intents) > 0 {
-		n.Service.mu.RLock()
-		pending := len(n.cancellations) != 0
-		n.Service.mu.RUnlock()
-		if pending {
-			keep := n.validIntents(state, o.Intents)
-			if len(keep) != len(o.Intents) {
-				o.Intents = keep
-				return true, n.putBox(ctx, b, obj.ETag, o)
-			}
+		keep := n.pruneIntents(state, o.Intents, nil)
+		if len(keep) != len(o.Intents) {
+			o.Intents = keep
+			return true, n.putBox(ctx, b, obj.ETag, o)
 		}
 	}
 	var repairRevision uint64
@@ -387,7 +385,7 @@ func (n *network) pollOne(ctx context.Context, state store.State) (bool, error) 
 			origin := store.SyncOrigin{FromBox: true}
 			// Re-read mailboxes with intents after restart to recover delivery state.
 			if len(o.Intents) == 0 && obj.ETag != "" && b.write == "" {
-				origin.CacheTag = n.tagPrefix() + obj.ETag
+				origin.CacheTag = n.tagPrefix(b.generation) + obj.ETag
 			}
 			if err := n.stagePackage(ctx, *p, origin); err != nil {
 				return false, err
@@ -415,8 +413,7 @@ func (n *network) pollOne(ctx context.Context, state store.State) (bool, error) 
 		}
 	}
 	if repairRevision == 0 && cacheETag {
-		n.lastBoxID = b.id
-		n.lastETag = obj.ETag
+		n.lastBoxID, n.lastETag, n.lastBoxGen = b.id, obj.ETag, b.generation
 	}
 	if b.write != "" {
 		n.restoreIntents(state, o.Intents)
@@ -438,7 +435,7 @@ func (n *network) pollOne(ctx context.Context, state store.State) (bool, error) 
 		}
 		// Compare against exactly the object we inspected. A conflict restarts
 		// pollOne, so a concurrent intent or newer primary publication wins.
-		return false, n.repairSnapshot(ctx, b, obj.ETag, n.validIntents(state, o.Intents))
+		return false, n.repairSnapshot(ctx, b, obj.ETag, n.pruneIntents(state, o.Intents, nil))
 	}
 	return false, nil
 }
@@ -452,7 +449,7 @@ func (n *network) repairSnapshot(ctx context.Context, b mailbox, etag string, in
 	n.recordBoxLocked(*n.latest)
 	n.Service.mu.Unlock()
 	n.notify()
-	return n.ackUpload(ctx, tag)
+	return n.ackUpload(ctx, tag, b.generation)
 }
 
 // Re-read before CAS to preserve intents from other primaries. An unmerged
@@ -486,17 +483,37 @@ func (n *network) writeSnapshot(ctx context.Context, state store.State, p connec
 		return "", err
 	}
 	o.Package = &p
-	o.Intents = n.validIntents(state, o.Intents)
+	o.Intents = n.pruneIntents(state, o.Intents, nil)
 	return n.putObject(ctx, b, obj.ETag, o)
 }
 
-func (n *network) validIntents(state store.State, list []connect.SyncPackage) []connect.SyncPackage {
+// Retry a failed mailbox deletion on the next poll or CAS. Match the
+// operation as well as the peer so a later update is never removed.
+func (n *network) retiredIntent(q intent) bool {
+	n.Service.mu.RLock()
+	defer n.Service.mu.RUnlock()
+	p := n.peers[q.DeviceID]
+	return n.cancellations[q.DeviceID] == q.OperationID ||
+		p.UpdateOperationID == q.OperationID && terminalUpdate(p.UpdateState)
+}
+
+// A primary can read the mailbox before it has learned a new member.
+// Preserve opaque entries verbatim, even when rewriting another intent.
+func (n *network) pruneIntents(state store.State, list []connect.SyncPackage, remove func(intent, string) bool) []connect.SyncPackage {
 	defer state.GroupKeys.Clear()
+	now := n.cfg.Clock.Now()
 	keep := list[:0]
 	for _, p := range list {
-		if q, ok := n.openIntent(state, p); ok && n.pendingCancel(q.DeviceID) != q.OperationID {
-			keep = append(keep, p)
+		q, verified := n.verifyIntent(state, p)
+		if verified && q.Expires <= now.Unix() {
+			continue
 		}
+		if verified && q.valid(now) {
+			if n.retiredIntent(q) || remove != nil && remove(q, p.Signature.SignerDeviceID) {
+				continue
+			}
+		}
+		keep = append(keep, p)
 	}
 	return keep
 }
@@ -540,14 +557,35 @@ func sealIntent(state store.State, q intent) (connect.SyncPackage, error) {
 
 func (n *network) openIntent(state store.State, p connect.SyncPackage) (intent, bool) {
 	defer state.GroupKeys.Clear()
-	var q intent
+	q, verified := n.verifyIntent(state, p)
+	return q, verified && q.valid(n.cfg.Clock.Now())
+}
+
+// Authenticate the signed expiration before deciding whether to prune it.
+// Delivery and restoration also require a live intent via openIntent.
+func (n *network) verifyIntent(state store.State, p connect.SyncPackage) (intent, bool) {
+	defer state.GroupKeys.Clear()
 	signer, err := state.Manifest.Member(p.Signature.SignerDeviceID)
-	if err != nil || signer.Role != connect.Primary || connect.SyncPushRequest(p).Validate() != nil {
-		return q, false
+	if err != nil || signer.Role != connect.Primary || connect.SyncPushRequest(p).Validate() != nil ||
+		crypto.VerifySyncPackage(signer.Identity, crypto.SyncHeader(p.Header), p.Sealed, p.Signature) != nil {
+		return intent{}, false
 	}
+	q, ok := decryptIntent(state, p)
+	if !ok {
+		return intent{}, false
+	}
+	_, err = state.Manifest.Member(q.DeviceID)
+	return q, err == nil
+}
+
+// Group authentication alone can identify a conflicting target. Acting on
+// the request or removing it also requires the primary's signature above.
+func decryptIntent(state store.State, p connect.SyncPackage) (intent, bool) {
+	defer state.GroupKeys.Clear()
+	var q intent
 	b, err := boxFor(state)
 	h := crypto.SyncHeader(p.Header)
-	if err != nil || h.KeyGen != state.Manifest.KeyGen || h.MailboxID != b.id || crypto.VerifySyncPackage(signer.Identity, h, p.Sealed, p.Signature) != nil {
+	if err != nil || h.KeyGen != state.Manifest.KeyGen || h.MailboxID != b.id {
 		return q, false
 	}
 	k, err := intentKey(state)
@@ -557,11 +595,10 @@ func (n *network) openIntent(state store.State, p connect.SyncPackage) (intent, 
 	}
 	data, err := crypto.OpenSyncPackage(k, h, p.Sealed)
 	defer clear(data)
-	if err != nil || connect.DecodeStrict(data, &q) != nil {
-		return q, false
+	if err != nil || connect.DecodeStrict(data, &q) != nil || q.Expires <= 0 || uint64(q.Expires) != h.SyncRevision {
+		return intent{}, false
 	}
-	_, err = state.Manifest.Member(q.DeviceID)
-	return q, err == nil && uint64(q.Expires) == h.SyncRevision && q.valid(n.cfg.Clock.Now())
+	return q, true
 }
 
 func (n *network) restoreIntents(state store.State, list []connect.SyncPackage) {
@@ -604,6 +641,7 @@ func (n *network) reconcileIntents(visible map[string]intent) {
 			peer.UpdateOperationID = q.OperationID
 			peer.UpdateTarget = q.Target
 			peer.UpdateState = connect.OperationPending
+			peer.updateObserved = false
 			n.peers[id] = peer
 		}
 	}
@@ -651,21 +689,23 @@ func (n *network) casIntent(ctx context.Context, q intent, remove bool) error {
 	} else if !errors.Is(err, relayclient.ErrNotFound) {
 		return err
 	}
-	keep := o.Intents[:0]
-	for _, p := range o.Intents {
-		old, ok := n.openIntent(state, p)
-		if !ok || n.pendingCancel(old.DeviceID) == old.OperationID {
-			continue
-		}
-		if old.DeviceID == q.DeviceID && (!remove || old.OperationID == q.OperationID) {
-			continue
-		}
-		keep = append(keep, p)
-	}
+	keep := n.pruneIntents(state, o.Intents, func(old intent, owner string) bool {
+		return old.DeviceID == q.DeviceID && (old.OperationID == q.OperationID || !remove && owner == n.localID)
+	})
 	if remove && len(keep) == len(o.Intents) {
 		return nil
 	}
 	if !remove {
+		// A new primary may have published before its membership reached us.
+		// Recheck all preserved requests on every CAS attempt, even when
+		// the signer is still unknown. Never trust an unverified owner ID.
+		now := n.cfg.Clock.Now()
+		for _, p := range keep {
+			old, ok := decryptIntent(state, p)
+			if ok && old.DeviceID == q.DeviceID && old.OperationID != q.OperationID && old.valid(now) && !n.retiredIntent(old) {
+				return connect.Busy
+			}
+		}
 		p, err := sealIntent(state, q)
 		if err != nil {
 			return err

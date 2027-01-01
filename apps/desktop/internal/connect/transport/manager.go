@@ -18,9 +18,10 @@ import (
 var ErrOffline = errors.New("connect peer offline")
 
 const (
-	Stagger        = 250 * time.Millisecond
-	AttemptTimeout = 3 * time.Second
-	StableWindow   = 30 * time.Second
+	Stagger            = 250 * time.Millisecond
+	AttemptTimeout     = 3 * time.Second
+	StableWindow       = 30 * time.Second
+	ShortSessionWindow = 5 * time.Minute
 )
 
 func (r Route) AttemptTimeout() time.Duration {
@@ -64,14 +65,15 @@ func rank(r Route) int {
 
 type Session struct {
 	*crypto.Session
-	Route                  Route
-	Epoch                  uint64
-	Outbound               bool
-	cancel                 context.CancelFunc
-	mu                     sync.Mutex
-	draining               bool
-	busy, serving, healthy bool
-	relayBase              context.Context
+	Route                         Route
+	Epoch                         uint64
+	Outbound                      bool
+	cancel                        context.CancelFunc
+	mu                            sync.Mutex
+	draining, retiring, reconnect bool
+	busy, serving, everHealthy    bool
+	establishedAt                 time.Time
+	relayBase                     context.Context
 }
 
 // Begin reserves one ordered RPC. Retired epochs can only finish their
@@ -117,8 +119,27 @@ func (s *Session) EndInbound() {
 	}
 }
 
-func (s *Session) MarkHealthy()  { s.mu.Lock(); s.healthy = true; s.mu.Unlock() }
-func (s *Session) Healthy() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.healthy && !s.draining }
+func (s *Session) MarkHealthy() { s.mu.Lock(); s.everHealthy = true; s.mu.Unlock() }
+func (s *Session) Healthy() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.everHealthy && !s.draining
+}
+
+// MarkRetiring anticipates a peer closing its epoch after a final RPC.
+// Unlike draining, it still allows that exchange to finish.
+func (s *Session) MarkRetiring() {
+	s.mu.Lock()
+	s.retiring = true
+	s.mu.Unlock()
+}
+
+// The reader owns the reconnect even when another goroutine failed the RPC.
+func (s *Session) ShouldReconnect() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.reconnect
+}
 
 func (s *Session) close() {
 	s.cancel()
@@ -140,14 +161,21 @@ type health struct {
 	since time.Time
 }
 
+type routeCooldown struct {
+	until  time.Time
+	streak int
+}
+
 type peer struct {
-	epoch   uint64
-	dialing int
-	active  *Session
-	last    Route
-	failed  Route
-	probes  map[Route]health
-	latency map[Route]time.Duration
+	epoch        uint64
+	dialing      int
+	active       *Session
+	last         Route
+	failed       Route
+	cooldown     map[Route]routeCooldown
+	fallbackUsed bool
+	probes       map[Route]health
+	latency      map[Route]time.Duration
 }
 
 type SessionManager struct {
@@ -272,20 +300,77 @@ func (m *SessionManager) Latency(id string, r Route) time.Duration {
 	return 0
 }
 
-func (m *SessionManager) Failed(s *Session) {
+// ConfirmStatus re-arms one prompt fallback for the active epoch. A
+// successful handshake or hello alone cannot prove the route carries RPCs.
+func (m *SessionManager) ConfirmStatus(s *Session) {
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	if p := m.peers[s.Peer.DeviceID]; p != nil && p.active == s {
-		p.failed = s.Route
+		p.fallbackUsed = false
 	}
-	m.mu.Unlock()
-	m.Drop(s)
 }
 
-func (m *SessionManager) Drop(s *Session) {
+// End the epoch under the manager lock. A timeout and the stream reader
+// can both report the same failure, but only the first owns the session.
+func (p *peer) endSession(now time.Time, failed bool) {
+	s := p.active
+	p.active = nil
+	clear(p.probes)
+	s.mu.Lock()
+	failed = failed && !s.retiring
+	healthy := s.everHealthy
+	// If the fallback also fails before a status reply, leave further
+	// attempts to the monitor, regardless of how long the RPC took.
+	if failed && healthy && !p.fallbackUsed {
+		s.reconnect = true
+		p.fallbackUsed = true
+	}
+	s.mu.Unlock()
+	if failed {
+		p.failed = s.Route
+	}
+	if s.Route == Relay || !healthy {
+		return
+	}
+	if now.Sub(s.establishedAt) >= ShortSessionWindow {
+		delete(p.cooldown, s.Route)
+		return
+	}
+	if !failed {
+		return
+	}
+	if p.cooldown == nil {
+		p.cooldown = make(map[Route]routeCooldown)
+	}
+	backoff := [...]time.Duration{2 * time.Minute, 5 * time.Minute, 15 * time.Minute, 30 * time.Minute}
+	c := p.cooldown[s.Route]
+	c.streak = min(c.streak+1, len(backoff))
+	c.until = now.Add(backoff[c.streak-1])
+	p.cooldown[s.Route] = c
+}
+
+// ResetCooldown forgets direct failures for one peer, or all peers when
+// local bindings change and the caller passes an empty ID.
+func (m *SessionManager) ResetCooldown(id string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for peerID, p := range m.peers {
+		if id == "" || id == peerID {
+			clear(p.cooldown)
+			if p.failed != Relay {
+				p.failed = ""
+			}
+		}
+	}
+}
+
+func (m *SessionManager) Failed(s *Session) { m.drop(s, true) }
+func (m *SessionManager) Drop(s *Session)   { m.drop(s, false) }
+
+func (m *SessionManager) drop(s *Session, failed bool) {
 	m.mu.Lock()
 	if p := m.peers[s.Peer.DeviceID]; p != nil && p.active == s {
-		p.active = nil
-		clear(p.probes)
+		p.endSession(m.clock.Now(), failed && m.ctx.Err() == nil)
 	}
 	m.mu.Unlock()
 	s.retire(true)
@@ -297,9 +382,8 @@ func (m *SessionManager) DropAll() {
 	for _, p := range m.peers {
 		if p.active != nil {
 			retired = append(retired, p.active)
-			p.active = nil
+			p.endSession(m.clock.Now(), false)
 		}
-		clear(p.probes)
 	}
 	m.mu.Unlock()
 	for _, s := range retired {
@@ -331,6 +415,10 @@ func (m *SessionManager) promote(s *Session, expected *Session) bool {
 		m.mu.Unlock()
 		s.retire(true)
 		return false
+	}
+	s.establishedAt = m.clock.Now()
+	if old != nil {
+		p.endSession(s.establishedAt, false)
 	}
 	p.epoch++
 	s.Epoch = p.epoch
@@ -450,12 +538,13 @@ func (m *SessionManager) ordered(id string, candidates []Candidate, prefer Route
 			out = append(out, c)
 		}
 	}
+	now := m.clock.Now()
 	order := func(r Route) int {
-		if r == p.failed {
-			return 3
-		}
 		if r == prefer {
 			return -2
+		}
+		if r == p.failed || now.Before(p.cooldown[r].until) {
+			return 3
 		}
 		if r == p.last {
 			return -1
@@ -552,12 +641,19 @@ func (m *SessionManager) Probe(ctx context.Context, id string, c Candidate) bool
 }
 
 func (m *SessionManager) ProbeRoute(ctx context.Context, id string, list []Candidate) bool {
-	old := m.Active(id)
-	if old == nil || !old.Outbound && old.Route != Relay || len(list) == 0 || len(list) > MaxCandidates {
+	if len(list) == 0 || len(list) > MaxCandidates {
 		return false
 	}
 	r := list[0].Route
-	if !r.Valid() || rank(r) >= rank(old.Route) {
+	m.mu.Lock()
+	p := m.peers[id]
+	if p == nil || m.clock.Now().Before(p.cooldown[r].until) {
+		m.mu.Unlock()
+		return false
+	}
+	old := p.active
+	m.mu.Unlock()
+	if old == nil || !old.Outbound && old.Route != Relay || !r.Valid() || rank(r) >= rank(old.Route) {
 		return false
 	}
 	for _, c := range list {
@@ -567,7 +663,6 @@ func (m *SessionManager) ProbeRoute(ctx context.Context, id string, list []Candi
 	}
 	s := m.raceCandidates(ctx, id, list, true)
 	m.mu.Lock()
-	p := m.get(id)
 	ready := old == p.active && p.healthy(r, s != nil, m.clock.Now())
 	m.mu.Unlock()
 	if !ready {
@@ -586,7 +681,7 @@ func (m *SessionManager) Invalidate(keyGen uint64, revoked []string) {
 	for id, p := range m.peers {
 		if p.active != nil && (p.active.KeyGen != keyGen || slices.Contains(revoked, id)) {
 			retired = append(retired, p.active)
-			p.active = nil
+			p.endSession(m.clock.Now(), false)
 		}
 	}
 	m.mu.Unlock()
@@ -605,7 +700,7 @@ func (m *SessionManager) DropLocal(ip netip.Addr) {
 		if s := p.active; s != nil && s.Route != Relay {
 			if addr, ok := s.LocalAddr().(*net.TCPAddr); ok && addr.AddrPort().Addr().Unmap() == ip {
 				retired = append(retired, s)
-				p.active = nil
+				p.endSession(m.clock.Now(), false)
 			}
 		}
 	}

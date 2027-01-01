@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -254,7 +255,7 @@ func TestRestrictedProposalAndSnapshot(t *testing.T) {
 		must(t, err)
 		fields(t, p, "device_id fingerprint name platform arch version channel role online active_route preferred_route routes install_capability busy_requests allow_remote_update synced_revision scope update_state update_target queued_update_target last_seen_at")
 	}
-	if reflect.TypeOf(b.Bridge).NumMethod() != 19 {
+	if reflect.TypeOf(b.Bridge).NumMethod() != 20 {
 		t.Fatal("unexpected bridge method surface")
 	}
 	if err := fmt.Errorf("sync payload: %w", connect.InvalidFrame); safe(err) != connect.InvalidFrame || wireError(err) != connect.InvalidFrame {
@@ -283,16 +284,17 @@ func fields(t *testing.T, data []byte, names string) {
 func TestOfflineExpiryAndDirectMigration(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	now := time.Now()
+	var now atomic.Int64
+	now.Store(time.Now().UnixNano())
 	cfg := Config{AllowedLAN: []netip.Addr{testLAN(t)}}
-	cfg.Clock.Now = func() time.Time { return now }
+	cfg.Clock.Now = func() time.Time { return time.Unix(0, now.Load()) }
 	a, b := joined(t, cfg, connect.Follower)
 	batch, err := a.StartBatchUpdate(ctx, "same_version", []string{b.id}, true)
 	must(t, err)
 	if !batch.Devices[0].Queued || a.snapshot(t).Peers[0].QueuedUpdateTarget == "" {
 		t.Fatal("not queued")
 	}
-	now = now.Add(24 * time.Hour)
+	now.Add(int64(24 * time.Hour))
 	a.s.net.deliver(ctx, b.id)
 	if a.snapshot(t).Peers[0].QueuedUpdateTarget != "" || b.updater.starts != 0 {
 		t.Fatal("expired intent delivered")

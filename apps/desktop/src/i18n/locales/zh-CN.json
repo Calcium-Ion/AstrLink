@@ -7765,6 +7765,11 @@
       "update": "版本更新",
       "member": "成员与线路"
     },
+    "clearActivity": "清空记录",
+    "clearingActivity": "正在清空…",
+    "clearActivityTitle": "清空所有活动记录？",
+    "clearActivityBody": "将清空本机保存的所有设备组活动记录，不影响已配对设备与配置同步。",
+    "clearActivityConfirm": "确认清空",
     "noActivity": "暂无活动记录",
     "remove": "移除设备",
     "removeBody": "移除「{{name}}」后将自动更换设备组密钥，这台设备将无法再获取新配置。若设备已丢失，请在上游平台轮换曾同步的 API Key。",

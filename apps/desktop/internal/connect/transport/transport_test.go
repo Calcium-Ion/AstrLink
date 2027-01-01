@@ -337,6 +337,142 @@ func TestAuthenticatedUpgradeDrainAndFailover(t *testing.T) {
 	}
 }
 
+func TestShortDirectSessionCooldown(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now()
+	m, id, candidate := authenticatedCandidates(t, ctx, Clock{Now: func() time.Time { return now }})
+	dial := func(route Route) *Session {
+		t.Helper()
+		s, err := m.Dial(ctx, id, []Candidate{candidate(route)}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.MarkHealthy()
+		return s
+	}
+	var tries atomic.Int32
+	probe := Candidate{LAN, func(context.Context) (net.Conn, error) {
+		tries.Add(1)
+		return nil, ErrOffline
+	}}
+	for i, minutes := range []int{2, 5, 15, 30, 30} {
+		direct := dial(LAN)
+		now = now.Add(90 * time.Second)
+		m.Failed(direct)
+		m.Failed(direct) // The reader and the RPC can both see the timeout.
+		until := now.Add(time.Duration(minutes) * time.Minute)
+		if got := m.peers[id].cooldown[LAN]; !got.until.Equal(until) {
+			t.Fatalf("failure %d: cooldown %v, want %dm", i+1, got.until.Sub(now), minutes)
+		}
+		// A successful failover clears p.failed, but not the cooldown.
+		relay := dial(Relay)
+		candidates := []Candidate{candidate(LAN), candidate(Tailscale), candidate(Relay)}
+		ordered, err := m.ordered(id, candidates, "")
+		if err != nil || ordered[2].Route != LAN {
+			t.Fatal("cooling route was not last", err)
+		}
+		pinned, err := m.ordered(id, candidates, LAN)
+		if err != nil || pinned[0].Route != LAN {
+			t.Fatal("explicit preference ignored", err)
+		}
+		tries.Store(0)
+		now = until.Add(-time.Nanosecond)
+		if m.Probe(ctx, id, probe) || tries.Load() != 0 || m.Active(id) != relay {
+			t.Fatal("probed before cooldown expired")
+		}
+		now = until
+		if m.Probe(ctx, id, probe) || tries.Load() != 1 {
+			t.Fatal("probe still blocked at expiry")
+		}
+	}
+	stable := dial(LAN)
+	now = now.Add(ShortSessionWindow)
+	m.Failed(stable)
+	if len(m.peers[id].cooldown) != 0 {
+		t.Fatal("stable route retained its failure streak")
+	}
+	m.Failed(dial(Tailscale))
+	if got := m.peers[id].cooldown[Tailscale]; got.streak != 1 || got.until.Sub(now) != 2*time.Minute {
+		t.Fatal("missing first Tailscale cooldown")
+	}
+	m.ResetCooldown("other")
+	if len(m.peers[id].cooldown) != 1 {
+		t.Fatal("reset crossed peer boundary")
+	}
+	m.ResetCooldown(id)
+	if len(m.peers[id].cooldown) != 0 {
+		t.Fatal("explicit reset retained cooldown")
+	}
+	m.Failed(dial(LAN))
+	m.Failed(dial(Tailscale))
+	if len(m.peers[id].cooldown) != 2 {
+		t.Fatal("direct route cooldowns were not independent")
+	}
+	m.ResetCooldown("")
+	if len(m.peers[id].cooldown) != 0 {
+		t.Fatal("binding reset retained cooldowns")
+	}
+}
+
+type localPipe struct{ net.Conn }
+
+func (localPipe) LocalAddr() net.Addr {
+	return &net.TCPAddr{IP: net.IPv4(192, 168, 1, 2), Port: 1234}
+}
+
+func TestIntentionalTeardownDoesNotPenalizeRoute(t *testing.T) {
+	ctx := t.Context()
+	m, id, candidate := authenticatedCandidates(t, ctx, Clock{})
+	lan := candidate(LAN)
+	dial := lan.Dial
+	lan.Dial = func(ctx context.Context) (net.Conn, error) {
+		conn, err := dial(ctx)
+		return localPipe{conn}, err
+	}
+	for _, reason := range []string{"drop", "local", "all", "invalidate", "upgrade", "unconfirmed", "relay", "relay off"} {
+		c := lan
+		switch reason {
+		case "upgrade":
+			c = candidate(Tailscale)
+		case "relay", "relay off":
+			c = candidate(Relay)
+		}
+		s, err := m.Dial(ctx, id, []Candidate{c}, "")
+		if err != nil {
+			t.Fatal(reason, err)
+		}
+		if reason != "unconfirmed" {
+			s.MarkHealthy()
+		}
+		switch reason {
+		case "drop":
+			m.Drop(s)
+		case "local":
+			m.DropLocal(netip.MustParseAddr("192.168.1.2"))
+		case "all":
+			m.DropAll()
+		case "invalidate":
+			m.Invalidate(s.KeyGen+1, nil)
+		case "upgrade":
+			next, err := m.authenticate(ctx, id, lan)
+			if err != nil || !m.promote(next, s) {
+				t.Fatal("upgrade", err)
+			}
+		case "relay off":
+			m.SetRelay(false)
+		case "unconfirmed", "relay":
+			m.Failed(s)
+		}
+		if m.Active(id) == s {
+			t.Fatal(reason, "did not retire the session")
+		}
+		m.Failed(s) // Late reader exit after retirement.
+		if len(m.peers[id].cooldown) != 0 {
+			t.Fatal(reason, "added a cooldown")
+		}
+	}
+}
+
 func TestDetectCapsAndPrioritizesBindings(t *testing.T) {
 	var list []netip.Prefix
 	var allowed []netip.Addr

@@ -84,7 +84,7 @@ describe("the desktop host", () => {
   it("covers the complete Connect command and snapshot event surface", () => {
     const connect = (name: string) => name.startsWith("connect_");
     const bound = Object.keys(commandTable).filter(connect);
-    expect(bound).toHaveLength(19);
+    expect(bound).toHaveLength(20);
     expect([...invokedCommands()].filter(connect).sort()).toEqual(bound.sort());
     expect(listenedEvents()).toContain("connect-snapshot-changed");
   });

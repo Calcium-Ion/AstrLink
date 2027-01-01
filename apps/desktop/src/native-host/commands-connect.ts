@@ -10,6 +10,7 @@ import type { CommandTable } from "./types";
 
 export const connectCommands = {
   connect_get_snapshot: () => Connect.getSnapshot(),
+  connect_clear_activities: () => Connect.clearActivities(),
   connect_enable: (a: { mode: ConnectMode }) => Connect.enable(a.mode),
   connect_disable: (a: { forget: boolean }) => Connect.disable(a.forget),
   connect_update_settings: (a: { patch: ConnectSettingsPatch }) =>

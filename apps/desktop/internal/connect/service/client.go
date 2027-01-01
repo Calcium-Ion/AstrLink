@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
 	"slices"
@@ -34,7 +35,6 @@ func (n *network) remember(s *transport.Session) {
 		}
 	}
 	_ = n.host.UpdatePeerRoutes(n.ctx, id, p.Routes, n.cfg.Clock.Now())
-	_ = n.host.Record(n.ctx, store.SessionOpened)
 }
 
 func readReply(s *transport.Session, method connect.Method) (any, error) {
@@ -118,6 +118,16 @@ func (n *network) callPeer(ctx context.Context, id string, pinned *transport.Ses
 	return n.callPeerLocked(ctx, id, pinned, method, req)
 }
 
+// Classify before closing the socket. Otherwise the reader can observe EOF
+// first and charge an explicit cancellation to a healthy route.
+func (n *network) abortRPC(ctx context.Context, s *transport.Session) {
+	if s.MigrationOnly || errors.Is(ctx.Err(), context.Canceled) {
+		n.manager.Drop(s)
+		return
+	}
+	n.manager.Failed(s)
+}
+
 // The caller holds lockCall(id), including across any route promotion.
 func (n *network) callPeerLocked(ctx context.Context, id string, pinned *transport.Session, method connect.Method, req any) (any, error) {
 	if n.deliveringRekey.Load() {
@@ -168,7 +178,7 @@ func (n *network) callPeerLocked(ctx context.Context, id string, pinned *transpo
 		if !s.Begin() {
 			continue
 		}
-		stop := context.AfterFunc(ctx, func() { s.NetConn().Close() })
+		stop := context.AfterFunc(ctx, func() { n.abortRPC(ctx, s) })
 
 		var reply any
 		if s.MigrationOnly {
@@ -183,8 +193,10 @@ func (n *network) callPeerLocked(ctx context.Context, id string, pinned *transpo
 		s.End()
 		// A rejected local frame or a typed RPC error leaves the stream in
 		// sync. The stream reader retires malformed wire traffic itself.
-		if !stopped || s.MigrationOnly || err == transport.ErrOffline || err == connect.StaleGeneration {
+		if s.MigrationOnly || err == connect.StaleGeneration {
 			n.manager.Drop(s)
+		} else if !stopped || err == transport.ErrOffline {
+			n.abortRPC(ctx, s)
 		}
 		if !stopped || ctx.Err() != nil {
 			return nil, ctx.Err()

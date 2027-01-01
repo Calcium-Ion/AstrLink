@@ -24,6 +24,7 @@ type Listener = (snapshot: ConnectSnapshot) => void;
 
 export interface ConnectTransport {
   getConnectSnapshot(): Promise<ConnectSnapshot>;
+  clearConnectActivities(): Promise<ConnectSnapshot>;
   enableConnect(mode: NativeConnectMode): Promise<ConnectSnapshot>;
   disableConnect(forget: boolean): Promise<ConnectSnapshot>;
   updateConnectSettings(patch: ConnectSettingsPatch): Promise<ConnectSnapshot>;
@@ -77,6 +78,7 @@ async function unavailable(): Promise<never> {
 
 const disabled: ConnectTransport = {
   getConnectSnapshot: async () => disabledConnectSnapshot(),
+  clearConnectActivities: unavailable,
   enableConnect: unavailable,
   disableConnect: unavailable,
   updateConnectSettings: unavailable,
@@ -100,6 +102,7 @@ const disabled: ConnectTransport = {
 
 const native: ConnectTransport = {
   getConnectSnapshot: () => invoke("connect_get_snapshot"),
+  clearConnectActivities: () => invoke("connect_clear_activities"),
   enableConnect: (mode) => invoke("connect_enable", { mode }),
   disableConnect: (forget) => invoke("connect_disable", { forget }),
   updateConnectSettings: (patch) =>
@@ -164,6 +167,8 @@ export function connectAvailable() {
   return transport() !== disabled;
 }
 export const getConnectSnapshot = () => transport().getConnectSnapshot();
+export const clearConnectActivities = () =>
+  transport().clearConnectActivities();
 export const enableConnect = (mode: NativeConnectMode) =>
   transport().enableConnect(mode);
 export const disableConnect = (forget: boolean) =>

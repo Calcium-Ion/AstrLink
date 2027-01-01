@@ -1726,6 +1726,9 @@ export const Connect = {
   getSnapshot(): Promise<ConnectSnapshot> {
     return call("Connect.GetSnapshot");
   },
+  clearActivities(): Promise<ConnectSnapshot> {
+    return call("Connect.ClearActivities");
+  },
   enable(mode: ConnectMode): Promise<ConnectSnapshot> {
     return call("Connect.Enable", mode);
   },

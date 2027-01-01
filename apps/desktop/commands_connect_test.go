@@ -28,7 +28,7 @@ func TestConnectCommands(t *testing.T) {
 	c := &Connect{api: s.Bridge(), ready: make(chan struct{})}
 	close(c.ready)
 	commands, api := reflect.ValueOf(c), reflect.ValueOf(c.api)
-	if commands.NumMethod() != 19 || api.NumMethod() != 19 {
+	if commands.NumMethod() != 20 || api.NumMethod() != 20 {
 		t.Fatal("unexpected Connect method count")
 	}
 	for i := range api.NumMethod() {

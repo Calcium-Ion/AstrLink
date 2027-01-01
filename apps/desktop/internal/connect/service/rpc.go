@@ -333,7 +333,7 @@ func (n *network) serveOn(raw net.Conn, r transport.Route, l *transport.Listener
 	if s.MigrationOnly {
 		st := stream{n: n, s: s}
 		for {
-			if st.respondTo(first) {
+			if end, err := st.respondTo(first); end || err != nil {
 				return
 			}
 			_ = s.SetReadDeadline(time.Now().Add(transport.AttemptTimeout))
@@ -348,7 +348,7 @@ func (n *network) serveOn(raw net.Conn, r transport.Route, l *transport.Listener
 	<-st.done
 }
 
-func (st *stream) respondTo(msg connect.Message) bool {
+func (st *stream) respondTo(msg connect.Message) (bool, error) {
 	defer clear(msg.Body)
 	n, s := st.n, st.s
 	reply, beacon, dispatchErr := n.dispatchStream(n.ctx, s.Session, msg, st)
@@ -361,7 +361,13 @@ func (st *stream) respondTo(msg connect.Message) bool {
 	if s.MigrationOnly && s.MigrationDepth == 1 && msg.Method == connect.GroupManifestSync && errors.Is(dispatchErr, connect.StaleGeneration) {
 		reply, beacon, dispatchErr = n.migrationFork(s, msg)
 	}
-	err := writeRPC(s, &st.write, func() error {
+	// A stale-generation reply or accepted departure ends this epoch.
+	// The peer's EOF can arrive before the final Write returns.
+	stale := !s.MigrationOnly && errors.Is(dispatchErr, connect.StaleGeneration)
+	if stale || dispatchErr == nil && msg.Method == connect.GroupLeave {
+		s.MarkRetiring()
+	}
+	err := st.writeRPC(func() error {
 		if dispatchErr != nil {
 			return connect.WriteJSON(s, connect.MaxControlFrame, connect.ErrorResponse{Version: connect.ProtocolVersion, Method: msg.Method, Code: wireError(dispatchErr)})
 		}
@@ -379,10 +385,10 @@ func (st *stream) respondTo(msg connect.Message) bool {
 		after(dispatchErr == nil && err == nil)
 	}
 	if err != nil || beacon != nil {
-		return true
+		return beacon != nil, err
 	}
 	if dispatchErr != nil {
-		return false
+		return stale, nil
 	}
 	if msg.Method == connect.SyncPull {
 		if v, e := reply.DecodeResponse(); e == nil {
@@ -394,5 +400,5 @@ func (st *stream) respondTo(msg connect.Message) bool {
 		n.observe(s, *req.(*connect.SessionHelloRequest))
 		n.queueStatus(s)
 	}
-	return msg.Method == connect.GroupRekey || msg.Method == connect.GroupLeave
+	return msg.Method == connect.GroupRekey || msg.Method == connect.GroupLeave, nil
 }

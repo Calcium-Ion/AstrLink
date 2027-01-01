@@ -284,6 +284,12 @@ const (
 	GroupRekeyed      EventKind = "group.rekeyed"
 	SessionOpened     EventKind = "session.opened"
 	SessionRejected   EventKind = "session.rejected"
+	SyncApplied       EventKind = "sync.applied"
+	SyncPending       EventKind = "sync.pending"
+	SyncFailed        EventKind = "sync.failed"
+	UpdateStarted     EventKind = "update.started"
+	UpdateSucceeded   EventKind = "update.succeeded"
+	UpdateFailed      EventKind = "update.failed"
 )
 
 type Event struct {
@@ -304,7 +310,8 @@ func (tx *transaction) prune() error {
 
 func (tx *transaction) record(kind EventKind) error {
 	switch kind {
-	case GroupCreated, GroupJoined, MembershipChanged, GroupRekeyed, SessionOpened, SessionRejected:
+	case GroupCreated, GroupJoined, MembershipChanged, GroupRekeyed, SessionOpened, SessionRejected,
+		SyncApplied, SyncPending, SyncFailed, UpdateStarted, UpdateSucceeded, UpdateFailed:
 	default:
 		return connect.InvalidFrame
 	}
@@ -316,6 +323,13 @@ func (tx *transaction) record(kind EventKind) error {
 
 func (s *Store) Record(ctx context.Context, kind EventKind) error {
 	return s.transact(ctx, nil, false, func(tx *transaction) error { return tx.record(kind) })
+}
+
+func (s *Store) ClearEvents(ctx context.Context) error {
+	return s.transact(ctx, nil, false, func(tx *transaction) error {
+		_, err := tx.Exec("DELETE FROM events")
+		return err
+	})
 }
 
 func (s *Store) Events(ctx context.Context) ([]Event, error) {

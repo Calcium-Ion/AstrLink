@@ -45,6 +45,10 @@ func (b *Bridge) Disable(ctx context.Context, clearPairing bool) (ConnectSnapsho
 	return b.result(ctx, b.s.disable(ctx, clearPairing))
 }
 
+func (b *Bridge) ClearActivities(ctx context.Context) (ConnectSnapshot, error) {
+	return b.result(ctx, b.s.clearActivities(ctx))
+}
+
 func (b *Bridge) UpdateSettings(ctx context.Context, patch ConnectSettingsPatch) (ConnectSnapshot, error) {
 	return b.result(ctx, b.s.patch(ctx, patch))
 }
@@ -130,6 +134,7 @@ func (b *Bridge) SetDeviceRoutePreference(ctx context.Context, deviceID, route s
 		p.PreferredRoute = route
 		n.peers[deviceID] = p
 		n.Service.mu.Unlock()
+		n.manager.ResetCooldown(deviceID)
 		if s := n.manager.Active(deviceID); s != nil && route != "auto" && string(s.Route) != route {
 			n.manager.Drop(s)
 		}

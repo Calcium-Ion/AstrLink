@@ -161,6 +161,14 @@ func (c *Connect) Disable(ctx context.Context, forget bool) (service.ConnectSnap
 	return b.Disable(ctx, forget)
 }
 
+func (c *Connect) ClearActivities(ctx context.Context) (service.ConnectSnapshot, error) {
+	b, err := c.current(ctx)
+	if err != nil {
+		return service.ConnectSnapshot{}, err
+	}
+	return b.ClearActivities(ctx)
+}
+
 func (c *Connect) UpdateSettings(ctx context.Context, patch service.ConnectSettingsPatch) (service.ConnectSnapshot, error) {
 	b, err := c.current(ctx)
 	if err != nil {
