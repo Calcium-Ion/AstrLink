@@ -39,8 +39,9 @@ type Catalog struct {
 	Prices      []Price   `json:"prices"`
 	// Models is what LLM Metadata says about each canonical supplier's
 	// models; nil in a catalog saved before they were kept.
-	Models   []modelmeta.Model `json:"models"`
-	Warnings []string          `json:"warnings"`
+	Models          []modelmeta.Model `json:"models"`
+	MetadataVersion int               `json:"metadata_version,omitempty"`
+	Warnings        []string          `json:"warnings"`
 }
 type Status struct {
 	Source    string     `json:"source"`

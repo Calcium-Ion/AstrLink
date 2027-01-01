@@ -613,7 +613,9 @@ function DesktopClientSetupDialog({
   const [checks, setChecks] = useState<Record<string, boolean>>({});
   const [selection, setSelection] = useState<string | null>(null);
   // What the user changed, by place. A place left alone shows its config.
-  const [drafts, setDrafts] = useState<Record<string, ModelDraft>>({});
+  const [drafts, setDrafts] = useState<
+    Record<string, ModelDraft & { limitsEdited?: boolean }>
+  >({});
   const [addressDrafts, setAddressDrafts] = useState<Record<string, string>>(
     {},
   );
@@ -665,7 +667,6 @@ function DesktopClientSetupDialog({
   const active = useRef(true);
   const pending = useRef(false);
   const officialAsked = useRef(new Set<string>());
-  const prefilled = useRef(new Map<string, string>());
   const catalogRequest = useRef<Promise<ClientCatalog> | null>(null);
 
   useEffect(() => {
@@ -924,9 +925,43 @@ function DesktopClientSetupDialog({
   // Derive the suggestion for display, preview and writing. Keep it out of
   // edits so prefilling limits doesn't pin the protocol of the first model.
   const draftOf = (status: ClientConfigStatus) => {
-    const draft = drafts[placeKey(status)] ?? baseDraft(status);
-    if (status.client !== "pi" || draft.defaultProtocol) return draft;
-    return { ...draft, defaultProtocol: protocolOfClient("pi", draft.model) };
+    const edited = drafts[placeKey(status)];
+    const draft = edited ?? baseDraft(status);
+    if (status.client !== "pi") return draft;
+    const otherRoute =
+      !edited?.limitsEdited &&
+      ((status.token_id && status.token_id !== tokenId) ||
+        (status.models.model && status.models.model !== draft.model));
+    return {
+      ...draft,
+      defaultProtocol:
+        draft.defaultProtocol || protocolOfClient("pi", draft.model),
+      ...(otherRoute ? { contextWindow: "", maxTokens: "" } : {}),
+    };
+  };
+  const routeKey = (model: string, protocol: string, streaming: boolean) =>
+    JSON.stringify([tokenId, model, protocol, streaming]);
+  // Suggestions are display-only until the user edits a limit. Preview and
+  // apply resolve the current route again, including newly enabled routes.
+  const displayedDraft = (status: ClientConfigStatus) => {
+    const draft = draftOf(status);
+    if (
+      status.client !== "pi" ||
+      draft.contextWindow ||
+      draft.maxTokens ||
+      drafts[placeKey(status)]?.limitsEdited
+    )
+      return draft;
+    const model = draft.model.trim();
+    const details =
+      official[routeKey(model, piModelProtocol(draft, model), true)];
+    if (!details) return draft;
+    return {
+      ...draft,
+      contextWindow:
+        details.contextTokens > 0 ? String(details.contextTokens) : "",
+      maxTokens: details.outputTokens > 0 ? String(details.outputTokens) : "",
+    };
   };
   const listOf = (status: ClientConfigStatus) => {
     if (!entryOf(status.client)?.list) return [];
@@ -965,9 +1000,9 @@ function DesktopClientSetupDialog({
     places: readonly ClientConfigStatus[],
     lead: ClientConfigStatus,
     patch: Partial<ModelDraft>,
-    quiet = false,
   ) => {
     const base = baseDraft(lead);
+    const displayed = displayedDraft(lead);
     const list = entryOf(lead.client)?.list ? listOf(lead) : null;
     setDrafts((current) => {
       const fields = current[placeKey(lead)] ?? base;
@@ -984,10 +1019,21 @@ function DesktopClientSetupDialog({
         (replaceSuggestion
           ? defaultModel(choices, catalog.services)
           : fields.model);
-      // Limits describe a model; another model starts from its own.
-      const limits =
-        lead.client === "pi" && model !== fields.model
-          ? { contextWindow: "", maxTokens: "" }
+      const editingLimits =
+        patch.contextWindow !== undefined || patch.maxTokens !== undefined;
+      const changedRoute =
+        lead.client === "pi" &&
+        (model !== fields.model ||
+          piModelProtocol({ ...displayed, ...patch }, model) !==
+            piModelProtocol(displayed, displayed.model));
+      const limits = changedRoute
+        ? { contextWindow: "", maxTokens: "", limitsEdited: false }
+        : editingLimits
+          ? {
+              contextWindow: displayed.contextWindow,
+              maxTokens: displayed.maxTokens,
+              limitsEdited: true,
+            }
           : {};
       const next = {
         ...fields,
@@ -1007,7 +1053,7 @@ function DesktopClientSetupDialog({
         ...Object.fromEntries(places.map((place) => [placeKey(place), next])),
       };
     });
-    if (!quiet) setOutcomes(null);
+    setOutcomes(null);
   };
   const modelsFor = (status: ClientConfigStatus): ClientConfigModels => {
     const entry = entryOf(status.client);
@@ -1184,68 +1230,34 @@ function DesktopClientSetupDialog({
       defaultModel(candidatesOf(guideEntry.id), catalog.services))
     : "";
 
-  // Official details: Pi's limits and the context of a guide's model. Each model is
-  // looked up once.
-  const officialWanted = [
-    ...shown
-      .filter((status) => status.client === "pi")
-      .map((status) => draftOf(status).model.trim()),
-    guideModel.trim(),
-  ]
-    .filter(Boolean)
-    .join("\n");
+  // Scope both fulfilled and pending requests by route. A late reply from
+  // the previous token or protocol cannot populate the current form.
   useEffect(() => {
-    for (const model of officialWanted.split("\n").filter(Boolean)) {
-      if (officialAsked.current.has(model)) continue;
-      officialAsked.current.add(model);
-      void Promise.resolve()
-        .then(() => getOfficialModelLimits(model))
-        .then(
-          (details) =>
-            active.current &&
-            setOfficial((current) => ({ ...current, [model]: details })),
-          () =>
-            active.current &&
-            setOfficial((current) => ({ ...current, [model]: null })),
-        );
-    }
-  }, [officialWanted]);
-  // Pi's limits start from the official model's; the user can change them
-  // or clear them for Pi's defaults.
-  useEffect(() => {
-    for (const status of shown.filter((item) => item.client === "pi")) {
+    const request = (model: string, protocol: string, streaming: boolean) => {
+      if (!tokenId || !model || !protocol) return;
+      const key = routeKey(model, protocol, streaming);
+      if (officialAsked.current.has(key)) return;
+      officialAsked.current.add(key);
+      void getOfficialModelLimits(model, { tokenId, protocol, streaming })
+        .catch(() => null)
+        .then((details) => {
+          if (active.current)
+            setOfficial((current) => ({ ...current, [key]: details }));
+        });
+    };
+    for (const status of shown) {
+      if (status.client !== "pi") continue;
       const draft = draftOf(status);
-      const model = draft.model.trim();
-      const details = official[model];
-      const key = placeKey(status);
-      if (prefilled.current.get(key) !== model) prefilled.current.delete(key);
-      if (
-        !model ||
-        draft.contextWindow ||
-        draft.maxTokens ||
-        details === undefined ||
-        prefilled.current.has(key)
-      ) {
-        continue;
-      }
-      prefilled.current.set(key, model);
-      const tokens = (count: number) => (count > 0 ? String(count) : "");
-      if (!details || (!details.contextTokens && !details.outputTokens)) {
-        continue;
-      }
-      editDraft(
-        [status],
-        status,
-        {
-          contextWindow: tokens(details.contextTokens),
-          maxTokens: tokens(details.outputTokens),
-        },
-        true,
+      request(draft.model.trim(), piModelProtocol(draft, draft.model), true);
+    }
+    if (guideEntry && guideModel.trim()) {
+      request(
+        guideModel.trim(),
+        protocolOf(guideEntry, guideModel.trim()),
+        clientNeedsStreaming(guideEntry.id),
       );
     }
-    // Runs as details arrive and as Pi's drafts change.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [official, drafts, overview, catalog]);
+  });
 
   // The system proxy applies to this computer's Codex, not to one in WSL.
   const checksProxy =
@@ -1552,6 +1564,14 @@ function DesktopClientSetupDialog({
     // Radix reports a blank while its options settle.
     if (!next || next === tokenId || pending.current) return;
     setTokenChoice(next);
+    setDrafts((current) =>
+      Object.fromEntries(
+        Object.entries(current).map(([key, draft]) => [
+          key,
+          { ...draft, contextWindow: "", maxTokens: "", limitsEdited: false },
+        ]),
+      ),
+    );
     setChecks({});
     setAddressDrafts({});
     setOutcomes(null);
@@ -2262,7 +2282,7 @@ function DesktopClientSetupDialog({
 
   const settingsBody = (home: Extract<Selected, { kind: "home" }>) => {
     const { lead, places, entry } = home;
-    const draft = draftOf(lead);
+    const draft = displayedDraft(lead);
     const note = optional(`clientSetup.note.${entry.id}`);
     const installed = places.some(
       (status) => status.detected || status.state !== "not_configured",
@@ -2630,7 +2650,10 @@ function DesktopClientSetupDialog({
     const type =
       optional(`clientSetup.guide.${entry.id}.type.${protocolKey(protocol)}`) ||
       t(`clientSetup.guideType.${protocolKey(protocol)}`);
-    const context = model ? official[model]?.contextTokens : undefined;
+    const context = model
+      ? official[routeKey(model, protocol, clientNeedsStreaming(entry.id))]
+          ?.contextTokens
+      : undefined;
     return [
       {
         key: "type",

@@ -1,6 +1,8 @@
 package clients
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,8 +10,123 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/QuantumNous/astrlink/core/contract"
 	cc "github.com/QuantumNous/astrlink/desktop/internal/clientconfig"
 )
+
+type capabilityGateway struct{ metadataSnippetGateway }
+
+func (capabilityGateway) ResolveModels(context.Context, contract.ModelMetadataQuery) (map[string]json.RawMessage, error) {
+	return map[string]json.RawMessage{
+		"auto/vision": json.RawMessage(`{"input":["text","image","pdf"],"tool_call":true,"reasoning":true,"reasoning_levels":["none","low","high"]}`),
+		"budget":      json.RawMessage(`{"input":["text"],"tool_call":false,"reasoning":true,"reasoning_levels":[]}`),
+	}, nil
+}
+
+func TestModelCapabilitiesReachSetupFiles(t *testing.T) {
+	gateway := capabilityGateway{metadataSnippetGateway{inferenceURL: origin}}
+	selection := &cc.Models{Model: some("auto/vision"), Models: []string{"budget", "unknown"}}
+	for _, client := range []cc.Client{OpenCode, KiloCode, OpenClaw, QwenCode, KimiCode, Chatbox, Crush, MiniMaxCode, DimAgent, ZCode, QoderCLI, Zed} {
+		t.Run(client.ID(), func(t *testing.T) {
+			files, err := cc.SnippetFiles(t.Context(), gateway, t.TempDir(), "token_01", client, selection, origin, false)
+			if err != nil || len(files) == 0 {
+				t.Fatalf("snippet: %v", err)
+			}
+			var config any
+			switch client {
+			case KimiCode:
+				config = tomlValue(t, files[0].Contents)
+			case MiniMaxCode:
+				config = yamlValue(t, files[0].Contents)
+			default:
+				config = jsonc(t, files[0].Contents)
+			}
+			switch client {
+			case OpenCode, KiloCode:
+				provider := cc.ProviderID
+				if client == KiloCode {
+					provider = kiloProvider
+				}
+				entries := at(config, "provider", provider, "models")
+				want := decode(t, `{
+					"auto/vision":{"name":"auto/vision","tool_call":true,"reasoning":true,"attachment":true,"variants":{"none":{"reasoningEffort":"none"},"low":{"reasoningEffort":"low"},"high":{"reasoningEffort":"high"}},"modalities":{"input":["text","image","pdf"]}},
+					"budget":{"name":"budget","tool_call":false,"reasoning":true,"attachment":false,"modalities":{"input":["text"]}},
+					"unknown":{"name":"unknown"}
+				}`)
+				if !reflect.DeepEqual(entries, want) {
+					t.Fatalf("models: %v", entries)
+				}
+			case OpenClaw:
+				entries := at(config, "models", "providers", cc.ProviderID, "models")
+				want := decode(t, `[
+					{"id":"auto/vision","name":"auto/vision","reasoning":true,"input":["text","image"],
+					 "compat":{"supportsTools":true,"supportedReasoningEfforts":["none","low","high"],"reasoningEffortMap":{"off":"none"}}},
+					{"id":"budget","name":"budget","reasoning":true,"input":["text"],"compat":{"supportsTools":false,"supportsReasoningEffort":false}},
+					{"id":"unknown","name":"unknown"}
+				]`)
+				if !reflect.DeepEqual(entries, want) {
+					t.Fatalf("models: %v", entries)
+				}
+			case Crush:
+				entries := at(config, "providers", "local-chat", "models")
+				if at(item(entries, 0), "reasoning", "thinking") != "toggleable" ||
+					!reflect.DeepEqual(at(item(entries, 0), "reasoning", "effort_levels"), decode(t, `[{"value":"low","display":"Low"},{"value":"high","display":"High"}]`)) ||
+					at(item(entries, 0), "capabilities", "vision") != true || at(item(entries, 1), "reasoning", "thinking") != "always" ||
+					at(item(entries, 2), "reasoning", "thinking") != "never" {
+					t.Fatalf("Crush entries: %v", entries)
+				}
+			case MiniMaxCode:
+				entries := at(config, "custom_provider", "local-chat", "models")
+				if at(entries, "auto/vision", "tool_call") != true || at(entries, "budget", "tool_call") != false || at(entries, "unknown", "tool_call") != nil ||
+					!reflect.DeepEqual(at(entries, "auto/vision", "modalities", "output"), []any{"text"}) {
+					t.Fatalf("MiniMax entries: %v", entries)
+				}
+			case DimAgent, ZCode, QoderCLI, Zed:
+				entries := at(config, "providers", "local-chat", "models")
+				if client == Zed {
+					entries = at(config, "language_models", "openai_compatible", "AstrLink", "available_models")
+				}
+				if client == ZCode {
+					entries = at(config, "config", "modelConfigRules", "providerModelRules")
+				}
+				// These clients historically enable tools when no facts exist.
+				for i, want := range []bool{true, false, true} {
+					entry := item(entries, i)
+					got := at(entry, "capabilities", "tools")
+					switch client {
+					case DimAgent:
+						got = at(entry, "capabilities", "toolCalling")
+					case ZCode:
+						got = at(entry, "config", "properties", "supportsToolCall")
+					}
+					if got != want {
+						t.Fatalf("tool support for model %d: got %v, want %t", i, got, want)
+					}
+				}
+			case QwenCode:
+				entries := at(config, "modelProviders", "openai").([]any)
+				if !reflect.DeepEqual(at(entries[0], "generationConfig", "modalities"), decode(t, `{"image":true,"pdf":true}`)) ||
+					at(entries[1], "generationConfig") != nil || at(entries[2], "generationConfig") != nil {
+					t.Error("unexpected input modalities")
+				}
+			case KimiCode:
+				entries := at(config, "models")
+				if !reflect.DeepEqual(at(entries, "astrlink/auto/vision", "capabilities"), []any{"thinking", "image_in", "tool_use"}) ||
+					!reflect.DeepEqual(at(entries, "astrlink/budget", "capabilities"), []any{"thinking"}) ||
+					at(entries, "astrlink/budget", "support_efforts") != nil || at(entries, "astrlink/unknown", "capabilities") != nil {
+					t.Error("unexpected model capabilities")
+				}
+			case Chatbox:
+				entries := at(config, "settings", "providers", "local-chat", "models").([]any)
+				for i, want := range [][]any{{"tool_use", "reasoning", "vision"}, {"reasoning"}, {"tool_use"}} {
+					if got := at(entries[i], "capabilities"); !reflect.DeepEqual(got, want) {
+						t.Errorf("model %d: %v, want %v", i, got, want)
+					}
+				}
+			}
+		})
+	}
+}
 
 func TestAConfigPastedFromTheManualSetupNamesItsToken(t *testing.T) {
 	home := scratchHome(t)
@@ -175,5 +292,61 @@ func TestAConfirmationShowsEachReplacedValueBeforeAndAfter(t *testing.T) {
 		if strings.Contains(all, secret) {
 			t.Fatalf("%q shown: %s", secret, all)
 		}
+	}
+}
+
+func TestClientRatesAndLimitsRoundTripWithoutConflicts(t *testing.T) {
+	cost := &contract.ModelCost{ModelRates: contract.ModelRates{
+		Input: cc.Some(2.5), Output: cc.Some(15.0), CacheRead: cc.Some(0.0),
+	}}
+	details := cc.Catalog{"alias.v1": {
+		Cost: cost, HasReasoning: true, ReasoningKnown: true, Reasoning: []string{"none", "high"}, ToolCall: cc.Some(false),
+		Input: []string{"text", "image"}, InputTokens: cc.Some(uint64(18000)), ContextWindow: cc.Some(uint64(24000)), MaxTokens: cc.Some(uint64(4000)),
+	}}
+	for _, client := range []cc.Client{Aider, Pi, Crush, OpenClaw, Goose, MistralVibe, MiniMaxCode} {
+		t.Run(client.ID(), func(t *testing.T) {
+			c := listed(models("model", "alias.v1"), "alias.v1")
+			plan := planWriteWith(t, client, make([]*string, len(client.Files())), c, details, nil)
+			again := planWriteWith(t, client, texts(plan.Contents...), c, details, plan.Record)
+			if len(again.Conflicts) != 0 || !reflect.DeepEqual(again.Contents, plan.Contents) {
+				t.Fatalf("repeat write conflicts %v or changed content", again.Conflicts)
+			}
+			switch client {
+			case Aider:
+				m := at(decode(t, plan.Contents[1]), "openai/alias.v1")
+				if at(m, "input_cost_per_token") != decode(t, "0.0000025") || at(m, "max_input_tokens") != number(18000) {
+					t.Fatal(m)
+				}
+			case Pi:
+				m := item(piList(t, plan.Contents[0]), 0)
+				if !reflect.DeepEqual(at(m, "cost"), decode(t, `{"input":2.5,"output":15.0,"cacheRead":0.0,"cacheWrite":0}`)) {
+					t.Fatal(m)
+				}
+			case Crush:
+				m := item(at(decode(t, plan.Contents[0]), "providers", "local-chat", "models"), 0)
+				if !reflect.DeepEqual(at(m, "pricing"), decode(t, `{"input":2.5,"output":15.0,"cache_hit":0.0}`)) {
+					t.Fatal(m)
+				}
+			case OpenClaw:
+				m := item(at(jsonc(t, plan.Contents[0]), "models", "providers", "astrlink", "models"), 0)
+				if at(m, "cost", "cacheRead") != decode(t, "0.0") || at(m, "cost", "input") != decode(t, "2.5") {
+					t.Fatal(m)
+				}
+			case Goose:
+				m := item(at(decode(t, plan.Contents[1]), "models"), 0)
+				if at(m, "input_token_cost") != decode(t, "0.0000025") || at(m, "supports_vision") != true {
+					t.Fatal(m)
+				}
+			case MistralVibe:
+				if text := plan.Contents[0]; !strings.Contains(text, "output_price = 15\n") || !strings.Contains(text, `thinking_levels = ["off", "high"]`) {
+					t.Fatal("Vibe lost rates or thinking levels")
+				}
+			case MiniMaxCode:
+				m := at(yamlValue(t, plan.Contents[0]), "custom_provider", "local-chat", "models", "alias.v1")
+				if at(m, "limit", "input") != number(18000) || at(m, "tool_call") != false {
+					t.Fatal(m)
+				}
+			}
+		})
 	}
 }

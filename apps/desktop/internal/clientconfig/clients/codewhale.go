@@ -47,7 +47,8 @@ func codeWhaleRank(name string) int {
 	return len(order)
 }
 
-func (codeWhale) ID() string { return "codewhale" }
+func (codeWhale) ID() string             { return "codewhale" }
+func (codeWhale) UsesModelDetails() bool { return true }
 func (codeWhale) Protocols() []string {
 	return []string{"openai.chat", "openai.responses", "anthropic.messages"}
 }

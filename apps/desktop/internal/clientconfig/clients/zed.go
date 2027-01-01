@@ -89,7 +89,7 @@ func zedModelEntry(id, protocol string, details cc.Catalog) map[string]any {
 			"name":              id,
 			"max_tokens":        number(context),
 			"max_output_tokens": number(output),
-			"capabilities":      map[string]any{"tools": true, "images": images, "prompt_caching": true},
+			"capabilities":      map[string]any{"tools": d.ToolsEnabled(), "images": images, "prompt_caching": true},
 		}
 	}
 	context := uint64(zedDefaultContext)
@@ -101,12 +101,12 @@ func zedModelEntry(id, protocol string, details cc.Catalog) map[string]any {
 		"name":       id,
 		"max_tokens": number(context),
 		"capabilities": map[string]any{
-			"tools":                 true,
+			"tools":                 d.ToolsEnabled(),
 			"images":                images,
 			"parallel_tool_calls":   false,
 			"prompt_cache_key":      false,
 			"chat_completions":      protocol != "openai.responses",
-			"interleaved_reasoning": false,
+			"interleaved_reasoning": d.Interleaved == "reasoning_content",
 			"max_tokens_parameter":  false,
 		},
 	}

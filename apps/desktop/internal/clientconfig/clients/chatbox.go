@@ -180,9 +180,15 @@ func (chatbox) DesiredKeys(connection *cc.Connection, details cc.Catalog) []cc.S
 				continue
 			}
 			d, known := details[model]
-			capabilities := []any{"tool_use"}
-			if known && len(d.Reasoning) > 0 {
+			capabilities := []any{}
+			if d.ToolsEnabled() {
+				capabilities = append(capabilities, "tool_use")
+			}
+			if d.HasReasoning {
 				capabilities = append(capabilities, "reasoning")
+			}
+			if slices.Contains(d.Input, "image") {
+				capabilities = append(capabilities, "vision")
 			}
 			entry := map[string]any{"modelId": model, "type": "chat", "capabilities": capabilities}
 			if known && d.ContextWindow != nil {

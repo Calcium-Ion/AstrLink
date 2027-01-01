@@ -73,7 +73,8 @@ func clineRank(name string) int {
 	return len(order)
 }
 
-func (cline) ID() string { return "cline" }
+func (cline) ID() string             { return "cline" }
+func (cline) UsesModelDetails() bool { return true }
 func (cline) Protocols() []string {
 	return []string{"openai.chat", "openai.responses", "anthropic.messages"}
 }
@@ -150,6 +151,24 @@ func (cline) DesiredKeys(connection *cc.Connection, details cc.Catalog) []cc.Set
 		}
 		if d.MaxTokens != nil {
 			settings["maxTokens"] = number(*d.MaxTokens)
+		}
+		// Cline replaces the provider's capability list as a whole. Keep
+		// its defaults if we cannot determine tool or stream support.
+		if d.ToolCall != nil && d.Streaming != nil {
+			capabilities := []any{}
+			if *d.Streaming {
+				capabilities = append(capabilities, "streaming")
+			}
+			if *d.ToolCall {
+				capabilities = append(capabilities, "tools")
+			}
+			if d.HasReasoning {
+				capabilities = append(capabilities, "reasoning")
+			}
+			if slices.Contains(d.Input, "image") {
+				capabilities = append(capabilities, "vision")
+			}
+			settings["capabilities"] = capabilities
 		}
 	}
 	return []cc.Setting{

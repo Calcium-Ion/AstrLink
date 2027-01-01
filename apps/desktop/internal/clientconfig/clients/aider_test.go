@@ -66,3 +66,29 @@ func TestAiderReplacesTheUsersVariableAndPutsItBack(t *testing.T) {
 		t.Fatal(restored)
 	}
 }
+
+func TestAiderModelMetadataKeepsUserFieldsAcrossReplacementAndRemoval(t *testing.T) {
+	home := scratchHome(t)
+	mkdir(t, home.Dir(), ".aider")
+	path := filepath.Join(home.Dir(), ".aider.model.metadata.json")
+	user := `{"openai/group/v1.2":{"custom":true,"supports_function_calling":true},"other":{"max_tokens":100}}`
+	writeFile(t, path, user)
+	chosen := connection(models("model", "group/v1.2"))
+	details := cc.Catalog{"group/v1.2": {InputTokens: cc.Some(uint64(31000)), MaxTokens: cc.Some(uint64(4096)), Input: []string{"text", "image"}, ToolCall: cc.Some(false)}}
+	if ask := writePlace(t, home, place(Aider), chosen, details, false); ask == nil {
+		t.Fatal("replaced user metadata without confirmation")
+	}
+	writePlace(t, home, place(Aider), chosen, details, true)
+	if ask := writePlace(t, home, place(Aider), chosen, details, false); ask != nil {
+		t.Fatalf("repeat write: %+v", ask)
+	}
+	got := readJSON(t, path)
+	entry := at(got, "openai/group/v1.2")
+	if at(entry, "supports_function_calling") != false || at(entry, "max_input_tokens") != number(31000) ||
+		at(entry, "supports_vision") != true || at(entry, "custom") != true || at(got, "other", "max_tokens") != number(100) {
+		t.Fatalf("metadata: %v", got)
+	}
+	removeAt(t, home, Aider)
+	text, _ := readFile(t, path)
+	sameJSON(t, text, user)
+}

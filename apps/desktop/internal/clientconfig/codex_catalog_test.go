@@ -28,7 +28,11 @@ func (g *catalogGateway) Session() (string, string, bool) { return g.origin, "te
 func (g *catalogGateway) RevealAccessToken(_ context.Context, id string) (string, error) {
 	return "test-" + id, nil
 }
-func (g *catalogGateway) ModelMetadataForModels(_ context.Context, id string, models []string) (map[string]json.RawMessage, error) {
+func (g *catalogGateway) ResolveModels(_ context.Context, query contract.ModelMetadataQuery) (map[string]json.RawMessage, error) {
+	if query.Protocol != contract.ProtocolOpenAIResponses || !query.Streaming {
+		return nil, errors.New("wrong Codex route")
+	}
+	id, models := query.TokenID, query.Models
 	g.mu.Lock()
 	g.requests = append(g.requests, slices.Clone(models))
 	g.mu.Unlock()
@@ -39,6 +43,7 @@ func (g *catalogGateway) ModelMetadataForModels(_ context.Context, id string, mo
 		input = `["text"]`
 	}
 	return map[string]json.RawMessage{
+		"native":        json.RawMessage(`{"context_tokens":200000,"reasoning":false}`),
 		"official":      json.RawMessage(`{"reasoning":true,"reasoning_levels":["` + level + `"],"input":` + input + `}`),
 		"missing-field": json.RawMessage(`{"reasoning":true,"reasoning_levels":["low"],"input":["text"]}`),
 		"missing-input": json.RawMessage(`{"reasoning":true,"reasoning_levels":["high"],"input":` + input + `}`),
@@ -81,7 +86,7 @@ func TestCodexCatalogScopesNativeAndBulkOfficialChoices(t *testing.T) {
 		return details
 	}
 	first := lookup("one")
-	if !slices.Equal(first["native"].CodexReasoning().Levels, []string{"high"}) || first["empty"].CodexReasoning().Levels == nil || len(first["empty"].CodexReasoning().Levels) != 0 || first["unknown"].CodexReasoning().Default != nil || !slices.Equal(first["missing-field"].CodexReasoning().Levels, []string{"low"}) {
+	if first["native"].ContextWindow == nil || *first["native"].ContextWindow != 200000 || !slices.Equal(first["native"].CodexReasoning().Levels, []string{"high"}) || first["empty"].CodexReasoning().Levels == nil || len(first["empty"].CodexReasoning().Levels) != 0 || first["unknown"].CodexReasoning().Default != nil || !slices.Equal(first["missing-field"].CodexReasoning().Levels, []string{"low"}) {
 		t.Fatalf("wrong choices: %+v", first)
 	}
 	if r := first["empty"].CodexReasoning().Reasoning; r == nil || *r {
@@ -97,7 +102,7 @@ func TestCodexCatalogScopesNativeAndBulkOfficialChoices(t *testing.T) {
 	if !slices.Equal(partial.Input, []string{"text", "image"}) || !partial.ReasoningKnown || partial.HasReasoning || len(partial.CodexReasoning().Levels) != 0 {
 		t.Fatalf("filling inputs changed the upstream reasoning declaration: %+v", partial)
 	}
-	if len(g.requests) != 1 || !slices.Equal(g.requests[0], ids[2:]) {
+	if len(g.requests) != 1 || !slices.Equal(g.requests[0], ids) {
 		t.Fatalf("wanted one bulk lookup for missing declarations, got %v", g.requests)
 	}
 	_ = lookup("one")
@@ -118,11 +123,11 @@ type routedCatalogGateway struct {
 	responsesEnabled atomic.Bool
 }
 
-func (g *routedCatalogGateway) ModelMetadataForModels(ctx context.Context, token string, models []string) (map[string]json.RawMessage, error) {
+func (g *routedCatalogGateway) ResolveModels(ctx context.Context, query contract.ModelMetadataQuery) (map[string]json.RawMessage, error) {
 	if !g.responsesEnabled.Load() {
 		return nil, nil
 	}
-	return g.catalogGateway.ModelMetadataForModels(ctx, token, models)
+	return g.catalogGateway.ResolveModels(ctx, query)
 }
 
 func TestCodexCatalogRefreshesInputsAfterEnablingResponses(t *testing.T) {

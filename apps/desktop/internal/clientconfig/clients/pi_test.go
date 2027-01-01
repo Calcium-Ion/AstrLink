@@ -2,7 +2,6 @@ package clients
 
 import (
 	"encoding/json"
-	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -11,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/QuantumNous/astrlink/core/contract"
 	cc "github.com/QuantumNous/astrlink/desktop/internal/clientconfig"
 	"github.com/QuantumNous/astrlink/desktop/internal/clientconfig/format"
 	"github.com/QuantumNous/astrlink/desktop/internal/control"
@@ -640,28 +640,20 @@ func TestPiEntriesWriteImageInputFromModelMetadata(t *testing.T) {
 func TestPiResolvesGeminiMetadataIntoImageInputAndThinkingLevels(t *testing.T) {
 	caller := &metadataControlCaller{
 		t: t,
-		responses: map[string]control.Response{
-			"/control/v1/model-metadata?model=gemini-4-argon": {
-				Status: http.StatusOK,
-				Body: json.RawMessage(`{
+		responses: map[string]json.RawMessage{
+			"gemini-4-argon": json.RawMessage(`{
 					"provider":"google",
 					"model":"gemini-4-argon",
 					"reasoning":true,
 					"reasoning_levels":["low","medium","high"]
 				}`),
-			},
-			"/control/v1/model-metadata?model=gemini-helium": {
-				Status: http.StatusOK,
-				Body: json.RawMessage(`{
+			"gemini-helium": json.RawMessage(`{
 					"provider":"google",
 					"model":"gemini-helium",
 					"reasoning":true,
 					"reasoning_levels":["minimal","low","medium","high","xhigh"]
 				}`),
-			},
-			"/control/v1/model-metadata?model=gemini-4-neon": {
-				Status: http.StatusOK,
-				Body: json.RawMessage(`{
+			"gemini-4-neon": json.RawMessage(`{
 					"provider":"google",
 					"model":"gemini-4-neon",
 					"reasoning":true,
@@ -670,10 +662,7 @@ func TestPiResolvesGeminiMetadataIntoImageInputAndThinkingLevels(t *testing.T) {
 					"output_tokens":65536,
 					"input":["text","image","video","audio","pdf"]
 				}`),
-			},
-			"/control/v1/model-metadata?model=deepseek-chat": {
-				Status: http.StatusOK,
-				Body: json.RawMessage(`{
+			"deepseek-chat": json.RawMessage(`{
 					"provider":"deepseek",
 					"model":"deepseek-chat",
 					"reasoning":false,
@@ -682,7 +671,6 @@ func TestPiResolvesGeminiMetadataIntoImageInputAndThinkingLevels(t *testing.T) {
 					"output_tokens":8192,
 					"input":["text"]
 				}`),
-			},
 		},
 	}
 	gateway := metadataSnippetGateway{
@@ -701,6 +689,13 @@ func TestPiResolvesGeminiMetadataIntoImageInputAndThinkingLevels(t *testing.T) {
 	}
 	if len(files) != 2 {
 		t.Fatalf("got %d snippet files, want 2", len(files))
+	}
+	want := []contract.ModelMetadataQuery{
+		{TokenID: "token_01", Protocol: "openai.chat", Streaming: true, Models: []string{"deepseek-chat"}},
+		{TokenID: "token_01", Protocol: "google.generate_content", Streaming: true, Models: []string{"gemini-4-neon", "gemini-4-argon", "gemini-helium"}},
+	}
+	if !reflect.DeepEqual(caller.queries, want) {
+		t.Fatalf("wrong Pi routes: %+v", caller.queries)
 	}
 	entries := piList(t, files[0].Contents).([]any)
 	byID := map[string]map[string]any{}

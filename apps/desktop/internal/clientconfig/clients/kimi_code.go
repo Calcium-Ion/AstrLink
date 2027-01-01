@@ -73,8 +73,29 @@ func kimiAliasEntry(id, provider string, details cc.Catalog) map[string]any {
 	if d.MaxTokens != nil {
 		entry["max_output_size"] = number(*d.MaxTokens)
 	}
+	var capabilities []any
+	if d.HasReasoning {
+		capabilities = append(capabilities, "thinking")
+		if len(d.Reasoning) > 0 && !d.ReasoningOptional && !slices.Contains(d.Reasoning, "none") {
+			capabilities = append(capabilities, "always_thinking")
+		}
+	}
+	for _, kind := range d.Input {
+		switch kind {
+		case "image", "audio", "video":
+			capabilities = append(capabilities, kind+"_in")
+		}
+	}
+	if d.ToolCall != nil && *d.ToolCall {
+		capabilities = append(capabilities, "tool_use")
+	}
+	if d.InputTokens != nil {
+		entry["max_input_size"] = number(*d.InputTokens)
+	}
+	if len(capabilities) > 0 {
+		entry["capabilities"] = capabilities
+	}
 	if len(d.Reasoning) > 0 {
-		entry["capabilities"] = []any{"thinking"}
 		var efforts []any
 		for _, effort := range kimiEfforts {
 			if slices.Contains(d.Reasoning, effort) {

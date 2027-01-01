@@ -1,6 +1,7 @@
 package clients
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/astrlink/desktop/internal/agents"
 	cc "github.com/QuantumNous/astrlink/desktop/internal/clientconfig"
+	"github.com/QuantumNous/astrlink/desktop/internal/control"
 )
 
 func copilotInstalled(t *testing.T, home agents.Home) {
@@ -79,6 +81,37 @@ func TestCopilotWritesAProviderPerProtocolAndPicksTheDefault(t *testing.T) {
 			t.Fatalf("%s left", file)
 		}
 	}
+}
+
+func TestCopilotDeclaresOnlyTheCapabilitiesOfEachModel(t *testing.T) {
+	caller := &metadataControlCaller{t: t, responses: map[string]json.RawMessage{
+		"auto/chat": json.RawMessage(`{"model":"real-model","family":"gpt","streaming":false,"tool_call":true,"reasoning":true,"reasoning_levels":["none","low","high","high","unknown"],"input":["text","image"]}`),
+		"responses": json.RawMessage(`{"reasoning":true,"reasoning_levels":["minimal","medium","xhigh"],"output_tokens":8192}`),
+		"messages":  json.RawMessage(`{"reasoning":true,"reasoning_levels":["high","max"],"context_tokens":200000}`),
+		"budget":    json.RawMessage(`{"tool_call":false,"reasoning":true,"reasoning_levels":[],"input":["text"]}`),
+		"plain":     json.RawMessage(`{"reasoning":false,"input":["text","image"]}`),
+	}}
+	gateway := metadataSnippetGateway{inferenceURL: origin, pricing: control.Pricing{API: &control.API{Caller: caller}}}
+	selection := &cc.Models{
+		Model: some("auto/chat"), Models: []string{"budget", "plain", "unknown", "responses", "messages"},
+		ModelProtocols: map[string]string{"responses": "openai.responses", "messages": "anthropic.messages"},
+	}
+	files, err := cc.SnippetFiles(t.Context(), gateway, t.TempDir(), "token_01", CopilotCLI, selection, origin, false)
+	if err != nil || len(files) != 2 {
+		t.Fatalf("got %d files, err %v", len(files), err)
+	}
+	want := decode(t, `[
+		{"id":"auto/chat","provider":"local-chat","modelId":"real-model","capabilities":{"family":"gpt","supports":{"streaming":false,"toolCalls":true,"thinking":true,"reasoning_effort":["none","low","high"],"vision":true}}},
+		{"id":"budget","provider":"local-chat","capabilities":{"supports":{"thinking":true,"vision":false,"toolCalls":false}}},
+		{"id":"plain","provider":"local-chat","capabilities":{"supports":{"vision":true}}},
+		{"id":"unknown","provider":"local-chat"},
+		{"id":"responses","provider":"local-responses","maxOutputTokens":8192,"capabilities":{"supports":{"thinking":true,"reasoning_effort":["minimal","medium","xhigh"]}}},
+		{"id":"messages","provider":"local-anthropic","maxContextWindowTokens":200000,"capabilities":{"supports":{"thinking":true,"reasoning_effort":["high","max"]}}}
+	]`)
+	if got := at(decode(t, files[0].Contents), "models"); !reflect.DeepEqual(got, want) {
+		t.Fatalf("models: %v", got)
+	}
+	sameJSON(t, files[1].Contents, `{"model":"local-chat/auto/chat"}`)
 }
 
 const copilotUserProviders = `{

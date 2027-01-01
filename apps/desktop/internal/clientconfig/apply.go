@@ -264,7 +264,7 @@ func Apply(ctx context.Context, gateway SetupGateway, homes *agents.Homes, token
 			return BatchOutcome{}, err
 		}
 	}
-	known := Catalog{}
+	known := routeCatalogs{}
 	for i, item := range items {
 		if jobs[i].Selection != nil {
 			jobs[i].Details, err = selectionDetails(ctx, gateway, item.Client, jobs[i].Selection, known, *tokenID, inferenceURL)

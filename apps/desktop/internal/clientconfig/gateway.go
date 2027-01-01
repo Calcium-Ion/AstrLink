@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/QuantumNous/astrlink/core/contract"
 )
 
 // LocalOrigin returns `http://127.0.0.1:<port>` or `http://localhost:<port>`
@@ -40,7 +42,7 @@ func LocalOrigin(inferenceURL string) (string, error) {
 // Gateway is the running gateway client configs are written for. The
 // desktop host provides it from Core and its control API.
 type Gateway interface {
-	ModelMetadataForModels(ctx context.Context, tokenID string, models []string) (map[string]json.RawMessage, error)
+	ResolveModels(ctx context.Context, query contract.ModelMetadataQuery) (map[string]json.RawMessage, error)
 	GeminiValidatedRejections(ctx context.Context, tokenID string, models []string) ([]string, error)
 	CodexModels(ctx context.Context, tokenID, inferenceURL string, models []string) (Catalog, error)
 	// Session is the gateway's current session: ok only while Core is
@@ -51,9 +53,6 @@ type Gateway interface {
 	ListAccessTokens(ctx context.Context) (json.RawMessage, error)
 	// RevealAccessToken is a token's secret.
 	RevealAccessToken(ctx context.Context, tokenID string) (string, error)
-	// ModelMetadata is the official catalog's entry for a model, `null`
-	// when it has none.
-	ModelMetadata(ctx context.Context, model string) (json.RawMessage, error)
 }
 
 var errSessionChanged = errors.New("gateway session changed; reopen the dialog")

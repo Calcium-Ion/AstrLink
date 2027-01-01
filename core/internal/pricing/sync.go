@@ -12,6 +12,10 @@ import (
 	"github.com/QuantumNous/astrlink/core/internal/modelmeta"
 )
 
+// Old snapshots turned an absent tool_call into false. Refresh them even
+// if the upstream ETag has not changed, using a new immutable version ID.
+const metadataVersion = 2
+
 type CatalogStore interface {
 	PricingCatalog(context.Context) (Catalog, error)
 	SavePricingCatalog(context.Context, Catalog) error
@@ -72,7 +76,7 @@ func (m *Manager) Sync(ctx context.Context) (status Status, err error) {
 	}
 	// A catalog saved before model metadata was kept is fetched again.
 	etag := old.ETag
-	if old.Models == nil {
+	if old.Models == nil || old.MetadataVersion < metadataVersion {
 		etag = ""
 	}
 	manifest, etag, unchanged, err := m.source.Get(ctx, "manifest.json", etag)
@@ -98,7 +102,7 @@ func (m *Manager) Sync(ctx context.Context) (status Status, err error) {
 	prices := []Price{}
 	models := []modelmeta.Model{}
 	warnings := append([]string{}, meta.Warnings...)
-	parts := []string{string(manifest), string(all)}
+	parts := []string{fmt.Sprintf("model-metadata-v%d", metadataVersion), string(manifest), string(all)}
 	ids := []string{}
 	for id := range providers {
 		if Providers[id] != "" {
@@ -155,7 +159,7 @@ func (m *Manager) Sync(ctx context.Context) (status Status, err error) {
 	if string(after) != string(manifest) {
 		return status, fmt.Errorf("price publication changed; retry sync")
 	}
-	c := Catalog{Version: Digest(parts...), GeneratedAt: meta.GeneratedAt, ActivatedAt: time.Now().UTC(), ETag: etag, Prices: prices, Models: models, Warnings: warnings}
+	c := Catalog{Version: Digest(parts...), GeneratedAt: meta.GeneratedAt, ActivatedAt: time.Now().UTC(), ETag: etag, Prices: prices, Models: models, MetadataVersion: metadataVersion, Warnings: warnings}
 	err = m.store.SavePricingCatalog(ctx, c)
 	return status, err
 }
@@ -169,7 +173,7 @@ func (m *Manager) Run(ctx context.Context, logf func(string, ...any)) {
 		if m.checked != nil && m.checked.After(checked) {
 			checked = *m.checked
 		}
-		due := err != nil || m.lastError != "" || checked.IsZero() || time.Since(checked) >= 24*time.Hour || c.Models == nil
+		due := err != nil || m.lastError != "" || checked.IsZero() || time.Since(checked) >= 24*time.Hour || c.Models == nil || c.MetadataVersion < metadataVersion
 		m.mu.Unlock()
 		if due {
 			syncCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)

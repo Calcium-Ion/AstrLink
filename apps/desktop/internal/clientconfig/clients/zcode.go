@@ -184,6 +184,14 @@ func (zCode) DesiredKeys(connection *cc.Connection, details cc.Catalog) []cc.Set
 		for _, item := range used {
 			model := item.(string)
 			d, known := details[model]
+			var efforts []string
+			if route.protocol == "anthropic.messages" {
+				for _, level := range d.Reasoning {
+					if level != "none" {
+						efforts = append(efforts, level)
+					}
+				}
+			}
 			if hasChosen && model == chosen {
 				// ZCode skips a default without a level its model offers:
 				// an effort for Claude's, on or off for the others.
@@ -191,7 +199,10 @@ func (zCode) DesiredKeys(connection *cc.Connection, details cc.Catalog) []cc.Set
 				switch {
 				case route.protocol == "anthropic.messages":
 					level = "high"
-				case known && len(d.Reasoning) > 0:
+					if len(efforts) > 0 && !slices.Contains(efforts, level) {
+						level = efforts[0]
+					}
+				case d.HasReasoning:
 					level = "enabled"
 				}
 				chosenDefault = map[string]any{
@@ -200,13 +211,30 @@ func (zCode) DesiredKeys(connection *cc.Connection, details cc.Catalog) []cc.Set
 					"options":    map[string]any{"reasoningLevel": level},
 				}
 			}
-			properties := map[string]any{"supportsToolCall": true}
+			properties := map[string]any{"supportsToolCall": d.ToolsEnabled()}
+			if d.StructuredOutput != nil {
+				properties["supportsJsonSchemaOutput"] = *d.StructuredOutput
+			}
+			if len(d.Input) > 0 {
+				properties["inputFormat"] = map[string]any{
+					"supportsText": slices.Contains(d.Input, "text"), "supportsImage": slices.Contains(d.Input, "image"),
+					"supportsVideo": slices.Contains(d.Input, "video"), "supportsAudio": slices.Contains(d.Input, "audio"),
+					"supportsPdf": slices.Contains(d.Input, "pdf"),
+				}
+			}
 			ruleConfig := map[string]any{"enabled": true, "properties": properties}
 			if known && d.ContextWindow != nil {
 				properties["contextWindow"] = number(*d.ContextWindow)
 			}
-			if known && d.MaxTokens != nil {
-				ruleConfig["optionSpecs"] = map[string]any{"maxOutputTokens": map[string]any{"max": number(*d.MaxTokens)}}
+			options := map[string]any{}
+			if d.MaxTokens != nil {
+				options["maxOutputTokens"] = map[string]any{"max": number(*d.MaxTokens)}
+			}
+			if len(efforts) > 0 {
+				options["reasoningLevel"] = map[string]any{"values": stringValues(efforts)}
+			}
+			if len(options) > 0 {
+				ruleConfig["optionSpecs"] = options
 			}
 			models = append(models, map[string]any{"providerId": route.id, "modelId": model, "config": ruleConfig})
 		}

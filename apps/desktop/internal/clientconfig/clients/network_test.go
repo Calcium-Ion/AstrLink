@@ -3,6 +3,8 @@ package clients
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -22,7 +24,7 @@ type networkGateway struct {
 func (g *networkGateway) NetworkAddresses(context.Context) []contract.NetworkAddress {
 	return g.addresses
 }
-func (*networkGateway) ModelMetadata(context.Context, string) (json.RawMessage, error) {
+func (*networkGateway) ResolveModels(context.Context, contract.ModelMetadataQuery) (map[string]json.RawMessage, error) {
 	return nil, nil
 }
 func (g *networkGateway) CodexModels(_ context.Context, _, url string, _ []string) (cc.Catalog, error) {
@@ -229,5 +231,108 @@ api_key = "` + token + `"
 				t.Fatal("TRAE user entries changed")
 			}
 		})
+	}
+}
+
+type routeGateway struct {
+	networkGateway
+	queries []contract.ModelMetadataQuery
+	fail    bool
+}
+
+func (*routeGateway) ListAccessTokens(context.Context) (json.RawMessage, error) {
+	return json.RawMessage(`{"items":[{"id":"token_01","name":"One","hint":"astr_…AAA0"},{"id":"token_02","name":"Two","hint":"astr_…BBB0"}]}`), nil
+}
+
+func (g *routeGateway) ResolveModels(_ context.Context, q contract.ModelMetadataQuery) (map[string]json.RawMessage, error) {
+	g.queries = append(g.queries, q)
+	var entry string
+	switch {
+	case g.fail:
+		return nil, errors.New("metadata unavailable")
+	case q.TokenID == "token_02":
+		entry = `{"model":"two","tool_call":true,"context_tokens":64000}`
+	case q.Streaming:
+		entry = `{"context_tokens":32000,"tool_call":true,"output_tokens":4000}`
+	case q.Protocol == contract.ProtocolOpenAIResponses:
+		entry = `{"model":"reasoner","reasoning":true,"reasoning_levels":["none","high"],"tool_call":true,"input_tokens":27000,"context_tokens":30000,"output_tokens":2500}`
+	default:
+		entry = `{"model":"plain","tool_call":false,"temperature":false,"input":["text"],"output":["text"],"cost":{"input":1,"output":2.5,"cache_read":0,"context_over_200k":{"input":2,"output":4}}}`
+	}
+	return map[string]json.RawMessage{"shared": json.RawMessage(entry)}, nil
+}
+
+func TestSetupResolvesTheSelectedRouteForEachWriter(t *testing.T) {
+	home := scratchHome(t)
+	homes := &agents.Homes{Host: home.Dir()}
+	copilotInstalled(t, home)
+	mkdir(t, OpenCode.Dir(home, ""))
+	mkdir(t, VSCodeCopilot.Dir(home, "stable"))
+	mkdir(t, home.PiAgentDir())
+	g := &routeGateway{}
+	g.inferenceURL = origin
+	tokenID := some("token_01")
+	chat := &cc.Models{Model: some("shared")}
+	responses := &cc.Models{Model: chat.Model, ModelProtocols: map[string]string{"shared": "openai.responses"}}
+	batch := []cc.ApplyItem{
+		{Client: OpenCode, Action: cc.ActionWrite, Models: chat},
+		{Client: CopilotCLI, Action: cc.ActionWrite, Models: responses},
+		{Client: VSCodeCopilot, Target: some("stable"), Action: cc.ActionWrite, Models: chat},
+		{Client: Pi, Action: cc.ActionWrite, Models: &cc.Models{Model: chat.Model, DefaultProtocol: "openai.chat"}},
+	}
+	preview, err := cc.PreviewChanges(t.Context(), g, homes, tokenID, place(CopilotCLI), nil, cc.ActionWrite, responses, origin, "")
+	if err != nil || len(preview.Files) == 0 {
+		t.Fatalf("preview %v, %v", preview, err)
+	}
+	previewText := strings.Builder{}
+	for _, line := range preview.Files[0].Lines {
+		previewText.WriteString(line.Text)
+	}
+	if !strings.Contains(previewText.String(), "reasoning_effort") || strings.Contains(previewText.String(), token) {
+		t.Fatal("wrong model or unmasked preview")
+	}
+	want := []contract.ModelMetadataQuery{
+		{TokenID: "token_01", Models: []string{"shared"}, Protocol: "openai.chat"},
+		{TokenID: "token_01", Models: []string{"shared"}, Protocol: "openai.responses"},
+		{TokenID: "token_01", Models: []string{"shared"}, Protocol: "openai.chat", Streaming: true},
+	}
+	for range 2 {
+		g.queries = nil
+		out, err := cc.Apply(t.Context(), g, homes, tokenID, origin, batch, false)
+		if err != nil || len(out.Results) != len(batch) || !reflect.DeepEqual(g.queries, want) {
+			t.Fatalf("batch: %+v, %v, queries: %+v", out, err, g.queries)
+		}
+		for _, res := range out.Results {
+			if !res.OK {
+				t.Fatalf("write %s: %v", res.Client, res.Error)
+			}
+		}
+	}
+	oc, _ := readFile(t, OpenCode.ConfigPaths(home, "", nil)[0])
+	plain := at(jsonc(t, oc), "provider", "astrlink", "models", "shared")
+	if at(plain, "tool_call") != false || at(plain, "temperature") != false || at(plain, "reasoning") != nil ||
+		at(plain, "cost", "output") != decode(t, "2.5") || at(plain, "cost", "context_over_200k", "input") != decode(t, "2.0") ||
+		at(item(at(item(vscodeRead(t, home), 0), "models"), 0), "toolCalling") != false {
+		t.Fatalf("chat capabilities: %v", plain)
+	}
+	reasoner := item(at(copilotRead(t, home, "providers.json"), "models"), 0)
+	if at(reasoner, "id") != "shared" || at(reasoner, "modelId") != "reasoner" || at(reasoner, "maxPromptTokens") != number(27000) ||
+		at(reasoner, "capabilities", "supports", "toolCalls") != true || !reflect.DeepEqual(at(reasoner, "capabilities", "supports", "reasoning_effort"), []any{"none", "high"}) {
+		t.Fatalf("responses: %v", reasoner)
+	}
+	pi := readJSON(t, Pi.ConfigPaths(home, "", nil)[0])
+	if at(item(at(pi, "providers", "astrlink", "models"), 0), "contextWindow") != number(32000) {
+		t.Fatal("Pi used the non-streaming route")
+	}
+	files, err := cc.SnippetFiles(t.Context(), g, home.Dir(), "token_02", CopilotCLI, responses, origin, false)
+	if err != nil || len(files) != 2 || at(item(at(decode(t, files[0].Contents), "models"), 0), "modelId") != "two" {
+		t.Fatalf("second token: %v", err)
+	}
+	g.fail = true
+	if _, err = cc.Apply(t.Context(), g, homes, tokenID, origin, batch, false); err == nil {
+		t.Fatal("lookup failure should not replace capable models with unknown defaults")
+	}
+	if after, _ := readFile(t, OpenCode.ConfigPaths(home, "", nil)[0]); after != oc {
+		t.Fatal("config changed on lookup failure")
 	}
 }

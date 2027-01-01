@@ -3,6 +3,7 @@ package clients
 import (
 	"path/filepath"
 	"slices"
+	"strconv"
 
 	"github.com/QuantumNous/astrlink/desktop/internal/agents"
 	cc "github.com/QuantumNous/astrlink/desktop/internal/clientconfig"
@@ -136,6 +137,13 @@ func (mistralVibe) CurrentModels(config *cc.Config) cc.CurrentModels {
 	return models
 }
 
+// Match TOMLDocument's numeric representation so a whole-dollar rate
+// survives a read without changing the model list fingerprint.
+func vibePrice(rate float64) format.Number {
+	n, _ := format.ParseNumber(strconv.FormatFloat(rate, 'g', -1, 64))
+	return n
+}
+
 func (mistralVibe) DesiredKeys(connection *cc.Connection, details cc.Catalog) []cc.Setting {
 	list := connection.ModelList()
 	var providers, models []any
@@ -159,6 +167,26 @@ func (mistralVibe) DesiredKeys(connection *cc.Connection, details cc.Catalog) []
 		for _, id := range used {
 			model := map[string]any{"name": id, "provider": route.name, "alias": id}
 			if d, ok := details[id]; ok {
+				if len(d.Input) > 0 {
+					model["supports_images"] = slices.Contains(d.Input, "image")
+				}
+				var levels []any
+				for _, level := range d.Reasoning {
+					if level == "none" {
+						level = "off"
+					}
+					levels = append(levels, level)
+				}
+				if len(levels) > 0 {
+					model["thinking_levels"] = levels
+				}
+				if d.Cost != nil {
+					model["input_price"] = vibePrice(*d.Cost.Input)
+					model["output_price"] = vibePrice(*d.Cost.Output)
+					if d.Cost.CacheRead != nil {
+						model["cached_input_price"] = vibePrice(*d.Cost.CacheRead)
+					}
+				}
 				if d.ContextWindow != nil {
 					model["max_context_length"] = number(*d.ContextWindow)
 				}

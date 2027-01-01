@@ -103,6 +103,12 @@ func dshModelEntry(id string, details cc.Catalog) map[string]any {
 	if d.MaxTokens != nil {
 		entry["maxTokens"] = number(*d.MaxTokens)
 	}
+	if len(d.Input) > 0 {
+		entry["input"] = []any{"text"}
+		if slices.Contains(d.Input, "image") {
+			entry["input"] = []any{"text", "image"}
+		}
+	}
 	efforts := map[string]any{}
 	for _, level := range d.Reasoning {
 		name := level

@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/QuantumNous/astrlink/core/contract"
 	"github.com/QuantumNous/astrlink/desktop/internal/agents"
 	cc "github.com/QuantumNous/astrlink/desktop/internal/clientconfig"
 	"github.com/QuantumNous/astrlink/desktop/internal/clientconfig/format"
@@ -130,6 +131,25 @@ func TestVSCodeAddsItsGroupAfterTheUsersAndTakesItOutAgain(t *testing.T) {
 	}
 }
 
+func TestVSCodePartialLimitsAndUnadjustableThinking(t *testing.T) {
+	c := connection(models("model", "m"))
+	for _, tc := range []struct {
+		d             cc.ModelDetails
+		input, output uint64
+	}{
+		{cc.ModelDetails{ContextWindow: cc.Some(uint64(8192))}, 4096, 4096},
+		{cc.ModelDetails{MaxTokens: cc.Some(uint64(4096))}, 128000, 4096},
+		{cc.ModelDetails{InputTokens: cc.Some(uint64(23000)), ContextWindow: cc.Some(uint64(32000)), MaxTokens: cc.Some(uint64(4000))}, 23000, 4000},
+	} {
+		tc.d.HasReasoning = true
+		entry := vscodeModelEntry("m", "openai.chat", c, cc.Catalog{"m": tc.d})
+		if entry["maxInputTokens"] != number(tc.input) || entry["maxOutputTokens"] != number(tc.output) ||
+			entry["thinking"] != true || entry["supportsReasoningEffort"] != nil {
+			t.Fatalf("partial limits: %v", entry)
+		}
+	}
+}
+
 func TestVSCodeDerivesVisionFromModelInput(t *testing.T) {
 	home := scratchHome(t)
 	stable := targeted(t, VSCodeCopilot, "stable")
@@ -183,19 +203,24 @@ func TestVSCodeDerivesVisionFromModelInput(t *testing.T) {
 
 type metadataControlCaller struct {
 	t         *testing.T
-	responses map[string]control.Response
-	seenPaths []string
+	responses map[string]json.RawMessage
+	queries   []contract.ModelMetadataQuery
 }
 
 func (c *metadataControlCaller) Call(_ context.Context, req control.Request) (control.Response, error) {
-	if req.Method != http.MethodGet {
-		c.t.Fatalf("unexpected method %s %s", req.Method, req.Path)
+	query, ok := req.Body.(contract.ModelMetadataQuery)
+	if !ok || req.Method != http.MethodPost || req.Path != "/control/v1/model-metadata/resolve" || query.TokenID != "token_01" || !query.Protocol.IsModelFormat() {
+		c.t.Fatalf("unexpected metadata request: %+v", req)
 	}
-	c.seenPaths = append(c.seenPaths, req.Path)
-	if resp, ok := c.responses[req.Path]; ok {
-		return resp, nil
+	c.queries = append(c.queries, query)
+	entries := map[string]json.RawMessage{}
+	for _, id := range query.Models {
+		if body, ok := c.responses[id]; ok {
+			entries[id] = body
+		}
 	}
-	return control.Response{Status: http.StatusNotFound, Body: json.RawMessage(`{"error":"model_metadata_not_found"}`)}, nil
+	body, err := json.Marshal(entries)
+	return control.Response{Status: http.StatusOK, Body: body}, err
 }
 
 type metadataSnippetGateway struct {
@@ -215,8 +240,8 @@ func (metadataSnippetGateway) RevealAccessToken(context.Context, string) (string
 	return token, nil
 }
 
-func (metadataSnippetGateway) ModelMetadataForModels(context.Context, string, []string) (map[string]json.RawMessage, error) {
-	return nil, nil
+func (g metadataSnippetGateway) ResolveModels(ctx context.Context, query contract.ModelMetadataQuery) (map[string]json.RawMessage, error) {
+	return control.ResolveModels(ctx, g.pricing.API, query)
 }
 
 func (metadataSnippetGateway) GeminiValidatedRejections(context.Context, string, []string) ([]string, error) {
@@ -227,21 +252,11 @@ func (metadataSnippetGateway) CodexModels(context.Context, string, string, []str
 	return cc.Catalog{}, nil
 }
 
-func (g metadataSnippetGateway) ModelMetadata(ctx context.Context, model string) (json.RawMessage, error) {
-	input, err := json.Marshal(map[string]string{"model": model})
-	if err != nil {
-		return nil, err
-	}
-	return g.pricing.Pricing(ctx, "model", nil, input)
-}
-
 func TestVSCodeResolvesGroupedModelMetadataIntoVision(t *testing.T) {
 	caller := &metadataControlCaller{
 		t: t,
-		responses: map[string]control.Response{
-			"/control/v1/model-metadata?model=auto%2Fclaude-sonnet-5": {
-				Status: http.StatusOK,
-				Body: json.RawMessage(`{
+		responses: map[string]json.RawMessage{
+			"auto/claude-sonnet-5": json.RawMessage(`{
 					"provider":"anthropic",
 					"model":"claude-sonnet-5",
 					"reasoning":true,
@@ -250,10 +265,7 @@ func TestVSCodeResolvesGroupedModelMetadataIntoVision(t *testing.T) {
 					"output_tokens":64000,
 					"input":["text","image"]
 				}`),
-			},
-			"/control/v1/model-metadata?model=auto%2Fdeepseek-chat": {
-				Status: http.StatusOK,
-				Body: json.RawMessage(`{
+			"auto/deepseek-chat": json.RawMessage(`{
 					"provider":"deepseek",
 					"model":"deepseek-chat",
 					"reasoning":false,
@@ -262,7 +274,6 @@ func TestVSCodeResolvesGroupedModelMetadataIntoVision(t *testing.T) {
 					"output_tokens":8192,
 					"input":["text"]
 				}`),
-			},
 		},
 	}
 	gateway := metadataSnippetGateway{
@@ -303,12 +314,11 @@ func TestVSCodeResolvesGroupedModelMetadataIntoVision(t *testing.T) {
 	if got := byID["auto/unknown"]["vision"]; got != false {
 		t.Fatalf("auto/unknown vision = %v, want false", got)
 	}
-	wantPaths := []string{
-		"/control/v1/model-metadata?model=auto%2Fclaude-sonnet-5",
-		"/control/v1/model-metadata?model=auto%2Fdeepseek-chat",
-		"/control/v1/model-metadata?model=auto%2Funknown",
+	want := []contract.ModelMetadataQuery{
+		{TokenID: "token_01", Protocol: "openai.chat", Models: []string{"auto/deepseek-chat", "auto/unknown"}},
+		{TokenID: "token_01", Protocol: "anthropic.messages", Models: []string{"auto/claude-sonnet-5"}},
 	}
-	if !reflect.DeepEqual(caller.seenPaths, wantPaths) {
-		t.Fatalf("metadata requests = %v, want %v", caller.seenPaths, wantPaths)
+	if !reflect.DeepEqual(caller.queries, want) {
+		t.Fatalf("metadata requests = %v, want %v", caller.queries, want)
 	}
 }
