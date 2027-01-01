@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/astrlink/core/contract"
+	"github.com/QuantumNous/astrlink/core/internal/drain"
 	"github.com/QuantumNous/astrlink/core/internal/storage/sqlite"
 	"github.com/QuantumNous/astrlink/core/internal/testutil/sqliteschema"
 )
@@ -118,7 +119,7 @@ func testActivityStore(t *testing.T) *sqlite.Store {
 func emptyRelay(t *testing.T) *Relay {
 	t.Helper()
 	dir := t.TempDir()
-	r, err := start(t.Context(), "default", filepath.Join(dir, "relay.json"), filepath.Join(dir, "settings.json"), testActivityStore(t), resolveExecutable)
+	r, err := start(t.Context(), "default", filepath.Join(dir, "relay.json"), filepath.Join(dir, "settings.json"), testActivityStore(t), resolveExecutable, drain.New(nil))
 	if err != nil {
 		t.Fatal(err)
 	}

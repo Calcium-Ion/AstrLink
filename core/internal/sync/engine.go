@@ -25,6 +25,7 @@ import (
 
 	"github.com/MoeForge/moego/base64"
 	"github.com/QuantumNous/astrlink/core/contract"
+	"github.com/QuantumNous/astrlink/core/internal/drain"
 	"github.com/QuantumNous/astrlink/core/internal/secretstore"
 	"github.com/QuantumNous/astrlink/core/internal/storage"
 	"github.com/QuantumNous/astrlink/core/internal/storage/rawseal"
@@ -72,8 +73,9 @@ const (
 
 // Dependencies are what the engine needs from the process around it.
 type Dependencies struct {
-	Store  storage.SyncStore
-	Client *http.Client
+	Admission *drain.Gate
+	Store     storage.SyncStore
+	Client    *http.Client
 	// Logf reports a failed run. It is never called for a cancelled context.
 	Logf func(string, ...any)
 	// Now is the clock, injectable for tests.
@@ -91,6 +93,7 @@ type Dependencies struct {
 
 // Engine runs the configuration sync for one device.
 type Engine struct {
+	admission           *drain.Gate
 	store               storage.SyncStore
 	client              *http.Client
 	logf                func(string, ...any)
@@ -139,6 +142,7 @@ func New(dependencies Dependencies) (*Engine, error) {
 		hostname = os.Hostname
 	}
 	return &Engine{
+		admission:           dependencies.Admission,
 		store:               dependencies.Store,
 		client:              client,
 		logf:                logf,
@@ -202,6 +206,9 @@ func (engine *Engine) hostName() string {
 // instead of waiting out its interval: that is the run which pulls an existing
 // configuration onto a device that holds none.
 func (engine *Engine) Configure(ctx context.Context, config contract.SyncConfig) error {
+	if config.Remote.Kind == contract.SyncRemoteConnect && config.Trigger.Mode == "" {
+		config.Trigger.Mode = contract.SyncTriggerManual
+	}
 	if err := contract.ValidateSyncConfig(config); err != nil {
 		return fmt.Errorf("%w: %v", storage.ErrInvalidArgument, err)
 	}
@@ -220,7 +227,7 @@ func (engine *Engine) Configure(ctx context.Context, config contract.SyncConfig)
 	// An armed force push means nothing on a device that does not sync, and
 	// keeping the flag would leave the overwrite waiting for whichever run the
 	// settings allow next.
-	if !config.Enabled || config.Remote.Kind == "" {
+	if !config.Enabled || config.Remote.Kind == "" || config.Remote.Kind == contract.SyncRemoteConnect {
 		config.ForcePush = false
 	}
 	before, err := engine.store.SyncState(ctx)
@@ -230,7 +237,9 @@ func (engine *Engine) Configure(ctx context.Context, config contract.SyncConfig)
 	if err := engine.store.UpdateSyncConfig(ctx, config); err != nil {
 		return err
 	}
-	if before.Config.Remote != config.Remote {
+	// Connect has independent ancestors. When returning from Connect the
+	// legacy engine checks the pinned destination identity before merging.
+	if before.Config.Remote != config.Remote && config.Remote.Kind != contract.SyncRemoteConnect && before.Config.Remote.Kind != contract.SyncRemoteConnect {
 		if err := engine.store.ResetBaseline(ctx); err != nil {
 			return err
 		}
@@ -246,7 +255,7 @@ func (engine *Engine) Configure(ctx context.Context, config contract.SyncConfig)
 // whether sync is on at all does: renaming the device or changing the interval
 // leaves the schedule to the scheduler.
 func schedulesRun(before, after contract.SyncConfig) bool {
-	if !after.Enabled || after.Remote.Kind == "" {
+	if !after.Enabled || after.Remote.Kind == "" || after.Remote.Kind == contract.SyncRemoteConnect {
 		return false
 	}
 	return !before.Enabled || before.Remote != after.Remote || before.Scope != after.Scope
@@ -363,7 +372,7 @@ func (engine *Engine) Status(ctx context.Context) (contract.SyncStatus, error) {
 		Enabled:          state.Config.Enabled,
 		PassphraseSet:    state.PassphraseState == "set",
 		RemoteConfigured: state.Configured,
-		Configured:       state.Configured && state.PassphraseState == "set",
+		Configured:       state.Configured && (state.Config.Remote.Kind == contract.SyncRemoteConnect || state.PassphraseState == "set"),
 		DeviceID:         state.DeviceID,
 		DeviceName:       engine.deviceName(state.Config),
 		HostName:         engine.hostName(),
@@ -385,7 +394,7 @@ func (engine *Engine) Status(ctx context.Context) (contract.SyncStatus, error) {
 // ready reports whether the settings allow a run at all: sync on, a remote to
 // talk to, and the key that opens a package.
 func ready(state storage.SyncStateRecord) bool {
-	return state.Config.Enabled && state.Configured && state.PassphraseState == "set"
+	return state.Config.Remote.Kind != contract.SyncRemoteConnect && state.Config.Enabled && state.Configured && state.PassphraseState == "set"
 }
 
 // firstSyncPending reports whether this device still has to meet the configured
@@ -393,7 +402,7 @@ func ready(state storage.SyncStateRecord) bool {
 // configuration instead of publishing what the installation started from. A
 // device with sync turned off has no next run to describe.
 func (engine *Engine) firstSyncPending(ctx context.Context, state storage.SyncStateRecord) (bool, error) {
-	if !state.Configured || !state.Config.Enabled {
+	if !state.Configured || !state.Config.Enabled || state.Config.Remote.Kind == contract.SyncRemoteConnect {
 		return false, nil
 	}
 	stored, err := engine.store.HasBaseline(ctx)
@@ -613,6 +622,10 @@ func debounceSeconds(config contract.SyncConfig) int {
 // Sync runs one sync now, whatever the schedule says. It is what the control
 // API's manual run and the desktop's "sync now" call.
 func (engine *Engine) Sync(ctx context.Context) (contract.SyncStatus, error) {
+	if !engine.admission.Begin() {
+		return contract.SyncStatus{}, ErrBusy
+	}
+	defer engine.admission.End()
 	engine.runMu.Lock()
 	if engine.running {
 		engine.runMu.Unlock()
@@ -660,6 +673,9 @@ func (engine *Engine) syncOnce(ctx context.Context) error {
 	state, err := engine.store.SyncState(ctx)
 	if err != nil {
 		return err
+	}
+	if state.Config.Remote.Kind == contract.SyncRemoteConnect {
+		return fmt.Errorf("%w: Connect is driven by the desktop host", ErrNotConfigured)
 	}
 	if !state.Config.Enabled {
 		return ErrNotConfigured
@@ -742,7 +758,7 @@ func (engine *Engine) syncOnce(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		local, err := engine.localDocument(ctx, state, base, snapshotAt)
+		local, err := engine.local().localDocument(ctx, state, base, snapshotAt)
 		if err != nil {
 			return err
 		}
@@ -763,7 +779,7 @@ func (engine *Engine) syncOnce(ctx context.Context) error {
 		carryThrough(merged, kinds, base, remoteDoc)
 		pruneOrphans(&merged)
 		merged.Version = syncDocumentVersion(scope.Tokens, merged, base, hasBase, remoteDoc, exists)
-		if err := engine.apply(ctx, local, merged, scope); err != nil {
+		if err := engine.local().apply(ctx, local, merged, scope); err != nil {
 			return err
 		}
 		encoded, err := merged.Encode()
@@ -824,7 +840,7 @@ func (engine *Engine) forcePush(
 ) error {
 	kinds := inScope(state.Config.Scope)
 	snapshotAt := engine.now().UTC()
-	local, err := engine.localDocument(ctx, state, base, snapshotAt)
+	local, err := engine.local().localDocument(ctx, state, base, snapshotAt)
 	if err != nil {
 		return err
 	}

@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/astrlink/core/internal/buildinfo"
 	"github.com/QuantumNous/astrlink/core/internal/codingplan"
 	"github.com/QuantumNous/astrlink/core/internal/controlapi"
+	"github.com/QuantumNous/astrlink/core/internal/drain"
 	"github.com/QuantumNous/astrlink/core/internal/endpoint"
 	"github.com/QuantumNous/astrlink/core/internal/ingress"
 	"github.com/QuantumNous/astrlink/core/internal/localkey"
@@ -137,8 +138,12 @@ func openPersistentCore(ctx context.Context, options persistentOptions) (*persis
 	if err != nil {
 		return nil, fmt.Errorf("load local key: %w", err)
 	}
+	var admission *drain.Gate
+	if options.consoleSessions == nil {
+		admission = drain.New(time.Now)
+	}
 	store, err := sqlite.Open(ctx, filepath.Join(options.dataDirectory, "astrlink.db"),
-		sqlite.WithLocalKey(localKey), sqlite.WithLogger(logf))
+		sqlite.WithAdmission(admission), sqlite.WithLocalKey(localKey), sqlite.WithLogger(logf))
 	clear(localKey)
 	if err != nil {
 		return nil, fmt.Errorf("open persistent store: %w", err)
@@ -169,6 +174,7 @@ func openPersistentCore(ctx context.Context, options persistentOptions) (*persis
 		return fail("configure persistent access tokens: %w", err)
 	}
 	modelConfig := privacymodel.RegistryConfig{
+		Admission:     admission,
 		RootDirectory: filepath.Join(options.dataDirectory, "privacy-model"),
 		Store:         store,
 		Logf:          logf,
@@ -245,8 +251,9 @@ func openPersistentCore(ctx context.Context, options persistentOptions) (*persis
 	if err != nil {
 		logf("official Claude accounts are unavailable: %v", err)
 	}
+	subscriptionManager.SetAdmission(admission)
 	pricingManager := pricing.NewManager(store, pricingClient)
-	syncEngine, err := syncengine.New(syncengine.Dependencies{Store: store, Logf: logf})
+	syncEngine, err := syncengine.New(syncengine.Dependencies{Admission: admission, Store: store, Logf: logf})
 	if err != nil {
 		return fail("configure configuration sync: %w", err)
 	}
@@ -290,6 +297,7 @@ func openPersistentCore(ctx context.Context, options persistentOptions) (*persis
 		return fail("load request metadata: %w", err)
 	}
 	gatewayDependencies := ingress.Dependencies{
+		Admission:        admission,
 		ModelMetadata:    store,
 		Metadata:         requestMetadata,
 		ProxyCredentials: store,
@@ -355,7 +363,8 @@ func openPersistentCore(ctx context.Context, options persistentOptions) (*persis
 	})
 	gatewayDependencies.Tasks = taskEngine
 	pluginHost := pluginhost.New(pluginhost.Options{
-		Plugins: pluginManager, Metadata: requestMetadata, Bindings: store, Store: store, Records: store,
+		Admission: admission,
+		Plugins:   pluginManager, Metadata: requestMetadata, Bindings: store, Store: store, Records: store,
 		WorkspaceKey: workspaceKey, Logf: logf, Credentials: serviceCredentials{store: store},
 		Send: transport.New(nil).RoundTrip, ProxyCredentials: store,
 	})
@@ -403,7 +412,7 @@ func openPersistentCore(ctx context.Context, options persistentOptions) (*persis
 	var relay *acprelay.Relay
 	var relayManagement http.HandlerFunc
 	if options.acpInstance != "" {
-		relay, err = acprelay.StartDesktop(ctx, options.acpInstance, options.dataDirectory, store)
+		relay, err = acprelay.StartDesktop(ctx, options.acpInstance, options.dataDirectory, store, admission)
 		if err != nil {
 			logf("ACP Link unavailable: %v", err)
 		} else {
@@ -412,6 +421,15 @@ func openPersistentCore(ctx context.Context, options persistentOptions) (*persis
 		}
 	}
 	handler, err := controlapi.NewWithDependencies(options.version, controlapi.Dependencies{
+		Admission: admission,
+		PendingTasks: func(ctx context.Context) (int, error) {
+			n, err := store.PendingPluginTasks(ctx)
+			n += subscriptionManager.PendingAuthorizations() + pluginHost.PendingLogins()
+			if relay != nil {
+				n += relay.PendingWork()
+			}
+			return n, err
+		},
 		ACPRelay:     relayManagement,
 		ServiceStore: store,
 		PricingStore: store, PricingManager: pricingManager,
@@ -445,6 +463,7 @@ func openPersistentCore(ctx context.Context, options persistentOptions) (*persis
 		Shutdown:           options.shutdown,
 		ConsoleSessions:    options.consoleSessions,
 		Sync:               syncEngine,
+		ConnectSync:        syncEngine,
 		Plugins:            pluginManager,
 		PluginStore:        store,
 		Metadata:           requestMetadata,

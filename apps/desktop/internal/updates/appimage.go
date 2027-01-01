@@ -59,10 +59,34 @@ type appImageInstaller struct {
 	open   Opener
 }
 
-// Install writes the new AppImage beside the old one, checks its size and
-// signature, then renames it over the old file. The old file stays as it
-// was until the rename; a failed install removes what it wrote.
-func (i appImageInstaller) Install(ctx context.Context, progress func(downloaded, total int64)) (err error) {
+// stagedImage performs all I/O and signature verification before draining.
+// After shutdown only the same-directory rename is left.
+type stagedImage struct {
+	appImageInstaller
+	temp string
+}
+
+func (i appImageInstaller) Install(ctx context.Context, progress func(downloaded, total int64)) error {
+	staged := stagedImage{appImageInstaller: i}
+	defer staged.Discard()
+	if err := staged.prepare(ctx, progress); err != nil {
+		return err
+	}
+	return staged.Install(ctx, nil)
+}
+
+func (i *stagedImage) Discard() {
+	if i.temp != "" {
+		_ = os.Remove(i.temp)
+		i.temp = ""
+	}
+}
+
+func (i *stagedImage) Prepare(ctx context.Context) error {
+	return i.prepare(ctx, nil)
+}
+
+func (i *stagedImage) prepare(ctx context.Context, progress func(downloaded, total int64)) (err error) {
 	info, err := os.Stat(i.target)
 	if err != nil {
 		return err
@@ -114,12 +138,21 @@ func (i appImageInstaller) Install(ctx context.Context, progress func(downloaded
 	if err := out.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(temp, i.target); err != nil {
+	i.temp = temp
+	return nil
+}
+
+func (i *stagedImage) Install(ctx context.Context, _ func(int64, int64)) error {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if err := os.Rename(i.temp, i.target); err != nil {
+		return err
+	}
+	i.temp = ""
 	// The rename is done; a directory that cannot be synced only risks it
 	// on a power loss.
-	if d, err := os.Open(dir); err == nil {
+	if d, err := os.Open(filepath.Dir(i.target)); err == nil {
 		_ = d.Sync()
 		_ = d.Close()
 	}

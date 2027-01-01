@@ -16,6 +16,7 @@ import (
 type form struct {
 	cx      *core.Scope
 	request credentialbroker.BrokerApproval
+	command *credentialbroker.RemoteCommandPreview
 	review  credentialbroker.Review
 
 	username, secret, source, choice, filter                         *core.Signal[string]
@@ -32,11 +33,11 @@ type form struct {
 
 func newForm(cx *core.Scope, request credentialbroker.BrokerApproval, review credentialbroker.Review) *form {
 	f := &form{
-		cx: cx, request: request, review: review,
+		cx: cx, request: request, review: review, command: request.CommandPreview(),
 		username: core.NewSignal(cx, ""), secret: core.NewSignal(cx, ""),
 		source: core.NewSignal(cx, "manual"), choice: core.NewSignal(cx, ""), filter: core.NewSignal(cx, ""),
 		remember:       core.NewSignal(cx, false),
-		filteredOutput: core.NewSignal(cx, request.IsProcess() && request.Input.FilteredOutput),
+		filteredOutput: core.NewSignal(cx, request.OffersFilteredOutput()),
 		trustProgram:   core.NewSignal(cx, false),
 		busy:           core.NewSignal(cx, false), loading: core.NewSignal(cx, false),
 		attempted: core.NewSignal(cx, false),
@@ -53,10 +54,7 @@ func newForm(cx *core.Scope, request credentialbroker.BrokerApproval, review cre
 	f.startClock(cx)
 	cx.Cleanup(f.clear)
 	cx.OnBackPress(func() bool {
-		f.clear()
-		if review.Dismiss != nil {
-			review.Dismiss()
-		}
+		f.dismiss()
 		return true
 	})
 	return f
@@ -93,11 +91,23 @@ func (f *form) clearInputs() {
 	}
 }
 
+func (f *form) dismiss() {
+	f.clear()
+	if f.review.Dismiss != nil {
+		f.review.Dismiss()
+	}
+}
+
 func (f *form) clear() {
 	f.clearInputs()
 	f.choice.Set("")
 	f.choices.Set(nil)
 	f.filter.Set("")
+}
+
+func (f *form) canRemember() bool {
+	r := f.request
+	return r.RemoteDeviceName == "" && r.AllowRemember && r.Session != "" && r.Method == ""
 }
 
 func (f *form) working() bool { return f.busy.Get() || f.loading.Get() }
@@ -134,7 +144,7 @@ func (f *form) fieldIssue(index int) credentialbroker.InputIssue {
 	if index < 0 || index >= len(f.request.Fields) {
 		return credentialbroker.IssueNone
 	}
-	issue := credentialbroker.DiagnoseField(f.request.Input, index, f.request.Fields[index], f.values[index].Get())
+	issue := f.request.DiagnoseField(index, f.values[index].Get())
 	if issue == credentialbroker.IssueEmpty && !f.attempted.Get() {
 		return credentialbroker.IssueNone
 	}
@@ -155,7 +165,7 @@ func (f *form) cleanField(index int) {
 	if f.busy.Get() || index < 0 || index >= len(f.values) {
 		return
 	}
-	f.values[index].Set(credentialbroker.CleanFieldValue(f.request.Input, index, f.request.Fields[index], f.values[index].Get()))
+	f.values[index].Set(f.request.CleanFieldValue(index, f.values[index].Get()))
 	if f.errorKey.Get() == "errors.invalid_input" {
 		f.errorKey.Set("")
 	}
@@ -172,10 +182,10 @@ func (f *form) focusFirstInvalid() {
 		return
 	}
 	for i, field := range f.request.Fields {
-		if field.Placeholder != "" || field.Type == "select" {
+		if f.request.IsProtected(i) || field.Type == "select" {
 			continue
 		}
-		if credentialbroker.DiagnoseField(f.request.Input, i, field, f.values[i].Get()) != credentialbroker.IssueNone {
+		if f.request.DiagnoseField(i, f.values[i].Get()) != credentialbroker.IssueNone {
 			f.fieldRefs[i].Focus()
 			return
 		}
@@ -184,7 +194,7 @@ func (f *form) focusFirstInvalid() {
 
 func (f *form) nextFieldRef(after int) *core.Ref {
 	for i := after + 1; i < len(f.request.Fields); i++ {
-		if f.request.Fields[i].Placeholder == "" && f.request.Fields[i].Type != "select" {
+		if !f.request.IsProtected(i) && f.request.Fields[i].Type != "select" {
 			return f.fieldRefs[i]
 		}
 	}
@@ -193,7 +203,7 @@ func (f *form) nextFieldRef(after int) *core.Ref {
 
 func (f *form) firstSecretFieldRef() *core.Ref {
 	for i, field := range f.request.Fields {
-		if field.Placeholder == "" && field.Type == "secret" {
+		if !f.request.IsProtected(i) && field.Type == "secret" {
 			return f.fieldRefs[i]
 		}
 	}
@@ -250,7 +260,7 @@ func (f *form) submit(allow bool) {
 		// Desktop-launched commands still need the separate execution consent.
 		a.TrustProgram = f.request.IsTerminal() || f.request.IsProcess() && f.trustProgram.Get()
 		a.FilteredOutput = f.filteredOutput.Get()
-		a.Remember = f.request.Session != "" && f.request.Method == "" && f.remember.Get()
+		a.Remember = f.canRemember() && f.remember.Get()
 		if f.request.Scheme == "basic" {
 			a.Username = f.username.Get()
 		}
@@ -262,6 +272,10 @@ func (f *form) submit(allow bool) {
 		}
 		for _, value := range f.values {
 			a.Values = append(a.Values, value.Get())
+		}
+		if f.request.RemoteDeviceName != "" && !a.FitsRemoteInput() {
+			f.errorKey.Set("remoteAnswerTooLarge")
+			return
 		}
 		if !f.request.ValidInput(a) {
 			f.attempted.Set(true)

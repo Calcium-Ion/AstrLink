@@ -168,6 +168,58 @@ describe("About updates", () => {
     });
     expect(receive).toHaveBeenCalled();
   });
+  it.each([false, true])(
+    "persists idle installation when currently %s",
+    async (checked) => {
+      const snapshot: UpdateSnapshot = {
+        ...ready,
+        preferences: { ...ready.preferences, idle_auto_update: checked },
+        install_capability: { mode: "unattended", reason: "user_directory" },
+      };
+      await render(snapshot);
+      await act(async () =>
+        container
+          .querySelector<HTMLButtonElement>("button[aria-controls]")!
+          .click(),
+      );
+      const label = Array.from(container.querySelectorAll("label")).find(
+        (el) => el.textContent === "空闲时自动安装更新",
+      )!;
+      const toggle = label.control as HTMLButtonElement;
+      expect(toggle.disabled).toBe(false);
+      expect(toggle.getAttribute("aria-checked")).toBe(String(checked));
+      mocks.saveUpdatePreferences.mockResolvedValue(snapshot);
+      await act(async () => toggle.click());
+      expect(mocks.saveUpdatePreferences).toHaveBeenCalledWith({
+        ...snapshot.preferences,
+        idle_auto_update: !checked,
+      });
+    },
+  );
+  it.each(["manual_only", "local_auth_required"] as const)(
+    "explains %s and prevents opting in",
+    async (mode) => {
+      await render({ ...ready, install_capability: { mode, reason: "test" } });
+      await act(async () =>
+        container
+          .querySelector<HTMLButtonElement>("button[aria-controls]")!
+          .click(),
+      );
+      const label = Array.from(container.querySelectorAll("label")).find(
+        (el) => el.textContent === "空闲时自动安装更新",
+      )!;
+      const toggle = label.control as HTMLButtonElement;
+      expect(toggle.disabled).toBe(true);
+      expect(container.textContent).toContain(
+        mode === "local_auth_required"
+          ? "需要本机管理员授权"
+          : "不支持自动安装",
+      );
+      expect(toggle.getAttribute("aria-checked")).toBe("false");
+      await act(async () => toggle.click());
+      expect(mocks.saveUpdatePreferences).not.toHaveBeenCalled();
+    },
+  );
   it("holds retries until GitHub's rate limit lifts", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
     try {

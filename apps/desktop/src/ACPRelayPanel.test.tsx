@@ -145,6 +145,7 @@ function relay(change: Partial<RelayStatus> = {}): RelayStatus {
 
 let container: HTMLDivElement, root: Root;
 const onPendingChange = vi.fn();
+const onDirtyChange = vi.fn();
 async function render(ready: boolean, view?: ACPRelayView) {
   await act(async () =>
     root.render(
@@ -152,6 +153,7 @@ async function render(ready: boolean, view?: ACPRelayView) {
         isReady={ready}
         request={view ? { view } : undefined}
         onPendingChange={onPendingChange}
+        onDirtyChange={onDirtyChange}
       />,
     ),
   );
@@ -2118,6 +2120,7 @@ it("keeps a draft across tabs, separates instructions from role selection and sa
   await openTab("Roles");
   const scope = container.querySelector('[data-slot="acp-roles"]')!;
   expect(scope.textContent).toContain("Unsaved");
+  expect(onDirtyChange).toHaveBeenLastCalledWith(true);
   await act(async () => buttonIn(scope, "Save").click());
   const { available, ...payload } = reviewRole;
   expect(available).toBe(true);
@@ -2127,6 +2130,7 @@ it("keeps a draft across tabs, separates instructions from role selection and sa
     revision: "role-rev",
   });
   expect(scope.textContent).not.toContain("Unsaved");
+  expect(onDirtyChange).toHaveBeenLastCalledWith(false);
   await act(async () => buttonIn(scope, "New role").click());
   expect(container.querySelector<HTMLInputElement>("#role-id")?.disabled).toBe(
     false,

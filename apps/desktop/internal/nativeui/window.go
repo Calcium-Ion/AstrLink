@@ -15,6 +15,7 @@ type WindowScaffoldProps struct {
 	Palette              Palette
 	Locale               prefs.Locale
 	Header, Body, Footer core.Node
+	CompactBody          bool
 	ScrollRef            *core.Ref
 }
 
@@ -44,10 +45,14 @@ func WindowScaffold(cx *core.Scope, props WindowScaffoldProps) core.Node {
 	if props.Header != nil {
 		root.Children = append(root.Children, core.View{TestID: id("header"), Style: fixed, Children: []core.Node{props.Header}})
 	}
+	body := core.Style{Padding: core.Symmetric(10, 16), Gap: 10, MinWidth: core.Pt(0)}
+	if props.CompactBody {
+		body.Padding, body.Gap = core.Symmetric(4, 16), 5
+	}
 	root.Children = append(root.Children, core.Scroll{
 		TestID: id("scroll"), Ref: props.ScrollRef, AnchorContent: true,
 		Style:    core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), FlexShrink: core.Shrink(1), MinHeight: core.Pt(0)},
-		Children: []core.Node{core.View{Style: core.Style{Padding: core.Symmetric(10, 16), Gap: 10, MinWidth: core.Pt(0)}, Children: []core.Node{props.Body}}},
+		Children: []core.Node{core.View{Style: body, Children: []core.Node{props.Body}}},
 	})
 	if props.Footer != nil {
 		fixed.Borders, fixed.BorderColor = core.Edges{Top: 1}, p.Border
@@ -79,6 +84,7 @@ func DetailCard(p Palette, testID string, children ...core.Node) core.View {
 }
 
 type RiskCalloutProps struct {
+	Compact             bool
 	TestID, Title, Body string
 	Tone                Tone
 	Icon                func() *core.SVG
@@ -89,8 +95,12 @@ func RiskCallout(_ *core.Scope, p Palette, props RiskCalloutProps) core.Node {
 	if tone == "" {
 		tone = ToneWarning
 	}
+	padding, gap, leading := core.Symmetric(8, 10), core.Points(4), float32(1.4)
+	if props.Compact {
+		padding, gap, leading = core.Symmetric(3, 8), 2, 1.2
+	}
 	box := core.View{TestID: props.TestID, Style: core.Style{
-		Direction: core.Row, Gap: 8, Padding: core.Symmetric(8, 10), CornerRadius: p.Radii.MD,
+		Direction: core.Row, Gap: 8, Padding: padding, CornerRadius: p.Radii.MD,
 		Background: p.wash(tone), Color: p.Ink(tone),
 	}}
 	if props.Icon != nil {
@@ -99,12 +109,12 @@ func RiskCallout(_ *core.Scope, p Palette, props RiskCalloutProps) core.Node {
 			Margin: core.Edges{Top: 1}, FlexShrink: core.Shrink(0),
 		}})
 	}
-	content := core.View{Style: core.Style{Gap: 4, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}}
+	content := core.View{Style: core.Style{Gap: gap, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}}
 	if props.Title != "" {
 		content.Children = append(content.Children, core.Text{Content: props.Title, Style: core.Style{FontSize: p.Font.SM, FontWeight: core.FontWeightSemibold}})
 	}
 	if props.Body != "" {
-		content.Children = append(content.Children, core.Text{Content: props.Body, Style: core.Style{FontSize: p.Font.XS, LineHeightMultiple: 1.4}})
+		content.Children = append(content.Children, core.Text{Content: props.Body, Style: core.Style{FontSize: p.Font.XS, LineHeightMultiple: leading}})
 	}
 	box.Children = append(box.Children, content)
 	return box

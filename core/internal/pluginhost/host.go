@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/astrlink/core/contract"
+	"github.com/QuantumNous/astrlink/core/internal/drain"
 	"github.com/QuantumNous/astrlink/core/internal/injection"
 	"github.com/QuantumNous/astrlink/core/internal/metadata"
 	"github.com/QuantumNous/astrlink/core/internal/plugin"
@@ -69,8 +70,9 @@ var ErrBlocked = errors.New("the privacy policy blocks the text")
 
 // Options configure a Host.
 type Options struct {
-	Plugins  *plugin.Manager
-	Metadata *metadata.Registry
+	Admission *drain.Gate
+	Plugins   *plugin.Manager
+	Metadata  *metadata.Registry
 	// Bindings keeps the sessions' metadata values and the workspaces'.
 	Bindings storage.MetadataStore
 	// Store keeps the plugins' part in each session and the settings of
@@ -109,6 +111,7 @@ type RecordAppender interface {
 
 // Host runs the plugins' part in requests. It is safe for concurrent use.
 type Host struct {
+	admission    *drain.Gate
 	plugins      *plugin.Manager
 	metadata     *metadata.Registry
 	bindings     storage.MetadataStore
@@ -160,6 +163,7 @@ func New(options Options) *Host {
 		logf = func(string, ...any) {}
 	}
 	host := &Host{
+		admission:        options.Admission,
 		plugins:          options.Plugins,
 		metadata:         options.Metadata,
 		bindings:         options.Bindings,

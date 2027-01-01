@@ -42,22 +42,30 @@ type BrokerState struct {
 }
 
 type BrokerApproval struct {
-	Input         *agentinput.Request `json:"-"`
-	Method        string              `json:"-"`
-	BodyPreview   string              `json:"-"`
-	BodyPaths     []string            `json:"-"`
-	SwitchAccount bool                `json:"switch_account,omitzero"`
-	Reason        string              `json:"reason"`
-	Fields        []InputField        `json:"fields,omitempty"`
-	Agent         string              `json:"agent,omitempty"`
-	Session       string              `json:"session"`
-	ID            string              `json:"id"`
-	Host          string              `json:"host"`
-	Resource      string              `json:"resource"`
-	ReusePath     string              `json:"reuse_path,omitempty"`
-	Scheme        string              `json:"scheme"`
-	Sources       []string            `json:"sources"`
-	Expires       int64               `json:"expires,omitempty"`
+	RemoteDeviceID    string                `json:"-"`
+	RemoteDeviceName  string                `json:"-"`
+	RemoteDeviceRole  string                `json:"-"`
+	RemoteFingerprint string                `json:"-"`
+	RemoteResource    string                `json:"-"`
+	RemoteCommand     *RemoteCommandPreview `json:"-"`
+	Protected         []bool                `json:"-"`
+	AllowRemember     bool                  `json:"-"`
+	Input             *agentinput.Request   `json:"-"`
+	Method            string                `json:"-"`
+	BodyPreview       string                `json:"-"`
+	BodyPaths         []string              `json:"-"`
+	SwitchAccount     bool                  `json:"switch_account,omitzero"`
+	Reason            string                `json:"reason"`
+	Fields            []InputField          `json:"fields,omitempty"`
+	Agent             string                `json:"agent,omitempty"`
+	Session           string                `json:"session"`
+	ID                string                `json:"id"`
+	Host              string                `json:"host"`
+	Resource          string                `json:"resource"`
+	ReusePath         string                `json:"reuse_path,omitempty"`
+	Scheme            string                `json:"scheme"`
+	Sources           []string              `json:"sources"`
+	Expires           int64                 `json:"expires,omitempty"`
 }
 
 // BrokerAnswer travels only from the trusted desktop prompt to the waiting
@@ -88,10 +96,12 @@ type Inspect func(context.Context, []byte) ([]byte, error)
 // Review binds native actions to one request and its lifetime. A window
 // cannot select another request or supply a vault reference.
 type Review struct {
-	Dismiss     context.CancelFunc
-	Decide      func(BrokerAnswer) error
-	Choices     func() ([]BrokerChoice, error)
-	OpenManager func(string) error
+	Unavailable  func()
+	DecideRemote func(BrokerAnswer) error
+	Dismiss      context.CancelFunc
+	Decide       func(BrokerAnswer) error
+	Choices      func() ([]BrokerChoice, error)
+	OpenManager  func(string) error
 }
 
 // Present opens a separate approval window. The review context ends as
@@ -119,10 +129,11 @@ type Broker struct {
 }
 
 type approval struct {
-	view     BrokerApproval
-	ctx      context.Context
-	choices  map[string]string
-	decision chan decision
+	view    BrokerApproval
+	ctx     context.Context
+	choices map[string]string
+	result  *decision
+	cancel  context.CancelFunc
 }
 
 type decision struct {
@@ -173,7 +184,10 @@ func (b *Broker) Close() {
 	for scope := range b.grants {
 		b.discardLocked(scope)
 	}
-	b.pending = nil
+	if b.pending != nil {
+		b.pending.cancel()
+		b.pending = nil
+	}
 	terminal := b.terminal
 	b.terminal = nil
 	b.mu.Unlock()
@@ -230,17 +244,29 @@ func (b *Broker) current(id string) bool {
 }
 
 func (v BrokerApproval) IsProcess() bool {
-	return v.Input != nil && (v.Input.Kind == agentinput.Process || v.IsTerminal())
+	return v.RemoteCommand != nil || v.Input != nil && (v.Input.Kind == agentinput.Process || v.IsTerminal())
 }
 
 func (v BrokerApproval) IsTerminal() bool {
-	return v.Input != nil && v.Input.Kind == agentinput.Terminal
+	return v.RemoteCommand != nil && v.RemoteCommand.Kind == agentinput.Terminal || v.Input != nil && v.Input.Kind == agentinput.Terminal
+}
+
+// IsProtected includes local references and the marker-free remote preview.
+func (v BrokerApproval) IsProtected(i int) bool {
+	return i >= 0 && i < len(v.Fields) && (v.Fields[i].Placeholder != "" || i < len(v.Protected) && v.Protected[i])
+}
+
+func (v BrokerApproval) OffersFilteredOutput() bool {
+	if v.RemoteCommand != nil {
+		return v.RemoteCommand.FilteredOutput
+	}
+	return v.IsProcess() && v.Input.FilteredOutput
 }
 
 // ValidInput lets the prompt flag invalid entries before clearing the form.
 // Decide checks again and resolves opaque choices against the current review.
 func (v BrokerApproval) ValidInput(a BrokerAnswer) bool {
-	if a.FilteredOutput && (!v.IsProcess() || !v.Input.FilteredOutput || a.Source != "manual") {
+	if a.FilteredOutput && (!v.OffersFilteredOutput() || a.Source != "manual") {
 		return false
 	}
 	if a.Source == "deny" {
@@ -249,25 +275,29 @@ func (v BrokerApproval) ValidInput(a BrokerAnswer) bool {
 	if !slices.Contains(v.Sources, a.Source) || len(a.Values) != len(v.Fields) || a.Remember && (v.Session == "" || v.Method != "") {
 		return false
 	}
-	if v.Input != nil {
+	if v.Input != nil || v.RemoteCommand != nil {
 		if a.Source != "manual" || a.Remember || a.Username != "" || a.Secret != "" || a.Choice != "" || a.TrustProgram != v.IsProcess() {
 			return false
 		}
 		for i, value := range a.Values {
-			if v.Fields[i].Placeholder != "" {
+			if v.IsProtected(i) {
 				if value != "" || !v.IsProcess() {
 					return false
 				}
 				continue
 			}
-			if !v.Input.Accepts(i, value) {
+			if v.RemoteCommand != nil {
+				if !v.acceptsRemoteField(i, value) {
+					return false
+				}
+			} else if !v.Input.Accepts(i, value) {
 				return false
 			}
 		}
 		return true
 	}
 	for i, field := range v.Fields {
-		if field.Placeholder != "" {
+		if v.IsProtected(i) {
 			if v.Method == "" || a.Values[i] != "" {
 				return false
 			}
@@ -289,7 +319,9 @@ func (v BrokerApproval) ValidInput(a BrokerAnswer) bool {
 		if v.Scheme == "fields" {
 			return len(a.Values) > 0 && a.Secret == ""
 		}
-		return validSecret(v.Scheme, []byte(a.Secret))
+		secret := []byte(a.Secret)
+		defer clear(secret)
+		return validSecret(v.Scheme, secret)
 	case "keychain":
 		return v.Scheme == "basic" && a.Secret == ""
 	case "onepassword":
@@ -299,13 +331,30 @@ func (v BrokerApproval) ValidInput(a BrokerAnswer) bool {
 }
 
 func (b *Broker) Decide(id string, a BrokerAnswer) error {
+	return b.decide(id, a, false)
+}
+
+func (b *Broker) DecideRemote(id string, a BrokerAnswer) error {
+	return b.decide(id, a, true)
+}
+
+func (b *Broker) DismissID(id string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if !b.current(id) {
+	if b.current(id) {
+		b.pending.cancel()
+		b.pending = nil
+	}
+}
+
+func (b *Broker) decide(id string, a BrokerAnswer, remote bool) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.current(id) || time.Now().UnixMilli() >= b.pending.view.Expires {
 		return errStale
 	}
 	p := b.pending
-	if !p.view.ValidInput(a) {
+	if remote && !validRemoteAnswer(p.view, a) || !p.view.ValidInput(a) {
 		return errors.New("invalid_input")
 	}
 	d := decision{source: a.Source, username: a.Username, filteredOutput: a.FilteredOutput}
@@ -326,14 +375,11 @@ func (b *Broker) Decide(id string, a BrokerAnswer) error {
 			d.values = append(d.values, []byte(value))
 		}
 	}
-	select {
-	case p.decision <- d:
-		b.pending = nil
-		return nil
-	case <-p.ctx.Done():
-		d.clearInputs()
-		return errStale
-	}
+	// Commit before waking the reviewer, including synchronous Present calls.
+	p.result = &d
+	b.pending = nil
+	p.cancel()
+	return nil
 }
 
 func (b *Broker) authorize(ctx context.Context, host, resource, scheme string, scope cacheScope, form requestForm) (decision, bool) {
@@ -347,13 +393,14 @@ func (b *Broker) authorize(ctx context.Context, host, resource, scheme string, s
 }
 
 func (b *Broker) review(ctx context.Context, scope cacheScope, view BrokerApproval) (decision, bool) {
-	deadline := time.Now().Add(approvalTimeout)
-	ctx, cancel := context.WithDeadline(ctx, deadline)
+	ctx, cancel := context.WithTimeout(ctx, approvalTimeout)
+	deadline, _ := ctx.Deadline()
 	defer cancel()
 	view.ID, view.Agent, view.Expires = rand.Text(), agentName(ctx), deadline.UnixMilli()
-	p := &approval{ctx: ctx, decision: make(chan decision), view: view}
+	view.AllowRemember = view.Session != "" && view.Method == "" && view.RemoteDeviceID == ""
+	p := &approval{ctx: ctx, cancel: cancel, view: view}
 	b.mu.Lock()
-	if b.closed || ctx.Err() != nil {
+	if b.closed || b.pending != nil || ctx.Err() != nil {
 		b.mu.Unlock()
 		return decision{}, false
 	}
@@ -362,17 +409,19 @@ func (b *Broker) review(ctx context.Context, scope cacheScope, view BrokerApprov
 	b.notifyChanged()
 	id := p.view.ID
 	b.present(ctx, p.view, Review{
-		Dismiss:     cancel,
-		Decide:      func(a BrokerAnswer) error { return b.Decide(id, a) },
-		Choices:     func() ([]BrokerChoice, error) { return b.Choices(ctx, id) },
-		OpenManager: func(name string) error { return b.OpenManager(ctx, id, name) },
+		Dismiss:      func() { b.DismissID(id) },
+		Unavailable:  func() { b.DismissID(id) },
+		DecideRemote: func(a BrokerAnswer) error { return b.DecideRemote(id, a) },
+		Decide:       func(a BrokerAnswer) error { return b.Decide(id, a) },
+		Choices:      func() ([]BrokerChoice, error) { return b.Choices(ctx, id) },
+		OpenManager:  func(name string) error { return b.OpenManager(ctx, id, name) },
 	})
 	var d decision
-	select {
-	case <-ctx.Done():
-	case d = <-p.decision:
-	}
+	<-ctx.Done()
 	b.mu.Lock()
+	if p.result != nil {
+		d = *p.result
+	}
 	if b.pending == p {
 		b.pending = nil
 	}

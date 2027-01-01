@@ -99,6 +99,7 @@ it("ignores GOFLAGS redirecting staged replacements to the checkout", () => {
   const mod = `module github.com/QuantumNous/astrlink/desktop
 replace github.com/QuantumNous/astrlink/core => ../../core
 replace github.com/QuantumNous/astrlink/convo => ../../convo
+replace github.com/QuantumNous/astrlink/contracts => ../../contracts
 `;
   writeFileSync(path.join(root, "go.mod"), mod);
   writeFileSync(path.join(root, "go.sum"), "original");
@@ -128,6 +129,7 @@ replace github.com/QuantumNous/astrlink/convo => ../../convo
     [moduleName]: source,
     "github.com/QuantumNous/astrlink/core": path.join(repo, "core"),
     "github.com/QuantumNous/astrlink/convo": path.join(repo, "convo"),
+    "github.com/QuantumNous/astrlink/contracts": path.join(repo, "contracts"),
   });
   expect(readFileSync(path.join(work, "go.sum"), "utf8")).toBe("original");
   writeFileSync(path.join(work, "go.sum"), "changed");
@@ -367,11 +369,19 @@ it("rejects missing, stale or empty desktop output when only dist-web was built"
 it.each([
   ["../../core", "internal/handler.go"],
   ["../../convo", "message.go"],
+  ["../../contracts", "connect/protocol.go"],
   ["../../core", "clientcatalog/clients.json"],
 ])(
   "rebuilds both Go sidecars before the desktop for %s/%s",
   async (sub, file) => {
     const root = path.join(fixture(), "apps/desktop");
+    const watched = path.resolve(root, sub, file);
+    mkdirSync(path.dirname(watched), { recursive: true });
+    writeFileSync(watched, "original");
+    const hasChanged = createWatchFilter(root);
+    expect(hasChanged(sub, file)).toBeNull();
+    writeFileSync(watched, "edited");
+    expect(hasChanged(sub, file)).toBe(file);
     const profile = desktopProfile(true, {});
     const platform = "windows-amd64";
     const steps: string[] = [];

@@ -6,13 +6,19 @@ import {
   Check,
   Connect as Cable,
   Copy,
+  Download,
   Key,
   RefreshCw,
   Server,
 } from "@/components/icons";
+import {
+  AgentSkillPermissions,
+  AgentSkillScope,
+} from "@/components/AgentSkillHelp";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { CopyableValue } from "@/components/CopyableValue";
+import { DataRow } from "@/components/DataRow";
 import { FormMessage } from "@/components/FormMessage";
 import { HelpDisclosure } from "@/components/HelpDisclosure";
 import { Panel, PanelBody } from "@/components/Panel";
@@ -35,6 +41,15 @@ import {
 } from "./bridge";
 import { ClientSetupDialog } from "./ClientSetupDialog";
 import {
+  QuickSkillInstall,
+  selectionInstalledMessage,
+} from "./AgentSkillInstallDialog";
+import {
+  SKILL_IDS,
+  toolInstallation,
+  type AgentInstallStatus,
+} from "./agent-install-model";
+import {
   clientConfigClients,
   type BuiltinClient,
   type ClientConfigSnippetFile,
@@ -56,6 +71,62 @@ import { protocolLabel } from "./service-presets";
 import { onboardingToken, type useOnboarding } from "./use-onboarding";
 import type { UsageState } from "./usage-range";
 
+function SkillOverview({
+  status,
+}: {
+  status: AgentInstallStatus | null | undefined;
+}) {
+  const t = useT();
+  const agents =
+    status?.tools
+      .filter((tool) => tool.detected)
+      .map((tool) => toolInstallation(tool, status.cli_binary)) ?? [];
+  const missing = [...new Set(agents.flatMap((agent) => agent.missing))];
+  return (
+    <Panel>
+      {SKILL_IDS.map((id) => {
+        const count = agents.filter(
+          (agent) =>
+            agent.installed.includes(id) &&
+            (id !== "astrlink-debug" || !agent.missing.length),
+        ).length;
+        return (
+          <DataRow
+            key={id}
+            className="grid items-start gap-1 py-2 text-sm @min-[720px]/workspace-surface:grid-cols-[9rem_minmax(0,1fr)] @min-[720px]/workspace-surface:gap-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 @min-[720px]/workspace-surface:grid">
+              <span className="font-medium">
+                {t(`agentDebug.skills.${id}.name`)}
+              </span>
+              {agents.length > 0 && (
+                <span className="text-xs text-muted-foreground tabular-nums">
+                  {t("onboarding.skillCount", {
+                    count,
+                    total: agents.length,
+                  })}
+                </span>
+              )}
+            </div>
+            <div className="text-xs leading-relaxed text-text-secondary">
+              {t(`agentDebug.skills.${id}.purpose`)}
+              {id === "astrlink-debug" && missing.length > 0 && (
+                <p className="mt-1 text-warning-foreground">
+                  {t("onboarding.debugIncomplete", {
+                    items: missing
+                      .map((part) => t(`agentDebug.parts.${part}`))
+                      .join(t("agentDebug.partsSeparator")),
+                  })}
+                </p>
+              )}
+            </div>
+          </DataRow>
+        );
+      })}
+    </Panel>
+  );
+}
+
 export function GettingStarted({
   conversionEngine,
   onboarding,
@@ -68,6 +139,7 @@ export function GettingStarted({
   onAddService,
   onManageServices,
   onManageTokens,
+  onSkillStatus,
   onOpenRecords,
   onRefresh,
   onRestart,
@@ -83,6 +155,7 @@ export function GettingStarted({
   onAddService: () => void;
   onManageServices: () => void;
   onManageTokens: () => void;
+  onSkillStatus: (status: AgentInstallStatus, seen: boolean) => void;
   onOpenRecords: () => void;
   onRefresh: () => void;
   onRestart: () => void;
@@ -102,6 +175,7 @@ export function GettingStarted({
   const [tokenId, setTokenId] = useState("");
   const [copying, setCopying] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [skillsOpen, setSkillsOpen] = useState(false);
   const mounted = useRef(true);
   const copyPending = useRef(false);
   const snippetCopyPending = useRef(false);
@@ -134,6 +208,11 @@ export function GettingStarted({
       title: t("onboarding.clientTitle"),
       description: t("onboarding.clientShort"),
       complete: onboarding.connected,
+    },
+    {
+      title: t("onboarding.skillsTitle"),
+      description: t("onboarding.skillsShort"),
+      complete: onboarding.skillsReady,
     },
   ];
   const completedCount = steps.filter((step) => step.complete).length;
@@ -195,6 +274,20 @@ export function GettingStarted({
       : null;
   const snippetKey = snippetTarget ? JSON.stringify(snippetTarget) : "";
   const error = catalog.error ?? tokenCatalog.error ?? usage.error;
+  const { skillStatus, installedSelection } = onboarding;
+  const skillsHint = () => {
+    if (skillStatus === undefined) return t("agentDebug.statusHint");
+    if (!skillStatus) return t("onboarding.skillsUnavailable");
+    if (!skillStatus.tools.some((tool) => tool.detected))
+      return t("onboarding.noAgents");
+    if (installedSelection)
+      return selectionInstalledMessage(installedSelection);
+    return t(
+      onboarding.skillsReady
+        ? "onboarding.skillsInstalled"
+        : "onboarding.skillsBody",
+    );
+  };
 
   useEffect(() => setSelectedStep(onboarding.step), [onboarding.step]);
   useEffect(() => {
@@ -206,13 +299,12 @@ export function GettingStarted({
   useEffect(() => {
     if (!canConnect) setImportOpen(false);
   }, [canConnect]);
-  // The guide closes once a client is set up; the dialog's results and
-  // paste steps stay readable until the user closes it.
+  // Leave the client's write results and the skill selection readable.
   const { hold } = onboarding;
   useEffect(() => {
-    hold(importOpen);
+    hold(importOpen || skillsOpen);
     return () => hold(false);
-  }, [hold, importOpen]);
+  }, [hold, importOpen, skillsOpen]);
   useEffect(() => {
     if (!snippetKey) return;
     let cancelled = false;
@@ -277,6 +369,14 @@ export function GettingStarted({
       <PageHeader
         className="mb-0"
         title={t("onboarding.title")}
+        titleSuffix={
+          <Badge variant="secondary" role="status">
+            {t("onboarding.progress", {
+              count: completedCount,
+              total: steps.length,
+            })}
+          </Badge>
+        }
         actions={
           <Button variant="ghost" size="sm" onClick={onboarding.dismiss}>
             {t("onboarding.skip")}
@@ -285,32 +385,33 @@ export function GettingStarted({
       />
       <InferencePortNotice snapshot={snapshot} />
       <Panel className="flex min-h-0 flex-1 flex-col">
-        <PanelBody className="p-0" data-slot="onboarding-content">
-          <div className="grid min-h-full @min-[720px]/workspace-surface:grid-cols-[240px_minmax(0,1fr)]">
-            <div className="flex flex-col gap-3 border-b bg-muted/30 p-4 @min-[720px]/workspace-surface:gap-4 @min-[720px]/workspace-surface:border-r @min-[720px]/workspace-surface:border-b-0 @min-[720px]/workspace-surface:p-5">
-              <div>
-                <p className="text-lg font-semibold tracking-tight">
-                  {t("onboarding.welcome")}
-                </p>
-                <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
-                  {t("onboarding.description")}
-                </p>
-              </div>
-              <Badge variant="secondary" className="w-fit" role="status">
-                {t("onboarding.progress", { count: completedCount })}
-              </Badge>
-              <SetupSteps
-                label={t("onboarding.steps")}
-                steps={steps}
-                current={selectedStep}
-                onSelect={setSelectedStep}
-                completeLabel={t("onboarding.completed")}
-              />
-              <p className="mt-auto hidden text-xs leading-relaxed text-muted-foreground @min-[720px]/workspace-surface:block">
-                {t("onboarding.resumeHint")}
+        <div className="grid min-h-0 flex-1 grid-rows-[auto_minmax(0,1fr)] @min-[720px]/workspace-surface:grid-cols-[240px_minmax(0,1fr)] @min-[720px]/workspace-surface:grid-rows-1">
+          <div className="flex min-w-0 flex-col gap-4 overflow-y-auto overscroll-contain border-b bg-muted/30 p-3 @min-[720px]/workspace-surface:border-r @min-[720px]/workspace-surface:border-b-0 @min-[720px]/workspace-surface:p-5">
+            <div className="hidden @min-[720px]/workspace-surface:block">
+              <p className="text-lg font-semibold tracking-tight">
+                {t("onboarding.welcome")}
+              </p>
+              <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
+                {t("onboarding.description")}
               </p>
             </div>
-            <div className="flex min-w-0 flex-col gap-4 p-4 @min-[720px]/workspace-surface:gap-5 @min-[720px]/workspace-surface:p-5 @min-[860px]/workspace-surface:p-8">
+            <SetupSteps
+              label={t("onboarding.steps")}
+              steps={steps}
+              current={selectedStep}
+              onSelect={setSelectedStep}
+              completeLabel={t("onboarding.completed")}
+            />
+            <p className="mt-auto hidden text-xs leading-relaxed text-muted-foreground @min-[720px]/workspace-surface:block">
+              {t("onboarding.resumeHint")}
+            </p>
+          </div>
+          <PanelBody
+            key={selectedStep}
+            className="@min-[720px]/workspace-surface:p-5 @min-[860px]/workspace-surface:p-8"
+            data-slot="onboarding-content"
+          >
+            <div className="flex min-h-full min-w-0 flex-col gap-4 @min-[720px]/workspace-surface:gap-5">
               {!isReady ? (
                 <FormMessage tone="notice">
                   <p>{t("onboarding.gatewayUnavailable")}</p>
@@ -353,23 +454,36 @@ export function GettingStarted({
                 </p>
               ) : null}
               <div>
-                <p className="mb-2 text-xs font-medium text-muted-foreground">
-                  {t("onboarding.step", { count: selectedStep + 1 })}
-                </p>
+                <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                  <span className="mr-auto font-medium">
+                    {t("onboarding.step", { count: selectedStep + 1 })}
+                  </span>
+                  {selectedStep === 3 && (
+                    <>
+                      <AgentSkillScope />
+                      <span className="inline-flex items-center gap-1">
+                        {t("agentDebug.permissionsTitle")}
+                        <AgentSkillPermissions />
+                      </span>
+                    </>
+                  )}
+                </div>
                 <h2 className="text-xl font-semibold tracking-tight">
                   {steps[selectedStep].title}
                 </h2>
                 <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
-                  {t(
-                    [
-                      "onboarding.serviceBody",
-                      token
-                        ? "onboarding.tokenBody"
-                        : "onboarding.tokenMissing",
-                      "onboarding.clientBody",
-                    ][selectedStep],
-                    { name: token?.name },
-                  )}
+                  {selectedStep === 3
+                    ? skillsHint()
+                    : t(
+                        [
+                          "onboarding.serviceBody",
+                          token
+                            ? "onboarding.tokenBody"
+                            : "onboarding.tokenMissing",
+                          "onboarding.clientBody",
+                        ][selectedStep],
+                        { name: token?.name },
+                      )}
                 </p>
               </div>
               {selectedStep === 0 ? (
@@ -445,6 +559,43 @@ export function GettingStarted({
                     {t("onboarding.tokenHelp")}
                   </p>
                 </>
+              ) : selectedStep === 3 ? (
+                <>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      variant={onboarding.skillsReady ? "outline" : "default"}
+                      onClick={() => setSkillsOpen(true)}
+                    >
+                      <Download aria-hidden="true" />
+                      {t(
+                        onboarding.skillsReady
+                          ? "agentDebug.manage"
+                          : "onboarding.installSkills",
+                      )}
+                    </Button>
+                    {onboarding.readyToFinish ? (
+                      <Button
+                        variant={onboarding.skillsReady ? "default" : "outline"}
+                        onClick={onboarding.complete}
+                      >
+                        {onboarding.skillsReady && <Check aria-hidden="true" />}
+                        {t(
+                          onboarding.skillsReady
+                            ? "onboarding.finish"
+                            : "onboarding.skipSkills",
+                        )}
+                      </Button>
+                    ) : onboarding.step !== 3 ? (
+                      <Button
+                        variant="outline"
+                        onClick={() => setSelectedStep(onboarding.step)}
+                      >
+                        {t("onboarding.continueSetup")}
+                      </Button>
+                    ) : null}
+                  </div>
+                  <SkillOverview status={skillStatus} />
+                </>
               ) : !onboarding.catalogsReady ? null : !canConnect ? (
                 <FormMessage tone="notice">
                   {t("onboarding.finishSetup")}
@@ -503,7 +654,7 @@ export function GettingStarted({
                         </>
                       ) : null}
                       <Button
-                        variant={onboarding.finished ? "outline" : "default"}
+                        variant={onboarding.connected ? "outline" : "default"}
                         onClick={() => setImportOpen(true)}
                       >
                         <Cable aria-hidden="true" />
@@ -512,7 +663,7 @@ export function GettingStarted({
                     </div>
                     <HelpDisclosure
                       title={t("onboarding.manualSetup")}
-                      open={!onboarding.finished}
+                      open={!onboarding.connected}
                     >
                       <SegmentedControl
                         label={t("onboarding.manualClient")}
@@ -643,7 +794,7 @@ export function GettingStarted({
                   <div className="mt-auto grid gap-3 border-t pt-4">
                     <p className="text-sm leading-relaxed" role="status">
                       {t(
-                        onboarding.finished
+                        onboarding.connected
                           ? "onboarding.success"
                           : usage.summary?.totals.failed_requests
                             ? "onboarding.failedRequest"
@@ -651,11 +802,10 @@ export function GettingStarted({
                       )}
                     </p>
                     <div className="flex flex-wrap gap-2">
-                      {/* Reached only by reopening a guide already done. */}
-                      {onboarding.finished ? (
-                        <Button onClick={onboarding.complete}>
-                          <Check aria-hidden="true" />
-                          {t("onboarding.finish")}
+                      {onboarding.connected ? (
+                        <Button onClick={() => setSelectedStep(3)}>
+                          {t("onboarding.next")}
+                          <ArrowRight aria-hidden="true" />
                         </Button>
                       ) : (
                         <Button
@@ -680,9 +830,17 @@ export function GettingStarted({
                 </>
               )}
             </div>
-          </div>
-        </PanelBody>
+          </PanelBody>
+        </div>
       </Panel>
+      {skillsOpen && (
+        <QuickSkillInstall
+          skill="all"
+          onClose={() => setSkillsOpen(false)}
+          onStatus={onSkillStatus}
+          onInstalled={onboarding.onSkillsInstalled}
+        />
+      )}
       {importOpen && token && canConnect ? (
         <ClientSetupDialog
           conversionEngine={conversionEngine}

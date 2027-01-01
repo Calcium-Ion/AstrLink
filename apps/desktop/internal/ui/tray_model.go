@@ -90,9 +90,10 @@ const (
 // TrayModel is what the native tray icon itself shows: its state image, the
 // macOS status-item title and the tooltip.
 type TrayModel struct {
-	Icon    TrayIconState
-	Title   *string
-	Tooltip string
+	credentialID string
+	Icon         TrayIconState
+	Title        *string
+	Tooltip      string
 }
 
 func (m TrayModel) equal(other TrayModel) bool {

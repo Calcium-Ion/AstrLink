@@ -13,6 +13,7 @@ import (
 // part that emits them owns their type, and the frontend listener keeps its
 // own parser.
 var (
+	ConnectSnapshotChanged = newEvent[any]("connect-snapshot-changed")
 	// CredentialBrokerChanged refreshes receipts and active grants in the main window.
 	CredentialBrokerChanged = newEvent[struct{}]("credential-broker-changed")
 	// AppUpdateStatus carries the update snapshot to the main window.

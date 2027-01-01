@@ -103,6 +103,7 @@ func (t *trayController) setCredentialPending(p *traypanel.PendingCredential) {
 		t.credentialPending = &cp
 	}
 	t.mu.Unlock()
+	t.refreshChrome()
 	t.pushNative()
 }
 
@@ -228,8 +229,8 @@ func (t *trayController) nativeActions(s *trayNativeSession, enqueue func(func()
 		OpenRawAccess:          action(TrayAction{Kind: TrayRawAccess}),
 		OpenACPActivity:        navigate(acpActivityPage),
 		OpenACPChanges:         navigate("acpChanges"),
-		OpenCredentialApproval: worker(func() { t.hide(); t.a.FocusCredentialApproval() }),
-		DenyCredentialApproval: worker(func() { t.hide(); t.a.denyCurrentCredentialApproval() }),
+		OpenCredentialApproval: func(id string) { worker(func() { t.hide(); t.a.FocusCredentialApproval(id) })() },
+		DenyCredentialApproval: func(id string) { worker(func() { t.hide(); t.a.denyCurrentCredentialApproval(id) })() },
 		RevokeRawGrant:         func(id string) { worker(func() { t.revokeGrant(id) })() },
 	}
 }

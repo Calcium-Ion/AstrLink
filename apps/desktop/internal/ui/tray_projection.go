@@ -10,10 +10,30 @@ import (
 	"time"
 
 	"github.com/QuantumNous/astrlink/desktop/internal/core"
+	"github.com/QuantumNous/astrlink/desktop/internal/credentialbroker"
 	"github.com/QuantumNous/astrlink/desktop/internal/currency"
 	"github.com/QuantumNous/astrlink/desktop/internal/prefs"
 	"github.com/QuantumNous/astrlink/desktop/internal/ui/traypanel"
 )
+
+// Project only what the tray can safely display. In particular, Host may
+// contain a full program path, and remote request details are peer supplied.
+func pendingCredential(r credentialbroker.BrokerApproval) *traypanel.PendingCredential {
+	p := &traypanel.PendingCredential{ID: r.ID, RemoteDeviceName: r.RemoteDeviceName, RemoteDeviceRole: r.RemoteDeviceRole}
+	if r.Expires > 0 {
+		t := time.UnixMilli(r.Expires)
+		p.ExpiresAt = &t
+	}
+	if r.RemoteDeviceName == "" {
+		p.Agent, p.Scheme = r.Agent, r.Scheme
+		if r.Input != nil {
+			p.Kind = r.Input.Kind
+		} else {
+			p.Host = r.Host
+		}
+	}
+	return p
+}
 
 // Digest data is immutable after collection. The projection owns every slice
 // and timestamp it hands to the graph, including those used for countdowns.

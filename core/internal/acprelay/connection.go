@@ -207,7 +207,20 @@ func (c *connection) stream(ctx context.Context, input *bufio.Reader, socket net
 					continue
 				}
 			}
-			c.fromClient(f.m)
+			// A persistent stdio link may submit another turn at any time.
+			// Register its prompt before dropping the admission guard.
+			if c.hello.Mode == "stdio" && f.m.Method == "session/prompt" {
+				if !c.relay.admission.Begin() {
+					if err := rejectDrainingPrompt(socket, f.m.ID); err != nil {
+						return
+					}
+					continue
+				}
+				c.fromClient(f.m)
+				c.relay.admission.End()
+			} else {
+				c.fromClient(f.m)
+			}
 			if c.hook.beforeSend(f.m) != nil {
 				return
 			}
@@ -480,4 +493,12 @@ func (c *connection) fromAgent(m message) *message {
 		}
 	}
 	return nil
+}
+
+func rejectDrainingPrompt(socket net.Conn, id json.RawMessage) error {
+	if len(id) == 0 {
+		return nil
+	}
+	_ = socket.SetWriteDeadline(time.Now().Add(30 * time.Second))
+	return json.NewEncoder(socket).Encode(roleFailure(id, errors.New("gateway_draining")))
 }

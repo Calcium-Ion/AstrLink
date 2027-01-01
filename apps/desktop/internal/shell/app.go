@@ -38,6 +38,8 @@ type App struct {
 	cancel           context.CancelFunc
 	callbacks        callbacks
 	started, stopped chan struct{}
+	probeOnce        sync.Once
+	probeSlot        chan struct{}
 	shutdown         sync.Once
 	shutdownTimeout  time.Duration
 	observers        sync.WaitGroup

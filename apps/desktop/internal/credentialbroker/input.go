@@ -100,7 +100,7 @@ func (b *Broker) serveInput(w http.ResponseWriter, r *http.Request, reject func(
 		b.serveAPI(ctx, w, envelope.Request, scope, reject)
 		return
 	}
-	view := BrokerApproval{Scheme: "fields", Input: req, Fields: req.Fields, Reason: req.Reason, Resource: platform, Sources: b.sources.names("fields")}
+	view := BrokerApproval{Scheme: "fields", Input: req, Fields: req.Fields, Reason: req.Reason, Resource: platform, RemoteResource: platform, Sources: b.sources.names("fields")}
 	if req.Kind == agentinput.Placeholder || req.UsesPlaceholder() {
 		if scope.label() == "" {
 			reject(403, "session_required")

@@ -38,7 +38,7 @@ func start(t *testing.T, m *Model) *fixture {
 	actions := Actions{OpenMain: record("open"), OpenSettings: record("settings"), Close: record("close"), Quit: record("quit"), Refresh: record("refresh"), CopyURL: record("copy"),
 		StartCore: record("start"), RestartCore: record("restart"), StopCore: record("stop"), OpenFailures: record("failures"), OpenPrivacy: record("privacy"),
 		OpenACPActivity: record("activity"), OpenACPChanges: record("changes"), OpenRawAccess: record("raw"),
-		OpenCredentialApproval: record("cred_open"), DenyCredentialApproval: record("cred_deny"),
+		OpenCredentialApproval: func(id string) { record("cred_open:" + id)() }, DenyCredentialApproval: func(id string) { record("cred_deny:" + id)() },
 		RevokeRawGrant: func(id string) { record("revoke:" + id)() }}
 	f.App = nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		return Mount(cx, &initial, actions, func(update func(*Model), reset func()) { f.update, f.reset = update, reset })
@@ -453,11 +453,33 @@ func TestPendingCredentialCard(t *testing.T) {
 	}
 	f.Press("id:tray.credential.open")
 	f.Press("id:tray.credential.deny")
-	f.check(t, "cred_open", "cred_deny")
+	f.check(t, "cred_open:req1", "cred_deny:req1")
 	m.PendingCredential = nil
 	f.set(m)
 	if f.Exists("id:tray.credential.pending") {
 		t.Fatal("pending credential card did not clear")
+	}
+}
+
+func TestRemoteCredentialCardUsesDisplayedID(t *testing.T) {
+	m := Model{Locale: prefs.LocaleEn, Phase: PhaseStopped, PendingCredential: &PendingCredential{
+		ID: "one", RemoteDeviceName: "Build Mac", RemoteDeviceRole: "follower",
+		Agent: "private agent", Host: "/private/path",
+	}}
+	f := start(t, &m)
+	for _, id := range []string{"one", "two"} {
+		if !f.Exists("text:"+prefs.T(m.Locale, "tray.remoteCredentialPendingTitle", "device", "Build Mac")) ||
+			!f.Exists("text:"+prefs.T(m.Locale, "tray.remoteCredentialPendingSummary", "device", "Build Mac")) ||
+			strings.Contains(f.Dump(), "private agent") || strings.Contains(f.Dump(), "/private/path") {
+			t.Fatal("unsafe remote tray summary")
+		}
+		f.Press("id:tray.credential.open")
+		f.Press("id:tray.credential.deny")
+		f.check(t, "cred_open:"+id, "cred_deny:"+id)
+		next := *m.PendingCredential
+		next.ID = "two"
+		m.PendingCredential = &next
+		f.set(m)
 	}
 }
 

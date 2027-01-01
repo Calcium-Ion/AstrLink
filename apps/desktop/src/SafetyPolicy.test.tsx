@@ -35,6 +35,7 @@ const notifyMocks = vi.hoisted(() => ({
 vi.mock("./notify", () => ({ notify: notifyMocks }));
 
 import { SafetyPolicy } from "./SafetyPolicy";
+import { WorkspaceSnapshotProvider } from "./workspace-snapshots";
 import {
   ASTRLINK_GUARD_CATALOG_ID,
   ASTRLINK_GUARD_REPO_ID,
@@ -335,6 +336,7 @@ describe("SafetyPolicy", () => {
     container.remove();
   });
 
+  const onRegexDirtyChange = vi.fn();
   async function renderPolicy(
     session = "session-1",
     initialView?: "models" | "overview",
@@ -342,6 +344,7 @@ describe("SafetyPolicy", () => {
     await act(async () => {
       root.render(
         <SafetyPolicy
+          onRegexDirtyChange={onRegexDirtyChange}
           coreSessionKey={session}
           initialView={initialView}
           isReady
@@ -2998,6 +3001,38 @@ describe("SafetyPolicy", () => {
     expect(configurable?.textContent).toContain("保留域假值");
   });
 
+  const renderSync = (key: number, visible = true) =>
+    act(async () => {
+      root.render(
+        <WorkspaceSnapshotProvider
+          sessionKey="session"
+          connectSyncRefreshKey={key}
+        >
+          {visible && <SafetyPolicy coreSessionKey="session" isReady />}
+        </WorkspaceSnapshotProvider>,
+      );
+    });
+
+  it("refreshes the active policy tab after Connect sync and preserves unsaved edits", async () => {
+    await renderSync(1);
+    await openPolicySection("脱敏规则");
+    const selector = 'input[aria-label="名单 1 值"]';
+    const input = container.querySelector<HTMLInputElement>(selector)!;
+    expect(input.value).toBe("github.com");
+    bridgeMocks.getPrivacyPolicy.mockResolvedValueOnce(
+      policyRecord({
+        allowlist_rules: [{ type: "domain_suffix", value: "synced.example" }],
+      }),
+    );
+    await renderSync(2);
+    expect(container.querySelector(selector)).toBe(input);
+    expect(input.value).toBe("synced.example");
+    await setInput(selector, "draft.example");
+    await renderSync(3);
+    expect(input.value).toBe("draft.example");
+    expect(bridgeMocks.getPrivacyPolicy).toHaveBeenCalledTimes(2);
+  });
+
   it("appends an allowlist rule only once it has a value", async () => {
     bridgeMocks.getPrivacyPolicy.mockResolvedValueOnce(policyRecord());
     bridgeMocks.updatePrivacyPolicy.mockResolvedValueOnce(policyRecord());
@@ -3855,6 +3890,7 @@ describe("SafetyPolicy", () => {
 
     await click(button("添加规则"));
 
+    expect(onRegexDirtyChange).toHaveBeenLastCalledWith(true);
     // Adding a rule must not PATCH the live policy or report a save.
     expect(bridgeMocks.updatePrivacyPolicy).not.toHaveBeenCalled();
     expect(notifyMocks.success).not.toHaveBeenCalled();
@@ -3878,6 +3914,7 @@ describe("SafetyPolicy", () => {
       "安全策略已保存，新请求立即生效。",
     );
     expect(() => button("保存")).toThrow();
+    expect(onRegexDirtyChange).toHaveBeenLastCalledWith(false);
   });
 
   it("keeps custom regex kind and pattern edits local until Save, including a still-focused field", async () => {
@@ -3909,6 +3946,106 @@ describe("SafetyPolicy", () => {
           { kind: "common_secret", pattern: `sk-[A-Za-z0-9]+` },
         ],
       },
+    );
+  });
+
+  it("keeps the original regex draft ETag when Connect syncs different rules", async () => {
+    const original = policyRecord({
+      regex_source: "custom",
+      custom_regex_rules: [{ kind: "account", pattern: "OLD-[0-9]+" }],
+    });
+    const synced = {
+      ...policyRecord({
+        regex_source: "custom",
+        custom_regex_rules: [{ kind: "account", pattern: "SYNC-[0-9]+" }],
+      }),
+      etag: '"synced"',
+    };
+    bridgeMocks.getPrivacyPolicy
+      .mockResolvedValueOnce(original)
+      .mockResolvedValue(synced);
+    bridgeMocks.updatePrivacyPolicy.mockRejectedValueOnce(
+      new Error("ETag mismatch"),
+    );
+    await renderSync(0);
+    const selector = 'input[aria-label="规则 1 正则"]';
+    await setInput(selector, "DRAFT-[0-9]+");
+    await renderSync(1);
+    expect(bridgeMocks.getPrivacyPolicy).toHaveBeenCalledTimes(1);
+    expect(container.querySelector<HTMLInputElement>(selector)?.value).toBe(
+      "DRAFT-[0-9]+",
+    );
+    await click(button("保存"));
+    expect(bridgeMocks.updatePrivacyPolicy).toHaveBeenCalledExactlyOnceWith(
+      original.etag,
+      {
+        custom_regex_rules: [{ kind: "account", pattern: "DRAFT-[0-9]+" }],
+      },
+    );
+    expect(container.textContent).toContain("ETag mismatch");
+  });
+
+  it("reloads the latest rules and ETag after discarding a remounted regex draft", async () => {
+    const rules = (pattern: string) => ({
+      ...policyRecord({
+        regex_source: "custom",
+        custom_regex_rules: [{ kind: "account", pattern }],
+      }),
+      etag: '"' + pattern + '"',
+    });
+    const latest = rules("LATEST");
+    bridgeMocks.getPrivacyPolicy
+      .mockResolvedValueOnce(rules("OLD"))
+      .mockResolvedValueOnce(rules("SYNC"))
+      .mockResolvedValue(latest);
+    await renderSync(0);
+    const selector = 'input[aria-label="规则 1 正则"]';
+    await setInput(selector, "DRAFT");
+    await renderSync(0, false);
+    await renderSync(1, false);
+    await renderSync(1);
+    expect(bridgeMocks.getPrivacyPolicy).toHaveBeenCalledTimes(2);
+    expect(container.querySelector<HTMLInputElement>(selector)?.value).toBe(
+      "DRAFT",
+    );
+
+    await click(button("放弃修改"));
+    expect(container.querySelector<HTMLInputElement>(selector)?.value).toBe(
+      "LATEST",
+    );
+    expect(bridgeMocks.getPrivacyPolicy).toHaveBeenCalledTimes(3);
+    bridgeMocks.updatePrivacyPolicy.mockResolvedValueOnce(rules("EDITED"));
+    await setInput(selector, "EDITED");
+    await click(button("保存"));
+    expect(bridgeMocks.updatePrivacyPolicy).toHaveBeenCalledExactlyOnceWith(
+      latest.etag,
+      { custom_regex_rules: [{ kind: "account", pattern: "EDITED" }] },
+    );
+  });
+
+  it("defers a pending Connect read if a regex edit starts before it resolves", async () => {
+    const rules = (pattern: string) =>
+      policyRecord({
+        regex_source: "custom",
+        custom_regex_rules: [{ kind: "account", pattern }],
+      });
+    const pending = deferred<PrivacyPolicyRecord>();
+    bridgeMocks.getPrivacyPolicy
+      .mockResolvedValueOnce(rules("OLD"))
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValue(rules("SYNC"));
+    await renderSync(0);
+    await renderSync(1);
+    const selector = 'input[aria-label="规则 1 正则"]';
+    await setInput(selector, "DRAFT");
+    await act(async () => pending.resolve(rules("SYNC")));
+    expect(container.querySelector<HTMLInputElement>(selector)?.value).toBe(
+      "DRAFT",
+    );
+    await click(button("放弃修改"));
+    expect(bridgeMocks.getPrivacyPolicy).toHaveBeenCalledTimes(3);
+    expect(container.querySelector<HTMLInputElement>(selector)?.value).toBe(
+      "SYNC",
     );
   });
 

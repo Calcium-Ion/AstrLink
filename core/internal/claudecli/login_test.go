@@ -12,9 +12,11 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/astrlink/core/contract"
 	"github.com/QuantumNous/astrlink/core/internal/claudecli/fakeclaude"
+	"github.com/QuantumNous/astrlink/core/internal/drain"
 )
 
 func TestMain(m *testing.M) {
@@ -232,8 +234,13 @@ func TestLoginCancelStopsTheCLI(t *testing.T) {
 	complete, completed := recordCompletions(nil)
 	logins := NewLogins(cli.accounts, complete, nil)
 
-	if _, err := logins.Begin(context.Background(), testAccountID); err != nil {
+	gate := drain.Coordinator{Gate: drain.New(nil)}
+	logins.SetAdmission(gate.Gate)
+	if _, err := logins.Begin(t.Context(), testAccountID); err != nil {
 		t.Fatal(err)
+	}
+	if r, err := gate.AcquireDrainLease(t.Context(), time.Minute, 0); err != nil || r.Decision != contract.DrainBusy {
+		t.Error(r, err)
 	}
 	cancelled, err := logins.Cancel(testAccountID)
 	if err != nil {
@@ -243,6 +250,12 @@ func TestLoginCancelStopsTheCLI(t *testing.T) {
 		t.Fatalf("cancelled session = %+v", cancelled)
 	}
 	<-logins.Done(testAccountID)
+	if r, err := gate.AcquireDrainLease(t.Context(), time.Minute, 0); err != nil || r.Decision != contract.DrainAcquired {
+		t.Fatal(r, err)
+	}
+	if _, err := logins.Begin(t.Context(), testAccountID); err == nil {
+		t.Fatal("CLI login admitted while draining")
+	}
 	select {
 	case got := <-completed:
 		t.Fatalf("cancelled login completed: %+v", got)

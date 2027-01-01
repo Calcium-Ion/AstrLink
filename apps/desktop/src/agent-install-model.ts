@@ -81,6 +81,11 @@ export interface AgentToolTarget {
   wsl: string | null;
 }
 
+export interface InstallSelection {
+  skills: AgentSkillId[];
+  tools: AgentToolTarget[];
+}
+
 export interface AgentInstallReceiptSkill {
   id: AgentSkillId;
   version: string;
@@ -327,15 +332,6 @@ export function toolLabelKey(id: AgentToolId): AgentToolId {
   return id;
 }
 
-export const installableSkills = SKILL_IDS.filter(
-  (id) => id !== "acp-delegate",
-);
-// A separate opt-in. A debug install neither starts the request socket nor
-// becomes incomplete when the user chooses not to install this skill.
-export const debugSkills = installableSkills.filter(
-  (id) => id !== "astrlink-private-input",
-);
-
 /** Identifies a tool by where it runs: this computer or a WSL distribution. */
 type ToolKey = string;
 
@@ -366,30 +362,40 @@ export function anySkillInstalled(tool: AgentToolStatus | undefined): boolean {
   return Boolean(tool?.skills.some((skill) => skill.installed));
 }
 
-type ToolPart = AgentSkillId | "cliAccess" | "guard";
+type DebugPart = "cliBinary" | "cliAccess" | "guard" | "instructions";
 
-// An authorization-only install is complete on its own. For debug installs
-// check the debug skills and, once the CLI is installed, the host rules
-// that let it run the CLI and keep agents out of AstrLink's files. Hosts that
-// ask on first run, never ask, or have no guard location need no rule.
-export function missingParts(tool: AgentToolStatus): ToolPart[] {
+// Other skills work independently of the debugging CLI and its host rules.
+export function missingDebugParts(
+  tool: AgentToolStatus,
+  cliBinary: boolean,
+): DebugPart[] {
+  if (!skillInstalled(tool, "astrlink-debug")) return [];
+  const missing: DebugPart[] = [];
+  if (!cliBinary) missing.push("cliBinary");
   if (
-    skillInstalled(tool, "astrlink-private-input") &&
-    !debugSkills.some((id) => skillInstalled(tool, id))
+    (tool.cli_access === "allow_rules" || tool.cli_access === "exec_policy") &&
+    !tool.cli_access_installed
   )
-    return [];
-  const missing: ToolPart[] = debugSkills.filter(
-    (id) => !skillInstalled(tool, id),
-  );
-  if (skillInstalled(tool, "astrlink-debug")) {
-    if (
-      (tool.cli_access === "allow_rules" ||
-        tool.cli_access === "exec_policy") &&
-      !tool.cli_access_installed
-    )
-      missing.push("cliAccess");
-    if (tool.guard !== "skill_only" && !tool.guard_installed)
-      missing.push("guard");
-  }
+    missing.push("cliAccess");
+  if (tool.guard !== "skill_only" && !tool.guard_installed)
+    missing.push(tool.guard === "instructions" ? "instructions" : "guard");
   return missing;
+}
+
+export function toolInstallation(tool: AgentToolStatus, cliBinary: boolean) {
+  const installed = SKILL_IDS.filter((id) => skillInstalled(tool, id));
+  const missing = missingDebugParts(tool, cliBinary);
+  return {
+    installed,
+    missing,
+    complete: installed.length === SKILL_IDS.length && missing.length === 0,
+  };
+}
+
+export function allSkillsInstalled(status: AgentInstallStatus): boolean {
+  const detected = status.tools.filter((tool) => tool.detected);
+  return (
+    detected.length > 0 &&
+    detected.every((tool) => toolInstallation(tool, status.cli_binary).complete)
+  );
 }

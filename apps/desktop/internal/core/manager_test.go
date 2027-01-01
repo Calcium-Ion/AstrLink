@@ -969,3 +969,109 @@ func TestAnInvalidReadyLineStopsTheGeneration(t *testing.T) {
 		t.Fatalf("view %+v", view)
 	}
 }
+
+func TestExpiredDrainLeaseDoesNotForceStop(t *testing.T) {
+	m, _ := newTestManager(t)
+	refused := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/control/v1/shutdown" || r.Header.Get("If-Match") != `"expired"` || r.Header.Get("Authorization") != "Bearer local-test-token" {
+			t.Error("missing lease or host token")
+		}
+		w.WriteHeader(http.StatusPreconditionFailed)
+	}))
+	defer refused.Close()
+	m.setReadyForTest(1, mustReady(t, refused.URL))
+	child := &fakeChild{pid: 123, events: make(chan processEvent, 1)}
+	m.lock()
+	m.s.child = child
+	m.unlock()
+	if err := m.StopDrained(t.Context(), "expired"); !errors.Is(err, control.ErrDrainLeaseLost) {
+		t.Fatal("stale lease accepted")
+	}
+	if view, _ := m.View(); view.Phase != PhaseReady {
+		t.Fatalf("Core left %s", view.Phase)
+	}
+	select {
+	case <-child.events:
+		t.Fatal("gateway was killed")
+	default:
+	}
+}
+
+func TestDrainedShutdownWithLostReplyReconcilesTerminatedChild(t *testing.T) {
+	m, _ := newTestManager(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("If-Match") != `"lease"` {
+			t.Error("missing lease")
+		}
+		m.lock()
+		m.s.phase, m.s.child, m.s.pid = PhaseStopped, nil, 0
+		m.publishAndUnlock()
+		panic(http.ErrAbortHandler) // exit before the client sees 202
+	}))
+	defer server.Close()
+	m.setReadyForTest(1, mustReady(t, server.URL))
+	m.lock()
+	m.s.child = &fakeChild{pid: 123, events: make(chan processEvent, 1)}
+	m.unlock()
+	err := m.StopDrained(t.Context(), "lease")
+	var accepted *acceptedStopError
+	if !control.IsTransportError(err) || !errors.As(err, &accepted) || !accepted.StoppedAfterAcceptance() {
+		t.Fatalf("lost reply must restore the stopped generation: %v", err)
+	}
+}
+
+func TestAcceptedShutdownReconcilesGeneration(t *testing.T) {
+	if stopTimeout <= 5*time.Second {
+		t.Fatal("stop deadline shorter than Core grace period")
+	}
+	for _, tc := range []struct {
+		name       string
+		generation uint64
+		phase      Phase
+		stopped    bool
+	}{
+		{"exited", 1, PhaseExited, true}, {"superseded", 2, PhaseReady, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, _ := newTestManager(t)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				m.lock()
+				m.s.generation = tc.generation
+				m.s.phase = tc.phase
+				if tc.stopped {
+					m.s.child = nil
+					m.s.pid = 0
+				}
+				m.publishAndUnlock()
+				w.WriteHeader(http.StatusAccepted)
+			}))
+			defer server.Close()
+			m.setReadyForTest(1, mustReady(t, server.URL))
+			m.lock()
+			m.s.child = &fakeChild{pid: 123, events: make(chan processEvent, 1)}
+			m.unlock()
+			err := m.StopDrained(t.Context(), "lease")
+			var accepted *acceptedStopError
+			if !errors.As(err, &accepted) || accepted.StoppedAfterAcceptance() != tc.stopped {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestDrainedStopTimeoutRequiresRecovery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m, _ := newTestManager(t)
+		m.lock()
+		m.s.generation = 1
+		m.s.phase = PhaseStopping
+		m.s.child = &fakeChild{pid: 123, events: make(chan processEvent, 1)}
+		m.unlock()
+		start := time.Now()
+		err := m.waitForDrainedStop(t.Context(), 1)
+		var accepted *acceptedStopError
+		if !errors.As(err, &accepted) || accepted.StoppedAfterAcceptance() || time.Since(start) != stopTimeout {
+			t.Fatal(err)
+		}
+	})
+}

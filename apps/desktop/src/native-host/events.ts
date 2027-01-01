@@ -3,6 +3,7 @@ import { events } from "./bindings";
 
 // The events the Go host emits, under the names the frontend listens to.
 export const eventTable = {
+  "connect-snapshot-changed": events.connectSnapshotChanged,
   "credential-broker-changed": events.credentialBrokerChanged,
   "app-update-status": events.appUpdateStatus,
   "privacy-model-update": events.privacyModelUpdate,

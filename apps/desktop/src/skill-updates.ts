@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { toolKey } from "./agent-install-model";
+import { missingDebugParts, toolKey } from "./agent-install-model";
 import type {
   AgentInstallStatus,
   AgentSkillId,
   AgentToolTarget,
+  InstallSelection,
   SkillUpdate,
 } from "./agent-install-model";
 import { getAgentDebugStatus } from "./bridge";
@@ -55,11 +56,24 @@ export function skillUpdateApplied(
 ) {
   return targets.every((target) => {
     const tool = status.tools.find((item) => toolKey(item) === toolKey(target));
-    const skill = tool?.skills.find((item) => item.id === id);
+    if (!tool?.detected) return false;
+    if (
+      id === "astrlink-debug" &&
+      missingDebugParts(tool, status.cli_binary).length > 0
+    )
+      return false;
+    const skill = tool.skills.find((item) => item.id === id);
     return (
       skill?.installed && (!skill.update || skill.update.state === "updated")
     );
   });
+}
+
+export function selectionApplied(
+  status: AgentInstallStatus,
+  { skills, tools }: InstallSelection,
+) {
+  return skills.every((id) => skillUpdateApplied(status, id, tools));
 }
 
 // Keep only a version per skill locally. Never persist paths or tool/WSL names.
@@ -80,10 +94,13 @@ function unread(group: UpdateGroup, seen: boolean) {
 
 export function useSkillUpdates() {
   const [notices, setNotices] = useState<UpdateGroup[]>([]);
+  // Undefined during detection, null if the startup check failed.
+  const [skillStatus, setSkillStatus] = useState<AgentInstallStatus | null>();
   const refreshed = useRef(false);
   const onStatus = useCallback(
     (status: AgentInstallStatus, seen: boolean | AgentSkillId = true) => {
       refreshed.current = true;
+      setSkillStatus(status);
       // Updating one skill in its own settings must leave unrelated notices unread.
       setNotices(
         skillUpdates(status).filter((group) =>
@@ -100,17 +117,15 @@ export function useSkillUpdates() {
     // take precedence, including a manual install or removal while waiting.
     void getAgentDebugStatus()
       .then((status) => {
-        if (active && !refreshed.current)
-          setNotices(
-            skillUpdates(status).filter((group) => unread(group, false)),
-          );
+        if (active && !refreshed.current) onStatus(status, false);
       })
       .catch(() => {
-        /* The tools page exposes detection errors and a retry. */
+        // The guide and tools page both let the user retry detection.
+        if (active && !refreshed.current) setSkillStatus(null);
       });
     return () => {
       active = false;
     };
-  }, []);
-  return { notices, onStatus };
+  }, [onStatus]);
+  return { notices, onStatus, skillStatus };
 }

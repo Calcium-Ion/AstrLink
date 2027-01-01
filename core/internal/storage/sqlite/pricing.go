@@ -80,6 +80,12 @@ func (s *Store) PricingConfig(ctx context.Context, id contract.ServiceID) (prici
 	err = json.Unmarshal([]byte(raw), &c)
 	return c, err
 }
+
+// Check ownership in the write itself for both local and synced changes.
+const upsertServicePricing = `INSERT INTO pricing_configs (service_id, document_json)
+SELECT id, ? FROM services WHERE id = ?
+ON CONFLICT(service_id) DO UPDATE SET document_json=excluded.document_json`
+
 func (s *Store) SavePricingConfig(ctx context.Context, id contract.ServiceID, c pricing.Config) error {
 	if err := c.Validate(); err != nil {
 		return fmt.Errorf("%w: %v", storage.ErrInvalidArgument, err)
@@ -94,8 +100,17 @@ func (s *Store) SavePricingConfig(ctx context.Context, id contract.ServiceID, c 
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO pricing_configs VALUES(?,?) ON CONFLICT(service_id) DO UPDATE SET document_json=excluded.document_json`, id, string(raw))
-	return err
+	// The service can be deleted between GetService and this write.
+	result, err := s.db.ExecContext(ctx, upsertServicePricing, string(raw), id)
+	if err != nil {
+		return err
+	}
+	if count, err := result.RowsAffected(); err != nil {
+		return err
+	} else if count == 0 {
+		return storage.ErrNotFound
+	}
+	return nil
 }
 
 // notClaudeCLICall excludes the claude CLI's own calls, which recordBilling

@@ -137,6 +137,9 @@
 
 - Inspect live concurrent sessions, subagent branches, tool call steps, retry
   causes, token usage, and estimated costs.
+- Use **My Devices** to sync settings and update devices remotely with AstrLink
+  Connect. You can also self-host
+  [astrlink-relay](https://github.com/Calcium-Ion/astrlink-relay).
 - Run the desktop app on macOS, Windows, and Linux (with tray panel, macOS quota
   widget, and desktop pets), or deploy the multi-arch Docker server image with
   an embedded web console.
@@ -228,14 +231,15 @@ simulated data. Also see the
 
 ## Documentation
 
-| Document                                             | Contents                                                                                     |
-| ---------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| [User guides (Chinese)](docs/guides/README.md)       | Pay-as-you-go & Coding Plan setup, model tests, Responses WebSocket, stickiness, and billing |
-| [Desktop settings (Chinese)](apps/desktop/README.md) | Gateway port, system proxy, tray panel, local privacy model installation, and diagnostics    |
-| [Plugin API (Chinese)](docs/plugins/plugin-api.md)   | Writing and publishing New API-compatible plugins and AstrLink extensions                    |
-| [Core guide (Chinese)](core/README.md)               | Running `astrlink-core` and `astrlink-mcp` standalone with CLI flags                         |
-| [convo module](convo/README.md)                      | Dependency-free Go library for session and user-turn tracking on stateless LLM API traffic   |
-| [Contributing (Chinese)](CONTRIBUTING.md)            | Development environment, running from source, test suites, and platform packaging            |
+| Document                                                                            | Contents                                                                                     |
+| ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| [User guides (Chinese)](docs/guides/README.md)                                      | Pay-as-you-go & Coding Plan setup, model tests, Responses WebSocket, stickiness, and billing |
+| [Desktop settings (Chinese)](apps/desktop/README.md)                                | Gateway port, system proxy, tray panel, local privacy model installation, and diagnostics    |
+| [Self-hosted relay (astrlink-relay)](https://github.com/Calcium-Ion/astrlink-relay) | Open-source encrypted relay for AstrLink Connect (Docker Compose & systemd)                  |
+| [Plugin API (Chinese)](docs/plugins/plugin-api.md)                                  | Writing and publishing New API-compatible plugins and AstrLink extensions                    |
+| [Core guide (Chinese)](core/README.md)                                              | Running `astrlink-core` and `astrlink-mcp` standalone with CLI flags                         |
+| [convo module](convo/README.md)                                                     | Dependency-free Go library for session and user-turn tracking on stateless LLM API traffic   |
+| [Contributing (Chinese)](CONTRIBUTING.md)                                           | Development environment, running from source, test suites, and platform packaging            |
 
 ## FAQ
 

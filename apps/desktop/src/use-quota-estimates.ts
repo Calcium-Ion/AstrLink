@@ -3,7 +3,10 @@ import { useEffect } from "react";
 import { getQuotaEstimates } from "./pricing-bridge";
 import type { ServiceQuotaEstimate } from "./pricing-model";
 import type { UsageEntry } from "./service-package-model";
-import { useWorkspaceSnapshot } from "./workspace-snapshots";
+import {
+  useConnectSyncRefreshKey,
+  useWorkspaceSnapshot,
+} from "./workspace-snapshots";
 
 /**
  * Core's estimated whole quota windows. Core records a window with every
@@ -14,6 +17,7 @@ export function useQuotaEstimates(
   ready: boolean,
   usage: Record<string, UsageEntry | undefined>,
 ): ServiceQuotaEstimate[] {
+  const connectSyncRefreshKey = useConnectSyncRefreshKey();
   const [estimates, setEstimates] = useWorkspaceSnapshot<
     ServiceQuotaEstimate[]
   >("quota-estimates", []);
@@ -33,6 +37,6 @@ export function useQuotaEstimates(
     return () => {
       cancelled = true;
     };
-  }, [ready, reads, setEstimates]);
+  }, [ready, reads, setEstimates, connectSyncRefreshKey]);
   return estimates;
 }

@@ -15,6 +15,17 @@ const migratedSources = [
   "App.tsx",
   "AppErrorBoundary.tsx",
   "BillingOverview.tsx",
+  "ConnectActivity.tsx",
+  "ConnectBatchUpdateDialog.tsx",
+  "ConnectDeviceDetail.tsx",
+  "ConnectDeviceList.tsx",
+  "ConnectDevices.tsx",
+  "ConnectNetwork.tsx",
+  "ConnectPairDialog.tsx",
+  "ConnectScope.tsx",
+  "ConnectSyncReviewDialog.tsx",
+  "SyncSettings.tsx",
+  "components/QRCode.tsx",
   "Overview.tsx",
   "AuditReviewer.tsx",
   "PageHeader.tsx",
@@ -91,6 +102,10 @@ function uiPrimitiveSources(): Array<[string, string]> {
 }
 
 describe("shadcn migration guard", () => {
+  it("declares the shared QR encoder as a desktop runtime dependency", () => {
+    const manifest = JSON.parse(readSource("../package.json"));
+    expect(manifest.dependencies["@rc-component/qrcode"]).toBeTruthy();
+  });
   it("keeps the deleted legacy stylesheet and BEM hooks out of production pages", () => {
     expect(existsSync(`${srcDirectory}/styles.css`)).toBe(false);
 

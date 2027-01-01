@@ -1,6 +1,10 @@
 import { useWorkspaceSnapshot } from "./workspace-snapshots";
 import { useEffect, useId, useRef, useState } from "react";
 
+import {
+  AgentSkillPermissions,
+  AgentSkillScope,
+} from "@/components/AgentSkillHelp";
 import { AgentToolIcon } from "@/components/AgentToolIcon";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { CopyableValue } from "@/components/CopyableValue";
@@ -9,15 +13,12 @@ import { FormMessage } from "@/components/FormMessage";
 import { DisclosureToggle, HelpDisclosure } from "@/components/HelpDisclosure";
 import { HelpPopover } from "@/components/HelpPopover";
 import { LockKeyhole, RefreshCw, ShieldCheck } from "@/components/icons";
-import { Panel, PanelFooter, PanelHeader } from "@/components/Panel";
+import { Panel, PanelHeader } from "@/components/Panel";
 import { ScrollWorkspace } from "@/components/ScrollWorkspace";
 import { StatusBadge } from "@/components/StatusBadge";
 import { StatusDot } from "@/components/StatusDot";
 import { Button } from "@/components/ui/button";
-import {
-  AgentSkillInstallDialog,
-  type InstallSelection,
-} from "./AgentSkillInstallDialog";
+import { AgentSkillInstallDialog } from "./AgentSkillInstallDialog";
 import {
   Table,
   TableBody,
@@ -33,21 +34,22 @@ import {
   uninstallAgentDebug,
 } from "./bridge";
 import {
+  SKILL_IDS,
   anySkillInstalled,
-  missingParts,
-  skillInstalled,
+  toolInstallation,
   toolKey,
   toolRows,
   type AgentInstallStatus,
   type AgentToolStatus,
   type AgentToolTarget,
+  type InstallSelection,
 } from "./agent-install-model";
 import { i18n, useT } from "./i18n";
 import { notify } from "./notify";
 import { PageHeader } from "./PageHeader";
 import {
   inputRenamed,
-  skillUpdateApplied,
+  selectionApplied,
   skillUpdateLabel,
   skillUpdateNotice,
   skillUpdates,
@@ -73,58 +75,83 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : i18n.t("agentDebug.failed");
 }
 
-function isInstalled(tool: AgentToolStatus): boolean {
-  return missingParts(tool).length === 0;
-}
-
 function AgentSetupCell({
-  checked,
+  status,
   tool,
 }: {
-  checked: boolean;
+  status: AgentInstallStatus | null;
   tool: AgentToolStatus | undefined;
 }) {
   const t = useT();
-  if (!tool?.detected && !anySkillInstalled(tool)) {
+  if (!status || !tool?.detected) {
     return (
       <span
         className="text-muted-foreground"
         aria-label={t(
-          checked ? "agentDebug.notDetected" : "agentDebug.unavailable",
+          status ? "agentDebug.notDetected" : "agentDebug.unavailable",
         )}
       >
         —
       </span>
     );
   }
-  if (!tool || !anySkillInstalled(tool)) {
+  const { installed, missing, complete } = toolInstallation(
+    tool,
+    status.cli_binary,
+  );
+  if (!installed.length) {
     return (
       <span className="text-xs text-muted-foreground">
         {t("agentDebug.notInstalled")}
       </span>
     );
   }
-  const missing = missingParts(tool);
-  if (missing.length === 0) {
-    return (
-      <StatusBadge tone="positive">{t("agentDebug.installed")}</StatusBadge>
-    );
-  }
   return (
-    <span className="inline-flex flex-wrap items-center justify-end gap-x-2 gap-y-1">
-      <span className="text-xs text-muted-foreground">
-        {t("agentDebug.missing", {
-          items: missing
-            .map((part) =>
-              part === "cliAccess" || part === "guard"
-                ? t(`agentDebug.parts.${part}`)
-                : t(`agentDebug.skills.${part}.short`),
-            )
-            .join(t("agentDebug.partsSeparator")),
-        })}
+    <div className="grid justify-items-end gap-1">
+      <span className="inline-flex items-center gap-1">
+        <StatusBadge
+          tone={complete ? "positive" : missing.length ? "pending" : "neutral"}
+        >
+          {t("agentDebug.skillCount", {
+            count: installed.length,
+            total: SKILL_IDS.length,
+          })}
+        </StatusBadge>
+        <HelpPopover
+          label={t("agentDebug.skillDetails", {
+            name: [catalogClientName(skillClientId(tool.id)), tool.wsl]
+              .filter(Boolean)
+              .join(" · "),
+          })}
+        >
+          <dl className="grid gap-2">
+            {SKILL_IDS.map((id) => (
+              <div key={id} className="flex items-center justify-between gap-3">
+                <dt>{t(`agentDebug.skills.${id}.name`)}</dt>
+                <dd>
+                  {t(
+                    !installed.includes(id)
+                      ? "agentDebug.notInstalled"
+                      : id === "astrlink-debug" && missing.length
+                        ? "agentDebug.partial"
+                        : "agentDebug.installed",
+                  )}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </HelpPopover>
       </span>
-      <StatusBadge tone="pending">{t("agentDebug.partial")}</StatusBadge>
-    </span>
+      {missing.length > 0 && (
+        <span className="text-xs whitespace-normal text-warning-foreground">
+          {t("agentDebug.missing", {
+            items: missing
+              .map((part) => t(`agentDebug.parts.${part}`))
+              .join(t("agentDebug.partsSeparator")),
+          })}
+        </span>
+      )}
+    </div>
   );
 }
 
@@ -170,7 +197,10 @@ export function AgentDebugSettings({
       setError(null);
       return next;
     } catch (next) {
-      if (current()) setError(messageOf(next));
+      if (current()) {
+        setFresh(false);
+        setError(messageOf(next));
+      }
       return null;
     } finally {
       if (current()) setChecking(false);
@@ -197,11 +227,17 @@ export function AgentDebugSettings({
       else await uninstallAgentDebug();
       const next = await refresh();
       if (!next) return;
-      if (update && selection) {
-        if (!skillUpdateApplied(next, update.id, selection.tools)) {
-          setError(t("agentDebug.updates.notApplied"));
-          return;
-        }
+      if (selection && !selectionApplied(next, selection)) {
+        setError(
+          t(
+            update
+              ? "agentDebug.updates.notApplied"
+              : "agentDebug.skillsIncomplete",
+          ),
+        );
+        return;
+      }
+      if (update) {
         notify.success(
           t(skillUpdateNotice({ ...update, state: "updated" }), {
             name: t(`agentDebug.skills.${update.id}.name`),
@@ -228,7 +264,9 @@ export function AgentDebugSettings({
   const toolAt = (row: AgentToolTarget) =>
     status?.tools.find((tool) => toolKey(tool) === toolKey(row));
   const detected = status?.tools.filter((tool) => tool.detected) ?? [];
-  const installed = detected.filter(isInstalled);
+  const installed = detected.filter(
+    (tool) => toolInstallation(tool, status?.cli_binary ?? false).complete,
+  );
   const anyInstalled = Boolean(
     status?.cli_binary ||
       status?.tools.some(
@@ -257,12 +295,12 @@ export function AgentDebugSettings({
     const tool = toolAt(row);
     return (
       <TableRow key={toolKey(row)}>
-        <TableCell className="py-3 pl-4">
+        <TableCell className="py-3 pl-4 whitespace-normal">
           <span className="flex items-center gap-2.5">
             <span className="flex size-8 shrink-0 items-center justify-center rounded-md border bg-background">
               <AgentToolIcon id={id} />
             </span>
-            <span className="flex min-w-0 items-center gap-0.5">
+            <span className="flex min-w-0 flex-wrap items-center gap-x-0.5 [overflow-wrap:anywhere]">
               <span className="font-medium">
                 {catalogClientName(skillClientId(id))}
               </span>
@@ -293,7 +331,7 @@ export function AgentDebugSettings({
           </span>
         </TableCell>
         <TableCell className="pr-4 text-right">
-          <AgentSetupCell checked={status !== null} tool={tool} />
+          <AgentSetupCell status={status} tool={tool} />
         </TableCell>
       </TableRow>
     );
@@ -320,12 +358,25 @@ export function AgentDebugSettings({
                   </Button>
                 )}
                 <div className="flex items-center gap-1 text-xs text-muted-foreground">
-                  <ShieldCheck aria-hidden="true" className="size-3.5" />
-                  <span>{t("agentDebug.readOnly")}</span>
-                  <HelpPopover label={t("agentDebug.permissionsTitle")}>
-                    {t("agentDebug.permissionsBody")}
-                  </HelpPopover>
+                  <ShieldCheck
+                    aria-hidden="true"
+                    className="hidden size-3.5 @min-[560px]/workspace-surface:block"
+                  />
+                  <span className="hidden @min-[560px]/workspace-surface:inline">
+                    {t("agentDebug.permissionsTitle")}
+                  </span>
+                  <AgentSkillPermissions />
                 </div>
+                <Button
+                  disabled={locked || !fresh || detected.length === 0}
+                  onClick={() => setInstall({})}
+                  type="button"
+                  size="sm"
+                >
+                  {busy === "install"
+                    ? t("agentDebug.installing")
+                    : installLabel}
+                </Button>
               </>
             }
           />
@@ -417,39 +468,60 @@ export function AgentDebugSettings({
             <PanelHeader
               className="items-center"
               actions={
-                <Button
-                  disabled={locked}
-                  onClick={() => void refresh()}
-                  size="sm"
-                  type="button"
-                  variant="ghost"
-                >
-                  <RefreshCw
-                    aria-hidden="true"
-                    className={
-                      checking
-                        ? "animate-spin motion-reduce:animate-none"
-                        : undefined
-                    }
-                  />
-                  {checking ? t("common.checking") : t("agentDebug.refresh")}
-                </Button>
+                <>
+                  {anyInstalled ? (
+                    <Button
+                      disabled={locked}
+                      onClick={() => setRemoving(true)}
+                      size="sm"
+                      type="button"
+                      variant="ghost"
+                    >
+                      {busy === "uninstall"
+                        ? t("agentDebug.removing")
+                        : t("agentDebug.remove")}
+                    </Button>
+                  ) : null}
+                  <Button
+                    disabled={locked}
+                    onClick={() => void refresh()}
+                    size="sm"
+                    type="button"
+                    variant="ghost"
+                  >
+                    <RefreshCw
+                      aria-hidden="true"
+                      className={
+                        checking
+                          ? "animate-spin motion-reduce:animate-none"
+                          : undefined
+                      }
+                    />
+                    {checking ? t("common.checking") : t("agentDebug.refresh")}
+                  </Button>
+                </>
               }
             >
               <h2 className="text-sm font-semibold" id="agent-install-heading">
                 {t("agentDebug.panelTitle")}
               </h2>
-              <p
-                aria-live="polite"
-                className="mt-1 text-xs text-muted-foreground"
-              >
-                {status
-                  ? t("agentDebug.installedCount", {
-                      count: installed.length,
-                      total: detected.length,
-                    })
-                  : t("agentDebug.statusHint")}
-              </p>
+              {(!status || detected.length > 0) && (
+                <p
+                  aria-live="polite"
+                  className="mt-1 text-xs text-muted-foreground"
+                >
+                  {status
+                    ? t("agentDebug.installedCount", {
+                        count: installed.length,
+                        total: detected.length,
+                      })
+                    : t(
+                        checking
+                          ? "agentDebug.statusHint"
+                          : "agentDebug.unavailable",
+                      )}
+                </p>
+              )}
             </PanelHeader>
 
             <Table aria-label={t("agentDebug.panelTitle")}>
@@ -502,86 +574,29 @@ export function AgentDebugSettings({
                   names: supportedSkillNames(i18n.language),
                 })}
               </FormMessage>
-            ) : status &&
-              !status.cli_binary &&
-              detected.some((tool) =>
-                skillInstalled(tool, "astrlink-debug"),
-              ) ? (
-              <FormMessage className="mx-4 mb-3" tone="warning">
-                {t("agentDebug.missingRuntime")}
-              </FormMessage>
             ) : null}
-
-            <PanelFooter
-              className="gap-2"
-              actions={
-                <>
-                  {anyInstalled ? (
-                    <Button
-                      disabled={locked}
-                      onClick={() => setRemoving(true)}
-                      size="sm"
-                      type="button"
-                      variant="ghost"
-                    >
-                      {busy === "uninstall"
-                        ? t("agentDebug.removing")
-                        : t("agentDebug.remove")}
-                    </Button>
-                  ) : null}
-                  <Button
-                    disabled={locked || !status || detected.length === 0}
-                    onClick={() => setInstall({})}
-                    type="button"
-                  >
-                    {busy === "install"
-                      ? t("agentDebug.installing")
-                      : installLabel}
-                  </Button>
-                </>
-              }
-            >
-              <div className="flex items-center gap-1 text-xs text-muted-foreground">
-                <span>{t("agentDebug.installScopeShort")}</span>
-                <HelpPopover label={t("agentDebug.installScopeTitle")}>
-                  <div className="grid gap-2">
-                    <p>{t("agentDebug.installScopeBody")}</p>
-                    <p>{t("agentDebug.installScopeHosts")}</p>
-                  </div>
-                </HelpPopover>
-              </div>
-            </PanelFooter>
           </Panel>
 
           <div className="grid min-w-0 gap-4">
             <Panel aria-labelledby="agent-start-heading">
-              <PanelHeader>
+              <PanelHeader
+                className="items-center"
+                actions={<AgentSkillScope />}
+              >
                 <h2 className="text-sm font-semibold" id="agent-start-heading">
                   {t("agentDebug.startTitle")}
                 </h2>
               </PanelHeader>
-              <ol>
-                {(["gateway", "session", "ask"] as const).map((step, index) => (
-                  <DataRow asChild className="items-start py-4" key={step}>
-                    <li>
-                      <span
-                        aria-hidden="true"
-                        className="flex size-5 shrink-0 items-center justify-center rounded-full bg-accent text-xs font-medium text-accent-foreground"
-                      >
-                        {index + 1}
-                      </span>
-                      <div className="min-w-0">
-                        <h3 className="text-sm font-medium">
-                          {t(`agentDebug.steps.${step}.title`)}
-                        </h3>
-                        <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                          {t(`agentDebug.steps.${step}.body`)}
-                        </p>
-                      </div>
-                    </li>
-                  </DataRow>
-                ))}
-              </ol>
+              {SKILL_IDS.map((id) => (
+                <DataRow className="grid gap-1" key={id}>
+                  <h3 className="text-sm font-medium">
+                    {t(`agentDebug.skills.${id}.name`)}
+                  </h3>
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    {t(`agentDebug.skills.${id}.purpose`)}
+                  </p>
+                </DataRow>
+              ))}
               <div className="border-t px-4 py-3">
                 <HelpDisclosure title={t("agentDebug.help.title")}>
                   <dl className="grid gap-3">

@@ -1,6 +1,16 @@
 import { isWebEdition } from "./edition";
-import { useWorkspaceSnapshot } from "./workspace-snapshots";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useConnectSyncRefreshKey,
+  useWorkspaceSnapshot,
+} from "./workspace-snapshots";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   ArrowUpRight,
   BadgeAlert,
@@ -209,6 +219,8 @@ type PendingModelAction =
     };
 
 export interface SafetyPolicyProps {
+  onDirtyChange?: (dirty: boolean) => void;
+  onRegexDirtyChange?: (dirty: boolean) => void;
   coreSessionKey: string | null;
   /**
    * Opens on a specific tab, as when following a low-confidence warning, a
@@ -1593,6 +1605,8 @@ function PolicySection({
 }
 
 export function SafetyPolicy({
+  onDirtyChange,
+  onRegexDirtyChange,
   coreSessionKey,
   initialView,
   isReady,
@@ -1729,17 +1743,30 @@ export function SafetyPolicy({
     regexDraft !== null &&
     !regexDraftMatches(regexDraft, record.policy);
 
-  // The regex draft lives apart from the record, so a refreshed record never
-  // overwrites it; only the fields whose drafts mirror the record hold it back.
+  // A regex draft must keep the ETag it was edited against. Advancing the
+  // record underneath it could let Save overwrite rules synced in the meantime.
   const policyDraftDirtyRef = useRef(false);
   policyDraftDirtyRef.current =
     record !== null &&
-    (minConfidenceDraft !== record.policy.min_confidence.toFixed(2) ||
+    (regexDraftDirty ||
+      minConfidenceDraft !== record.policy.min_confidence.toFixed(2) ||
       JSON.stringify(allowlistDrafts) !==
         JSON.stringify(
           record.policy.allowlist_rules.map((rule) => rule.value),
         ) ||
       allowlistPending);
+
+  const policyDirty = policyDraftDirtyRef.current;
+  useEffect(() => {
+    onDirtyChange?.(policyDirty);
+  }, [onDirtyChange, policyDirty]);
+  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
+  // This draft is retained by the workspace when Safety is unmounted.
+  useEffect(() => {
+    onRegexDirtyChange?.(
+      regexDraft !== null && (record === null || regexDraftDirty || saving),
+    );
+  }, [onRegexDirtyChange, record, regexDraft, regexDraftDirty, saving]);
 
   useEffect(() => {
     setMinConfidenceDraft(
@@ -1834,6 +1861,25 @@ export function SafetyPolicy({
     });
   };
 
+  const connectSyncRefreshKey = useConnectSyncRefreshKey();
+  const lastPolicySync = useRef<number | null>(connectSyncRefreshKey);
+  const acceptPolicy = useCallback(
+    (next: PrivacyPolicyRecord) => {
+      if (policyDraftDirtyRef.current) {
+        // A retained draft can block the mount read even when the sync key
+        // hasn't changed since mounting. Revalidate once the draft clears.
+        lastPolicySync.current = null;
+        return;
+      }
+      lastPolicySync.current = connectSyncRefreshKey;
+      cacheRecord(next);
+      setRecord((current) =>
+        JSON.stringify(current) === JSON.stringify(next) ? current : next,
+      );
+    },
+    [cacheRecord, connectSyncRefreshKey],
+  );
+
   // Only the operator's refresh skips Core's release cache.
   const load = async (
     generation: number,
@@ -1852,14 +1898,7 @@ export function SafetyPolicy({
         ]);
       if (generationRef.current !== generation) return;
       if (policyMutationVersion.current === version) {
-        cacheRecord(nextRecord);
-        if (!policyDraftDirtyRef.current) {
-          setRecord((current) =>
-            JSON.stringify(current) === JSON.stringify(nextRecord)
-              ? current
-              : nextRecord,
-          );
-        }
+        acceptPolicy(nextRecord);
       }
       setCatalog(nextCatalog.items);
       setInstallations(nextInstallations.items);
@@ -1933,6 +1972,42 @@ export function SafetyPolicy({
       }
     };
   }, [coreSessionKey, isReady]);
+
+  // A sync changes only the policy. Keep the selected tab, model operations
+  // and drafts intact, and defer the read while an edit or save is pending.
+  useEffect(() => {
+    if (
+      lastPolicySync.current === connectSyncRefreshKey ||
+      !isReady ||
+      !coreSessionKey ||
+      status !== "ready" ||
+      policyDirty ||
+      saving
+    )
+      return;
+    const version = ++policyMutationVersion.current;
+    let cancelled = false;
+    void getPrivacyPolicy().then(
+      (next) => {
+        if (cancelled || version !== policyMutationVersion.current) return;
+        acceptPolicy(next);
+      },
+      () => {
+        // A failed background read leaves the last good policy on screen.
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    connectSyncRefreshKey,
+    coreSessionKey,
+    isReady,
+    status,
+    policyDirty,
+    saving,
+    acceptPolicy,
+  ]);
 
   const privacyEnabled = record?.policy.enabled ?? false;
   useEffect(() => {
