@@ -22,15 +22,20 @@ func rectangle(r rect) shell.Rectangle {
 	return shell.Rectangle{X: int(math.Round(r.x)), Y: int(math.Round(r.y)), Width: int(math.Round(r.w)), Height: int(math.Round(r.h))}
 }
 
-func (desktopSystem) geometry() (geometry, bool) {
+func (desktopSystem) geometry(checkFullscreen bool) (geometry, bool) {
 	displays := shell.Displays()
 	if len(displays) == 0 {
 		return geometry{}, false
 	}
 	g := geometry{dock: dockRect()}
-	for _, d := range transforms(displays, runtime.GOOS) {
+	monitors := transforms(displays, runtime.GOOS)
+	if checkFullscreen {
+		markFullscreen(monitors)
+	}
+	for _, d := range monitors {
 		screen := screenOf(d.pixels(d.bounds), d.pixels(d.work))
 		screen.scale = d.scale
+		screen.fullscreen = d.fullscreen
 		g.screens = append(g.screens, screen)
 	}
 
@@ -85,6 +90,28 @@ type transform struct {
 	bounds, work rect
 	origin       point
 	scale        float64
+	fullscreen   bool
+	occupied     bool
+}
+
+// Inspect windows in front-to-back order on each display. An editor in
+// front of a full-screen player should bring the pet back, while status
+// bars and small corner overlays should not change the result.
+func (d *transform) observeWindow(window rect, windowed bool) {
+	if d.occupied || !window.holds(d.pixels(d.bounds).middle()) {
+		return
+	}
+	d.occupied = true
+	d.fullscreen = !windowed && d.coveredBy(window)
+}
+
+// Compare the entire display, not the work area (which a maximized window
+// fills). Converting rounded desktop points back to pixels can lose a pixel.
+func (d transform) coveredBy(window rect) bool {
+	b := d.pixels(d.bounds)
+	eps := math.Ceil(d.scale) - 1
+	return window.x <= b.x+eps && window.y <= b.y+eps &&
+		window.x+window.w >= b.x+b.w-eps && window.y+window.h >= b.y+b.h-eps
 }
 
 func transforms(displays []shell.Display, goos string) []transform {
@@ -105,7 +132,7 @@ func transforms(displays []shell.Display, goos string) []transform {
 		if goos == "windows" && !math.IsInf(least, 0) {
 			originScale = least
 		}
-		out = append(out, transform{b, rectOf(d.WorkArea), point{b.x * originScale, b.y * originScale}, scale})
+		out = append(out, transform{bounds: b, work: rectOf(d.WorkArea), origin: point{b.x * originScale, b.y * originScale}, scale: scale})
 	}
 	return out
 }

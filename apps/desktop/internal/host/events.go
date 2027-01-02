@@ -23,7 +23,8 @@ var (
 	// ProviderImport tells the main window an astrlink:// import is pending.
 	ProviderImport = newEvent[any]("provider-import")
 	// TrayNavigate asks the main window to take the page the tray chose.
-	TrayNavigate = newEvent[struct{}]("tray:navigate")
+	TrayNavigate         = newEvent[struct{}]("tray:navigate")
+	PetVisibilityChanged = newEvent[any]("pet-visibility-changed")
 	// TrajectoryInspectorSelect hands an inspector window its selection.
 	TrajectoryInspectorSelect = newEvent[json.RawMessage]("trajectory-inspector:select")
 	// RawSealingChanged tells every window the raw content was unlocked,

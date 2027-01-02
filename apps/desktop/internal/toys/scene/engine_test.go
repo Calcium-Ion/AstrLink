@@ -430,7 +430,7 @@ func TestSpeechAndMenu(t *testing.T) {
 	f = advance(e, 0)
 	e.Apply(Input{Layout: &Layout{RenderKey: f.RenderKey, Menu: Rect{W: 208, H: 160}, Bubble: Rect{W: 230, H: 60}}})
 	f = advance(e, 0)
-	if !f.Menu.Open || len(f.Menu.Items) != 5 || f.Menu.Items[2].ID != MenuQuiet || !f.Menu.Items[3].SeparatorBefore || f.HitRects.Menu.W != 208 || f.HitRects.Bubble != f.Speech.Bounds || f.Speech.Bounds.W != 230 {
+	if !f.Menu.Open || len(f.Menu.Items) != 6 || f.Menu.Items[2].ID != MenuQuiet || f.Menu.Items[3].ID != MenuHide || !f.Menu.Items[4].SeparatorBefore || f.HitRects.Menu.W != 208 || f.HitRects.Bubble != f.Speech.Bounds || f.Speech.Bounds.W != 230 {
 		t.Fatal(f)
 	}
 	e.gesture(Gesture{Kind: GestureMenuSelect, Item: MenuQuiet}, time.Time{})

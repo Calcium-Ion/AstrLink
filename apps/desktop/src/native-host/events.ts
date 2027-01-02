@@ -9,6 +9,7 @@ export const eventTable = {
   "privacy-model-update": events.privacyModelUpdate,
   "provider-import": events.providerImport,
   "tray:navigate": events.trayNavigate,
+  "pet-visibility-changed": events.petVisibilityChanged,
   "trajectory-inspector:select": events.trajectoryInspectorSelect,
   "raw-sealing-changed": events.rawSealingChanged,
   "local-client-status": events.localClientStatus,

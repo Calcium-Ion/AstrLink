@@ -265,6 +265,26 @@ export function DesktopToysSettings({
             />
             <CheckRow
               disabled={disabled}
+              id={`${id}-pet-show`}
+              items={[
+                {
+                  key: "rate",
+                  label: t("desktopToys.opts.rate"),
+                  checked: value.pet.rate,
+                  onChange: (rate) => setPet({ rate }),
+                },
+                {
+                  key: "hide_on_fullscreen",
+                  label: t("desktopToys.opts.hideOnFullscreen"),
+                  checked: value.pet.hide_on_fullscreen,
+                  onChange: (hide_on_fullscreen) =>
+                    setPet({ hide_on_fullscreen }),
+                },
+              ]}
+              label={t("desktopToys.show.label")}
+            />
+            <CheckRow
+              disabled={disabled}
               id={`${id}-pet-play`}
               items={[
                 {
@@ -293,19 +313,6 @@ export function DesktopToysSettings({
                 onChange: (on) => setPet({ [event]: on }),
               }))}
               label={t("desktopToys.opts.bubble")}
-            />
-            <CheckRow
-              disabled={disabled}
-              id={`${id}-pet-show`}
-              items={[
-                {
-                  key: "rate",
-                  label: t("desktopToys.opts.rate"),
-                  checked: value.pet.rate,
-                  onChange: (rate) => setPet({ rate }),
-                },
-              ]}
-              label={t("desktopToys.show.label")}
             />
           </div>
         </SettingSceneBody>

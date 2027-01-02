@@ -150,7 +150,7 @@ func (e *PetEngine) companionMenu() CompanionMenu {
 	if b.FavoriteFound {
 		m.Favorite = favorite(e.client)
 	}
-	if e.menuPage != MenuPlay {
+	if e.menuPage != MenuPlay && e.menuPage != MenuHide {
 		m.Tea = e.teaMenu()
 	}
 	return m
@@ -179,6 +179,11 @@ func (e *PetEngine) openCollection(page MenuID) {
 func (e *PetEngine) chooseCompanion(item MenuID) bool {
 	e.teaBought = false
 	switch item {
+	case MenuHide:
+		if e.menuPage == MenuPlay {
+			e.openCollection(MenuHide)
+		}
+		return true
 	case MenuPlay, MenuTea, MenuBook, MenuWardrobe:
 		e.openCollection(item)
 		if item == MenuTea {
@@ -204,6 +209,16 @@ func (e *PetEngine) chooseCompanion(item MenuID) bool {
 			e.locateDrink(e.teaMenu().NextFor(e.trial), e.trial)
 		} else if e.menuPage == MenuTea && e.trackPiece != "" {
 			e.locateDrink(e.teaMenu().NextFor(e.trackPiece), e.trackPiece)
+		}
+		return true
+	}
+	if e.menuPage == MenuHide {
+		for _, option := range hideOptions {
+			if item == option.id {
+				e.closeMenu()
+				e.setHiddenUntil(e.wall.Add(option.duration).UnixMilli())
+				break
+			}
 		}
 		return true
 	}

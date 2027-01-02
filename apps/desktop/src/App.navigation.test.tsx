@@ -32,6 +32,8 @@ const bridgeMocks = vi.hoisted(() => ({
   hasNativeBridge: () => false,
   getLocalDataStatus: vi.fn(),
   getPreferences: vi.fn(),
+  getPetVisibility: vi.fn(async () => ({ hidden_until: 0, fullscreen: false })),
+  listenPetVisibilityChanged: vi.fn(async () => () => {}),
   getSyncConfig: vi.fn(),
   getSyncStatus: vi.fn(),
   getTrayState: vi

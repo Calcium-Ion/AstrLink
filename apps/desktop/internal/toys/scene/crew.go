@@ -196,7 +196,7 @@ func (e *PetEngine) syncCrew(a activity) {
 				return b.kind == SpeechReply && b.session == r.id
 			})
 		}
-		if e.account(r, next) && !e.away() && e.cfg.Pet.Reply {
+		if e.account(r, next) && !e.away() && !e.visibility().Hidden() && e.cfg.Pet.Reply {
 			if m == nil {
 				e.showReply(&member{id: r.id, client: r.client})
 			} else {

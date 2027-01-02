@@ -82,6 +82,8 @@ type DesktopToyPet struct {
 	Grab bool `json:"grab"`
 	// ClickThrough lets all mouse input reach the underlying window.
 	ClickThrough bool `json:"click_through"`
+	// HideOnFullscreen keeps the pet off a display showing a full-screen app.
+	HideOnFullscreen bool `json:"hide_on_fullscreen"`
 	// Reply shows a bubble when a reply is written.
 	Reply bool `json:"reply"`
 	// Failover shows a bubble when a call switches route.
@@ -92,7 +94,7 @@ type DesktopToyPet struct {
 }
 
 func defaultToyPet() DesktopToyPet {
-	return DesktopToyPet{Size: ToySizeNormal, Character: PetAuto, Grab: true, Reply: true, Failover: true, Rate: true}
+	return DesktopToyPet{Size: ToySizeNormal, Character: PetAuto, Grab: true, HideOnFullscreen: true, Reply: true, Failover: true, Rate: true}
 }
 
 func (p *DesktopToyPet) UnmarshalJSON(data []byte) error {

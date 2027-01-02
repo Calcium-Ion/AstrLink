@@ -96,7 +96,7 @@ func (u companionPanel) tabs() core.Node {
 	} {
 		name := u.tr(string(tab.id))
 		b := u.control(tab.id, name, false)
-		active := u.state.Page == tab.id
+		active := u.state.Page == tab.id || u.state.Page == scene.MenuHide && tab.id == scene.MenuPlay
 		b.Selected = func() bool { return active }
 		s := &b.Style
 		s.FlexBasis, s.FlexGrow = core.Pt(0), 1

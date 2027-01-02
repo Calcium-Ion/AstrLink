@@ -9,6 +9,7 @@ import (
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
 
+	"github.com/QuantumNous/astrlink/desktop/internal/darwin"
 	"github.com/QuantumNous/astrlink/desktop/internal/shell"
 )
 
@@ -21,13 +22,26 @@ const platformMinTop = 24.0
 // petLevel is above the Dock (20), under the menu bar (24) and its menus.
 const petLevel = 21
 
-// She floats where she was left, over full-screen apps too.
+// Allow the panel in full-screen Spaces when auto-hide is turned off.
 const petCollection = 1<<0 | // CanJoinAllSpaces
 	1<<4 | // Stationary
 	1<<6 | // IgnoresCycle
 	1<<8 // FullScreenAuxiliary
 
 func screenOf(bounds, work rect) screen { return screen{frame: bounds, visible: work, scale: 1} }
+
+func markFullscreen(displays []transform) {
+	if len(displays) == 1 {
+		displays[0].fullscreen = shell.FrontmostFullscreen()
+		return
+	}
+	// The frontmost app doesn't describe a video on a second display.
+	darwin.VisitWindowBounds(func(x, y, width, height float64) {
+		for i := range displays {
+			displays[i].observeWindow(rect{x, y, width, height}, false)
+		}
+	})
+}
 
 type cgRect struct{ x, y, w, h float64 }
 

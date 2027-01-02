@@ -25,7 +25,7 @@ type Today = scene.Today
 
 type system interface {
 	available() bool
-	geometry() (geometry, bool)
+	geometry(checkFullscreen bool) (geometry, bool)
 	openProbe(context.Context) (probe, <-chan time.Time)
 }
 
@@ -36,13 +36,14 @@ type probe interface {
 }
 
 type Deps struct {
-	Prefs     func() Prefs
-	Activity  func(context.Context, string) (json.RawMessage, bool)
-	Today     func(context.Context) (*Today, bool)
-	Navigate  func(scene.ActionKind)
-	ConfigDir string
-	Debug     bool
-	Now       func() time.Time
+	Prefs             func() Prefs
+	Activity          func(context.Context, string) (json.RawMessage, bool)
+	Today             func(context.Context) (*Today, bool)
+	Navigate          func(scene.ActionKind)
+	VisibilityChanged func(scene.PetVisibility)
+	ConfigDir         string
+	Debug             bool
+	Now               func() time.Time
 }
 
 // One worker serializes opening, closing and disk writes. It can wait for
@@ -55,6 +56,7 @@ type Runtime struct {
 	done       chan struct{}
 	generation uint64
 	live       *panel
+	visibility scene.PetVisibility
 }
 
 func New(ctx context.Context, deps Deps) *Runtime {
@@ -129,7 +131,7 @@ func (r *Runtime) reconcile() {
 		}
 		r.stop()
 	}
-	screens, ok := r.sys.geometry()
+	screens, ok := r.sys.geometry(prefs.Pet.HideOnFullscreen)
 	if !ok {
 		return
 	}
@@ -163,15 +165,7 @@ func (r *Runtime) reconcile() {
 		log.Printf("astrlink: place desktop pet: %v", err)
 		p.post(p.disable)
 	})
-	w.OnReadyToShow(func() {
-		if ctx.Err() != nil {
-			return
-		}
-		preventActivation(w)
-		w.ShowInactive()
-		styleWindow(w)
-		frontRegardless(w)
-	})
+	w.OnReadyToShow(p.syncVisibility)
 	p.workers.Go(func() { p.poll(screens, homes) })
 	p.workers.Go(p.feed)
 }
@@ -186,7 +180,58 @@ func (r *Runtime) stop() {
 		p.window.Close()
 		p.workers.Wait()
 		p.save()
+		r.publishVisibility(scene.PetVisibility{})
 	}
+}
+
+func (r *Runtime) Visibility() (v scene.PetVisibility) {
+	r.do(func() { v = r.visibility })
+	return v
+}
+
+func (r *Runtime) Resume() (v scene.PetVisibility) {
+	r.do(func() {
+		if p := r.live; p != nil && p.post(func() { p.input(scene.Input{Resume: true}) }) {
+			p.applyVisibility()
+		}
+		v = r.visibility
+	})
+	return v
+}
+
+func (r *Runtime) publishVisibility(v scene.PetVisibility) {
+	if r.visibility != v {
+		r.visibility = v
+		if r.deps.VisibilityChanged != nil {
+			r.deps.VisibilityChanged(v)
+		}
+	}
+}
+
+func (p *panel) syncVisibility() { p.r.do(p.applyVisibility) }
+
+// The lifecycle worker checks the latest state, including on first show.
+// An old callback must never bring back a disabled or replaced panel.
+func (p *panel) applyVisibility() {
+	if p.r.live != p || p.ctx.Err() != nil || p.closing() {
+		return
+	}
+	var v scene.PetVisibility
+	if hidden := p.hidden.Load(); hidden != nil {
+		v = *hidden
+	}
+	if show := !v.Hidden(); p.shown != show {
+		p.shown = show
+		if p.shown {
+			preventActivation(p.window)
+			p.window.ShowInactive()
+			styleWindow(p.window)
+			frontRegardless(p.window)
+		} else {
+			p.window.Hide()
+		}
+	}
+	p.r.publishVisibility(v)
 }
 
 func (p *panel) save() {
@@ -286,16 +331,19 @@ func (r *Runtime) ImportLegacyPetMemo(raw string) (ok bool, err error) {
 // Only the graph reads or mutates simulation state. latest is a detached
 // shutdown snapshot, also available after the scope has been disposed.
 type panel struct {
-	r             *Runtime
-	generation    uint64
-	ctx           context.Context
-	cancel        context.CancelFunc
-	workers       sync.WaitGroup
-	window        *shell.Surface
-	surface       atomic.Pointer[shell.Surface]
-	latest        atomic.Pointer[scene.Memo]
-	activity      atomic.Pointer[json.RawMessage]
-	pendingImport []byte // lifecycle worker only
+	r               *Runtime
+	generation      uint64
+	ctx             context.Context
+	cancel          context.CancelFunc
+	workers         sync.WaitGroup
+	window          *shell.Surface
+	surface         atomic.Pointer[shell.Surface]
+	latest          atomic.Pointer[scene.Memo]
+	activity        atomic.Pointer[json.RawMessage]
+	hidden          atomic.Pointer[scene.PetVisibility] // nil while visible
+	checkFullscreen atomic.Bool
+	shown           bool   // lifecycle worker only
+	pendingImport   []byte // lifecycle worker only
 
 	cx              *core.Scope
 	enqueue         func(func())
@@ -405,6 +453,9 @@ func (p *panel) input(in scene.Input) {
 	if in.Memo != nil {
 		p.quiet = in.Memo.Quiet
 	}
+	if in.Prefs != nil {
+		p.checkFullscreen.Store(in.Prefs.Pet.HideOnFullscreen)
+	}
 	p.engine.Apply(in)
 	p.step(0)
 }
@@ -427,6 +478,18 @@ func (p *panel) interpolateDragStart(pos scene.Point, at time.Time) {
 
 func (p *panel) step(dt time.Duration) {
 	f, actions := p.engine.Step(dt, p.cx.WallTime())
+	if f.Visibility != p.frame.Visibility {
+		if f.Visibility.Hidden() {
+			visibility := f.Visibility
+			p.hidden.Store(&visibility)
+		} else {
+			p.hidden.Store(nil)
+		}
+		p.pointerMode(f.PointerMode)
+		if p.surface.Load() != nil {
+			p.enqueue(p.syncVisibility)
+		}
+	}
 	p.signal.Set(f) // Signal equality compares only RenderKey.
 	p.frame = f
 	if snapshot := p.engine.TakeMemoSnapshot(); snapshot != nil {
@@ -435,7 +498,9 @@ func (p *panel) step(dt time.Duration) {
 	for _, a := range actions {
 		switch a.Kind {
 		case scene.ActionSetPointerMode:
-			p.pointerMode(a.PointerMode)
+			if !f.Visibility.Hidden() {
+				p.pointerMode(a.PointerMode)
+			}
 		case scene.ActionSetQuiet:
 			// The engine applies quiet before returning the action. Keep it
 			// across locale-only and settings changes.
@@ -571,9 +636,12 @@ func (p *panel) poll(g geometry, homes map[string]point) {
 			debug = p.r.debugOverrides()
 		}
 		refresh := n%30 == 0
+		if !refresh && p.hidden.Load() != nil {
+			continue
+		}
 		var idle *scene.Idle
 		if refresh {
-			if next, ok := p.r.sys.geometry(); ok {
+			if next, ok := p.r.sys.geometry(p.checkFullscreen.Load()); ok {
 				g = next
 			}
 			seconds, available := probe.idleSeconds()
@@ -656,8 +724,11 @@ func (p *panel) sample(in scene.Input, g geometry, home *point, refresh bool) (*
 			moved = &to
 		}
 	} else if refresh && !p.frame.HoldActive {
-		if to, ok := homeScreen(g.screens, home); ok && to != p.screen {
-			moved = &to
+		if to, ok := homeScreen(g.screens, home); ok {
+			p.screen.fullscreen = to.fullscreen
+			if to != p.screen {
+				moved = &to
+			}
 		}
 	}
 	if moved != nil {

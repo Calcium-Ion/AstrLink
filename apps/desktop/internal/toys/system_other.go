@@ -13,6 +13,8 @@ func screenOf(bounds, work rect) screen { return screen{frame: bounds, visible: 
 
 func dockRect() *rect { return nil }
 
+func markFullscreen([]transform) {}
+
 func styleWindow(*shell.Surface) {}
 
 func preventActivation(*shell.Surface) {}

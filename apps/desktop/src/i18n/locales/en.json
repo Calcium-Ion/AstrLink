@@ -7263,10 +7263,18 @@
         "throughHint": "Clicks on the pet and her bubbles go to the window underneath. Turn off Click through to interact again."
       }
     },
+    "visibility": {
+      "until": "Hidden until {{time}}",
+      "fullscreen": "Hidden during full screen",
+      "both": "Hidden until {{time}} and while in full screen",
+      "show": "Show now",
+      "cancel": "Cancel timer"
+    },
     "opts": {
       "play": "Play",
       "grab": "Pick up and throw",
       "clickThrough": "Click through",
+      "hideOnFullscreen": "Hide when an app is full screen on this display",
       "bubble": "Speaks up",
       "reply": "Reply written",
       "failover": "Route switched",
@@ -7586,6 +7594,8 @@
         "pat": "Pat her head",
         "greet": "Today so far",
         "quiet": "Do not disturb: no bubbles",
+        "hide": "Hide temporarily",
+        "hideHint": "Your pet will return automatically. You can bring her back sooner on the Desktop Pets page.",
         "open": "Open AstrLink",
         "settings": "Desktop pet settings…"
       }
