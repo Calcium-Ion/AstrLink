@@ -133,9 +133,28 @@ func (handler *Handler) routeExtensions(ctx context.Context, session *recordSess
 	if decision.Model != "" {
 		resolve.Model = decision.Model
 		if resolved, err := handler.resolveCandidates(ctx, resolve); err == nil && len(resolved) > 0 {
-			classified.RedirectedModel = decision.Model
+			next := classified
+			next.RedirectedModel = decision.Model
+			if turn := responsesWSTurnFromContext(ctx); turn != nil {
+				for _, candidate := range resolved {
+					if reason := websocketSkip(candidate, next.routingModel()); reason != "" {
+						session.noteRoutingSkip(candidate.CanonicalService().ID, reason)
+					}
+				}
+				resolved = turn.session.filterCandidates(next.Model, next.routingModel(), resolved)
+				if len(resolved) == 0 {
+					return classified, reorderCandidates(candidates, decision.Order)
+				}
+			}
+			bound, bindErr := handler.bindResponseAffinity(ctx, next, resolved)
+			if bindErr != nil || len(bound) == 0 {
+				return classified, reorderCandidates(candidates, decision.Order)
+			}
+			if turn := responsesWSTurnFromContext(ctx); turn != nil {
+				turn.routingModel = decision.Model
+			}
 			extensions.Routed(decision.Model)
-			return classified, resolved
+			return next, bound
 		}
 	}
 	return classified, reorderCandidates(candidates, decision.Order)

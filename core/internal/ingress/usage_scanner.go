@@ -43,8 +43,9 @@ type usageScanner struct {
 	// events counts the stream events seen; finished is set once the
 	// protocol's terminal event arrived. A stream with events that ends
 	// without one was cut off, even when the connection closed cleanly.
-	events   int
-	finished bool
+	events    int
+	finished  bool
+	cancelled bool
 	// observer collects session cursors from the same decoded events the
 	// usage parser sees, so the response is parsed exactly once. nil for
 	// protocols without conversation history.
@@ -321,9 +322,14 @@ func (scanner *usageScanner) parseEventJSON(payload []byte) {
 			if scanner.failure == nil && len(payload) <= contract.MaxUpstreamErrorBodyBytes {
 				scanner.failure = bytes.Clone(payload)
 			}
+		case streamOutcomeCancelled:
+			scanner.failure = nil
+			scanner.finished = true
+			scanner.cancelled = true
 		case streamOutcomeFinished:
 			scanner.failure = nil
 			scanner.finished = true
+			scanner.cancelled = false
 		}
 	}
 	if scanner.observer != nil && (scanner.streaming || !scanner.observerFed) {
@@ -387,9 +393,10 @@ func (scanner *usageScanner) parseOpenAIResponses(document map[string]json.RawMe
 			_ = json.Unmarshal(raw, &eventType)
 		}
 		// Every terminal response carries the usage the provider bills, an
-		// incomplete one (max_output_tokens, content filter) and a failed one
-		// included.
-		if eventType != "" && eventType != "response.completed" && eventType != "response.incomplete" && eventType != "response.failed" {
+		// incomplete one (max_output_tokens, content filter), a failed one,
+		// and a cancelled one included.
+		if eventType != "" && eventType != "response.completed" && eventType != "response.done" &&
+			eventType != "response.incomplete" && eventType != "response.failed" && eventType != "response.cancelled" {
 			return
 		}
 		if rawResponse, ok := document["response"]; ok {
@@ -397,7 +404,7 @@ func (scanner *usageScanner) parseOpenAIResponses(document map[string]json.RawMe
 			if json.Unmarshal(rawResponse, &response) == nil {
 				scanner.noteOutputID(response["id"])
 				if usage := decodeOpenAIResponsesUsage(response["usage"]); usage != nil {
-					scanner.complete = eventType != "response.failed"
+					scanner.complete = eventType != "response.failed" && eventType != "response.cancelled"
 					scanner.usage = usage
 				}
 				return

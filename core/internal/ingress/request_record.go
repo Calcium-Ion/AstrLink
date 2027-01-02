@@ -1373,6 +1373,10 @@ func (session *recordSession) noteSucceeded() {
 	if session.failFromStreamError() || session.failFromHTTPError() || session.failFromCutOffStream() {
 		return
 	}
+	if session.upstreamScanner != nil && session.upstreamScanner.cancelled {
+		session.noteCancelled()
+		return
+	}
 	session.status = contract.RequestStatusSucceeded
 }
 
