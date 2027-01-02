@@ -380,7 +380,18 @@
     "gatewayStatus": "Gateway {{status}}",
     "about": "About",
     "plugins": "Plugins",
-    "devices": "My Devices"
+    "devices": "My Devices",
+    "gatewayGroup": "Gateway",
+    "ecosystemGroup": "Ecosystem",
+    "backToApp": "Back to AstrLink",
+    "settingsMenu": "Settings navigation",
+    "settingsGroups": {
+      "preferences": "Preferences",
+      "gatewayData": "Gateway & data",
+      "toolsVersion": "Tools & version"
+    },
+    "updateAvailable": "Update {{version}}",
+    "pluginPagesToggle": "Toggle plugin pages"
   },
   "chrome": {
     "bar": "Window controls",

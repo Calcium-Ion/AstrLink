@@ -34,14 +34,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import {
-  Menu,
-  RefreshCw,
-  ScanText,
-  Server,
-  SlidersHorizontal,
-} from "@/components/icons";
 import { cn } from "@/lib/utils";
 import { SyncSettings } from "./SyncSettings";
 import { MetadataSettings } from "./MetadataSettings";
@@ -112,7 +104,7 @@ const TRAY_PREVIEW_REFRESH_MS = 30_000;
 /** Time for a requested usage collection to land before the preview re-reads. */
 const TRAY_PREVIEW_SETTLE_MS = 2_500;
 
-type SettingsTab = "general" | "gateway" | "tray" | "sync" | "metadata";
+export type SettingsTab = "general" | "gateway" | "tray" | "sync" | "metadata";
 
 type InstantPatch = Omit<
   Preferences,
@@ -274,7 +266,7 @@ function SettingsPanelHeader({
 }
 
 export function SettingsCenter({
-  initialTab = "general",
+  tab = "general",
   onOpenConnect,
   snapshot,
   localDataNotice,
@@ -282,7 +274,7 @@ export function SettingsCenter({
   onDirtyChange,
 }: {
   snapshot: AppSnapshot | null;
-  initialTab?: SettingsTab;
+  tab?: SettingsTab;
   onOpenConnect?: () => void;
   /** Shown above the other notices when saved data no longer decrypts. */
   localDataNotice?: ReactNode;
@@ -325,8 +317,6 @@ export function SettingsCenter({
   const [busy, setBusy] = useState<
     "prefs" | "port" | "listen" | "start" | "stop" | "restart" | null
   >(null);
-  const [tab, setTab] = useState<SettingsTab>(initialTab);
-  useEffect(() => setTab(initialTab), [initialTab]);
   const [syncDirty, setSyncDirty] = useState(false);
   const [trayState, setTrayState] = useState<TrayState | null>(null);
   const [trayStateError, setTrayStateError] = useState<string | null>(null);
@@ -663,10 +653,12 @@ export function SettingsCenter({
     }
   };
 
+  const sectionTitle = t(`settings.tabs.${tab}`);
+
   if (loadingError && !settings) {
     return (
       <section className="gutter-frame grid gap-4 pb-2">
-        <PageHeader title={t("settings.title")} />
+        <PageHeader title={sectionTitle} />
         <Panel className="grid gap-2.5 border-destructive/35 bg-danger-wash p-4 text-danger-foreground">
           <strong className="text-sm font-semibold">
             {t("settings.loadFailed")}
@@ -694,7 +686,7 @@ export function SettingsCenter({
   ) {
     return (
       <section className="gutter-frame grid gap-4 pb-2">
-        <PageHeader title={t("settings.title")} />
+        <PageHeader title={sectionTitle} />
         <p className="text-xs text-text-secondary">{t("settings.loading")}</p>
       </section>
     );
@@ -755,7 +747,7 @@ export function SettingsCenter({
 
   return (
     <section className="gutter-frame flex h-full min-h-0 min-w-0 flex-col overflow-hidden">
-      <PageHeader title={t("settings.title")} />
+      <PageHeader title={sectionTitle} />
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
         {localDataNotice}
@@ -784,43 +776,13 @@ export function SettingsCenter({
           <FormMessage tone="error">{actionError}</FormMessage>
         ) : null}
 
-        <Tabs
-          className="min-h-0 min-w-0 flex-1 gap-3 overflow-y-clip"
-          onValueChange={(value) => setTab(value as SettingsTab)}
-          value={tab}
+        <div
+          key={tab}
+          className="gutter-scroller panel-transition min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain"
+          data-state="active"
+          data-tab-scroller
         >
-          <TabsList
-            aria-label={t("settings.tabsLabel")}
-            className="shrink-0"
-            scrollable
-          >
-            <TabsTrigger value="general">
-              <SlidersHorizontal aria-hidden="true" />
-              {t("settings.tabs.general")}
-            </TabsTrigger>
-            <TabsTrigger value="gateway">
-              <Server aria-hidden="true" />
-              {t("settings.tabs.gateway")}
-            </TabsTrigger>
-            <TabsTrigger value="tray">
-              <Menu aria-hidden="true" />
-              {t("settings.tabs.tray")}
-            </TabsTrigger>
-            <TabsTrigger value="sync">
-              <RefreshCw aria-hidden="true" />
-              {t("settings.tabs.sync")}
-            </TabsTrigger>
-            <TabsTrigger value="metadata">
-              <ScanText aria-hidden="true" />
-              {t("settings.tabs.metadata")}
-            </TabsTrigger>
-          </TabsList>
-
-          <TabsContent
-            className="gutter-scroller min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain"
-            data-tab-scroller
-            value="general"
-          >
+          {tab === "general" ? (
             <div className="grid min-w-0 gap-3 pr-1 pb-2">
               <Panel>
                 <PanelHeader>
@@ -982,13 +944,7 @@ export function SettingsCenter({
                 />
               </Panel>
             </div>
-          </TabsContent>
-
-          <TabsContent
-            className="gutter-scroller min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain"
-            data-tab-scroller
-            value="gateway"
-          >
+          ) : tab === "gateway" ? (
             <div className="grid min-w-0 gap-3 pr-1 pb-2">
               <Panel>
                 <PanelHeader
@@ -1315,13 +1271,7 @@ export function SettingsCenter({
                 title={t("settings.listenConfirmTitle")}
               />
             </div>
-          </TabsContent>
-
-          <TabsContent
-            className="gutter-scroller min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain"
-            data-tab-scroller
-            value="tray"
-          >
+          ) : tab === "tray" ? (
             <div className="grid grid-cols-[minmax(0,1fr)_396px] items-start gap-3 pb-2 pr-1 max-[920px]:grid-cols-1">
               <div className="grid min-w-0 gap-3">
                 <Panel className="min-w-0">
@@ -1429,27 +1379,15 @@ export function SettingsCenter({
                 </div>
               </Panel>
             </div>
-          </TabsContent>
-
-          <TabsContent
-            className="gutter-scroller min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain"
-            data-tab-scroller
-            value="sync"
-          >
+          ) : tab === "sync" ? (
             <SyncSettings
               onDirtyChange={setSyncDirty}
               onOpenConnect={onOpenConnect}
             />
-          </TabsContent>
-
-          <TabsContent
-            className="gutter-scroller min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain"
-            data-tab-scroller
-            value="metadata"
-          >
+          ) : (
             <MetadataSettings />
-          </TabsContent>
-        </Tabs>
+          )}
+        </div>
       </div>
     </section>
   );

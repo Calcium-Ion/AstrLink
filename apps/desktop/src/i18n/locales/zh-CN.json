@@ -380,7 +380,18 @@
     "gatewayStatus": "网关 {{status}}",
     "about": "关于",
     "plugins": "插件",
-    "devices": "我的设备"
+    "devices": "我的设备",
+    "gatewayGroup": "网关",
+    "ecosystemGroup": "生态与体验",
+    "backToApp": "返回 AstrLink",
+    "settingsMenu": "设置导航",
+    "settingsGroups": {
+      "preferences": "偏好",
+      "gatewayData": "网关与数据",
+      "toolsVersion": "工具与版本"
+    },
+    "updateAvailable": "新版本 {{version}}",
+    "pluginPagesToggle": "展开或收起插件页面"
   },
   "chrome": {
     "bar": "窗口控制栏",

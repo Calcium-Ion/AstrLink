@@ -45,15 +45,20 @@ describe("desktop application shell", () => {
 
     expect(markup).toContain("主要导航");
     expect(markup).toContain("概览");
+    expect(markup).toContain("请求");
+    expect(markup).toContain("安全");
+    expect(markup).toContain("隐私输入");
+    expect(markup).toContain("我的设备");
     expect(markup).toContain("提供商");
     expect(markup).toContain("令牌");
     expect(markup).toContain("路由");
     expect(markup).toContain("Agent 工具");
+    expect(markup).toContain("ACP Link");
+    expect(markup).toContain("插件");
     expect(markup).toContain("设置");
     expect(markup).toContain("usage-heading");
     expect(markup).toContain("连接中");
     expect(markup).toContain("用量概览");
-    expect(markup).toContain("请求");
     expect(markup).toContain("系统详情");
     expect(markup).not.toContain("欢迎使用 AstrLink");
     expect(markup).not.toContain("当前为浏览器预览");

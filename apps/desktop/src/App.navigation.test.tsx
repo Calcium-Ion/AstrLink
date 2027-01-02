@@ -450,19 +450,6 @@ async function setInput(selector: string, value: string): Promise<void> {
   });
 }
 
-/** Radix activates a tab on mouse down, not on click. */
-async function openTab(label: string): Promise<void> {
-  const tab = [
-    ...document.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
-  ].find((candidate) => candidate.textContent === label);
-  if (!tab) throw new Error(`Missing tab: ${label}`);
-  await act(async () => {
-    tab.dispatchEvent(
-      new MouseEvent("mousedown", { bubbles: true, button: 0 }),
-    );
-  });
-}
-
 /** Picks a card in the open provider-type dialog. */
 async function chooseKindCard(option: string): Promise<void> {
   const card = [
@@ -985,9 +972,9 @@ describe("App workspace navigation", () => {
     );
   });
 
-  it("opens My Devices directly below Routing without a running Connect host", async () => {
+  it("places My Devices in the core group below Private input without a running Connect host", async () => {
     await renderApp();
-    expect(button("路由").nextElementSibling).toBe(button("我的设备"));
+    expect(button("隐私输入").nextElementSibling).toBe(button("我的设备"));
     await act(async () => button("我的设备").click());
     expect(workspaceHeading().textContent).toBe("我的设备");
     expect(button("我的设备").getAttribute("aria-current")).toBe("page");
@@ -998,7 +985,7 @@ describe("App workspace navigation", () => {
     expect(button("开始使用").disabled).toBe(true);
   });
 
-  it("gives the desktop pets their own page, not a settings tab", async () => {
+  it("gives the desktop pets their own top-level item in the main sidebar, not inside settings", async () => {
     await renderApp();
     expect(() => button("桌宠")).toThrow();
     await act(async () => root.unmount());
@@ -1015,10 +1002,10 @@ describe("App workspace navigation", () => {
       expect(button("桌宠").getAttribute("aria-current")).toBe("page");
       await act(async () => button("设置").click());
       expect(
-        [...container.querySelectorAll('[role="tab"]')].map(
-          (tab) => tab.textContent,
-        ),
+        container.querySelector('[data-slot="sidebar-navigation"]')
+          ?.textContent,
       ).not.toContain("桌宠");
+      expect(container.querySelector('[role="tablist"]')).toBeNull();
     } finally {
       delete window.__ASTRLINK_DESKTOP_PLATFORM__;
       delete window.__ASTRLINK_DESKTOP_TOYS__;
@@ -1026,8 +1013,9 @@ describe("App workspace navigation", () => {
     }
   });
 
-  it("opens About independently of gateway readiness and settings", async () => {
+  it("opens About inside settings mode independently of gateway readiness", async () => {
     await renderApp();
+    await act(async () => button("设置").click());
     await act(async () => button("关于").click());
     expect(workspaceHeading().textContent).toBe("关于");
     expect(
@@ -1049,15 +1037,16 @@ describe("App workspace navigation", () => {
     expect(container.querySelector('[role="tablist"]')).toBeNull();
   });
 
-  it("keeps receiving updates across navigation and routes ready notifications to About", async () => {
+  it("keeps receiving updates across navigation, shows the main sidebar update banner, and routes notifications to About", async () => {
     let listener: ((snapshot: UpdateSnapshot) => void) | undefined;
     updateMocks.listen.mockImplementation(async (callback) => {
       listener = callback;
       return () => {};
     });
     await renderApp();
+    await act(async () => button("设置").click());
     await act(async () => button("关于").click());
-    await act(async () => button("概览").click());
+    await act(async () => button("返回 AstrLink").click());
     const ready: UpdateSnapshot = {
       ...browserUpdateSnapshot(),
       revision: 2,
@@ -1071,11 +1060,16 @@ describe("App workspace navigation", () => {
     };
     await act(async () => listener!(ready));
     expect(updateMocks.info).toHaveBeenCalledOnce();
-    expect(button("关于").querySelector('[role="status"]')).not.toBeNull();
+    const banner = container.querySelector<HTMLButtonElement>(
+      '[data-slot="sidebar-update-banner"]',
+    );
+    expect(banner?.textContent).toContain("1.1.0");
+    expect(button("设置").querySelector('[role="status"]')).not.toBeNull();
     await act(async () => listener!({ ...ready, revision: 3 }));
     expect(updateMocks.info).toHaveBeenCalledOnce();
     await act(async () => updateMocks.info.mock.calls[0][1].action.onClick());
     expect(workspaceHeading().textContent).toBe("关于");
+    expect(button("关于").querySelector('[role="status"]')).not.toBeNull();
     expect(container.textContent).toContain("1.1.0");
     // Late command results must not overwrite a newer event.
     await act(async () =>
@@ -1103,7 +1097,10 @@ describe("App workspace navigation", () => {
       listener!({ ...base, revision: 2, phase: "available", release }),
     );
     expect(updateMocks.info).not.toHaveBeenCalled();
-    expect(button("关于").querySelector('[role="status"]')).toBeNull();
+    expect(
+      container.querySelector('[data-slot="sidebar-update-banner"]'),
+    ).toBeNull();
+    expect(button("设置").querySelector('[role="status"]')).toBeNull();
     const waiting: UpdateSnapshot = {
       ...base,
       revision: 3,
@@ -1115,7 +1112,7 @@ describe("App workspace navigation", () => {
     expect(updateMocks.info).toHaveBeenCalledOnce();
     expect(updateMocks.info.mock.calls[0][0]).toContain("可以下载");
     expect(
-      button("关于")
+      button("设置")
         .querySelector('[role="status"]')
         ?.getAttribute("aria-label"),
     ).toBe("发现新版本");
@@ -1132,6 +1129,18 @@ describe("App workspace navigation", () => {
     );
     expect(updateMocks.info).toHaveBeenCalledTimes(2);
     expect(updateMocks.info.mock.calls[1][0]).toContain("版本页面");
+    expect(
+      button("设置")
+        .querySelector('[role="status"]')
+        ?.getAttribute("aria-label"),
+    ).toBe("有新版本可用");
+    // Clicking the sidebar update banner jumps straight to About inside settings mode.
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[data-slot="sidebar-update-banner"]')
+        ?.click(),
+    );
+    expect(workspaceHeading().textContent).toBe("关于");
     expect(
       button("关于")
         .querySelector('[role="status"]')
@@ -1172,7 +1181,7 @@ describe("App workspace navigation", () => {
     expect(updateMocks.info).toHaveBeenCalledOnce();
     expect(updateMocks.info.mock.calls[0][0]).toContain("1.1.0 更新未完成");
     expect(
-      button("关于")
+      button("设置")
         .querySelector('[role="status"]')
         ?.getAttribute("aria-label"),
     ).toBe("更新失败");
@@ -1188,6 +1197,11 @@ describe("App workspace navigation", () => {
     expect(updateMocks.info).toHaveBeenCalledOnce();
     await act(async () => updateMocks.info.mock.calls[0][1].action.onClick());
     expect(workspaceHeading().textContent).toBe("关于");
+    expect(
+      button("关于")
+        .querySelector('[role="status"]')
+        ?.getAttribute("aria-label"),
+    ).toBe("更新失败");
     expect(container.textContent).toContain("下载失败");
     expect(button("查看版本与下载")).toBeDefined();
   });
@@ -1199,6 +1213,7 @@ describe("App workspace navigation", () => {
       return () => {};
     });
     await renderApp();
+    await act(async () => button("设置").click());
     await act(async () => button("关于").click());
     const ready: UpdateSnapshot = {
       ...browserUpdateSnapshot(),
@@ -1212,9 +1227,9 @@ describe("App workspace navigation", () => {
       },
     };
     await act(async () => listener!(ready));
-    await act(async () => button("概览").click());
+    await act(async () => button("返回 AstrLink").click());
     expect(updateMocks.info).not.toHaveBeenCalled();
-    expect(button("关于").querySelector('[role="status"]')).not.toBeNull();
+    expect(button("设置").querySelector('[role="status"]')).not.toBeNull();
   });
 
   it("starts a confirmed empty workspace with a resumable guide", async () => {
@@ -2092,9 +2107,9 @@ describe("App workspace navigation", () => {
     bridgeMocks.getPreferences.mockResolvedValue(preferences);
     await renderApp();
     await act(async () => button("设置").click());
-    await openTab("网关与网络");
+    await act(async () => button("网关与网络").click());
     await setInput('input[type="number"]', "9123");
-    await act(async () => button("概览").click());
+    await act(async () => button("返回 AstrLink").click());
     await act(async () => button("放弃修改并离开").click());
     let finishRefresh!: (value: typeof preferences) => void;
     bridgeMocks.getPreferences.mockReturnValueOnce(
@@ -2103,7 +2118,7 @@ describe("App workspace navigation", () => {
       }),
     );
     await act(async () => button("设置").click());
-    await openTab("网关与网络");
+    await act(async () => button("网关与网络").click());
     const port = container.querySelector<HTMLInputElement>(
       'input[type="number"]',
     );
@@ -2111,7 +2126,7 @@ describe("App workspace navigation", () => {
     await setInput('input[type="number"]', "9000");
     await act(async () => finishRefresh(preferences));
     expect(port?.value).toBe("9000");
-    await act(async () => button("概览").click());
+    await act(async () => button("返回 AstrLink").click());
     expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
   });
 
@@ -2576,7 +2591,8 @@ describe("App workspace navigation", () => {
       button("设置").click();
       await Promise.resolve();
     });
-    expect(workspaceHeading().textContent).toBe("设置");
+    expect(workspaceHeading().textContent).toBe("常规");
+    expect(container.querySelector('[role="tablist"]')).toBeNull();
     expect(container.textContent).toContain("外观");
     expect(container.textContent).toContain("关闭主窗口时");
     expect(container.textContent).toContain("网关与网络");
@@ -2584,7 +2600,8 @@ describe("App workspace navigation", () => {
     expect(
       container.querySelector('[data-slot="local-data-notice"]'),
     ).toBeNull();
-    await openTab("同步与备份");
+    await act(async () => button("同步与备份").click());
+    expect(workspaceHeading().textContent).toBe("同步与备份");
     await act(async () => button("管理我的设备").click());
     expect(workspaceHeading().textContent).toBe("我的设备");
   });
@@ -2650,9 +2667,10 @@ describe("App workspace navigation", () => {
     const reads = bridgeMocks.getLocalDataStatus.mock.calls.length;
     // Hiding lasts across pages until the app restarts.
     await act(async () => {
-      button("提供商").click();
+      button("返回 AstrLink").click();
       await Promise.resolve();
     });
+    expect(workspaceHeading().textContent).toBe("提供商");
     await openSettings();
     expect(notice()).toBeNull();
     expect(bridgeMocks.getLocalDataStatus).toHaveBeenCalledTimes(reads);
@@ -2795,7 +2813,7 @@ describe("App workspace navigation", () => {
         expect(badge()).toBeNull();
         expect(updateMocks.info).toHaveBeenCalledTimes(1);
       } else {
-        expect(badge()).not.toBeNull();
+        expect(badge()?.textContent).toBe("1");
         expect(panel.textContent).toContain(
           state === "modified" ? "保留了本地修改" : "更新 Skill",
         );
@@ -2869,7 +2887,7 @@ describe("App workspace navigation", () => {
     expect(localStorage.getItem(otherKey)).toBeNull();
     localStorage.removeItem(delegateKey);
   });
-  it("opens the agent tools page from the system nav", async () => {
+  it("opens the agent tools page directly from the main sidebar", async () => {
     await renderApp();
 
     await act(async () => {
@@ -2923,7 +2941,7 @@ describe("App workspace navigation", () => {
       button("设置").click();
       await Promise.resolve();
     });
-    await openTab("网关与网络");
+    await act(async () => button("网关与网络").click());
     const port = container.querySelector<HTMLInputElement>(
       'input[type="number"]',
     );
@@ -2937,9 +2955,9 @@ describe("App workspace navigation", () => {
       port.dispatchEvent(new Event("input", { bubbles: true }));
       port.dispatchEvent(new Event("change", { bubbles: true }));
     });
-    await act(async () => button("概览").click());
+    await act(async () => button("返回 AstrLink").click());
     expect(document.body.textContent).toContain("放弃未保存的修改？");
-    expect(workspaceHeading().textContent).toBe("设置");
+    expect(workspaceHeading().textContent).toBe("网关与网络");
   });
 
   it("opens default routing policy without retired routing tabs", async () => {
@@ -3473,5 +3491,66 @@ describe("App workspace navigation", () => {
     await act(async () => backBtn.click());
     expect(workspace.getAttribute("data-page")).toBe("list");
     expect(button("提供商").getAttribute("aria-current")).toBe("page");
+  });
+
+  it("organizes the main sidebar into core 5, gateway 3, and ecosystem 4 and switches into dedicated settings mode", async () => {
+    window.__ASTRLINK_DESKTOP_PLATFORM__ = "macos";
+    window.__ASTRLINK_DESKTOP_TOYS__ = true;
+    presence.native = true;
+    try {
+      await renderApp();
+      const nav = container.querySelector('[data-slot="sidebar-navigation"]')!;
+      expect(nav.getAttribute("data-mode")).toBe("main");
+      const groups = [...nav.querySelectorAll('[role="group"]')].map((group) =>
+        [...group.querySelectorAll<HTMLButtonElement>("button")].map(
+          (item) => item.getAttribute("aria-label") ?? item.textContent?.trim(),
+        ),
+      );
+      expect(groups).toEqual([
+        ["概览", "请求", "安全", "隐私输入", "我的设备"],
+        ["提供商", "令牌", "路由"],
+        ["Agent 工具", "ACP Link", "插件", "桌宠"],
+      ]);
+
+      // Visit My Devices, then open Settings Mode via Cmd+, and return back to My Devices.
+      await act(async () => button("我的设备").click());
+      expect(workspaceHeading().textContent).toBe("我的设备");
+
+      await act(async () => {
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", { key: ",", metaKey: true }),
+        );
+      });
+      const settingsNav = container.querySelector(
+        '[data-slot="sidebar-navigation"]',
+      )!;
+      expect(settingsNav.getAttribute("data-mode")).toBe("settings");
+      expect(workspaceHeading().textContent).toBe("常规");
+      expect(container.querySelector('[role="tablist"]')).toBeNull();
+      const settingsGroups = [
+        ...settingsNav.querySelectorAll('[role="group"]'),
+      ].map((group) =>
+        [...group.querySelectorAll<HTMLButtonElement>("button")].map(
+          (item) => item.getAttribute("aria-label") ?? item.textContent?.trim(),
+        ),
+      );
+      expect(settingsGroups).toEqual([
+        ["常规", "托盘面板"],
+        ["网关与网络", "同步与备份", "元信息"],
+        ["关于"],
+      ]);
+
+      await act(async () => button("返回 AstrLink").click());
+      expect(workspaceHeading().textContent).toBe("我的设备");
+      expect(
+        container
+          .querySelector('[data-slot="sidebar-navigation"]')
+          ?.getAttribute("data-mode"),
+      ).toBe("main");
+    } finally {
+      delete window.__ASTRLINK_DESKTOP_PLATFORM__;
+      delete window.__ASTRLINK_DESKTOP_TOYS__;
+      presence.native = false;
+    }
   });
 });

@@ -37,7 +37,7 @@ import {
   defaultDesktopToys,
   defaultTrayPreferences,
 } from "./preferences-model";
-import { SettingsCenter } from "./SettingsCenter";
+import { SettingsCenter, type SettingsTab } from "./SettingsCenter";
 import { applyQuotaDisplayMode } from "./quota-display";
 import { applyDisplayCurrency, USD_DISPLAY } from "./currency-display";
 import { SubscriptionQuotaMeter } from "./components/SubscriptionQuotaMeter";
@@ -93,6 +93,7 @@ describe("SettingsCenter", () => {
   let root: Root;
 
   beforeEach(() => {
+    lastProps = {};
     applyTheme("system");
     applyQuotaDisplayMode("remaining");
     container = document.createElement("div");
@@ -137,38 +138,46 @@ describe("SettingsCenter", () => {
     container.remove();
   });
 
+  let lastProps: Partial<Parameters<typeof SettingsCenter>[0]> = {};
+
   const render = async (
     props: Partial<Parameters<typeof SettingsCenter>[0]> = {},
-  ) =>
-    act(async () => {
+  ) => {
+    const nextProps = {
+      ...(lastProps.tab ? { tab: lastProps.tab } : {}),
+      ...props,
+    };
+    lastProps = nextProps;
+    await act(async () => {
       root.render(
         <SettingsCenter
           onCoreSnapshot={vi.fn()}
           onDirtyChange={vi.fn()}
           snapshot={snapshot}
-          {...props}
+          {...nextProps}
         />,
       );
       await Promise.resolve();
     });
+  };
 
   const buttonNamed = (text: string, scope: ParentNode = container) =>
     [...scope.querySelectorAll<HTMLButtonElement>("button")].find(
       (button) => button.textContent === text,
     );
 
-  /** Radix activates a tab on mouse down, not on click. */
+  const tabByLabel: Record<string, SettingsTab> = {
+    常规: "general",
+    网关与网络: "gateway",
+    托盘面板: "tray",
+    同步与备份: "sync",
+    元信息: "metadata",
+  };
+
   const openTab = async (label: string) => {
-    const trigger = [
-      ...container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
-    ].find((node) => node.textContent === label);
-    if (!trigger) throw new Error(`missing tab ${label}`);
-    await act(async () => {
-      trigger.dispatchEvent(
-        new MouseEvent("mousedown", { bubbles: true, button: 0 }),
-      );
-      await Promise.resolve();
-    });
+    const next = tabByLabel[label];
+    if (!next) throw new Error(`missing tab ${label}`);
+    await render({ ...lastProps, tab: next });
   };
 
   const option = (label: string) => {
@@ -305,10 +314,8 @@ describe("SettingsCenter", () => {
     sync.remote.kind = "connect";
     bridge.getSyncConfig.mockResolvedValue(sync);
     bridge.getSyncStatus.mockResolvedValue({ force_push_armed: false });
-    await render({ initialTab: "sync", onOpenConnect });
-    expect(
-      container.querySelector("[role=tab][aria-selected=true]")?.textContent,
-    ).toBe("同步与备份");
+    await render({ tab: "sync", onOpenConnect });
+    expect(container.querySelector("h1")?.textContent).toBe("同步与备份");
     await act(async () => buttonNamed("管理我的设备")!.click());
     expect(onOpenConnect).toHaveBeenCalledTimes(1);
   });
@@ -316,24 +323,17 @@ describe("SettingsCenter", () => {
   it("follows a new tab destination without remounting settings", async () => {
     bridge.getSyncConfig.mockResolvedValue(defaultSyncConfig());
     bridge.getSyncStatus.mockResolvedValue({ force_push_armed: false });
-    await render({ initialTab: "general" });
-    await render({ initialTab: "sync" });
-    expect(
-      container.querySelector("[role=tab][aria-selected=true]")?.textContent,
-    ).toBe("同步与备份");
-    await render({ initialTab: "general" });
-    expect(
-      container.querySelector("[role=tab][aria-selected=true]")?.textContent,
-    ).toBe("常规");
+    await render({ tab: "general" });
+    await render({ tab: "sync" });
+    expect(container.querySelector("h1")?.textContent).toBe("同步与备份");
+    await render({ tab: "general" });
+    expect(container.querySelector("h1")?.textContent).toBe("常规");
   });
 
-  it("keeps window settings in General and the gateway in its own tab", async () => {
+  it("keeps window settings in General and renders each section without horizontal tabs", async () => {
     await render({ snapshot: { ...snapshot, restart_pending: false } });
-    expect(
-      [...container.querySelectorAll('[role="tab"]')].map(
-        (node) => node.textContent,
-      ),
-    ).toEqual(["常规", "网关与网络", "托盘面板", "同步与备份", "元信息"]);
+    expect(container.querySelector('[role="tablist"]')).toBeNull();
+    expect(container.querySelector("h1")?.textContent).toBe("常规");
     expect(
       [...container.querySelectorAll("h2")].map((node) => node.textContent),
     ).toEqual(["外观", "窗口与启动"]);
@@ -343,6 +343,7 @@ describe("SettingsCenter", () => {
     expect(container.textContent).not.toContain("使用系统代理");
 
     await openTab("网关与网络");
+    expect(container.querySelector("h1")?.textContent).toBe("网关与网络");
     expect(
       [...container.querySelectorAll("h2")].map((node) => node.textContent),
     ).toEqual(["网关", "连接与请求"]);
@@ -357,6 +358,7 @@ describe("SettingsCenter", () => {
     expect(buttonNamed("重启")?.disabled).toBe(false);
 
     await openTab("托盘面板");
+    expect(container.querySelector("h1")?.textContent).toBe("托盘面板");
     expect(container.textContent).toContain(
       "点击托盘图标（左键或右键）展开这个面板。",
     );
@@ -858,8 +860,12 @@ describe("SettingsCenter", () => {
     expect(bridge.updatePreferences).toHaveBeenCalledWith(
       expect.objectContaining({ locale: "en" }),
     );
+    expect(container.querySelector("h1")?.textContent).toBe("General");
     expect(container.textContent).toContain("Appearance");
-    expect(container.textContent).toContain("Gateway & network");
+    await openTab("网关与网络");
+    expect(container.querySelector("h1")?.textContent).toBe(
+      "Gateway & network",
+    );
     await applyLocale("zh-CN");
   });
 

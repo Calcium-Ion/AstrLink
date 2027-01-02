@@ -11,18 +11,27 @@ import { isDesktopHost } from "./native-host/core";
 import { listen, type UnlistenFn } from "./native-host/event";
 import {
   Activity,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
   Blocks,
+  Bot,
+  ChevronDown,
+  ChevronRight,
   CircleHelp,
   Connect,
-  Bot,
   Home as House,
   Key as KeyRound,
   LockKeyhole,
+  Menu,
   PanelLeft,
+  RefreshCw,
   Route,
+  ScanText,
   Server,
   Settings,
   ShieldCheck,
+  SlidersHorizontal,
   Smile,
   Waypoints,
   type AnimatedIcon,
@@ -87,7 +96,7 @@ import { LocalDataNotice } from "./LocalDataNotice";
 import { ConnectDevices } from "./ConnectDevices";
 import { countUpdatablePeers } from "./connect-model";
 import { useConnectSnapshot } from "./use-connect";
-import { SettingsCenter } from "./SettingsCenter";
+import { SettingsCenter, type SettingsTab } from "./SettingsCenter";
 import { DesktopToysPage, hasDesktopToys } from "./toys/DesktopToysPage";
 import { About } from "./About";
 import { useAppUpdates } from "./use-app-updates";
@@ -145,10 +154,14 @@ type WorkspacePage =
   | { kind: "plugins"; plugin?: string }
   /** A page a plugin's interface registered, by its registration. */
   | { kind: "pluginPage"; entry: string }
-  | { kind: "settings"; tab?: "sync" }
+  | { kind: "settings"; tab?: SettingsTab }
   | { kind: "desktopToys" }
   | { kind: "about" }
   | ServiceManagerView;
+
+function isSettingsModePage(page: WorkspacePage): boolean {
+  return page.kind === "settings" || page.kind === "about";
+}
 
 type IconName =
   | "about"
@@ -158,12 +171,16 @@ type IconName =
   | "lock"
   | "home"
   | "key"
+  | "menu"
+  | "refresh"
   | "route"
   | "devices"
   | "relay"
+  | "scanText"
   | "server"
   | "settings"
   | "shield"
+  | "sliders"
   | "smile";
 
 const emptyCatalog: ServiceCatalog = {
@@ -296,12 +313,16 @@ const icons: Record<IconName, AnimatedIcon> = {
   lock: LockKeyhole,
   home: House,
   key: KeyRound,
+  menu: Menu,
+  refresh: RefreshCw,
   route: Route,
   devices: Connect,
   relay: Waypoints,
+  scanText: ScanText,
   server: Server,
   settings: Settings,
   shield: ShieldCheck,
+  sliders: SlidersHorizontal,
   smile: Smile,
 };
 
@@ -318,6 +339,7 @@ function Icon({ className, name }: { className?: string; name: IconName }) {
 
 function NavButton({
   active = false,
+  className,
   disabled = false,
   badge,
   badgeTone = "primary",
@@ -325,8 +347,10 @@ function NavButton({
   icon,
   label,
   onClick,
+  sub = false,
 }: {
   active?: boolean;
+  className?: string;
   disabled?: boolean;
   /** Announced by a dot, or with `count` by a pill holding the number. */
   badge?: string;
@@ -335,20 +359,25 @@ function NavButton({
   icon: IconName;
   label: string;
   onClick?: () => void;
+  sub?: boolean;
 }) {
   return (
     <Button
       aria-label={disabled ? i18n.t("common.comingSoon", { label }) : label}
       aria-current={active ? "page" : undefined}
       className={cn(
-        "relative h-9 w-full justify-start gap-2.5 rounded-lg px-3 text-base font-normal text-text-secondary hover:bg-sidebar-accent/60 hover:text-sidebar-accent-foreground sidebar-collapsed:justify-center sidebar-collapsed:px-0",
+        "relative w-full justify-start rounded-lg font-normal text-text-secondary hover:bg-sidebar-accent/60 hover:text-sidebar-accent-foreground sidebar-collapsed:justify-center sidebar-collapsed:px-0",
+        sub
+          ? "h-8 gap-2 pr-3 pl-9 text-sm"
+          : "h-9 gap-2.5 px-3 text-base [@media(max-height:680px)]:h-7.5",
         icon === "devices" &&
           badge &&
-          "gap-1 has-[>svg]:px-1.5 sidebar-collapsed:has-[>svg]:px-0",
+          "gap-1.5 has-[>svg]:px-2 sidebar-collapsed:has-[>svg]:px-0",
         // The active page sits on a neutral pill one step darker than the
         // window ground, with heavier ink.
         active &&
           "bg-sidebar-accent font-semibold text-sidebar-accent-foreground hover:bg-sidebar-accent",
+        className,
       )}
       disabled={disabled}
       onClick={onClick}
@@ -356,7 +385,7 @@ function NavButton({
       type="button"
       variant="ghost"
     >
-      <Icon className="size-5" name={icon} />
+      <Icon className={sub ? "size-4" : "size-5"} name={icon} />
       {badge && !count ? (
         <span
           className={cn(
@@ -373,7 +402,12 @@ function NavButton({
       </span>
       {badge && count ? (
         <span
-          className="ml-auto min-w-5 rounded-full bg-warning-wash px-1.5 text-center text-xs leading-5 font-semibold text-warning-foreground tabular-nums sidebar-collapsed:absolute sidebar-collapsed:top-1 sidebar-collapsed:right-1 sidebar-collapsed:size-2 sidebar-collapsed:min-w-0 sidebar-collapsed:bg-warning sidebar-collapsed:p-0"
+          className={cn(
+            "ml-auto min-w-5 rounded-full px-1.5 text-center text-xs leading-5 font-semibold tabular-nums sidebar-collapsed:absolute sidebar-collapsed:top-1 sidebar-collapsed:right-1 sidebar-collapsed:size-2 sidebar-collapsed:min-w-0 sidebar-collapsed:p-0",
+            badgeTone === "warning"
+              ? "bg-warning-wash text-warning-foreground sidebar-collapsed:bg-warning"
+              : "bg-accent text-accent-foreground sidebar-collapsed:bg-primary",
+          )}
           role="status"
           aria-label={badge}
           title={badge}
@@ -446,6 +480,10 @@ export default function App() {
   );
   const [installSkill, setInstallSkill] = useState<AgentSkillId | null>(null);
   const [page, setPage] = useState<WorkspacePage>({ kind: "overview" });
+  const [lastMainPage, setLastMainPage] = useState<WorkspacePage>({
+    kind: "overview",
+  });
+  const [pluginPagesExpanded, setPluginPagesExpanded] = useState(false);
   const [pendingPage, setPendingPage] = useState<WorkspacePage | null>(null);
   // Overview and the guide add providers through the same type picker as the list.
   const [serviceKindPickerOpen, setServiceKindPickerOpen] = useState(false);
@@ -946,6 +984,14 @@ export default function App() {
     [activity, handleEditorDirtyChange, page],
   );
 
+  // Remember the last main workspace page so leaving Settings Mode returns there.
+  useEffect(() => {
+    if (isSettingsModePage(page)) return;
+    setLastMainPage(
+      page.kind === "create" || page.kind === "edit" ? { kind: "list" } : page,
+    );
+  }, [page]);
+
   // The tray popover routes through the same guard as the sidebar, so a dirty
   // editor still gets its confirmation.
   const navigateRef = useRef(navigate);
@@ -953,6 +999,38 @@ export default function App() {
   useEffect(() => {
     if (!isDesktopHost()) return;
     return followTrayNavigation((target) => navigateRef.current(target));
+  }, []);
+
+  // Standard desktop shortcut (Cmd+, / Ctrl+,) enters Settings Mode.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.key !== "," ||
+        event.altKey ||
+        event.shiftKey ||
+        !(event.metaKey || event.ctrlKey)
+      ) {
+        return;
+      }
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) {
+        return;
+      }
+      event.preventDefault();
+      navigateRef.current({ kind: "settings", tab: "general" });
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
   const updateNoticeKind = updateNotice(updates.snapshot);
@@ -1151,6 +1229,29 @@ export default function App() {
     }));
   };
 
+  const inSettingsMode = isSettingsModePage(page);
+  const activeSettingsTab: SettingsTab =
+    page.kind === "settings" ? (page.tab ?? "general") : "general";
+  const updateStatusLabel = updateNoticeKind
+    ? t(`about.phase.${updateNoticeKind}`)
+    : undefined;
+  const updateVersion = updates.snapshot.release?.version;
+  const updateBannerLabel =
+    updateNoticeKind === "error"
+      ? updateStatusLabel
+      : updateVersion
+        ? t("nav.updateAvailable", { version: updateVersion })
+        : updateStatusLabel;
+  const settingsNoticeLabel = !isWebEdition ? updateStatusLabel : undefined;
+  const settingsNoticeTone: "primary" | "warning" =
+    !isWebEdition && updateNoticeKind === "error" ? "warning" : "primary";
+  const canTogglePluginPages = pluginPages.length > 2;
+  const showPluginPages =
+    pluginPages.length > 0 &&
+    (!canTogglePluginPages ||
+      pluginPagesExpanded ||
+      page.kind === "pluginPage");
+
   const overviewSectionActive =
     page.kind === "overview" || page.kind === "modelStats";
   const serviceSectionActive =
@@ -1186,222 +1287,443 @@ export default function App() {
     <AppShell
       sidebarCollapsed={sidebarCollapsed}
       sidebar={
-        <aside className="flex h-full min-h-0 flex-col px-4 pt-[var(--sidebar-top)] pb-4 sidebar-collapsed:px-2 sidebar-collapsed:pb-2.5">
-          <div
-            className="flex shrink-0 items-center gap-3 px-3 pb-6 sidebar-collapsed:justify-center sidebar-collapsed:px-0"
-            data-slot="app-brand"
-            aria-label={branding.name}
-            title={branding.name}
-          >
-            <img
-              className="block size-8 shrink-0"
-              src={branding.logo}
-              alt=""
-              width={32}
-              height={32}
-              aria-hidden="true"
-            />
-            <div className="flex min-w-0 flex-col items-start sidebar-collapsed:hidden">
-              <span className="text-lg leading-tight font-semibold tracking-tight whitespace-nowrap">
-                AstrLink
-              </span>
-              {branding.development ? <DevelopmentBadge /> : null}
-            </div>
-          </div>
-
-          <nav
-            id="sidebar-navigation"
-            className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto"
-            aria-label={t("nav.main")}
-            data-slot="sidebar-navigation"
-          >
+        <aside className="flex h-full min-h-0 flex-col px-4 pt-[var(--sidebar-top)] pb-4 sidebar-collapsed:px-2 sidebar-collapsed:pb-2.5 [@media(max-height:680px)]:pb-3">
+          {inSettingsMode ? (
             <div
-              className="flex flex-col gap-1"
-              role="group"
-              aria-label={t("nav.workspace")}
+              className="shrink-0 pb-5 [@media(max-height:680px)]:pb-3"
+              data-slot="settings-back"
             >
-              <NavButton
-                active={overviewSectionActive}
-                icon="home"
-                label={t("nav.overview")}
-                onClick={() => navigate({ kind: "overview" })}
-              />
-              <NavButton
-                active={serviceSectionActive}
-                icon="server"
-                label={t("nav.services")}
-                onClick={() => navigate({ kind: "list" })}
-              />
-              <NavButton
-                active={page.kind === "tokens"}
-                icon="key"
-                label={t("nav.tokens")}
-                onClick={() => navigate({ kind: "tokens" })}
-              />
-              <NavButton
-                active={page.kind === "safety"}
-                icon="shield"
-                label={t("nav.safety")}
-                badge={lowConfidenceNotice ?? modelUpdateNotice}
-                badgeTone={lowConfidenceNotice ? "warning" : "primary"}
-                onClick={() => navigate({ kind: "safety" })}
-              />
-              <NavButton
-                active={page.kind === "records"}
-                icon="activity"
-                label={t("nav.records")}
-                onClick={() => navigate({ kind: "records" })}
-              />
-              <NavButton
-                active={page.kind === "routing"}
-                icon="route"
-                label={t("nav.routing")}
-                onClick={() => navigate({ kind: "routing" })}
-              />
-              {!isWebEdition && (
-                <NavButton
-                  active={page.kind === "devices"}
-                  icon="devices"
-                  label={t("nav.devices")}
-                  badge={
-                    updatablePeers
-                      ? t("connect.updatableCount", { count: updatablePeers })
-                      : undefined
-                  }
-                  count={updatablePeers}
-                  onClick={() => navigate({ kind: "devices" })}
+              <Button
+                aria-label={t("nav.backToApp")}
+                className="h-9 w-full justify-start gap-2.5 rounded-lg px-3 text-base font-medium text-text-secondary hover:bg-sidebar-accent/60 hover:text-sidebar-accent-foreground sidebar-collapsed:justify-center sidebar-collapsed:px-0"
+                onClick={() => navigate(lastMainPage)}
+                title={t("nav.backToApp")}
+                type="button"
+                variant="ghost"
+              >
+                <ArrowLeft
+                  aria-hidden="true"
+                  className="size-4 shrink-0"
+                  strokeWidth={1.7}
                 />
+                <span className="truncate sidebar-collapsed:hidden">
+                  {t("nav.backToApp")}
+                </span>
+              </Button>
+            </div>
+          ) : (
+            <div
+              className="flex shrink-0 items-center gap-3 px-3 pb-5 sidebar-collapsed:justify-center sidebar-collapsed:px-0 [@media(max-height:680px)]:pb-3 [@media(max-height:680px)]:sidebar-collapsed:pb-2"
+              data-slot="app-brand"
+              aria-label={branding.name}
+              title={branding.name}
+            >
+              <img
+                className="block size-8 shrink-0"
+                src={branding.logo}
+                alt=""
+                width={32}
+                height={32}
+                aria-hidden="true"
+              />
+              <div className="flex min-w-0 flex-col items-start sidebar-collapsed:hidden">
+                <span className="text-lg leading-tight font-semibold tracking-tight whitespace-nowrap">
+                  AstrLink
+                </span>
+                {branding.development ? <DevelopmentBadge /> : null}
+              </div>
+            </div>
+          )}
+
+          {inSettingsMode ? (
+            <nav
+              id="sidebar-navigation"
+              className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto"
+              aria-label={t("nav.settingsMenu")}
+              data-mode="settings"
+              data-slot="sidebar-navigation"
+            >
+              {isWebEdition ? (
+                <div
+                  className="flex flex-col gap-1"
+                  role="group"
+                  aria-label={t("nav.settings")}
+                >
+                  <NavButton
+                    active={page.kind === "settings"}
+                    icon="settings"
+                    label={t("nav.settings")}
+                    onClick={() => navigate({ kind: "settings" })}
+                  />
+                </div>
+              ) : (
+                <>
+                  <div
+                    className="flex flex-col gap-1"
+                    role="group"
+                    aria-label={t("nav.settingsGroups.preferences")}
+                  >
+                    <NavButton
+                      active={
+                        page.kind === "settings" &&
+                        activeSettingsTab === "general"
+                      }
+                      icon="sliders"
+                      label={t("settings.tabs.general")}
+                      onClick={() =>
+                        navigate({ kind: "settings", tab: "general" })
+                      }
+                    />
+                    <NavButton
+                      active={
+                        page.kind === "settings" && activeSettingsTab === "tray"
+                      }
+                      icon="menu"
+                      label={t("settings.tabs.tray")}
+                      onClick={() =>
+                        navigate({ kind: "settings", tab: "tray" })
+                      }
+                    />
+                  </div>
+
+                  <Separator className="mx-2 my-2 bg-sidebar-border data-[orientation=horizontal]:w-auto [@media(max-height:680px)]:my-1.5" />
+
+                  <div
+                    className="flex flex-col gap-1"
+                    role="group"
+                    aria-label={t("nav.settingsGroups.gatewayData")}
+                  >
+                    <NavButton
+                      active={
+                        page.kind === "settings" &&
+                        activeSettingsTab === "gateway"
+                      }
+                      icon="server"
+                      label={t("settings.tabs.gateway")}
+                      onClick={() =>
+                        navigate({ kind: "settings", tab: "gateway" })
+                      }
+                    />
+                    <NavButton
+                      active={
+                        page.kind === "settings" && activeSettingsTab === "sync"
+                      }
+                      icon="refresh"
+                      label={t("settings.tabs.sync")}
+                      onClick={() =>
+                        navigate({ kind: "settings", tab: "sync" })
+                      }
+                    />
+                    <NavButton
+                      active={
+                        page.kind === "settings" &&
+                        activeSettingsTab === "metadata"
+                      }
+                      icon="scanText"
+                      label={t("settings.tabs.metadata")}
+                      onClick={() =>
+                        navigate({ kind: "settings", tab: "metadata" })
+                      }
+                    />
+                  </div>
+
+                  <Separator className="mx-2 my-2 bg-sidebar-border data-[orientation=horizontal]:w-auto [@media(max-height:680px)]:my-1.5" />
+
+                  <div
+                    className="flex flex-col gap-1"
+                    role="group"
+                    aria-label={t("nav.settingsGroups.toolsVersion")}
+                  >
+                    <NavButton
+                      active={page.kind === "about"}
+                      badge={updateStatusLabel}
+                      badgeTone={
+                        updateNoticeKind === "error" ? "warning" : "primary"
+                      }
+                      icon="about"
+                      label={t("nav.about")}
+                      onClick={() => navigate({ kind: "about" })}
+                    />
+                  </div>
+                </>
               )}
-              {!isWebEdition && hasDesktopToys() ? (
-                <NavButton
-                  active={page.kind === "desktopToys"}
-                  icon="smile"
-                  label={t("nav.desktopToys")}
-                  onClick={() => navigate({ kind: "desktopToys" })}
-                />
+              {isWebEdition ? (
+                <div className="mt-2 sidebar-collapsed:hidden">
+                  <ConsoleLogout />
+                </div>
               ) : null}
-            </div>
-
-            <Separator className="mx-2 my-2 bg-sidebar-border data-[orientation=horizontal]:w-auto" />
-
-            <div
-              className="flex flex-col gap-1"
-              role="group"
-              aria-label={t("nav.system")}
+            </nav>
+          ) : (
+            <nav
+              id="sidebar-navigation"
+              className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto"
+              aria-label={t("nav.main")}
+              data-mode="main"
+              data-slot="sidebar-navigation"
             >
-              <NavButton
-                active={page.kind === "agentTools"}
-                icon="bot"
-                label={t("nav.agentTools")}
-                badge={skillNotice}
-                count={skillCount}
-                onClick={() => navigate({ kind: "agentTools" })}
-              />
-              {!isWebEdition && (
+              <div
+                className="flex flex-col gap-0.5"
+                role="group"
+                aria-label={t("nav.workspace")}
+              >
                 <NavButton
-                  active={page.kind === "credentialBroker"}
-                  icon="lock"
-                  label={t("broker.tab")}
-                  onClick={() => navigate({ kind: "credentialBroker" })}
+                  active={overviewSectionActive}
+                  icon="home"
+                  label={t("nav.overview")}
+                  onClick={() => navigate({ kind: "overview" })}
                 />
-              )}
-              <NavButton
-                active={page.kind === "acpRelay"}
-                icon="relay"
-                label={t("acpRelay.title")}
-                badge={
-                  acpPending
-                    ? t("acpRelay.pending", { count: acpPending })
-                    : undefined
-                }
-                count={acpPending}
-                onClick={() => navigate({ kind: "acpRelay" })}
-              />
-              <NavButton
-                active={page.kind === "plugins"}
-                icon="blocks"
-                label={t("nav.plugins")}
-                onClick={() => navigate({ kind: "plugins" })}
-              />
-              {pluginPages.map((entry) => (
                 <NavButton
-                  active={page.kind === "pluginPage" && page.entry === entry.id}
-                  icon="blocks"
-                  key={entry.id}
-                  label={entry.title ?? entry.pluginName}
-                  onClick={() =>
-                    navigate({ kind: "pluginPage", entry: entry.id })
-                  }
+                  active={page.kind === "records"}
+                  icon="activity"
+                  label={t("nav.records")}
+                  onClick={() => navigate({ kind: "records" })}
                 />
-              ))}
-              <NavButton
-                active={page.kind === "settings"}
-                icon="settings"
-                label={t("nav.settings")}
-                onClick={() => navigate({ kind: "settings" })}
-              />
-              {!isWebEdition && (
                 <NavButton
-                  active={page.kind === "about"}
-                  icon="about"
-                  label={t("nav.about")}
+                  active={page.kind === "safety"}
+                  badge={lowConfidenceNotice ?? modelUpdateNotice}
+                  badgeTone={lowConfidenceNotice ? "warning" : "primary"}
+                  icon="shield"
+                  label={t("nav.safety")}
+                  onClick={() => navigate({ kind: "safety" })}
+                />
+                {!isWebEdition ? (
+                  <NavButton
+                    active={page.kind === "credentialBroker"}
+                    icon="lock"
+                    label={t("broker.tab")}
+                    onClick={() => navigate({ kind: "credentialBroker" })}
+                  />
+                ) : null}
+                {!isWebEdition ? (
+                  <NavButton
+                    active={page.kind === "devices"}
+                    badge={
+                      updatablePeers
+                        ? t("connect.updatableCount", { count: updatablePeers })
+                        : undefined
+                    }
+                    badgeTone="primary"
+                    count={updatablePeers}
+                    icon="devices"
+                    label={t("nav.devices")}
+                    onClick={() => navigate({ kind: "devices" })}
+                  />
+                ) : null}
+              </div>
+
+              <Separator className="mx-2 my-2 bg-sidebar-border data-[orientation=horizontal]:w-auto [@media(max-height:680px)]:my-1" />
+
+              <div
+                className="flex flex-col gap-0.5"
+                role="group"
+                aria-label={t("nav.gatewayGroup")}
+              >
+                <NavButton
+                  active={serviceSectionActive}
+                  icon="server"
+                  label={t("nav.services")}
+                  onClick={() => navigate({ kind: "list" })}
+                />
+                <NavButton
+                  active={page.kind === "tokens"}
+                  icon="key"
+                  label={t("nav.tokens")}
+                  onClick={() => navigate({ kind: "tokens" })}
+                />
+                <NavButton
+                  active={page.kind === "routing"}
+                  icon="route"
+                  label={t("nav.routing")}
+                  onClick={() => navigate({ kind: "routing" })}
+                />
+              </div>
+
+              <Separator className="mx-2 my-2 bg-sidebar-border data-[orientation=horizontal]:w-auto [@media(max-height:680px)]:my-1" />
+
+              <div
+                className="flex flex-col gap-0.5"
+                role="group"
+                aria-label={t("nav.ecosystemGroup")}
+              >
+                <NavButton
+                  active={page.kind === "agentTools"}
+                  badge={skillNotice}
+                  badgeTone="primary"
+                  count={skillCount}
+                  icon="bot"
+                  label={t("nav.agentTools")}
+                  onClick={() => navigate({ kind: "agentTools" })}
+                />
+                <NavButton
+                  active={page.kind === "acpRelay"}
                   badge={
-                    updateNoticeKind
-                      ? t(`about.phase.${updateNoticeKind}`)
+                    acpPending
+                      ? t("acpRelay.pending", { count: acpPending })
                       : undefined
                   }
-                  onClick={() => navigate({ kind: "about" })}
+                  badgeTone="warning"
+                  count={acpPending}
+                  icon="relay"
+                  label={t("acpRelay.title")}
+                  onClick={() => navigate({ kind: "acpRelay" })}
                 />
-              )}
-              {isWebEdition && <ConsoleLogout />}
-            </div>
-          </nav>
+                <div className="flex items-center gap-0.5">
+                  <NavButton
+                    active={page.kind === "plugins"}
+                    className="min-w-0 flex-1"
+                    icon="blocks"
+                    label={t("nav.plugins")}
+                    onClick={() => navigate({ kind: "plugins" })}
+                  />
+                  {canTogglePluginPages ? (
+                    <IconButton
+                      aria-expanded={showPluginPages}
+                      className="size-7 shrink-0 text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground sidebar-collapsed:hidden"
+                      label={t("nav.pluginPagesToggle")}
+                      onClick={() =>
+                        setPluginPagesExpanded((expanded) => !expanded)
+                      }
+                      type="button"
+                    >
+                      {showPluginPages ? (
+                        <ChevronDown aria-hidden="true" className="size-3.5" />
+                      ) : (
+                        <ChevronRight aria-hidden="true" className="size-3.5" />
+                      )}
+                    </IconButton>
+                  ) : null}
+                </div>
+                {showPluginPages
+                  ? pluginPages.map((entry) => (
+                      <NavButton
+                        active={
+                          page.kind === "pluginPage" && page.entry === entry.id
+                        }
+                        icon="blocks"
+                        key={entry.id}
+                        label={entry.title ?? entry.pluginName}
+                        onClick={() =>
+                          navigate({ kind: "pluginPage", entry: entry.id })
+                        }
+                        sub
+                      />
+                    ))
+                  : null}
+                {!isWebEdition && hasDesktopToys() ? (
+                  <NavButton
+                    active={page.kind === "desktopToys"}
+                    icon="smile"
+                    label={t("nav.desktopToys")}
+                    onClick={() => navigate({ kind: "desktopToys" })}
+                  />
+                ) : null}
+              </div>
+            </nav>
+          )}
 
-          <div className="mx-2 mt-3 flex min-h-11 shrink-0 items-center gap-1.5 border-t border-sidebar-border pt-2 text-text-secondary sidebar-collapsed:flex-col sidebar-collapsed:gap-2">
-            <span
-              aria-label={t("nav.gatewayStatus", { status: statusLabel })}
-              title={t("nav.gatewayStatus", { status: statusLabel })}
-              className={cn(
-                "flex min-w-0 flex-1 gap-2 sidebar-collapsed:flex-none",
-                stackedGatewayStatus ? "items-start" : "items-center",
-              )}
-            >
-              <span className="grid size-5 shrink-0 place-items-center">
-                <StatusDot tone={statusTone} />
-              </span>
-              <span
+          <div className="mx-1 mt-2 flex shrink-0 flex-col gap-1.5 border-t border-sidebar-border pt-2 text-text-secondary sidebar-collapsed:mx-0">
+            {!inSettingsMode && !isWebEdition && updateNoticeKind ? (
+              <Button
+                aria-label={updateStatusLabel}
                 className={cn(
-                  "min-w-0 sidebar-collapsed:hidden",
-                  stackedGatewayStatus ? "grid" : "flex items-baseline gap-1",
+                  "h-7 w-full justify-start gap-1.5 rounded-md px-2.5 text-xs font-medium sidebar-collapsed:hidden",
+                  updateNoticeKind === "error"
+                    ? "bg-warning-wash text-warning-foreground hover:bg-warning-wash/80"
+                    : "bg-accent text-accent-foreground hover:bg-accent/80",
+                )}
+                data-slot="sidebar-update-banner"
+                onClick={() => navigate({ kind: "about" })}
+                title={updateStatusLabel}
+                type="button"
+                variant="ghost"
+              >
+                <ArrowUp aria-hidden="true" className="size-3.5 shrink-0" />
+                <span className="truncate">{updateBannerLabel}</span>
+                <span
+                  aria-label={updateStatusLabel}
+                  className="sr-only"
+                  role="status"
+                />
+                <ArrowRight
+                  aria-hidden="true"
+                  className="ml-auto size-3.5 shrink-0"
+                />
+              </Button>
+            ) : null}
+            <div className="flex min-h-9 items-center gap-0.5 sidebar-collapsed:flex-col sidebar-collapsed:gap-1">
+              <span
+                aria-label={t("nav.gatewayStatus", { status: statusLabel })}
+                title={t("nav.gatewayStatus", { status: statusLabel })}
+                className={cn(
+                  "flex min-w-0 flex-1 gap-1.5 sidebar-collapsed:flex-none",
+                  stackedGatewayStatus ? "items-start" : "items-center",
                 )}
               >
-                <strong
+                <span className="grid size-4 shrink-0 place-items-center">
+                  <StatusDot tone={statusTone} />
+                </span>
+                <span
                   className={cn(
-                    "text-sm font-medium text-foreground",
-                    stackedGatewayStatus
-                      ? "truncate"
-                      : "shrink-0 whitespace-nowrap",
+                    "min-w-0 sidebar-collapsed:hidden",
+                    stackedGatewayStatus ? "grid" : "flex items-baseline gap-1",
                   )}
                 >
-                  {t("nav.gateway")}
-                </strong>
-                <small className="truncate text-xs">{statusLabel}</small>
+                  <strong
+                    className={cn(
+                      "text-sm font-medium text-foreground",
+                      stackedGatewayStatus
+                        ? "truncate"
+                        : "shrink-0 whitespace-nowrap",
+                    )}
+                  >
+                    {t("nav.gateway")}
+                  </strong>
+                  <small className="truncate text-xs">{statusLabel}</small>
+                </span>
               </span>
-            </span>
-            <IconButton
-              type="button"
-              className="text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:text-sidebar-foreground"
-              label={t(sidebarCollapsed ? "nav.expand" : "nav.collapse")}
-              aria-expanded={!sidebarCollapsed}
-              aria-controls="sidebar-navigation"
-              onClick={() => setSidebarCollapsed((collapsed) => !collapsed)}
-            >
-              <PanelLeft
-                aria-hidden="true"
-                className="size-4"
-                strokeWidth={1.6}
-              />
-            </IconButton>
+              {!inSettingsMode ? (
+                <IconButton
+                  className="relative size-7 text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:text-sidebar-foreground"
+                  data-slot="sidebar-settings-button"
+                  label={t("nav.settings")}
+                  onClick={() => navigate({ kind: "settings", tab: "general" })}
+                  type="button"
+                >
+                  <Settings
+                    aria-hidden="true"
+                    className="size-4"
+                    strokeWidth={1.6}
+                  />
+                  {settingsNoticeLabel ? (
+                    <span
+                      aria-label={settingsNoticeLabel}
+                      className={cn(
+                        "absolute top-1 right-1 size-1.5 rounded-full",
+                        settingsNoticeTone === "warning"
+                          ? "bg-warning"
+                          : "bg-primary",
+                      )}
+                      role="status"
+                      title={settingsNoticeLabel}
+                    />
+                  ) : null}
+                </IconButton>
+              ) : null}
+              <IconButton
+                type="button"
+                className="size-7 text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:text-sidebar-foreground"
+                label={t(sidebarCollapsed ? "nav.expand" : "nav.collapse")}
+                aria-expanded={!sidebarCollapsed}
+                aria-controls="sidebar-navigation"
+                onClick={() => setSidebarCollapsed((collapsed) => !collapsed)}
+              >
+                <PanelLeft
+                  aria-hidden="true"
+                  className="size-4"
+                  strokeWidth={1.6}
+                />
+              </IconButton>
+            </div>
           </div>
         </aside>
       }
@@ -1658,7 +1980,7 @@ export default function App() {
               <WebSettings coreSessionKey={coreSessionKey} isReady={isReady} />
             ) : page.kind === "settings" ? (
               <SettingsCenter
-                initialTab={page.tab}
+                tab={page.tab ?? "general"}
                 onOpenConnect={() => navigate({ kind: "devices" })}
                 localDataNotice={
                   <LocalDataNotice

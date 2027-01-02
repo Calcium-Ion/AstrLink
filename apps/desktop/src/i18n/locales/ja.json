@@ -380,7 +380,18 @@
     "gatewayStatus": "ゲートウェイ {{status}}",
     "about": "情報",
     "plugins": "プラグイン",
-    "devices": "マイデバイス"
+    "devices": "マイデバイス",
+    "gatewayGroup": "ゲートウェイ",
+    "ecosystemGroup": "拡張と体験",
+    "backToApp": "AstrLink に戻る",
+    "settingsMenu": "設定ナビゲーション",
+    "settingsGroups": {
+      "preferences": "環境設定",
+      "gatewayData": "ゲートウェイとデータ",
+      "toolsVersion": "ツールとバージョン"
+    },
+    "updateAvailable": "新バージョン {{version}}",
+    "pluginPagesToggle": "プラグインページを切り替え"
   },
   "chrome": {
     "bar": "ウィンドウ操作",
