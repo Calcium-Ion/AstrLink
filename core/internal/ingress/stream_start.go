@@ -130,6 +130,8 @@ const (
 	streamOutcomeError
 	// streamOutcomeFailed ends the stream as failed.
 	streamOutcomeFailed
+	// streamOutcomeCancelled ends the stream as cancelled by the client or upstream.
+	streamOutcomeCancelled
 	// streamOutcomeFinished ends the stream with a response.
 	streamOutcomeFinished
 )
@@ -142,7 +144,9 @@ func streamEventOutcome(protocol contract.ProtocolID, eventType string) streamOu
 			return streamOutcomeError
 		case "response.failed":
 			return streamOutcomeFailed
-		case "response.completed", "response.incomplete":
+		case "response.cancelled":
+			return streamOutcomeCancelled
+		case "response.completed", "response.done", "response.incomplete":
 			return streamOutcomeFinished
 		}
 	case contract.ProtocolAnthropicMessages:

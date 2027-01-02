@@ -5,11 +5,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/astrlink/core/contract"
@@ -17,6 +19,8 @@ import (
 	"github.com/QuantumNous/astrlink/core/internal/transport"
 	"github.com/gorilla/websocket"
 )
+
+const responsesWSCloseGrace = 500 * time.Millisecond
 
 type responsesWSTurnKey struct{}
 type responsesWSTurn struct {
@@ -27,6 +31,15 @@ type responsesWSTurn struct {
 	// routingModel is this turn's model after redirects; forward pins it on
 	// the socket together with the client model.
 	routingModel string
+	// dispatched is set immediately before writing response.create upstream so
+	// an ambiguous write or post-send failure never replays the generation.
+	dispatched atomic.Bool
+	// upstreamAttempted records whether this turn reached upstream forwarding.
+	upstreamAttempted atomic.Bool
+}
+
+func (turn *responsesWSTurn) cannotReplay() bool {
+	return turn.dispatched.Load() || turn.session.serviceID != ""
 }
 
 func responsesWSTurnFromContext(ctx context.Context) *responsesWSTurn {
@@ -40,25 +53,111 @@ func isResponsesWebSocket(request *http.Request) bool {
 type responsesWSSession struct {
 	client   *websocket.Conn
 	upstream transport.ResponsesSocket
-	// mu serializes admission and client writes, including terminal publication.
+	cancel   context.CancelFunc
+	// mu serializes admission, closing state, and client writes, including
+	// terminal publication.
 	mu            sync.Mutex
 	active        *responsesWSTurn
+	closing       bool
 	serviceID     contract.ServiceID
 	model         string
 	upstreamModel string
+	keyID         string
 	// routingModel is the redirect result pinned when the socket bound.
 	routingModel string
 }
 
+func (handler *Handler) allowResponsesWebSocketHandshake(writer http.ResponseWriter, request *http.Request) bool {
+	pinned, ok := requestedService(request)
+	if !ok {
+		handler.writeRecordedInferenceError(
+			writer,
+			request,
+			http.StatusBadRequest,
+			"invalid_request",
+			ServiceHeader+" must hold one API provider ID",
+			false,
+			nil,
+		)
+		return false
+	}
+	checker, ok := handler.resolver.(endpoint.ResponsesWebSocketChecker)
+	if !ok {
+		return true
+	}
+	available, err := checker.HasResponsesWebSocketCandidate(request.Context(), pinned)
+	if request.Context().Err() != nil {
+		return false
+	}
+	if err != nil {
+		classified, _ := classifyFromPath(request)
+		var scopeErr *endpoint.AccessTokenScopeError
+		var pinnedErr *endpoint.PinnedServiceError
+		switch {
+		case errors.As(err, &scopeErr):
+			handler.writeRecordedInferenceError(
+				writer,
+				request,
+				http.StatusForbidden,
+				"access_token_scope",
+				accessTokenScopeMessage(scopeErr, classified),
+				false,
+				nil,
+			)
+		case errors.As(err, &pinnedErr):
+			handler.writeRecordedInferenceError(
+				writer,
+				request,
+				http.StatusUnprocessableEntity,
+				"api_provider_unavailable",
+				pinnedServiceMessage(pinnedErr, classified),
+				false,
+				nil,
+			)
+		default:
+			handler.writeRecordedInferenceError(
+				writer,
+				request,
+				http.StatusServiceUnavailable,
+				"endpoint_resolver_unavailable",
+				"upstream endpoint resolution failed",
+				true,
+				nil,
+			)
+		}
+		return false
+	}
+	if !available {
+		// 426 Upgrade Required lets Responses WebSocket clients fall back
+		// immediately to HTTP POST /v1/responses without retrying upgrades.
+		writer.Header().Set("Upgrade", "HTTP/1.1")
+		handler.writeRecordedInferenceError(
+			writer,
+			request,
+			http.StatusUpgradeRequired,
+			"responses_websocket_unavailable",
+			"no enabled API provider supports native Responses WebSocket",
+			false,
+			nil,
+		)
+		return false
+	}
+	return true
+}
+
 func (handler *Handler) serveResponsesWebSocket(writer http.ResponseWriter, request *http.Request) {
 	// The normal boundary has already checked Host and the API token.
+	if !handler.allowResponsesWebSocketHandshake(writer, request) {
+		return
+	}
 	upgrader := websocket.Upgrader{HandshakeTimeout: 10 * time.Second, CheckOrigin: func(*http.Request) bool { return true }}
 	client, err := upgrader.Upgrade(writer, request, nil)
 	if err != nil {
 		return
 	}
 	ctx, cancel := context.WithCancel(request.Context())
-	session := &responsesWSSession{client: client}
+	session := &responsesWSSession{client: client, cancel: cancel}
+	session.upstream.OnClose = session.onUpstreamDead
 	limit := handler.maxRequestBodyBytes
 	if limit == 0 {
 		limit = 128 << 20
@@ -71,6 +170,12 @@ func (handler *Handler) serveResponsesWebSocket(writer http.ResponseWriter, requ
 		if err != nil {
 			return
 		}
+		session.mu.Lock()
+		if session.closing {
+			session.mu.Unlock()
+			return
+		}
+		session.mu.Unlock()
 		var envelope struct {
 			Type       string `json:"type"`
 			EventID    string `json:"event_id"`
@@ -82,6 +187,10 @@ func (handler *Handler) serveResponsesWebSocket(writer http.ResponseWriter, requ
 			continue
 		}
 		session.mu.Lock()
+		if session.closing {
+			session.mu.Unlock()
+			return
+		}
 		if envelope.Type == "response.cancel" && session.active != nil {
 			// Only forward the cancellation envelope, never arbitrary body fields.
 			select {
@@ -190,7 +299,10 @@ func (session *responsesWSSession) filterCandidates(model, routingModel string, 
 		if upstreamModel == "" {
 			upstreamModel = routingModel
 		}
-		if session.serviceID != "" && (session.serviceID != candidate.CanonicalService().ID || session.model != model || session.upstreamModel != upstreamModel) {
+		if session.serviceID != "" && (session.serviceID != candidate.CanonicalService().ID ||
+			session.model != model ||
+			session.upstreamModel != upstreamModel ||
+			(session.keyID != "" && session.keyID != candidate.KeyID)) {
 			continue
 		}
 		result = append(result, candidate)
@@ -229,6 +341,8 @@ func websocketSkip(candidate endpoint.Resolved, routingModel string) contract.Ro
 	return contract.RoutingSkipWebSocketUnsupported
 }
 func (turn *responsesWSTurn) forward(writer http.ResponseWriter, request *http.Request, target transport.Target, candidate endpoint.Resolved, upstreamModel string) error {
+	turn.upstreamAttempted.Store(true)
+	turn.session.upstream.OnDispatch = func() { turn.dispatched.Store(true) }
 	// Hash credentials instead of retaining their plaintext as connection identity.
 	headers, _ := json.Marshal(target.RequestHeaders)
 	binding := fmt.Sprintf("%s/%s/%s/%x", candidate.CanonicalService().ID, upstreamModel, target.BaseURL, sha256.Sum256(headers))
@@ -237,6 +351,7 @@ func (turn *responsesWSTurn) forward(writer http.ResponseWriter, request *http.R
 		turn.session.serviceID = candidate.CanonicalService().ID
 		turn.session.model = candidate.RequestedModel
 		turn.session.upstreamModel = upstreamModel
+		turn.session.keyID = candidate.KeyID
 		turn.session.routingModel = turn.routingModel
 		if turn.session.routingModel == "" {
 			turn.session.routingModel = candidate.RequestedModel
@@ -245,8 +360,37 @@ func (turn *responsesWSTurn) forward(writer http.ResponseWriter, request *http.R
 	return err
 }
 func (session *responsesWSSession) writeLocked(data []byte) error {
+	if session.closing {
+		return io.ErrClosedPipe
+	}
 	_ = session.client.SetWriteDeadline(time.Now().Add(30 * time.Second))
 	return session.client.WriteMessage(websocket.TextMessage, data)
+}
+func (session *responsesWSSession) closeWithFrameLocked(code int, reason string) {
+	if session.closing {
+		return
+	}
+	session.closing = true
+	if session.cancel != nil {
+		session.cancel()
+	}
+	session.upstream.Close()
+	if len(reason) > 123 {
+		reason = reason[:123]
+	}
+	_ = session.client.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	_ = session.client.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(code, reason))
+	// Give the client a short window to read the Close frame and echo it;
+	// if it does not, the read loop wakes and closes the socket anyway.
+	_ = session.client.SetReadDeadline(time.Now().Add(responsesWSCloseGrace))
+}
+func (session *responsesWSSession) onUpstreamDead() {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if session.active != nil || session.closing {
+		return
+	}
+	session.closeWithFrameLocked(websocket.CloseGoingAway, "upstream WebSocket closed")
 }
 func (session *responsesWSSession) sendError(eventID string, status int, code, message string) {
 	payload, _ := json.Marshal(map[string]any{"type": "error", "status": status, "event_id": eventID, "error": map[string]any{"type": "invalid_request_error", "code": code, "message": message}})
@@ -328,21 +472,96 @@ func (writer *responsesWSWriter) finish() {
 	defer func() { session.active = nil }()
 	if writer.terminal != nil {
 		_ = session.writeLocked(writer.terminal)
+		if session.upstream.Closed() {
+			session.closeWithFrameLocked(websocket.CloseGoingAway, "upstream WebSocket closed")
+		}
 		return
 	}
 	// Preserve local and handshake errors as Responses error events.
-	var object map[string]json.RawMessage
-	_ = json.Unmarshal(writer.buffer, &object)
-	problem := object["error"]
-	if len(problem) == 0 {
-		problem = json.RawMessage(`{"type":"server_error","code":"upstream_interrupted","message":"upstream WebSocket response ended before a terminal event"}`)
-	}
 	status := writer.status
-	if status < 400 {
-		status = 502
+	problem, code := extractResponsesWSError(writer.buffer)
+	if status < http.StatusBadRequest {
+		status = http.StatusBadGateway
+	}
+	if len(problem) == 0 {
+		if writer.status >= http.StatusBadRequest {
+			errType := "invalid_request_error"
+			if status >= http.StatusInternalServerError {
+				errType = "server_error"
+			}
+			code = "upstream_handshake_failed"
+			problem, _ = json.Marshal(map[string]any{
+				"type":    errType,
+				"code":    code,
+				"message": fmt.Sprintf("upstream rejected WebSocket handshake with HTTP %d", status),
+			})
+		} else {
+			code = "upstream_interrupted"
+			problem = json.RawMessage(`{"type":"server_error","code":"upstream_interrupted","message":"upstream WebSocket response ended before a terminal event"}`)
+		}
 	}
 	payload, _ := json.Marshal(map[string]any{"type": "error", "status": status, "event_id": writer.turn.eventID, "stream_id": writer.turn.streamID, "error": problem})
 	_ = session.writeLocked(payload)
+	if closeCode, reason, shouldClose := fatalResponsesWSError(status, code, session.upstream.Closed(), writer.turn.upstreamAttempted.Load()); shouldClose {
+		session.closeWithFrameLocked(closeCode, reason)
+	}
+}
+
+func extractResponsesWSError(body []byte) (json.RawMessage, string) {
+	var object map[string]json.RawMessage
+	if json.Unmarshal(body, &object) != nil || object == nil {
+		return nil, ""
+	}
+	raw := bytes.TrimSpace(object["error"])
+	if len(raw) == 0 || raw[0] != '{' {
+		return nil, ""
+	}
+	var fields struct {
+		Code string `json:"code"`
+	}
+	if json.Unmarshal(raw, &fields) != nil {
+		return nil, ""
+	}
+	return raw, fields.Code
+}
+
+func fatalResponsesWSError(status int, code string, upstreamClosed, upstreamAttempted bool) (int, string, bool) {
+	if upstreamClosed {
+		if code == "" {
+			code = "upstream_interrupted"
+		}
+		return websocket.CloseInternalServerErr, code, true
+	}
+	switch code {
+	case "responses_websocket_unavailable",
+		"invalid_access_token",
+		"access_token_scope",
+		"token_query_forbidden",
+		"host_forbidden",
+		"api_provider_unavailable",
+		"response_affinity_unavailable":
+		return websocket.ClosePolicyViolation, code, true
+	case "upstream_interrupted",
+		"upstream_websocket_closed",
+		"upstream_binding_changed",
+		"upstream_timeout",
+		"upstream_unavailable",
+		"upstream_handshake_failed":
+		return websocket.CloseInternalServerErr, code, true
+	}
+	if upstreamAttempted && status >= http.StatusBadRequest {
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			if code == "" {
+				code = "upstream_unauthorized"
+			}
+			return websocket.ClosePolicyViolation, code, true
+		}
+		if code == "" {
+			code = "upstream_handshake_failed"
+		}
+		return websocket.CloseInternalServerErr, code, true
+	}
+	return 0, "", false
 }
 
 func responsesWSCancel(streamID, responseID string) []byte {

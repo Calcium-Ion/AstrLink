@@ -1133,9 +1133,10 @@ func (handler *Handler) executeCandidatesWithTest(
 		var responseErr *transport.ResponseError
 		bufferedResponseFailure := errors.As(forwardErr, &responseErr) &&
 			!downstream.Committed()
-		if turn := responsesWSTurnFromContext(request.Context()); turn != nil && turn.session.upstream.Connected() {
-			// A sent WebSocket turn cannot be replayed, even when restoration
-			// buffered all output or the response-start deadline expired.
+		if turn := responsesWSTurnFromContext(request.Context()); turn != nil && turn.cannotReplay() {
+			// A sent WebSocket turn or already-bound socket cannot be replayed,
+			// even when restoration buffered all output, the response-start
+			// deadline expired, or the upstream connection already closed.
 			preResponseFailure = false
 			bufferedResponseFailure = false
 		}
@@ -1157,12 +1158,42 @@ func (handler *Handler) executeCandidatesWithTest(
 			return
 		}
 		if responseErr != nil && !bufferedResponseFailure {
+			status := http.StatusBadGateway
+			code := "upstream_interrupted"
+			message := "upstream WebSocket response ended before a terminal event"
+			recordCode := "upstream_stream_interrupted"
+			recordMessage := interruptedStreamMessage(forwardErr)
+			retryable := true
+			switch {
+			case timedOut || isUpstreamTimeout(forwardErr):
+				status = http.StatusGatewayTimeout
+				code = "upstream_timeout"
+				message = "upstream timed out before sending a WebSocket event"
+				recordCode = code
+				recordMessage = message
+			case errors.Is(forwardErr, transport.ErrResponsesSocketClosed):
+				status = http.StatusBadGateway
+				code = "upstream_websocket_closed"
+				message = "upstream WebSocket connection is already closed"
+				recordCode = code
+				recordMessage = message
+			case errors.Is(forwardErr, transport.ErrResponsesBindingChanged):
+				status = http.StatusConflict
+				code = "upstream_binding_changed"
+				message = "upstream WebSocket binding changed; reconnect to use a different provider or credential"
+				recordCode = code
+				recordMessage = message
+				retryable = false
+			}
+			if responsesWSTurnFromContext(request.Context()) != nil {
+				writeInferenceError(downstream, status, code, message, retryable, nil)
+			}
 			if session := recordSessionFromContext(request.Context()); session != nil {
 				session.noteServed(candidate, plan)
 				session.noteFailed(errorSummaryFromInference(
-					"upstream_stream_interrupted",
-					interruptedStreamMessage(forwardErr),
-					true,
+					recordCode,
+					recordMessage,
+					retryable,
 				))
 			}
 			return

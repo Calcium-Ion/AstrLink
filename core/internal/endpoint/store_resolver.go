@@ -215,6 +215,71 @@ func KeepFirstServiceCandidates(candidates []Resolved) []Resolved {
 	return candidates[:end]
 }
 
+// HasResponsesWebSocketCandidate reports whether at least one schedulable
+// provider visible to ctx (and matching pinned, when non-empty) can serve at
+// least one model over native Responses WebSocket. It is read-only: it never
+// selects credentials, advances key-pool rotation, or dials upstream.
+func (resolver *StoreResolver) HasResponsesWebSocketCandidate(ctx context.Context, pinned contract.ServiceID) (bool, error) {
+	if resolver == nil || resolver.reader == nil {
+		return false, ErrUnavailable
+	}
+	scope := AccessTokenServicesFrom(ctx)
+	if pinned != "" && !scope.Allows(pinned) {
+		return false, &AccessTokenScopeError{Service: pinned}
+	}
+	services, ranking, err := resolver.readServices(ctx, "", pinned, nil)
+	if err != nil {
+		return false, err
+	}
+	if pinned != "" {
+		services, ranking = onlyService(services, ranking, pinned)
+	}
+	services, _ = limitToAccessTokenScope(services, ranking, scope)
+	if len(services) == 0 {
+		if pinned != "" {
+			return false, resolver.pinnedServiceError(ctx, pinned, ranking)
+		}
+		return false, nil
+	}
+	for _, service := range services {
+		if serviceSupportsNativeResponsesWebSocket(service) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func serviceSupportsNativeResponsesWebSocket(service contract.Service) bool {
+	if !service.Enabled || !service.ResponsesWebSocket() || len(service.Models) == 0 {
+		return false
+	}
+	hasNative, hasAny := false, false
+	for _, capability := range service.Capabilities {
+		if capability.Protocol != contract.ProtocolOpenAIResponses || !capability.Streaming || capability.ConvertTo != "" {
+			continue
+		}
+		hasAny = true
+		if capability.Mode == contract.CapabilityModeNative {
+			hasNative = true
+			break
+		}
+	}
+	if !hasAny {
+		return false
+	}
+	for _, model := range service.Models {
+		switch format := service.ModelProtocol(model); format {
+		case "":
+			return true
+		case contract.ProtocolOpenAIResponses:
+			if hasNative {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // ResolveService returns an enabled HTTP service without consulting
 // capabilities or rate-limit cooldowns; the caller owns the single attempt.
 func (resolver *StoreResolver) ResolveService(ctx context.Context, id contract.ServiceID) (Resolved, error) {
@@ -728,9 +793,10 @@ func (resolver *StoreResolver) now() time.Time {
 }
 
 var (
-	_ Resolver            = (*StoreResolver)(nil)
-	_ CandidateResolver   = (*StoreResolver)(nil)
-	_ RankingResolver     = (*StoreResolver)(nil)
-	_ RateLimitController = (*StoreResolver)(nil)
-	_ KeyPoolController   = (*StoreResolver)(nil)
+	_ Resolver                  = (*StoreResolver)(nil)
+	_ CandidateResolver         = (*StoreResolver)(nil)
+	_ RankingResolver           = (*StoreResolver)(nil)
+	_ ResponsesWebSocketChecker = (*StoreResolver)(nil)
+	_ RateLimitController       = (*StoreResolver)(nil)
+	_ KeyPoolController         = (*StoreResolver)(nil)
 )

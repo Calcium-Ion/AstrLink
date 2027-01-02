@@ -231,6 +231,13 @@ type RankingResolver interface {
 	ResolveRankedCandidates(context.Context, ResolveRequest) ([]Resolved, []RankedService, error)
 }
 
+// ResponsesWebSocketChecker reports whether at least one schedulable provider
+// visible to the request can serve native Responses WebSocket. Implementations
+// must stay read-only and never advance key rotation or dial upstream.
+type ResponsesWebSocketChecker interface {
+	HasResponsesWebSocketCandidate(ctx context.Context, pinned contract.ServiceID) (bool, error)
+}
+
 // UnavailableResolver is the fail-closed fallback for composition without a
 // persistent Endpoint reader.
 type UnavailableResolver struct{}

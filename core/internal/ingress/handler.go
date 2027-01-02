@@ -601,7 +601,9 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		session.channelBinding = handler.prepareChannelBinding(session, routingSettings, routingSettingsLoaded)
 	}
 	preferredKeyID := ""
-	if classified.PreviousResponseID != "" {
+	if turn := responsesWSTurnFromContext(request.Context()); turn != nil && turn.session.keyID != "" {
+		preferredKeyID = turn.session.keyID
+	} else if classified.PreviousResponseID != "" {
 		if affinity, found, _ := handler.lookupResponseAffinity(request.Context(), classified); found {
 			preferredKeyID = affinity.KeyID
 		}
