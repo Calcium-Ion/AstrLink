@@ -421,7 +421,7 @@ func TestRelayMailboxStarAndMesh(t *testing.T) {
 		}
 	}
 	routes := &network{
-		Service: b.s, tunnel: cfg.Tunnel, box: cfg.Box,
+		Service: b.s, manager: b.s.net.manager, tunnel: cfg.Tunnel, box: cfg.Box,
 		bindings: []transport.Binding{
 			{Route: transport.LAN, Prefix: netip.MustParsePrefix("192.168.2.1/24")},
 			{Route: transport.Tailscale, Prefix: netip.MustParsePrefix("100.64.0.1/32")},

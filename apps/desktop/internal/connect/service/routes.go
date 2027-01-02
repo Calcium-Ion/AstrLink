@@ -361,20 +361,27 @@ func (n *network) register(ctx context.Context, t routeTokens) error {
 	return ctx.Err()
 }
 
-func (n *network) directAddrs() []string {
-	listeners := n.currentListeners()
-	// Leave space for Tailscale even on hosts with many virtual LAN NICs.
-	slices.SortStableFunc(listeners, func(a, b *transport.Listener) int {
-		if a.Binding.Route == b.Binding.Route {
+// Keep Tailscale and private IPv4 LAN listeners ahead of virtual IPv6
+// interfaces when the status frame cannot advertise every listener.
+func advertisedListeners(listeners []*transport.Listener) []*transport.Listener {
+	priority := func(l *transport.Listener) int {
+		if l.Binding.Route == transport.Tailscale {
 			return 0
 		}
-		if a.Binding.Route == transport.Tailscale {
-			return -1
+		if l.Binding.Prefix.Addr().Is4() {
+			return 1
 		}
-		return 1
+		return 2
+	}
+	slices.SortStableFunc(listeners, func(a, b *transport.Listener) int {
+		return priority(a) - priority(b)
 	})
+	return listeners[:min(len(listeners), connect.MaxDirectAddrs)]
+}
+
+func (n *network) directAddrs() []string {
 	var addrs []string
-	for _, l := range listeners[:min(len(listeners), connect.MaxDirectAddrs)] {
+	for _, l := range advertisedListeners(n.currentListeners()) {
 		addrs = append(addrs, l.Address().String())
 	}
 	return addrs
@@ -382,21 +389,30 @@ func (n *network) directAddrs() []string {
 
 // Persist only destinations reachable under the local interface grants.
 // A newly advertised listener wins space over stale ports at the route cap.
-func (n *network) learnDirect(ctx context.Context, id string, addrs []string) {
-	if len(addrs) == 0 || len(addrs) > connect.MaxDirectAddrs {
+func (n *network) learnDirect(ctx context.Context, session *crypto.Session, addrs []string) {
+	if len(addrs) > connect.MaxDirectAddrs {
 		return
 	}
-	bindings := n.currentBindings()
+	id := session.Peer.DeviceID
+	n.mu.Lock()
 	var learned []netip.AddrPort
 	for _, raw := range addrs {
 		addr, err := netip.ParseAddrPort(raw)
 		if err != nil || slices.Contains(learned, addr) {
 			continue
 		}
-		if slices.ContainsFunc(bindings, func(b transport.Binding) bool { return b.Allows(addr) }) {
+		if slices.ContainsFunc(n.bindings, func(b transport.Binding) bool { return b.Allows(addr) }) {
 			learned = append(learned, addr)
 		}
 	}
+	// Only this stream owns the advertised listeners. Removing the stream
+	// also removes the claim, even if its saved routes survive a restart.
+	if active := n.manager.Active(id); active != nil && active.Session == session {
+		if st := n.streams[active]; st != nil {
+			st.peerAddrs = slices.Clone(learned)
+		}
+	}
+	n.mu.Unlock()
 	if len(learned) == 0 {
 		return
 	}
@@ -406,6 +422,7 @@ func (n *network) learnDirect(ctx context.Context, id string, addrs []string) {
 	if err != nil {
 		return
 	}
+	advertised := learned
 	fresh := slices.ContainsFunc(learned, func(a netip.AddrPort) bool { return !slices.Contains(p.Routes, a) })
 	for _, addr := range p.Routes {
 		if len(learned) >= store.MaxPeerRoutes {
@@ -420,6 +437,8 @@ func (n *network) learnDirect(ctx context.Context, id string, addrs []string) {
 			return
 		}
 	}
+	// Retained old ports have no new evidence of ownership.
+	n.confirmAddresses(id, advertised...)
 	n.quickUpgrade(id, fresh)
 }
 
@@ -485,6 +504,103 @@ func (n *network) idleRelay(state store.State, id string) bool {
 	return err == nil && peerErr == nil && (me.Role == connect.Primary || peer.Role == connect.Primary)
 }
 
+type wrongPeerKey struct {
+	addr netip.AddrPort
+	peer string
+}
+
+const (
+	maxWrongPeers = 256
+	wrongPeerTTL  = 10 * time.Minute
+)
+
+func (n *network) recordWrongPeer(epoch uint64, key wrongPeerKey) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if epoch != n.wrongPeerEpoch {
+		return
+	}
+	if n.wrongPeers == nil {
+		n.wrongPeers = make(map[wrongPeerKey]time.Time)
+	}
+	now := n.cfg.Clock.Now()
+	var oldest wrongPeerKey
+	var firstExpiry time.Time
+	for k, expiry := range n.wrongPeers {
+		if !expiry.After(now) {
+			delete(n.wrongPeers, k)
+		} else if firstExpiry.IsZero() || expiry.Before(firstExpiry) {
+			oldest, firstExpiry = k, expiry
+		}
+	}
+	if _, exists := n.wrongPeers[key]; !exists && len(n.wrongPeers) >= maxWrongPeers {
+		delete(n.wrongPeers, oldest)
+	}
+	n.wrongPeers[key] = now.Add(wrongPeerTTL)
+}
+
+func (n *network) confirmAddresses(id string, addrs ...netip.AddrPort) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	// Invalidate pending callbacks even when the first mismatch has not
+	// reached us yet.
+	n.wrongPeerEpoch++
+	for _, a := range addrs {
+		delete(n.wrongPeers, wrongPeerKey{a, id})
+	}
+}
+
+func directRemote(s *transport.Session) netip.AddrPort {
+	if s != nil && s.Route != transport.Relay {
+		if remote, ok := s.RemoteAddr().(*net.TCPAddr); ok {
+			a := remote.AddrPort()
+			return netip.AddrPortFrom(a.Addr().Unmap(), a.Port())
+		}
+	}
+	return netip.AddrPort{}
+}
+
+func (n *network) candidateAddrs(m group.GroupManifest, id string, routes []netip.AddrPort) ([]netip.AddrPort, uint64) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	now := n.cfg.Clock.Now()
+	blocked := func(a netip.AddrPort) bool { return now.Before(n.wrongPeers[wrongPeerKey{a, id}]) }
+	routes = slices.DeleteFunc(routes, blocked)
+	if len(n.known) == 0 || len(routes) == transport.MaxCandidates {
+		return routes, n.wrongPeerEpoch
+	}
+	// Saved routes are dial hints for their own peer. An offline member
+	// cannot reserve an address that DHCP may have reassigned.
+	owned := make(map[netip.AddrPort]bool)
+	for _, member := range m.Members {
+		other := member.DeviceID
+		if other == id || other == n.localID {
+			continue
+		}
+		active := n.manager.Active(other)
+		if active == nil || active.KeyGen != m.KeyGen {
+			continue
+		}
+		if a := directRemote(active); a.IsValid() {
+			owned[a] = true
+		}
+		if st := n.streams[active]; st != nil {
+			for _, a := range st.peerAddrs {
+				owned[a] = true
+			}
+		}
+	}
+	for a, expiry := range n.known {
+		if expiry.After(now) && !owned[a] && !blocked(a) && !slices.Contains(routes, a) {
+			routes = append(routes, a)
+			if len(routes) == transport.MaxCandidates {
+				break
+			}
+		}
+	}
+	return routes, n.wrongPeerEpoch
+}
+
 func (n *network) candidates(ctx context.Context, state store.State, id string, onDemand bool) ([]transport.Candidate, error) {
 	defer state.GroupKeys.Clear()
 	if id == state.Device.Identity.DeviceID() {
@@ -497,17 +613,11 @@ func (n *network) candidates(ctx context.Context, state store.State, id string, 
 	if err != nil || transport.ValidateCandidates(p.Routes) != nil {
 		return nil, connect.NotAllowed
 	}
-	routes := p.Routes
-	n.mu.Lock()
-	for a, expiry := range n.known {
-		if len(routes) < transport.MaxCandidates && expiry.After(n.cfg.Clock.Now()) && !slices.Contains(routes, a) {
-			routes = append(routes, a)
-		}
-	}
-	n.mu.Unlock()
+	routes, epoch := n.candidateAddrs(state.Manifest, id, p.Routes)
 	var out []transport.Candidate
 	for _, a := range routes {
 		if c, ok := n.direct(a); ok {
+			c.OnWrongPeer = func() { n.recordWrongPeer(epoch, wrongPeerKey{a, id}) }
 			out = append(out, c)
 		}
 	}
@@ -760,18 +870,19 @@ func (n *network) probeDirect(ctx context.Context, state store.State, id string)
 	if old == nil || old.KeyGen != state.Manifest.KeyGen || old.MigrationOnly || old.Route == transport.LAN || !old.Outbound && old.Route != transport.Relay || len(n.currentBindings()) == 0 {
 		return nil, false
 	}
-	n.Service.mu.RLock()
-	pref := transport.Route(n.peers[id].PreferredRoute)
-	n.Service.mu.RUnlock()
-	if old.Route == pref {
-		return nil, false
-	}
 	unlock, err := n.lockCall(ctx, id)
 	if err != nil {
 		return nil, false
 	}
 	defer unlock()
-	if ctx.Err() != nil || n.deliveringRekey.Load() || n.manager.Active(id) != old {
+	current := func() bool {
+		return ctx.Err() == nil && !n.deliveringRekey.Load() && n.manager.Active(id) == old
+	}
+	// Avoid loading candidates when no direct upgrade is wanted.
+	n.Service.mu.RLock()
+	pref := transport.Route(n.peers[id].PreferredRoute)
+	n.Service.mu.RUnlock()
+	if !current() || pref == old.Route || pref == transport.Relay {
 		return nil, false
 	}
 	// Race each route's addresses in parallel. Even if LAN times out,
@@ -784,15 +895,34 @@ func (n *network) probeDirect(ctx context.Context, state store.State, id string)
 				candidates = append(candidates, c)
 			}
 		}
-		if !n.manager.ProbeRoute(ctx, id, candidates) {
+		if len(candidates) == 0 {
+			continue
+		}
+		// Check the candidate before dialing and again after authentication.
+		// Keep the preference locked through the swap, never through the dial.
+		lockPromotion := func() func() {
+			n.Service.mu.RLock()
+			pref := transport.Route(n.peers[id].PreferredRoute)
+			if !current() || pref.Valid() && pref != route {
+				n.Service.mu.RUnlock()
+				return nil
+			}
+			return n.Service.mu.RUnlock
+		}
+		release := lockPromotion()
+		if release == nil {
+			continue
+		}
+		release()
+		if !n.manager.ProbeRouteIf(ctx, id, candidates, lockPromotion) {
 			continue
 		}
 		s := n.manager.Active(id)
 		if s == nil || !s.Outbound || s.Route != route {
 			return nil, true
 		}
-		// Promotion closes the old relay and cancels its quick-probe context.
-		// The new session belongs to the network, independent of that relay.
+		// Promotion closes the old stream and cancels its quick-probe context.
+		// The new session belongs to the network, independent of that stream.
 		status, cancel := context.WithTimeout(n.ctx, statusTimeout)
 		v, err := n.callPeerLocked(status, id, s, connect.StatusGet, connect.StatusGetRequest{})
 		cancel()
@@ -812,7 +942,10 @@ func (n *network) probeDirect(ctx context.Context, state store.State, id string)
 // still requires three successes spanning the full stability window.
 func (n *network) quickUpgrade(id string, fresh bool) {
 	old := n.manager.Active(id)
-	if old == nil || old.Route != transport.Relay || old.MigrationOnly || n.ctx.Err() != nil {
+	if old == nil || old.MigrationOnly || n.ctx.Err() != nil {
+		return
+	}
+	if old.Route != transport.Relay && !(old.Route == transport.Tailscale && old.Outbound && fresh) {
 		return
 	}
 	n.mu.Lock()
@@ -960,7 +1093,10 @@ func (n *network) refreshInterfaces() {
 		n.listeners = kept
 		n.bindings = bounds
 		clear(n.known)
+		clear(n.wrongPeers)
+		n.wrongPeerEpoch++
 		for _, st := range n.streams {
+			st.peerAddrs = nil
 			st.probed = false
 		}
 		n.mu.Unlock()

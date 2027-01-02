@@ -8,14 +8,25 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
+	"io"
 	"math/big"
 	"net"
+	"runtime"
+	"syscall"
 	"time"
 
 	"github.com/QuantumNous/astrlink/contracts/connect"
 )
 
 const ExporterLabel = "EXPORTER-astrlink-connect-v1"
+
+var (
+	// ErrWrongPeer is a routing hint only. The response authenticates no device.
+	ErrWrongPeer = errors.New("connect peer identity mismatch")
+	// ErrPeerAborted means a current group key holder disconnected before hello.
+	ErrPeerAborted = errors.New("connect peer aborted after group knock")
+)
 
 func transportConfig() *tls.Config {
 	return &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13,
@@ -85,23 +96,37 @@ func (s *Session) sendHello(d Device, side string) error {
 	return connect.WriteJSON(s, connect.MaxControlFrame, h)
 }
 
-func (s *Session) readHello(side string) error {
+// ReadFrame reads the length and payload separately. An EOF at the start
+// of the payload is still a truncated hello, so count across both reads.
+type helloReader struct {
+	io.Reader
+	n int
+}
+
+func (r *helloReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	r.n += n
+	return n, err
+}
+
+func (s *Session) readHello(side string) (int, error) {
+	r := helloReader{Reader: s}
 	var h hello
-	if err := connect.ReadJSON(s, connect.MaxControlFrame, &h); err != nil {
-		return err
+	if err := connect.ReadJSON(&r, connect.MaxControlFrame, &h); err != nil {
+		return r.n, err
 	}
 	if err := h.Device.Validate(); err != nil {
-		return err
+		return r.n, err
 	}
 	body, err := connect.CanonicalJSON(h.Device)
 	if err != nil {
-		return connect.InvalidFrame
+		return r.n, connect.InvalidFrame
 	}
 	if err := h.Device.Identity.Verify(side, append(s.Binding[:], body...), h.Signature); err != nil {
-		return err
+		return r.n, err
 	}
 	s.Peer = h.Device
-	return nil
+	return r.n, nil
 }
 
 // Accept is only for ephemeral pairing streams. Established listeners use
@@ -145,6 +170,14 @@ func (k *MigrationKnock) proof(binding [32]byte, side string) []byte {
 	h.Write([]byte("astrlink/connect-group-knock/v1/" + side))
 	h.Write(binding[:])
 	return h.Sum(nil)
+}
+
+func peerClosed(err error) bool {
+	// Winsock reports syscall.WSAECONNRESET, distinct from ECONNRESET.
+	const wsaConnReset syscall.Errno = 10054
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, net.ErrClosed) || errors.Is(err, syscall.ECONNRESET) ||
+		runtime.GOOS == "windows" && errors.Is(err, wsaConnReset)
 }
 
 func accept(ctx context.Context, raw net.Conn, local Device, admit func(PublicDevice) error, key *GroupSyncKey, previous []MigrationKnock) (*Session, error) {
@@ -198,7 +231,12 @@ func accept(ctx context.Context, raw net.Conn, local Device, admit func(PublicDe
 		} else if err := s.sendHello(local, "tls-server"); err != nil {
 			return err
 		}
-		if err := s.readHello("tls-client/" + local.Identity.DeviceID()); err != nil {
+		if n, err := s.readHello("tls-client/" + local.Identity.DeviceID()); err != nil {
+			// A wrong destination or a losing probe may close after our reply.
+			// Only a current-key knock qualifies, never a retired key or a bad hello.
+			if key != nil && !s.MigrationOnly && ctx.Err() == nil && n == 0 && peerClosed(err) {
+				return ErrPeerAborted
+			}
 			return err
 		}
 		if err := admit(s.Peer); err != nil {
@@ -245,16 +283,19 @@ func dial(ctx context.Context, raw net.Conn, local Device, pin string, key *Grou
 			}
 			response, err := connect.ReadFrame(s, connect.MaxControlFrame)
 			defer clear(response)
+			if err != nil || len(response) != sha256.Size {
+				return connect.NotAllowed
+			}
 			expected := current.proof(s.Binding, "server/"+pin)
 			defer clear(expected)
-			if err != nil || !hmac.Equal(response, expected) {
-				return connect.NotAllowed
+			if !hmac.Equal(response, expected) {
+				return ErrWrongPeer
 			}
 			if err := s.sendHello(local, "tls-client/"+pin); err != nil {
 				return err
 			}
 		}
-		if err := s.readHello("tls-server"); err != nil {
+		if _, err := s.readHello("tls-server"); err != nil {
 			return err
 		}
 		if s.Peer.DeviceID != pin {

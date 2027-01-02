@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"net/netip"
 	"sync"
 	"time"
 
@@ -25,6 +26,7 @@ type stream struct {
 	stopKeepAlive context.CancelFunc
 	statusTier    statusTier // serialized by the per-peer outbound call lock
 	// Protected by n.mu. Work and negotiation belong to this epoch.
+	peerAddrs                    []netip.AddrPort
 	stopProbes                   context.CancelFunc
 	probed                       bool
 	sendingStatus, statusPending bool
@@ -114,6 +116,7 @@ func (st *stream) read() {
 		n.invalidateInputs(s)
 		n.mu.Lock()
 		delete(n.streams, s)
+		st.peerAddrs = nil
 		if st.stopProbes != nil {
 			st.stopProbes()
 		}

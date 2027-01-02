@@ -131,6 +131,24 @@ func legacyStatusPeer(ctx context.Context, n *network, raw net.Conn, tier status
 	return nil
 }
 
+func TestDirectAddressPriorityAtCap(t *testing.T) {
+	var listeners []*transport.Listener
+	for _, raw := range []string{
+		"fc03::1/64", "fd00::2/64", "fd07::3/64", "fd00::4/64",
+		"fd00::5/64", "fd00::6/64", "fd00::7/64", "192.168.7.1/24",
+		"10.7.0.1/24", "100.99.0.1/32",
+	} {
+		prefix := netip.MustParsePrefix(raw)
+		route, err := transport.Classify(prefix.Addr())
+		must(t, err)
+		listeners = append(listeners, &transport.Listener{Binding: transport.Binding{Route: route, Prefix: prefix}})
+	}
+	want := append([]*transport.Listener{listeners[9], listeners[7], listeners[8]}, listeners[:5]...)
+	if got := advertisedListeners(listeners); len(got) != connect.MaxDirectAddrs || !slices.Equal(got, want) {
+		t.Fatal("listener cap lost Tailscale, IPv4 LAN or stable order")
+	}
+}
+
 func TestStatusRoutePolicyAndConsent(t *testing.T) {
 	a, b := joined(t, Config{AllowedLAN: []netip.Addr{testLAN(t)}, Clock: isolatedClock()}, connect.Follower)
 	ctx := t.Context()
@@ -163,7 +181,7 @@ func TestStatusRoutePolicyAndConsent(t *testing.T) {
 		prior = append(prior, netip.AddrPortFrom(netip.MustParseAddr("192.168.7.4"), uint16(2000+i)))
 	}
 	must(t, n.host.UpdatePeerRoutes(ctx, b.id, prior, time.Time{}))
-	routes.learnDirect(ctx, b.id, []string{"192.168.7.8:2345", "100.99.0.2:5555", "[fd7a:115c:a1e0::2]:8000", "192.168.8.9:4321", "100.100.100.200:1234", "192.168.7.8:2345", "192.168.7.9:80", "invalid"})
+	routes.learnDirect(ctx, auth, []string{"192.168.7.8:2345", "100.99.0.2:5555", "[fd7a:115c:a1e0::2]:8000", "192.168.8.9:4321", "100.100.100.200:1234", "192.168.7.8:2345", "192.168.7.9:80", "invalid"})
 	p, err := n.host.Peer(ctx, b.id)
 	must(t, err)
 	want := []netip.AddrPort{netip.MustParseAddrPort("192.168.7.8:2345"), netip.MustParseAddrPort("100.99.0.2:5555"), netip.MustParseAddrPort("[fd7a:115c:a1e0::2]:8000")}
@@ -300,6 +318,15 @@ func TestRelayHotToggle(t *testing.T) {
 }
 
 func TestRelayLearnsAndUpgradesDirect(t *testing.T) {
+	testStatusUpgrade(t, transport.Relay)
+}
+
+func TestTailscaleLearnsAndUpgradesLAN(t *testing.T) {
+	testStatusUpgrade(t, transport.Tailscale)
+}
+
+func testStatusUpgrade(t *testing.T, route transport.Route) {
+	t.Helper()
 	cfg := offlineRelayConfig(t, new(memoryBox))
 	cfg.AllowedLAN = []netip.Addr{testLAN(t)}
 	var seconds atomic.Int64
@@ -324,11 +351,32 @@ func TestRelayLearnsAndUpgradesDirect(t *testing.T) {
 		}
 	}
 	a, b := joined(t, cfg, connect.Follower)
-	a.enable(t, "relay")
-	b.enable(t, "relay")
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
-	linkRoute(t, ctx, a, b, transport.Relay)
+	workers := 2
+	if route == transport.Relay {
+		a.enable(t, "relay")
+		b.enable(t, "relay")
+		linkRoute(t, ctx, a, b, route)
+	} else {
+		workers = 1 // Only the outbound Tailscale stream may initiate an upgrade.
+		_, err := b.UpdateSettings(ctx, ConnectSettingsPatch{LAN: new(false)})
+		must(t, err)
+		linkRoute(t, ctx, a, b, route)
+		n := a.s.net
+		n.quickUpgrade(b.id, false)
+		old := n.manager.Active(b.id)
+		n.mu.Lock()
+		probed := n.streams[old].probed
+		n.mu.Unlock()
+		if probed {
+			t.Fatal("Tailscale started a burst without a fresh address")
+		}
+		_, err = b.UpdateSettings(ctx, ConnectSettingsPatch{LAN: new(true)})
+		must(t, err)
+		_, err = n.callPeer(ctx, b.id, old, connect.StatusGet, connect.StatusGetRequest{})
+		must(t, err)
+	}
 	for _, pair := range [][2]*device{{a, b}, {b, a}} {
 		p, err := pair[0].s.host.Peer(ctx, pair[1].id)
 		must(t, err)
@@ -338,7 +386,7 @@ func TestRelayLearnsAndUpgradesDirect(t *testing.T) {
 	}
 	for range 2 {
 		var steps []chan struct{}
-		for range 2 {
+		for range workers {
 			select {
 			case step := <-waiting:
 				steps = append(steps, step)
@@ -346,10 +394,10 @@ func TestRelayLearnsAndUpgradesDirect(t *testing.T) {
 				t.Fatal("missing prompt probe")
 			}
 		}
-		if s := a.s.net.manager.Active(b.id); s == nil || s.Route != transport.Relay {
+		if s := a.s.net.manager.Active(b.id); s == nil || s.Route != route {
 			t.Fatal("upgrade before stable window")
 		}
-		seconds.Add(15)
+		seconds.Add(int64(transport.StableWindow / 2 / time.Second))
 		for _, step := range steps {
 			close(step)
 		}
@@ -571,6 +619,142 @@ func TestDirectHandshakeCannotOutliveListener(t *testing.T) {
 		if active := n.manager.Active(a.id); active != relay || !relay.Healthy() {
 			t.Fatal("stale handshake displaced the healthy relay")
 		}
+	}
+}
+
+func TestPreferenceChangeDuringLANProbe(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		prefer     transport.Route
+		quick      bool
+		beforeDrop bool
+	}{
+		{"quick", transport.Tailscale, true, false},
+		{"periodic", transport.Tailscale, false, false},
+		{"periodic relay", transport.Relay, false, false},
+		{"periodic relay before drop", transport.Relay, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			ip := testLAN(t)
+			var elapsed atomic.Int64
+			var hold atomic.Bool
+			var scans atomic.Int32
+			entered, release := make(chan struct{}), make(chan struct{})
+			// Pause in the dialer's interface check, after ProbeRoute has
+			// accepted the third attempt but before authentication completes.
+			cfg := Config{AllowedLAN: []netip.Addr{ip}, Interfaces: func() ([]transport.Interface, error) {
+				scans.Add(1)
+				if hold.CompareAndSwap(true, false) {
+					close(entered)
+					select {
+					case <-release:
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+				}
+				return []transport.Interface{{NIC: net.Interface{Index: 1, Name: "lan", Flags: net.FlagUp},
+					Prefixes: []netip.Prefix{netip.PrefixFrom(ip, 24)}}}, nil
+			}}
+			waiting, next := make(chan context.Context, 1), make(chan struct{})
+			cfg.Clock.Now = func() time.Time { return time.Unix(1700000000+elapsed.Load(), 0) }
+			cfg.Clock.Wait = func(ctx context.Context, d time.Duration) error {
+				if d != transport.StableWindow/2 {
+					return isolatedClock().Wait(ctx, d)
+				}
+				select {
+				case waiting <- ctx:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-next:
+					return nil
+				}
+			}
+			a, b := joined(t, cfg, connect.Follower)
+			linkRoute(t, ctx, a, b, transport.Tailscale)
+			n := a.s.net
+			tail := n.manager.Active(b.id)
+			var burst context.Context
+			select {
+			case burst = <-waiting: // First successful probe.
+			case <-ctx.Done():
+				t.Fatal("quick probe did not start")
+			}
+			state := checkpoint(t, a)
+			defer state.GroupKeys.Clear()
+			elapsed.Store(15)
+			if _, promoted := n.probeDirect(ctx, state, b.id); promoted {
+				t.Fatal("early promotion")
+			}
+			elapsed.Store(30)
+			hold.Store(true)
+			done := make(chan bool, 1)
+			if tc.quick {
+				close(next)
+			} else {
+				n.run(func() {
+					_, promoted := n.probeDirect(ctx, state, b.id)
+					done <- promoted
+				})
+			}
+			select {
+			case <-entered:
+			case promoted := <-done:
+				t.Fatal("probe ended before dialing", promoted)
+			case <-ctx.Done():
+				t.Fatal("third LAN probe did not start")
+			}
+			if tc.beforeDrop {
+				// Reproduce the window between publishing the preference and
+				// dropping the old stream. A changed epoch would mask a bad guard.
+				n.Service.mu.Lock()
+				p := n.peers[b.id]
+				p.PreferredRoute = string(tc.prefer)
+				n.peers[b.id] = p
+				n.Service.mu.Unlock()
+			} else {
+				_, err := a.SetDeviceRoutePreference(ctx, b.id, string(tc.prefer))
+				must(t, err)
+				if burst.Err() == nil {
+					t.Fatal("preference change left the quick probe running")
+				}
+				if tc.prefer == transport.Relay && tail.Healthy() {
+					t.Fatal("selecting relay left Tailscale active")
+				}
+			}
+			close(release)
+			if !tc.quick {
+				select {
+				case promoted := <-done:
+					if promoted {
+						t.Fatal("periodic probe ignored the new preference")
+					}
+				case <-ctx.Done():
+					t.Fatal("periodic probe did not finish")
+				}
+			}
+			if tc.beforeDrop {
+				before := scans.Load()
+				if _, promoted := n.probeDirect(ctx, state, b.id); promoted || scans.Load() != before {
+					t.Fatal("probed LAN with an explicit relay preference")
+				}
+			} else if tc.prefer == transport.Relay {
+				// After the old stream is dropped, the wake worker may start a
+				// separate fallback dial. Only the probe's result matters here.
+				return
+			}
+			unlock, err := n.lockCall(ctx, b.id)
+			must(t, err)
+			defer unlock()
+			if n.manager.Active(b.id) != tail || !tail.Healthy() || tail.Route != transport.Tailscale {
+				t.Fatal("in-flight probe displaced the Tailscale stream")
+			}
+		})
 	}
 }
 

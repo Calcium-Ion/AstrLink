@@ -159,7 +159,7 @@ func (n *network) statusReply(ctx context.Context, session *crypto.Session, req 
 		n.seenRevision(id, session.KeyGen, req.SyncRevision)
 		n.notify()
 	}
-	n.learnDirect(ctx, id, req.DirectAddrs)
+	n.learnDirect(ctx, session, req.DirectAddrs)
 	reply.SessionHelloRequest, err = n.helloFrom(ctx, state)
 	if err != nil {
 		return reply, err
@@ -317,7 +317,7 @@ func (n *network) admitInbound(s *transport.Session, l *transport.Listener) bool
 func (n *network) serveOn(raw net.Conn, r transport.Route, l *transport.Listener) {
 	s, err := n.manager.Accept(n.ctx, raw, r)
 	if err != nil {
-		if n.ctx.Err() == nil {
+		if n.ctx.Err() == nil && !errors.Is(err, crypto.ErrPeerAborted) {
 			_ = n.host.Record(n.ctx, store.SessionRejected)
 			n.notify()
 		}

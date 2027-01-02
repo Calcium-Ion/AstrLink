@@ -32,8 +32,9 @@ func (r Route) AttemptTimeout() time.Duration {
 }
 
 type Candidate struct {
-	Route Route
-	Dial  func(context.Context) (net.Conn, error)
+	Route       Route
+	Dial        func(context.Context) (net.Conn, error)
+	OnWrongPeer func()
 }
 
 type Clock struct {
@@ -172,6 +173,7 @@ type peer struct {
 	active       *Session
 	last         Route
 	failed       Route
+	failedUntil  time.Time
 	cooldown     map[Route]routeCooldown
 	fallbackUsed bool
 	probes       map[Route]health
@@ -326,27 +328,31 @@ func (p *peer) endSession(now time.Time, failed bool) {
 		p.fallbackUsed = true
 	}
 	s.mu.Unlock()
+	if s.Route != Relay && healthy {
+		if now.Sub(s.establishedAt) >= ShortSessionWindow {
+			delete(p.cooldown, s.Route)
+		} else if failed {
+			p.coolDown(s.Route, now)
+		}
+	}
 	if failed {
 		p.failed = s.Route
+		p.failedUntil = now.Add(AttemptTimeout)
+		if until := p.cooldown[s.Route].until; until.After(p.failedUntil) {
+			p.failedUntil = until
+		}
 	}
-	if s.Route == Relay || !healthy {
-		return
-	}
-	if now.Sub(s.establishedAt) >= ShortSessionWindow {
-		delete(p.cooldown, s.Route)
-		return
-	}
-	if !failed {
-		return
-	}
+}
+
+func (p *peer) coolDown(r Route, now time.Time) {
 	if p.cooldown == nil {
 		p.cooldown = make(map[Route]routeCooldown)
 	}
 	backoff := [...]time.Duration{2 * time.Minute, 5 * time.Minute, 15 * time.Minute, 30 * time.Minute}
-	c := p.cooldown[s.Route]
+	c := p.cooldown[r]
 	c.streak = min(c.streak+1, len(backoff))
 	c.until = now.Add(backoff[c.streak-1])
-	p.cooldown[s.Route] = c
+	p.cooldown[r] = c
 }
 
 // ResetCooldown forgets direct failures for one peer, or all peers when
@@ -357,9 +363,8 @@ func (m *SessionManager) ResetCooldown(id string) {
 	for peerID, p := range m.peers {
 		if id == "" || id == peerID {
 			clear(p.cooldown)
-			if p.failed != Relay {
-				p.failed = ""
-			}
+			p.failed = ""
+			p.failedUntil = time.Time{}
 		}
 	}
 }
@@ -425,6 +430,7 @@ func (m *SessionManager) promote(s *Session, expected *Session) bool {
 	p.active = s
 	p.last = s.Route
 	p.failed = ""
+	p.failedUntil = time.Time{}
 	clear(p.probes)
 	m.mu.Unlock()
 	if old != nil {
@@ -453,6 +459,9 @@ func (m *SessionManager) Accept(ctx context.Context, raw net.Conn, r Route) (*Se
 	s, err := m.host.AcceptGroup(auth, raw)
 	if err != nil || auth.Err() != nil || s.MigrationOnly && r == Relay || base.Err() != nil {
 		raw.Close()
+		if errors.Is(err, crypto.ErrPeerAborted) && auth.Err() == nil && base.Err() == nil {
+			return nil, crypto.ErrPeerAborted
+		}
 		return nil, connect.NotAllowed
 	}
 	return newSession(base, s, r, false, func() {}), nil
@@ -511,6 +520,9 @@ func (m *SessionManager) authenticate(ctx context.Context, id string, c Candidat
 	if err != nil || !stop() || attempt.Err() != nil || life.Err() != nil || s.MigrationOnly && c.Route == Relay {
 		raw.Close()
 		closeLife()
+		if errors.Is(err, crypto.ErrWrongPeer) && c.OnWrongPeer != nil {
+			c.OnWrongPeer()
+		}
 		return nil, ErrOffline
 	}
 	s.KeyGen = state.Manifest.KeyGen
@@ -540,10 +552,13 @@ func (m *SessionManager) ordered(id string, candidates []Candidate, prefer Route
 	}
 	now := m.clock.Now()
 	order := func(r Route) int {
-		if r == prefer {
+		// Let another route lead the immediate fallback. If all attempts
+		// fail, the saved preference recovers when the window expires.
+		failed := r == p.failed && now.Before(p.failedUntil)
+		if r == prefer && (r == Relay || !failed) {
 			return -2
 		}
-		if r == p.failed || now.Before(p.cooldown[r].until) {
+		if failed || now.Before(p.cooldown[r].until) {
 			return 3
 		}
 		if r == p.last {
@@ -641,6 +656,13 @@ func (m *SessionManager) Probe(ctx context.Context, id string, c Candidate) bool
 }
 
 func (m *SessionManager) ProbeRoute(ctx context.Context, id string, list []Candidate) bool {
+	return m.ProbeRouteIf(ctx, id, list, nil)
+}
+
+// ProbeRouteIf lets the caller recheck route policy after dialing. The
+// guard runs outside the manager lock and either vetoes promotion (nil)
+// or returns an unlock function to keep the decision valid through the swap.
+func (m *SessionManager) ProbeRouteIf(ctx context.Context, id string, list []Candidate, lockPromotion func() func()) bool {
 	if len(list) == 0 || len(list) > MaxCandidates {
 		return false
 	}
@@ -662,8 +684,16 @@ func (m *SessionManager) ProbeRoute(ctx context.Context, id string, list []Candi
 		}
 	}
 	s := m.raceCandidates(ctx, id, list, true)
+	if s != nil && lockPromotion != nil {
+		unlock := lockPromotion()
+		if unlock == nil {
+			s.retire(true)
+			return false
+		}
+		defer unlock()
+	}
 	m.mu.Lock()
-	ready := old == p.active && p.healthy(r, s != nil, m.clock.Now())
+	ready := ctx.Err() == nil && old == p.active && p.healthy(r, s != nil, m.clock.Now())
 	m.mu.Unlock()
 	if !ready {
 		if s != nil {

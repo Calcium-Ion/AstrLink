@@ -30,6 +30,8 @@ func (n *network) resetGroup(m group.GroupManifest, replaceKey bool) {
 	if replaceKey || n.keyGen != m.KeyGen {
 		n.mu.Lock()
 		clear(n.presence)
+		clear(n.wrongPeers)
+		n.wrongPeerEpoch++
 		n.mu.Unlock()
 		n.latest = nil
 		n.export = nil

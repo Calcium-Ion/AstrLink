@@ -181,6 +181,8 @@ type network struct {
 	rotation        sync.Mutex
 	pendingMerge    *mergeDelivery // protected by rotation
 	known           map[netip.AddrPort]time.Time
+	wrongPeers      map[wrongPeerKey]time.Time
+	wrongPeerEpoch  uint64
 	calls           map[string]chan struct{}
 	streams         map[*transport.Session]*stream
 	catching        map[string]bool

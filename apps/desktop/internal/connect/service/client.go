@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"errors"
-	"net"
 	"net/netip"
 	"slices"
 	"time"
@@ -24,17 +23,16 @@ func (n *network) remember(s *transport.Session) {
 	if err != nil {
 		return
 	}
-	if s.Outbound && s.Route != transport.Relay {
-		if remote, ok := s.RemoteAddr().(*net.TCPAddr); ok {
-			a := remote.AddrPort()
-			if transport.ValidateCandidates([]netip.AddrPort{a}) == nil {
-				p.Routes = slices.DeleteFunc(p.Routes, func(v netip.AddrPort) bool { return v == a })
-				p.Routes = append([]netip.AddrPort{a}, p.Routes...)
-				p.Routes = p.Routes[:min(len(p.Routes), store.MaxPeerRoutes)]
-			}
-		}
+	a := directRemote(s)
+	direct := s.Outbound && transport.ValidateCandidates([]netip.AddrPort{a}) == nil
+	if direct {
+		p.Routes = slices.DeleteFunc(p.Routes, func(v netip.AddrPort) bool { return v == a })
+		p.Routes = append([]netip.AddrPort{a}, p.Routes...)
+		p.Routes = p.Routes[:min(len(p.Routes), store.MaxPeerRoutes)]
 	}
-	_ = n.host.UpdatePeerRoutes(n.ctx, id, p.Routes, n.cfg.Clock.Now())
+	if err := n.host.UpdatePeerRoutes(n.ctx, id, p.Routes, n.cfg.Clock.Now()); err == nil && direct {
+		n.confirmAddresses(id, a)
+	}
 }
 
 func readReply(s *transport.Session, method connect.Method) (any, error) {

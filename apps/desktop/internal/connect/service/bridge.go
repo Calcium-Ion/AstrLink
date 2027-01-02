@@ -133,11 +133,23 @@ func (b *Bridge) SetDeviceRoutePreference(ctx context.Context, deviceID, route s
 		p := n.peers[deviceID]
 		p.PreferredRoute = route
 		n.peers[deviceID] = p
-		n.Service.mu.Unlock()
+		n.mu.Lock()
+		if st := n.streams[n.manager.Active(deviceID)]; st != nil && st.stopProbes != nil {
+			st.stopProbes()
+		}
+		n.wrongPeerEpoch++
+		for key := range n.wrongPeers {
+			if key.peer == deviceID {
+				delete(n.wrongPeers, key)
+			}
+		}
+		n.mu.Unlock()
+		// Serialize the active-session check and drop with probe promotion.
 		n.manager.ResetCooldown(deviceID)
 		if s := n.manager.Active(deviceID); s != nil && route != "auto" && string(s.Route) != route {
 			n.manager.Drop(s)
 		}
+		n.Service.mu.Unlock()
 		n.wakePeer(deviceID)
 		return nil
 	})

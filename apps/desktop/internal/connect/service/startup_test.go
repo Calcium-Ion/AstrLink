@@ -680,6 +680,58 @@ func TestSnapshotReadsVaultOnce(t *testing.T) {
 	}
 }
 
+func TestCandidateRoutesReadVaultOnce(t *testing.T) {
+	ctx := t.Context()
+	vault := new(countingVault)
+	s := installation(t, Config{Directory: t.TempDir(), DeviceName: "local", Vault: vault})
+	_, err := s.Bridge().UpdateSettings(ctx, ConnectSettingsPatch{})
+	must(t, err)
+	must(t, s.host.CreateGroup(ctx))
+	state, err := s.host.Snapshot(ctx)
+	must(t, err)
+	defer state.GroupKeys.Clear()
+	b, c := newDevice(t, Config{}, "B"), newDevice(t, Config{}, "C")
+	for _, d := range []*device{b, c} {
+		peer := checkpoint(t, d)
+		state.Manifest, err = state.Manifest.Add(state.Device.Identity, group.Member{
+			PublicDevice: peer.Device.Public(), Role: connect.Follower, Scope: group.DefaultScope(connect.Follower),
+		})
+		must(t, err)
+		must(t, s.host.CommitManifest(ctx, state.Manifest))
+	}
+	addr := netip.MustParseAddrPort("192.168.7.2:2345")
+	must(t, s.host.UpdatePeerRoutes(ctx, b.id, []netip.AddrPort{addr}, time.Time{}))
+	n := &network{
+		Service: s, localID: state.Device.Identity.DeviceID(), ctx: ctx,
+		manager:  transport.NewSessionManager(ctx, s.host, s.cfg.Clock, nil),
+		bindings: []transport.Binding{{Route: transport.LAN, Prefix: netip.MustParsePrefix("192.168.7.1/24")}},
+		known:    map[netip.AddrPort]time.Time{addr: time.Now().Add(time.Minute)},
+	}
+	check := func(id string, want int) []transport.Candidate {
+		t.Helper()
+		vault.reads.Store(0)
+		list, err := n.candidates(ctx, state, id, false)
+		must(t, err)
+		if got := vault.reads.Load(); got != 1 || len(list) != want {
+			t.Fatalf("got %d vault reads and %d candidates, want one read and %d candidates", got, len(list), want)
+		}
+		return list
+	}
+	check(c.id, 1) // Offline B's persisted route does not reserve the beacon.
+	peer := &crypto.Session{Peer: checkpoint(t, c).Device.Public()}
+	n.learnDirect(ctx, peer, []string{addr.String()})
+	late := check(c.id, 1)[0].OnWrongPeer
+	late()
+	check(c.id, 0)
+	check(b.id, 1)
+	other := netip.MustParseAddrPort("192.168.7.3:3456")
+	n.learnDirect(ctx, peer, []string{other.String()})
+	check(c.id, 1) // Merging stale routes cannot clear the earlier mismatch.
+	n.learnDirect(ctx, peer, []string{addr.String()})
+	late() // The callback predates the new authenticated advertisement.
+	check(c.id, 2)
+}
+
 type wakeBox struct {
 	*memoryBox
 	read chan struct{}

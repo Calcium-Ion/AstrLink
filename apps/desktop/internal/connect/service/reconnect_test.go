@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync/atomic"
@@ -71,6 +72,207 @@ func linkRoute(t *testing.T, ctx context.Context, client, server *device, route 
 	must(t, err)
 	wire.written.Store(0)
 	return wire
+}
+
+func TestMulticastDoesNotCrossDialMembers(t *testing.T) {
+	ip := testLAN(t)
+	devices := relayGroup(t, Config{AllowedLAN: []netip.Addr{ip}, Clock: isolatedClock()}, "third")
+	a, b, c := devices[0], devices[1], devices[2]
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	_, err := c.UpdateSettings(ctx, ConnectSettingsPatch{LAN: new(false)})
+	must(t, err)
+	c.enable(t, "direct_only")
+	n := a.s.net
+	addr := b.s.net.currentListeners()[0].Address()
+	n.discovered(addr)
+	_, err = n.call(ctx, b.id, connect.StatusGet, connect.StatusGetRequest{})
+	must(t, err)
+	linkRoute(t, ctx, a, c, transport.Tailscale)
+	st := checkpoint(t, a)
+	defer st.GroupKeys.Clear()
+	lan, tail := n.manager.Active(b.id), n.manager.Active(c.id)
+	if directRemote(lan) != addr || lan.Route != transport.LAN || tail == nil || !tail.Outbound || tail.Route != transport.Tailscale {
+		t.Fatal("expected a LAN connection to B and outbound Tailscale to C")
+	}
+	checkCandidates := func(want int) {
+		t.Helper()
+		list, err := n.candidates(ctx, st, c.id, false)
+		must(t, err)
+		if len(list) != want {
+			t.Fatalf("got %d candidates for C, want %d", len(list), want)
+		}
+	}
+	// Even without the persisted listener, B's live socket owns the beacon.
+	must(t, n.host.UpdatePeerRoutes(ctx, b.id, nil, time.Time{}))
+	for range 2 {
+		n.discovered(addr)
+		checkCandidates(0)
+		n.probeDirect(ctx, st, c.id)
+	}
+	list, err := n.candidates(ctx, st, b.id, false)
+	must(t, err)
+	if len(list) != 1 {
+		t.Fatal("missing listener for B")
+	}
+	list[0].OnWrongPeer()
+	n.remember(lan)
+	list[0].OnWrongPeer() // A delayed result from before the successful dial.
+	n.mu.Lock()
+	_, blocked := n.wrongPeers[wrongPeerKey{addr, b.id}]
+	n.mu.Unlock()
+	if blocked {
+		t.Fatal("successful direct connection did not clear the mismatch")
+	}
+
+	// An unadvertised second listener is still anonymous. Wait for its
+	// server-side decision before inspecting the activity log.
+	extra, err := net.ListenTCP("tcp", net.TCPAddrFromAddrPort(netip.AddrPortFrom(ip, 0)))
+	must(t, err)
+	defer extra.Close()
+	alias := extra.Addr().(*net.TCPAddr).AddrPort()
+	n.discovered(alias)
+	checkCandidates(1)
+	done := make(chan error, 1)
+	remote := b.s.net
+	remote.run(func() {
+		conn, err := extra.Accept()
+		if err == nil {
+			remote.serve(conn, transport.LAN)
+		}
+		done <- err
+	})
+	n.probeDirect(ctx, st, c.id)
+	select {
+	case err := <-done:
+		must(t, err)
+	case <-ctx.Done():
+		t.Fatal("missing probe of the anonymous listener")
+	}
+	n.discovered(alias)
+	checkCandidates(0)
+	// A stale saved route must not reintroduce the mismatch either.
+	must(t, n.host.UpdatePeerRoutes(ctx, c.id, []netip.AddrPort{alias}, time.Time{}))
+	n.probeDirect(ctx, st, c.id)
+	checkCandidates(0)
+	if n.manager.Active(b.id) != lan || n.manager.Active(c.id) != tail {
+		t.Fatal("probe displaced a live connection")
+	}
+	for _, event := range b.snapshot(t).Activities {
+		if event.Kind == store.SessionRejected {
+			t.Fatal("wrong-peer probe recorded as a rejected connection")
+		}
+	}
+}
+
+func TestMulticastRediscoversReassignedListener(t *testing.T) {
+	ip := testLAN(t)
+	devices := relayGroup(t, Config{AllowedLAN: []netip.Addr{ip}, Clock: isolatedClock()}, "third")
+	a, b, c := devices[0], devices[1], devices[2]
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	// A pipe has no TCP remote address. Only B's authenticated status
+	// advertisement can identify the owner of this listener.
+	linkMesh(t, ctx, a, b)
+	n := a.s.net
+	addr := b.s.net.currentListeners()[0].Address()
+	n.discovered(addr)
+	state := checkpoint(t, a)
+	defer state.GroupKeys.Clear()
+	list, err := n.candidates(ctx, state, c.id, false)
+	must(t, err)
+	if len(list) != 0 {
+		t.Fatal("active B's listener offered to C")
+	}
+	// Prevent a reverse reconnect while taking B offline.
+	unlock, err := b.s.net.lockCall(ctx, a.id)
+	must(t, err)
+	defer unlock()
+	s := n.manager.Active(b.id)
+	done := n.stream(s, nil).done
+	n.manager.Drop(s)
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("B's stream did not retire")
+	}
+	b.s.Close()
+	p, err := n.host.Peer(ctx, b.id)
+	must(t, err)
+	if len(p.Routes) != 1 || p.Routes[0] != addr {
+		t.Fatal("missing B's saved listener")
+	}
+	c.s.cfg.Port = addr.Port()
+	c.enable(t, "direct_only")
+	if c.s.net.currentListeners()[0].Address() != addr {
+		t.Fatal("C did not reuse B's address")
+	}
+	n.discovered(addr)
+	_, err = n.call(ctx, c.id, connect.StatusGet, connect.StatusGetRequest{})
+	must(t, err)
+	if active := n.manager.Active(c.id); directRemote(active) != addr || !active.Healthy() {
+		t.Fatal("C was not reachable through B's former listener")
+	}
+}
+
+func TestWrongPeerCacheBoundsAndExpiry(t *testing.T) {
+	now := time.Now()
+	n := &network{Service: &Service{cfg: Config{Clock: transport.Clock{Now: func() time.Time { return now }}}}}
+	ip := netip.MustParseAddr("192.168.7.2")
+	first := wrongPeerKey{netip.AddrPortFrom(ip, 2000), "peer"}
+	n.recordWrongPeer(0, first)
+	now = now.Add(time.Second)
+	for i := range maxWrongPeers {
+		n.recordWrongPeer(0, wrongPeerKey{netip.AddrPortFrom(ip, uint16(3000+i)), "peer"})
+	}
+	last := wrongPeerKey{netip.AddrPortFrom(ip, 3000), "peer"}
+	if _, exists := n.wrongPeers[first]; exists || len(n.wrongPeers) != maxWrongPeers ||
+		!n.wrongPeers[last].Equal(now.Add(10*time.Minute)) {
+		t.Fatal("wrong-peer cache failed to evict the earliest expiry or retain the ten-minute TTL")
+	}
+	now = now.Add(10 * time.Minute)
+	n.recordWrongPeer(0, first)
+	if len(n.wrongPeers) != 1 {
+		t.Fatal("expired mismatches were retained")
+	}
+}
+
+func TestRejectedGroupSessionsAreRecorded(t *testing.T) {
+	a, b := joined(t, Config{Clock: isolatedClock()}, connect.Follower)
+	outsider := newDevice(t, Config{}, "unknown")
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	member, unknown := checkpoint(t, b), checkpoint(t, outsider)
+	defer member.GroupKeys.Clear()
+	defer unknown.GroupKeys.Clear()
+	rejected := func(client crypto.Device, key crypto.GroupSyncKey) {
+		t.Helper()
+		_, err := a.ClearActivities(ctx)
+		must(t, err)
+		left, right := net.Pipe()
+		defer right.Close()
+		done := make(chan struct{})
+		n := a.s.net
+		n.run(func() { defer close(done); n.serve(left, transport.LAN) })
+		_, err = crypto.DialGroup(ctx, right, client, a.id, key, member.Manifest.Admit)
+		if err == nil || errors.Is(err, crypto.ErrWrongPeer) {
+			t.Fatal("unexpected group dial result", err)
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+			t.Fatal("rejection did not finish")
+		}
+		checkActivities(t, a, store.SessionRejected)
+	}
+	rejected(member.Device, crypto.NewGroupSyncKey())
+	rejected(unknown.Device, member.GroupKey)
+	_, err := a.s.host.Remove(ctx, b.id)
+	must(t, err)
+	current := checkpoint(t, a)
+	defer current.GroupKeys.Clear()
+	rejected(member.Device, member.GroupKey)
+	rejected(member.Device, current.GroupKey)
 }
 
 func TestDirectKeepAlive(t *testing.T) {
@@ -162,6 +364,70 @@ func TestDirectKeepAliveRearmsAfterTraffic(t *testing.T) {
 		synctest.Wait()
 		if wire.written.Load() == 0 {
 			t.Fatal("waited an extra interval after traffic")
+		}
+	})
+}
+
+func TestTailscaleQuickUpgradeRespectsCooldownAndPreference(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		var scans atomic.Int32
+		cfg := Config{Clock: isolatedClock(), Interfaces: func() ([]transport.Interface, error) {
+			scans.Add(1) // Every direct dial rechecks that the binding is present.
+			return nil, nil
+		}}
+		cfg.Clock.Wait = func(ctx context.Context, d time.Duration) error {
+			if d == transport.StableWindow/2 {
+				return transport.Wait(ctx, d)
+			}
+			return isolatedClock().Wait(ctx, d)
+		}
+		a, b := joined(t, cfg, connect.Follower)
+		n := a.s.net
+		linkMesh(t, ctx, a, b)
+		synctest.Wait()
+		n.manager.Failed(n.manager.Active(b.id))
+		synctest.Wait()
+		linkRoute(t, ctx, a, b, transport.Tailscale)
+		synctest.Wait()
+		tail := n.manager.Active(b.id)
+		n.mu.Lock()
+		n.options.LAN = true
+		n.bindings = []transport.Binding{{Route: transport.LAN, Prefix: netip.MustParsePrefix("192.168.7.1/24")}}
+		n.mu.Unlock()
+		scans.Store(0)
+		checkBurst := func(addr string) {
+			t.Helper()
+			n.learnDirect(ctx, tail.Session, []string{addr})
+			synctest.Wait()
+			<-time.After(transport.StableWindow)
+			synctest.Wait()
+			if scans.Load() != 0 || n.manager.Active(b.id) != tail {
+				t.Fatal("quick upgrade bypassed cooldown or preferred route")
+			}
+		}
+		checkBurst("192.168.7.2:2345")
+		state := checkpoint(t, a)
+		defer state.GroupKeys.Clear()
+		list, err := n.candidates(ctx, state, b.id, false)
+		must(t, err)
+		if len(list) != 1 {
+			t.Fatal("missing direct candidate before preference change")
+		}
+		late := list[0].OnWrongPeer
+		late()
+		_, err = a.SetDeviceRoutePreference(ctx, b.id, string(transport.Tailscale))
+		must(t, err)
+		late()
+		checkBurst("192.168.7.2:3456")
+		if len(n.wrongPeers) != 0 {
+			t.Fatal("explicit preference did not reset the mismatch")
+		}
+		_, err = a.SetDeviceRoutePreference(ctx, b.id, "auto")
+		must(t, err)
+		synctest.Wait()
+		if scans.Load() == 0 {
+			t.Fatal("LAN remained blocked after restoring automatic routing")
 		}
 	})
 }

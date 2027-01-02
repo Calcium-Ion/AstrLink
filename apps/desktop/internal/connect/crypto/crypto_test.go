@@ -6,8 +6,12 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
+	"errors"
+	"io"
 	"net"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -178,6 +182,156 @@ func TestAuthenticatedTLS(t *testing.T) {
 	}
 }
 
+func TestGroupKnockWrongPeer(t *testing.T) {
+	server, client := testDevice(t), testDevice(t)
+	current, retired := NewGroupSyncKey(), NewGroupSyncKey()
+	allow := func(PublicDevice) error { return nil }
+	for _, tc := range []struct {
+		name         string
+		key          GroupSyncKey
+		dial, accept error
+	}{
+		{"current key", current, ErrWrongPeer, ErrPeerAborted},
+		{"retired key", retired, ErrWrongPeer, io.EOF},
+		{"wrong group", NewGroupSyncKey(), connect.NotAllowed, connect.NotAllowed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			left, right := net.Pipe()
+			defer left.Close()
+			defer right.Close()
+			done := make(chan error, 1)
+			startTestWorker(t, func() {
+				previous := NewMigrationKnock(retired, time.Now().Add(time.Minute))
+				_, err := AcceptGroup(ctx, left, server, current, allow, previous)
+				done <- err
+			})
+			_, dial := DialGroup(ctx, right, client, client.Identity.DeviceID(), tc.key, allow)
+			if accept := <-done; !errors.Is(dial, tc.dial) || !errors.Is(accept, tc.accept) {
+				t.Fatalf("dial = %v, accept = %v", dial, accept)
+			}
+		})
+	}
+}
+
+func TestPeerClosedDuringHello(t *testing.T) {
+	for _, err := range []error{io.EOF, io.ErrUnexpectedEOF, net.ErrClosed, syscall.ECONNRESET} {
+		if !peerClosed(&net.OpError{Op: "read", Net: "tcp", Err: err}) {
+			t.Fatalf("missed transport close: %v", err)
+		}
+	}
+	if peerClosed(syscall.Errno(10054)) != (runtime.GOOS == "windows") {
+		t.Fatal("Winsock reset classification")
+	}
+	for _, err := range []error{context.DeadlineExceeded, context.Canceled, connect.InvalidFrame, connect.VerifyFailed} {
+		if peerClosed(err) {
+			t.Fatalf("misclassified failure as peer close: %v", err)
+		}
+	}
+}
+
+func TestGroupKnockResponseLength(t *testing.T) {
+	client := testDevice(t)
+	key := NewGroupSyncKey()
+	cfg, err := serverTLSConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, size := range []int{sha256.Size - 1, sha256.Size, sha256.Size + 1} {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		left, right := net.Pipe()
+		done := make(chan error, 1)
+		startTestWorker(t, func() {
+			defer left.Close()
+			s := tls.Server(left, cfg)
+			if err := s.HandshakeContext(ctx); err != nil {
+				done <- err
+				return
+			}
+			if _, err := connect.ReadFrame(s, connect.MaxControlFrame); err != nil {
+				done <- err
+				return
+			}
+			done <- connect.WriteFrame(s, connect.MaxControlFrame, make([]byte, size))
+		})
+		_, err := DialGroup(ctx, right, client, client.Identity.DeviceID(), key, func(PublicDevice) error { return nil })
+		right.Close()
+		cancel()
+		want := error(connect.NotAllowed)
+		if size == sha256.Size {
+			want = ErrWrongPeer
+		}
+		if serverErr := <-done; serverErr != nil || !errors.Is(err, want) {
+			t.Fatalf("response length %d: dial = %v, server = %v", size, err, serverErr)
+		}
+	}
+}
+
+func TestGroupHelloRejections(t *testing.T) {
+	server, client := testDevice(t), testDevice(t)
+	key := NewGroupSyncKey()
+	partial := func(frame ...byte) func(*Session) error {
+		return func(s *Session) error {
+			_, err := s.Write(frame)
+			return err
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		hello func(*Session) error
+		want  error
+	}{
+		{"EOF before knock", nil, connect.NotAllowed},
+		{"clean close after knock", func(*Session) error { return nil }, ErrPeerAborted},
+		{"truncated header", partial(0, 0), io.ErrUnexpectedEOF},
+		{"missing payload", partial(0, 0, 0, 2), io.EOF},
+		{"truncated payload", partial(0, 0, 0, 2, '{'), io.ErrUnexpectedEOF},
+		{"malformed JSON", func(s *Session) error {
+			return connect.WriteFrame(s, connect.MaxControlFrame, []byte("{"))
+		}, connect.InvalidFrame},
+		{"invalid signature", func(s *Session) error {
+			return connect.WriteJSON(s, connect.MaxControlFrame, hello{Device: client.Public()})
+		}, connect.VerifyFailed},
+		{"wrong recipient", func(s *Session) error {
+			return s.sendHello(client, "tls-client/"+client.Identity.DeviceID())
+		}, connect.VerifyFailed},
+		{"rejected device", func(s *Session) error {
+			return s.sendHello(client, "tls-client/"+server.Identity.DeviceID())
+		}, connect.NotAllowed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			left, right := net.Pipe()
+			defer left.Close()
+			defer right.Close()
+			done := make(chan error, 1)
+			startTestWorker(t, func() {
+				_, err := AcceptGroup(ctx, left, server, key, func(PublicDevice) error { return connect.NotAllowed })
+				done <- err
+			})
+			_, err := authenticate(ctx, tls.Client(right, clientTLSConfig()), func(s *Session) error {
+				if tc.hello == nil {
+					return nil
+				}
+				knock := NewMigrationKnock(key, time.Time{})
+				if err := connect.WriteFrame(s, connect.MaxControlFrame, knock.proof(s.Binding, "client")); err != nil {
+					return err
+				}
+				if _, err := connect.ReadFrame(s, connect.MaxControlFrame); err != nil {
+					return err
+				}
+				return tc.hello(s)
+			})
+			right.Close()
+			if got := <-done; err != nil || !errors.Is(got, tc.want) {
+				t.Fatalf("client = %v, accept = %v, want %v", err, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestRejectReplayedHello(t *testing.T) {
 	server := testDevice(t)
 	a, b := net.Pipe()
@@ -195,7 +349,7 @@ func TestRejectReplayedHello(t *testing.T) {
 	defer stop()
 	done := make(chan error, 1)
 	startTestWorker(t, func() { done <- sender.sendHello(server, "tls-server") })
-	if err := receiver.readHello("tls-server"); err != connect.VerifyFailed {
+	if _, err := receiver.readHello("tls-server"); err != connect.VerifyFailed {
 		t.Fatal("channel replay", err)
 	}
 	if err := <-done; err != nil {

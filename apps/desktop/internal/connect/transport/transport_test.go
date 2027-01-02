@@ -88,7 +88,7 @@ func TestStaggerTimeoutAndHardKill(t *testing.T) {
 		start := time.Now()
 		var packets atomic.Int32
 		dial := func(r Route, want, timeout time.Duration) Candidate {
-			return Candidate{r, func(ctx context.Context) (net.Conn, error) {
+			return Candidate{Route: r, Dial: func(ctx context.Context) (net.Conn, error) {
 				if got := time.Since(start); got != want {
 					t.Errorf("%s started after %v", r, got)
 				}
@@ -174,7 +174,7 @@ func authenticatedCandidates(t *testing.T, ctx context.Context, clock Clock) (*S
 	var workers sync.WaitGroup
 	t.Cleanup(func() { cancel(); workers.Wait() })
 	candidate := func(r Route) Candidate {
-		return Candidate{r, func(ctx context.Context) (net.Conn, error) {
+		return Candidate{Route: r, Dial: func(ctx context.Context) (net.Conn, error) {
 			if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > r.AttemptTimeout() {
 				t.Error("missing establishment deadline")
 			}
@@ -236,14 +236,14 @@ func TestProbePastBlackholedLAN(t *testing.T) {
 		for i := range 3 {
 			started := make(chan struct{}, 2)
 			var stopped atomic.Int32
-			stale := Candidate{LAN, func(ctx context.Context) (net.Conn, error) {
+			stale := Candidate{Route: LAN, Dial: func(ctx context.Context) (net.Conn, error) {
 				started <- struct{}{}
 				<-ctx.Done()
 				stopped.Add(1)
 				return nil, ctx.Err()
 			}}
 			live := candidate(LAN)
-			valid := Candidate{LAN, func(ctx context.Context) (net.Conn, error) {
+			valid := Candidate{Route: LAN, Dial: func(ctx context.Context) (net.Conn, error) {
 				for range 2 {
 					select {
 					case <-started:
@@ -293,11 +293,11 @@ func TestAuthenticatedUpgradeDrainAndFailover(t *testing.T) {
 		t.Fatal("early promotion")
 	}
 	now = now.Add(30 * time.Second)
-	if manager.Probe(ctx, id, Candidate{LAN, func(context.Context) (net.Conn, error) { return nil, errors.New("unhealthy") }}) {
+	if manager.Probe(ctx, id, Candidate{Route: LAN, Dial: func(context.Context) (net.Conn, error) { return nil, errors.New("unhealthy") }}) {
 		t.Fatal("failed probe")
 	}
 	for i := range 3 {
-		stale := Candidate{LAN, func(context.Context) (net.Conn, error) { return nil, ErrOffline }}
+		stale := Candidate{Route: LAN, Dial: func(context.Context) (net.Conn, error) { return nil, ErrOffline }}
 		if promoted := manager.ProbeRoute(ctx, id, []Candidate{stale, lan}); promoted != (i == 2) {
 			t.Fatal("hysteresis", i)
 		}
@@ -337,6 +337,41 @@ func TestAuthenticatedUpgradeDrainAndFailover(t *testing.T) {
 	}
 }
 
+func TestFailedFallbackRestoresPreference(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now()
+	m, id, candidate := authenticatedCandidates(t, ctx, Clock{Now: func() time.Time { return now }})
+	offline := Candidate{Route: Relay, Dial: func(context.Context) (net.Conn, error) { return nil, ErrOffline }}
+	lan := candidate(LAN)
+	checkFirst := func(want Route) {
+		t.Helper()
+		list, err := m.ordered(id, []Candidate{lan, offline}, LAN)
+		if err != nil || len(list) != 2 || list[0].Route != want {
+			t.Fatalf("wanted %s first after failure, got %v (%v)", want, list, err)
+		}
+	}
+	for _, tc := range []struct{ lifetime, window time.Duration }{
+		{time.Second, 2 * time.Minute},
+		{ShortSessionWindow, AttemptTimeout},
+	} {
+		s, err := m.Dial(ctx, id, []Candidate{lan}, LAN)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.MarkHealthy()
+		now = now.Add(tc.lifetime)
+		m.Failed(s)
+		checkFirst(Relay)
+		if _, err := m.Dial(ctx, id, []Candidate{offline}, LAN); err != ErrOffline {
+			t.Fatal("expected failed fallback", err)
+		}
+		now = now.Add(tc.window - time.Nanosecond)
+		checkFirst(Relay)
+		now = now.Add(time.Nanosecond)
+		checkFirst(LAN)
+	}
+}
+
 func TestShortDirectSessionCooldown(t *testing.T) {
 	ctx := t.Context()
 	now := time.Now()
@@ -351,7 +386,7 @@ func TestShortDirectSessionCooldown(t *testing.T) {
 		return s
 	}
 	var tries atomic.Int32
-	probe := Candidate{LAN, func(context.Context) (net.Conn, error) {
+	probe := Candidate{Route: LAN, Dial: func(context.Context) (net.Conn, error) {
 		tries.Add(1)
 		return nil, ErrOffline
 	}}
@@ -364,9 +399,13 @@ func TestShortDirectSessionCooldown(t *testing.T) {
 		if got := m.peers[id].cooldown[LAN]; !got.until.Equal(until) {
 			t.Fatalf("failure %d: cooldown %v, want %dm", i+1, got.until.Sub(now), minutes)
 		}
+		candidates := []Candidate{candidate(LAN), candidate(Tailscale), candidate(Relay)}
+		fallback, err := m.ordered(id, candidates, LAN)
+		if err != nil || fallback[2].Route != LAN {
+			t.Fatal("saved preference bypassed direct failover", err)
+		}
 		// A successful failover clears p.failed, but not the cooldown.
 		relay := dial(Relay)
-		candidates := []Candidate{candidate(LAN), candidate(Tailscale), candidate(Relay)}
 		ordered, err := m.ordered(id, candidates, "")
 		if err != nil || ordered[2].Route != LAN {
 			t.Fatal("cooling route was not last", err)

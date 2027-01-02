@@ -106,7 +106,7 @@ func (n *network) receiveStatus(ctx context.Context, s *transport.Session, reply
 	}
 	id := s.Peer.DeviceID
 	n.trackInput(s, m, seq, reply.AcceptsRemoteInput)
-	n.learnDirect(ctx, id, reply.DirectAddrs)
+	n.learnDirect(ctx, s.Session, reply.DirectAddrs)
 	local := state.Device.Identity.DeviceID()
 	me, err := m.Member(local)
 	primary, _ := m.Member(id)
