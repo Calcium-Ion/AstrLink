@@ -482,6 +482,7 @@ export interface DesktopToyPet {
   grab: boolean;
   /** ClickThrough lets all mouse input reach the underlying window. */
   click_through: boolean;
+  hide_on_fullscreen: boolean;
   /** Reply shows a bubble when a reply is written. */
   reply: boolean;
   /** Failover shows a bubble when a call switches route. */
@@ -2306,8 +2307,19 @@ export const TrajectoryInspector = {
   },
 } as const;
 
+export interface PetVisibility {
+  hidden_until: number;
+  fullscreen: boolean;
+}
+
 /** Toys are the desktop pet's commands. */
 export const Toys = {
+  getPetVisibility(): Promise<PetVisibility> {
+    return call("Toys.GetPetVisibility");
+  },
+  resumeDesktopPet(): Promise<PetVisibility> {
+    return call("Toys.ResumeDesktopPet");
+  },
   importLegacyPetMemo(raw: string): Promise<boolean> {
     return call("Toys.ImportLegacyPetMemo", raw);
   },
@@ -2809,6 +2821,7 @@ export const events = {
   providerImport: event<unknown>("provider-import"),
   /** TrayNavigate asks the main window to take the page the tray chose. */
   trayNavigate: event<{}>("tray:navigate"),
+  petVisibilityChanged: event<PetVisibility>("pet-visibility-changed"),
   /** TrajectoryInspectorSelect hands an inspector window its selection. */
   trajectoryInspectorSelect: event<unknown>("trajectory-inspector:select"),
   /**

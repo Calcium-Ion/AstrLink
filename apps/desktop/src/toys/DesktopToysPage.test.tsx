@@ -4,6 +4,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { PetVisibility } from "../native-host/bindings";
+import { formatMoment } from "../format-time";
 import {
   defaultDesktopToys,
   defaultTrayPreferences,
@@ -14,6 +16,9 @@ import { defaultUpdatePreferences } from "../update-model";
 
 const bridge = vi.hoisted(() => ({
   getPreferences: vi.fn(),
+  getPetVisibility: vi.fn(),
+  listenPetVisibilityChanged: vi.fn(),
+  resumeDesktopPet: vi.fn(),
   updateDesktopToys: vi.fn(),
 }));
 vi.mock("../bridge", () => bridge);
@@ -75,9 +80,19 @@ const snapshot = (toys = defaultDesktopToys()) => ({
 describe("DesktopToysPage", () => {
   let container: HTMLDivElement;
   let root: Root;
+  const visible = { hidden_until: 0, fullscreen: false };
+  let changed: (next: PetVisibility) => void;
 
   beforeEach(() => {
     bridge.getPreferences.mockReset().mockResolvedValue(snapshot());
+    bridge.getPetVisibility.mockReset().mockResolvedValue(visible);
+    bridge.resumeDesktopPet.mockReset().mockResolvedValue(visible);
+    bridge.listenPetVisibilityChanged
+      .mockReset()
+      .mockImplementation(async (listener) => {
+        changed = listener;
+        return vi.fn();
+      });
     bridge.updateDesktopToys.mockReset();
     container = document.createElement("div");
     document.body.append(container);
@@ -93,7 +108,61 @@ describe("DesktopToysPage", () => {
     act(async () => {
       root.render(<DesktopToysPage />);
     });
-  const toggle = () => container.querySelector("button")!;
+  const toggle = () =>
+    container.querySelector<HTMLButtonElement>("[data-pet]")!;
+  const resume = () =>
+    container.querySelector<HTMLButtonElement>("header button");
+
+  it("cancels a timed hide without rewriting the pet switch", async () => {
+    const until = Date.now() + 30 * 60_000;
+    bridge.getPetVisibility.mockResolvedValue({
+      ...visible,
+      hidden_until: until,
+    });
+    await render();
+    expect(toggle().dataset.pet).toBe("true");
+    expect(container.textContent).toContain(formatMoment(until));
+    expect(resume()?.textContent).toBe("立即显示");
+    await act(async () => resume()!.click());
+    expect(bridge.resumeDesktopPet).toHaveBeenCalledOnce();
+    expect(bridge.updateDesktopToys).not.toHaveBeenCalled();
+    expect(resume()).toBeNull();
+    expect(container.querySelector('[role="status"]')).toBeNull();
+  });
+
+  it("keeps a live menu change over a stale initial read and respects fullscreen", async () => {
+    let resolve!: (value: PetVisibility) => void;
+    bridge.getPetVisibility.mockReturnValue(
+      new Promise<PetVisibility>((done) => {
+        resolve = done;
+      }),
+    );
+    await render();
+    await act(async () => {
+      changed({ hidden_until: Date.now() + 60_000, fullscreen: true });
+      resolve(visible);
+    });
+    expect(resume()?.textContent).toBe("取消定时隐藏");
+    bridge.resumeDesktopPet.mockResolvedValue({ ...visible, fullscreen: true });
+    await act(async () => resume()!.click());
+    expect(resume()).toBeNull();
+    expect(container.textContent).toContain("全屏时已自动隐藏");
+    await act(async () => changed(visible));
+    expect(container.querySelector('[role="status"]')).toBeNull();
+  });
+
+  it("keeps the timer available after a failed resume and clears it on expiry", async () => {
+    await render();
+    await act(async () =>
+      changed({ ...visible, hidden_until: Date.now() + 60_000 }),
+    );
+    bridge.resumeDesktopPet.mockRejectedValue(new Error("resume failed"));
+    await act(async () => resume()!.click());
+    expect(container.textContent).toContain("resume failed");
+    expect(resume()?.disabled).toBe(false);
+    await act(async () => changed(visible));
+    expect(resume()).toBeNull();
+  });
 
   it("is its own page, named for the pets", async () => {
     await render();

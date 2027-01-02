@@ -178,6 +178,14 @@ describe("preferences IPC contract", () => {
       "$.values.desktop_toys.pet.character",
     );
     expect(toys.pet.click_through).toBe(false);
+    expect(toys.pet.hide_on_fullscreen).toBe(true);
+    expect(
+      withToys({ pet: { ...toys.pet, hide_on_fullscreen: false } }).values
+        .desktop_toys.pet.hide_on_fullscreen,
+    ).toBe(false);
+    expect(() =>
+      withToys({ pet: { ...toys.pet, hide_on_fullscreen: "yes" } }),
+    ).toThrow("$.values.desktop_toys.pet.hide_on_fullscreen");
     expect(
       withToys({ pet: { ...toys.pet, click_through: true } }).values
         .desktop_toys.pet.click_through,

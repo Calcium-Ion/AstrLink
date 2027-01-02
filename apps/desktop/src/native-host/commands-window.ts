@@ -50,6 +50,8 @@ export const windowCommands = {
   set_trajectory_inspector_wide: (a: { wide: boolean }) =>
     TrajectoryInspector.setTrajectoryInspectorWide(a.wide),
 
+  get_pet_visibility: () => Toys.getPetVisibility(),
+  resume_desktop_pet: () => Toys.resumeDesktopPet(),
   import_legacy_pet_memo: (a: { raw: string }) =>
     Toys.importLegacyPetMemo(a.raw),
   update_desktop_toys: (a: { input: DesktopToysPreferences }) =>

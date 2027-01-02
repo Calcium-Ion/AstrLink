@@ -44,6 +44,7 @@ func (r rect) middle() point { return point{r.x + r.w/2, r.y + r.h/2} }
 type screen struct {
 	frame, visible rect
 	scale          float64
+	fullscreen     bool
 }
 
 // geometry is the screens in global units.
@@ -95,7 +96,7 @@ func carriedShift(cursor point, from rect, fromScale float64, to rect, toScale f
 // sceneGeometry converts the work area and bottom Dock to panel points.
 func sceneGeometry(s screen, dock *rect, minTop, dpr float64) scene.Geometry {
 	m, scale := s.frame, s.scale
-	out := scene.Geometry{Bounds: scene.Rect{X: m.x, Y: m.y, W: m.w, H: m.h}, Scale: scale, DPR: dpr}
+	out := scene.Geometry{Bounds: scene.Rect{X: m.x, Y: m.y, W: m.w, H: m.h}, Scale: scale, DPR: dpr, Fullscreen: s.fullscreen}
 	// A Dock kept at the bottom of this screen leaves a strip under the
 	// visible frame; hidden, at a side or on another screen, there is none
 	// to stand on.

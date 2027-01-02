@@ -148,3 +148,63 @@ func (p osProbe) close() {
 		xlib.close(p.display)
 	}
 }
+
+// XCB returns an error reply if the focused window disappears mid-query.
+// Asking Xlib to translate a stale window instead can invoke its fatal error handler.
+type translatedPoint struct {
+	response, sameScreen byte
+	sequence             uint16
+	length, child        uint32
+	x, y                 int16
+}
+
+var focusPoint = sync.OnceValue(func() func(uintptr) (point, bool) {
+	var connection func(uintptr) uintptr
+	var focus func(uintptr, *uint64, *int32) int32
+	var translate func(uintptr, uint32, uint32, int16, int16) uint32
+	var reply func(uintptr, uint32, uintptr) *translatedPoint
+	if !register(openLibrary("libX11-xcb.so.1"), map[string]any{"XGetXCBConnection": &connection}) ||
+		!register(openLibrary("libX11.so.6", "libX11.so"), map[string]any{"XGetInputFocus": &focus}) ||
+		!register(openLibrary("libxcb.so.1"), map[string]any{
+			"xcb_translate_coordinates": &translate, "xcb_translate_coordinates_reply": &reply,
+		}) {
+		return nil
+	}
+	return func(display uintptr) (point, bool) {
+		var window uint64
+		var revert int32
+		c := connection(display)
+		if c == 0 || focus(display, &window, &revert) == 0 || window <= 1 {
+			return point{}, false
+		}
+		p := reply(c, translate(c, uint32(window), uint32(xlib.root(display)), 0, 0), 0)
+		if p == nil {
+			return point{}, false
+		}
+		defer xlib.free(unsafe.Pointer(p))
+		return point{float64(p.x), float64(p.y)}, p.sameScreen != 0
+	}
+})
+
+func markFullscreen(displays []transform) {
+	if !shell.FrontmostFullscreen() {
+		return
+	}
+	if len(displays) == 1 {
+		displays[0].fullscreen = true
+		return
+	}
+	locate := focusPoint()
+	if locate == nil {
+		return
+	}
+	p := openOSProbe()
+	defer p.close()
+	if p.display != 0 {
+		if at, ok := locate(p.display); ok {
+			for i, d := range displays {
+				displays[i].fullscreen = d.pixels(d.bounds).holds(at)
+			}
+		}
+	}
+}

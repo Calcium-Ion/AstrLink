@@ -188,6 +188,9 @@ func (e *PetEngine) clock(at time.Time) {
 		return
 	}
 	e.wall = at.In(e.location)
+	if e.memo.HiddenUntil != 0 && e.memo.HiddenUntil <= e.wall.UnixMilli() {
+		e.setHiddenUntil(0)
+	}
 	if !e.receivedAt.IsZero() && e.wall.Sub(e.receivedAt) >= ActivityStale {
 		// Keep the last gateway timestamp so a cached or delayed reading
 		// cannot bring expired work back.
@@ -331,6 +334,12 @@ func (e *PetEngine) Apply(in Input) {
 			}
 			e.usage(r.Today)
 		}
+	}
+	if in.Resume {
+		e.setHiddenUntil(0)
+	}
+	if e.visibility().Hidden() {
+		return
 	}
 	if in.Idle != nil {
 		e.readIdle(*in.Idle)
@@ -476,6 +485,16 @@ func (e *PetEngine) delay() time.Duration {
 }
 
 func (e *PetEngine) frame() Frame {
+	if v := e.visibility(); v.Hidden() {
+		// Keep accounting for replies, but do not paint or accept pointer
+		// input. Check wall time on wake even when the machine was asleep.
+		e.closeMenu()
+		e.clearSpeech()
+		e.pointer, e.turns, e.pokes = nil, nil, nil
+		e.hoverID = ""
+		e.key = 0
+		return Frame{Geometry: e.geometry, Locale: e.cfg.Locale, Visibility: v, NextDelay: 200 * time.Millisecond}
+	}
 	f := Frame{Geometry: e.geometry, Locale: e.cfg.Locale, PointerMode: PointerPainted, HoldActive: e.press != nil, CarryActive: e.grab != nil}
 	if f.HoldActive {
 		f.PointerMode = PointerAuto

@@ -65,7 +65,7 @@ func (e *PetEngine) dropBubbles(drop func(bubble) bool) {
 }
 
 func (e *PetEngine) say(b bubble) {
-	if e.memo.Quiet || e.away() {
+	if e.memo.Quiet || e.away() || e.visibility().Hidden() {
 		return
 	}
 	// Personal lines never displace an alert or linger behind one.
@@ -175,9 +175,14 @@ func (e *PetEngine) overlays(f *Frame) {
 	e.menuBounds, e.bubbleBounds = Rect{}, Rect{}
 	if e.menu != nil {
 		f.Menu = Menu{Open: true, Anchor: *e.menu, Companion: e.companionMenu()}
-		if e.menuPage == MenuPlay {
-			for _, id := range []MenuID{MenuPat, MenuGreet, MenuQuiet, MenuOpen, MenuSettings} {
+		switch e.menuPage {
+		case MenuPlay:
+			for _, id := range []MenuID{MenuPat, MenuGreet, MenuQuiet, MenuHide, MenuOpen, MenuSettings} {
 				f.Menu.Items = append(f.Menu.Items, MenuItem{ID: id, Label: e.tr("pet.menu." + string(id)), Checked: id == MenuQuiet && e.memo.Quiet, SeparatorBefore: id == MenuOpen || id == MenuQuiet})
+			}
+		case MenuHide:
+			for _, option := range hideOptions {
+				f.Menu.Items = append(f.Menu.Items, MenuItem{ID: option.id, Label: e.duration(option.duration.Seconds())})
 			}
 		}
 		e.menuBounds = e.menuRect()

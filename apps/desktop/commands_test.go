@@ -56,8 +56,8 @@ func TestRegisterCommands(t *testing.T) {
 	if err := json.Unmarshal(data, &contract); err != nil {
 		t.Fatal(err)
 	}
-	if len(contract.Methods) != 186 {
-		t.Fatalf("got %d frozen methods, want 186", len(contract.Methods))
+	if len(contract.Methods) != 188 {
+		t.Fatalf("got %d frozen methods, want 188", len(contract.Methods))
 	}
 	want := append(contract.Methods, "window.control", "window.dragRegions", "plugin.asset")
 	slices.Sort(want)

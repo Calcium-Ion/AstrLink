@@ -2,6 +2,7 @@ import { isWebEdition } from "./edition";
 import type {
   ConnectionRequest,
   ConnectionStatus,
+  PetVisibility,
 } from "./native-host/bindings";
 import type {
   RelayAction,
@@ -416,6 +417,22 @@ export async function updatePreferences(
 
 export function importLegacyPetMemo(raw: string): Promise<boolean> {
   return invoke<boolean>("import_legacy_pet_memo", { raw });
+}
+
+export function getPetVisibility(): Promise<PetVisibility> {
+  return invoke<PetVisibility>("get_pet_visibility");
+}
+
+export function resumeDesktopPet(): Promise<PetVisibility> {
+  return invoke<PetVisibility>("resume_desktop_pet");
+}
+
+export function listenPetVisibilityChanged(
+  onChange: (visibility: PetVisibility) => void,
+) {
+  return listen<PetVisibility>("pet-visibility-changed", ({ payload }) =>
+    onChange(payload),
+  );
 }
 
 /** Saves the desktop toy preferences; the host builds or closes the toys. */

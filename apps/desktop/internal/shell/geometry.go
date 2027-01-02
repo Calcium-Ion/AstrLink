@@ -59,6 +59,16 @@ func Displays() []Display {
 	return result
 }
 
+// FrontmostFullscreen reads the native presentation state, which is
+// independent of whether the application's window is maximized.
+func FrontmostFullscreen() bool {
+	var full bool
+	if a := Current(); a != nil {
+		_ = a.Do(a.ctx, func() error { full = desktop.FrontmostApp(a.scope).FullScreen; return nil })
+	}
+	return full
+}
+
 func Matching(all []Display, r Rectangle) Display {
 	best := -1
 	var chosen Display

@@ -55,6 +55,11 @@ func (a *App) startToys(ctx context.Context, now func() time.Time) {
 		ConfigDir: a.h.Directories().Config,
 		Debug:     buildinfo.Current().Development,
 		Navigate:  a.toyNavigate,
+		VisibilityChanged: func(v scene.PetVisibility) {
+			if w := a.h.MainWindow(); w != nil {
+				_ = host.PetVisibilityChanged.Emit(w, v)
+			}
+		},
 	})
 	toyStartupMu.Lock()
 	a.toys.Store(runtime)
@@ -117,6 +122,26 @@ func (a *App) toyPrefs() toys.Prefs {
 
 // Toys are the desktop pet's commands.
 type Toys struct{ a *App }
+
+func (t Toys) GetPetVisibility(ctx context.Context) (scene.PetVisibility, error) {
+	if host.CallerLabel(ctx) != host.MainLabel {
+		return scene.PetVisibility{}, bridge.ErrUnauthorized
+	}
+	if runtime := t.a.toys.Load(); runtime != nil {
+		return runtime.Visibility(), nil
+	}
+	return scene.PetVisibility{}, nil
+}
+
+func (t Toys) ResumeDesktopPet(ctx context.Context) (scene.PetVisibility, error) {
+	if host.CallerLabel(ctx) != host.MainLabel {
+		return scene.PetVisibility{}, bridge.ErrUnauthorized
+	}
+	if runtime := t.a.toys.Load(); runtime != nil {
+		return runtime.Resume(), nil
+	}
+	return scene.PetVisibility{}, nil
+}
 
 // ImportLegacyPetMemo accepts the old localStorage entry only from main.
 func (t Toys) ImportLegacyPetMemo(ctx context.Context, raw string) (bool, error) {

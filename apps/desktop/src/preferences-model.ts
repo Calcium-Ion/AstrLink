@@ -114,7 +114,7 @@ export const PET_CHARACTERS = [
 ] as const;
 export type PetCharacter = (typeof PET_CHARACTERS)[number];
 
-/** Mirrors `DesktopToysPreferences` in `preferences.rs`. */
+/** Mirrors the desktop host's DesktopToysPreferences. */
 export interface DesktopToysPreferences {
   level: ToyLevel;
   /** Each conversation's model floats beside the pet as an orb. */
@@ -130,6 +130,7 @@ export interface DesktopToysPreferences {
     character: PetCharacter;
     grab: boolean;
     click_through: boolean;
+    hide_on_fullscreen: boolean;
     /** A bubble when a reply is written. */
     reply: boolean;
     /** A bubble when a call switches route. */
@@ -162,6 +163,7 @@ export function defaultDesktopToys(): DesktopToysPreferences {
       character: "auto",
       grab: true,
       click_through: false,
+      hide_on_fullscreen: true,
       reply: true,
       failover: true,
       rate: true,
@@ -228,6 +230,7 @@ export function parseDesktopToys(
     "character",
     "grab",
     "click_through",
+    "hide_on_fullscreen",
     "reply",
     "failover",
     "rate",

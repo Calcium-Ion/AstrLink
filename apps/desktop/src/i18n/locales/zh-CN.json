@@ -7263,10 +7263,18 @@
         "throughHint": "点击桌宠或气泡时，鼠标会操作下方窗口。取消勾选「鼠标穿透」即可恢复互动。"
       }
     },
+    "visibility": {
+      "until": "已隐藏至 {{time}}",
+      "fullscreen": "全屏时已自动隐藏",
+      "both": "已隐藏至 {{time}}，全屏期间继续隐藏",
+      "show": "立即显示",
+      "cancel": "取消定时隐藏"
+    },
     "opts": {
       "play": "互动",
       "grab": "可以拎起来扔",
       "clickThrough": "鼠标穿透",
+      "hideOnFullscreen": "所在屏幕全屏时自动隐藏",
       "bubble": "说话",
       "reply": "写完回复",
       "failover": "切换线路",
@@ -7586,6 +7594,8 @@
         "pat": "摸摸头",
         "greet": "今天的总结",
         "quiet": "勿扰：不说话",
+        "hide": "暂时隐藏",
+        "hideHint": "到时自动显示，也可以在「桌宠」页提前恢复。",
         "open": "打开 AstrLink",
         "settings": "桌宠设置…"
       }

@@ -65,11 +65,13 @@ func (ui companionPanel) menuContainer(items []scene.MenuItem, active bool) core
 				v.measure(false, b)
 			}
 		}}
-	if ui.state.Page != scene.MenuPlay {
+	if ui.state.Page != scene.MenuPlay && ui.state.Page != scene.MenuHide {
 		panel.Style.MinHeight = core.Pt(scene.CompanionHeight)
 	}
 	panel.Children = []core.Node{ui.header(), ui.tabs()}
 	switch ui.state.Page {
+	case scene.MenuHide:
+		panel.Children = append(panel.Children, ui.hideMenu(items))
 	case scene.MenuTea:
 		panel.Children = append(panel.Children, ui.tea())
 	case scene.MenuBook:
@@ -127,9 +129,40 @@ func (v *overlayView) playMenu(items []scene.MenuItem, p nativeui.Palette) core.
 			if item.Checked {
 				check.Children = []core.Node{core.Icon{SVG: lucide.Check(), Style: core.Style{FontSize: 14, Color: p.Foreground}}}
 			}
+		} else if item.ID == scene.MenuHide {
+			check.Children = []core.Node{core.Icon{SVG: lucide.Clock(), Style: core.Style{FontSize: 14, Color: p.Secondary}}}
 		}
 		row.Children = []core.Node{check, label(item.Label, p.Font.SM, core.FontWeightNormal, p.Foreground)}
+		if item.ID == scene.MenuHide {
+			row.Children = append(row.Children, core.View{Style: core.Style{FlexGrow: 1}},
+				core.Icon{SVG: lucide.ChevronRight(), Style: core.Style{FontSize: 14, Color: p.Secondary}})
+		}
 		panel.Children = append(panel.Children, row)
 	}
 	return panel
+}
+
+func (u companionPanel) hideMenu(items []scene.MenuItem) core.Node {
+	p := u.theme
+	back := nativeui.IconButton(u.cx, p, nativeui.IconButtonProps{
+		TestID: "toy-menu-back", Label: prefs.T(u.locale, "common.back"), Icon: lucide.ChevronLeft,
+		OnPress: func() { u.view.send(scene.GestureMenuSelect, core.Point{}, scene.MenuPlay, false) },
+	})
+	back.NoFocus, back.Tooltip = true, nil
+	title := label(prefs.T(u.locale, "desktopToys.pet.menu.hide"), p.Font.SM, core.FontWeightSemibold, p.Foreground)
+	body := core.View{TestID: "toy-hide-options", Style: core.Style{FlexGrow: 1, Gap: 10, Padding: core.Symmetric(4, 6)}, Children: []core.Node{
+		core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4}, Children: []core.Node{back, title}},
+	}}
+	for group := range slices.Chunk(items, 3) {
+		row := core.View{Style: core.Style{Direction: core.Row, Gap: 8}}
+		for _, item := range group {
+			b := u.tile(item.ID, item.Label, false)
+			b.Style.Height = core.Pt(42)
+			b.Children = []core.Node{label(item.Label, p.Font.SM, core.FontWeightMedium, p.Foreground)}
+			row.Children = append(row.Children, b)
+		}
+		body.Children = append(body.Children, row)
+	}
+	body.Children = append(body.Children, label(prefs.T(u.locale, "desktopToys.pet.menu.hideHint"), p.Font.XS, core.FontWeightNormal, p.Secondary))
+	return body
 }

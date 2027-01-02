@@ -35,6 +35,7 @@ type Input struct {
 	Gesture    *Gesture
 	Layout     *Layout
 	Memo       *Memo // restored or merged state, supplied before ordinary updates
+	Resume     bool  // cancel only the timed hide
 }
 
 // Prefs includes the current memo quiet setting even on locale-only updates.
@@ -84,6 +85,7 @@ type Geometry struct {
 	Dock       *Dock
 	Scale      float64 // global units per point
 	DPR        float64 // device pixels per point
+	Fullscreen bool    // a full-screen window on this display
 }
 
 type Dock struct{ X0, X1, Y float64 }
@@ -169,7 +171,8 @@ type Frame struct {
 	Orbs        []Orb
 	Chips       []Chip // top first
 	Speech      Speech
-	Menu        Menu `json:",omitzero"`
+	Menu        Menu          `json:",omitzero"`
+	Visibility  PetVisibility `json:",omitzero"`
 	HitRects    HitRects
 	PointerMode PointerMode
 	HoldActive  bool          // from primary press through release or cancellation
@@ -291,6 +294,7 @@ const (
 	MenuPat      MenuID = "pat"
 	MenuGreet    MenuID = "greet"
 	MenuQuiet    MenuID = "quiet"
+	MenuHide     MenuID = "hide"
 	MenuOpen     MenuID = "open"
 	MenuSettings MenuID = "settings"
 )
@@ -334,6 +338,7 @@ type Memo struct {
 	CharacterTouched bool               `json:"characterTouched,omitempty"`
 	Quiet            bool               `json:"quiet"`
 	QuietTouched     bool               `json:"quietTouched,omitempty"`
+	HiddenUntil      int64              `json:"hiddenUntil,omitempty"` // Unix milliseconds, independent of the local day
 	Date             string             `json:"date"`
 	Replies          int                `json:"replies"`
 	Pats             int                `json:"pats"`

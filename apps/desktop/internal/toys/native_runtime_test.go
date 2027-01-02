@@ -3,10 +3,12 @@ package toys
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -43,7 +45,7 @@ type fakeDesktop struct {
 }
 
 func (s *fakeDesktop) available() bool                                     { return shell.CanNativeOverlay() }
-func (s *fakeDesktop) geometry() (geometry, bool)                          { return s.screens, true }
+func (s *fakeDesktop) geometry(bool) (geometry, bool)                      { return s.screens, true }
 func (s *fakeDesktop) openProbe(context.Context) (probe, <-chan time.Time) { return s, s.ticks }
 func (s *fakeDesktop) pointer() (point, bool, bool)                        { v := <-s.samples; return v.at, true, v.down }
 func (s *fakeDesktop) idleSeconds() (float64, bool)                        { return 700, true }
@@ -96,7 +98,9 @@ func testPetMode(t *testing.T, dev bool) *petFixture {
 	t.Helper()
 	b := rect{0, 0, 1280, 720}
 	right := rect{1400, 0, 1280, 720}
-	sys := &fakeDesktop{ticks: make(chan time.Time), samples: make(chan probeSample), screens: geometry{screens: []screen{{b, b, 1}, {right, right, 1}}}}
+	sys := &fakeDesktop{ticks: make(chan time.Time), samples: make(chan probeSample), screens: geometry{screens: []screen{
+		{frame: b, visible: b, scale: 1}, {frame: right, visible: right, scale: 1},
+	}}}
 	f := &petFixture{sys: sys, router: &toyRouter{Router: bridge.NewRouter()}, prefs: Prefs{DesktopToysPreferences: prefs.DefaultDesktopToys(), Locale: prefs.LocaleEn}, nav: make(chan scene.ActionKind, 5)}
 	f.env = core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, PixelRatio: 1, FontScale: 1, WindowCapabilities: desktop.WindowCapabilities{Place: true, Transparent: true},
 		Displays: []core.DisplayInfo{{Main: true, Scale: 1, Frame: core.Bounds{Size: core.Size{Width: 1280, Height: 720}}}}}
@@ -480,6 +484,150 @@ func TestNativeNavigation(t *testing.T) {
 	}
 	s.Press("id:toy-hit-bubble")
 	expect(scene.ActionOpenRecords)
+}
+
+func TestNativeHideMenuFits(t *testing.T) {
+	for _, size := range []core.Size{{Width: 1280, Height: 720}, {Width: 1024, Height: 600}, {Width: 320, Height: 600}} {
+		for _, locale := range []prefs.Locale{prefs.LocaleZhCN, prefs.LocaleJa, prefs.LocaleEn} {
+			t.Run(fmt.Sprintf("%gx%g/%s", size.Width, size.Height, locale), func(t *testing.T) {
+				f := testPet(t)
+				f.prefs.Locale = locale
+				b := rect{0, 0, float64(size.Width), float64(size.Height)}
+				f.sys.screens.screens = []screen{{frame: b, visible: b, scale: 1}}
+				f.env.Displays[0].Frame.Size = size
+				f.SetEnvironment(f.env)
+				f.apply()
+				s := f.Surface("id:toy-root")
+				s.RightClick(body)
+				s.Press("id:toy-menu-hide")
+				r := f.p.frame.HitRects.Menu
+				area := s.Find("id:toy-hide-options").Bounds()
+				t.Logf("choice area %.0f of %.0f pt", area.Size.Height, r.H)
+				if r.X < 0 || r.Y < platformMinTop || r.X+r.W > b.w || r.Y+r.H > b.h || float64(area.Size.Height) < .6*r.H {
+					t.Fatal("clipped menu", r, area)
+				}
+				for _, id := range []string{"back", "hide5m", "hide15m", "hide30m", "hide1h", "hide2h", "hide4h"} {
+					button := s.Find("id:toy-menu-" + id).Bounds()
+					if float64(button.Origin.X) < r.X || float64(button.Origin.Y) < r.Y || float64(button.Origin.X+button.Size.Width) > r.X+r.W || float64(button.Origin.Y+button.Size.Height) > r.Y+r.H {
+						t.Fatal(id, "outside menu", button, r)
+					}
+				}
+				if texts := strings.Join(s.Texts(), " "); strings.Contains(texts, "desktopToys.") || strings.Contains(texts, "{{") {
+					t.Fatal(texts)
+				}
+			})
+		}
+	}
+}
+
+func TestNativeTimedHideAndRestore(t *testing.T) {
+	f := testPet(t)
+	changes := make(chan scene.PetVisibility, 8)
+	f.r.deps.VisibilityChanged = func(v scene.PetVisibility) { changes <- v }
+	f.apply()
+	p, s := f.p, f.Surface("id:toy-root")
+	expect := func(want scene.PetVisibility) {
+		t.Helper()
+		f.WaitUntil(time.Second, func() bool { return len(changes) != 0 })
+		if got := <-changes; got != want {
+			t.Fatalf("visibility event: %v want %v", got, want)
+		}
+		var got scene.PetVisibility
+		f.run(func() { got = f.r.Visibility() })
+		if got != want || p.frame.Visibility != want || s.Exists("id:toy-ink") == want.Hidden() {
+			t.Fatal("visibility or hit area mismatch", got, want, p.frame.Visibility)
+		}
+		visible := false
+		for _, request := range s.Window() {
+			switch request.Action {
+			case nsgotest.WindowShow:
+				visible = true
+			case nsgotest.WindowHide:
+				visible = false
+			}
+		}
+		if visible == want.Hidden() || (mode(s) == desktop.WindowPointerNone) != want.Hidden() {
+			t.Fatal("native window or pointer mode mismatch", s.Window())
+		}
+	}
+	press := func(id string) { t.Helper(); s.Press("id:toy-menu-" + id) }
+	s.RightClick(body)
+	press("quiet")
+	s.RightClick(body)
+	press("hide")
+	press("back")
+	if !s.Exists("id:toy-menu-quiet") || p.frame.Visibility.Hidden() {
+		t.Fatal("back should return to play without hiding")
+	}
+	press("hide")
+	press("hide15m")
+	until := f.Clock.WallTime().Add(15 * time.Minute).UnixMilli()
+	expect(scene.PetVisibility{HiddenUntil: until})
+	f.prefs.Locale = prefs.LocaleJa
+	f.apply()
+	if p != f.p || !p.latest.Load().Quiet || p.latest.Load().HiddenUntil != until {
+		t.Fatal("changing preferences lost the timer or quiet state")
+	}
+	f.Clock.Jump(15 * time.Minute)
+	f.Settle()
+	expect(scene.PetVisibility{})
+	s.RightClick(body)
+	press("hide")
+	press("hide2h")
+	expect(scene.PetVisibility{HiddenUntil: f.Clock.WallTime().Add(2 * time.Hour).UnixMilli()})
+	f.run(func() {
+		if v := f.r.Resume(); v.Hidden() {
+			t.Errorf("resume returned %v", v)
+		}
+	})
+	expect(scene.PetVisibility{})
+	if !p.latest.Load().Quiet || f.prefs.Switched.Pet != nil || f.sys.closed.Load() != 0 {
+		t.Fatal("temporary hiding changed the switch, quiet setting or active workers")
+	}
+}
+
+func TestNativePetStaysHiddenOnStartupAndFullscreen(t *testing.T) {
+	f := testPet(t)
+	now := f.Clock.WallTime()
+	m := scene.Memo{Date: now.Format(time.DateOnly), Character: prefs.PetCodex, HiddenUntil: now.Add(time.Hour).UnixMilli()}
+	if err := SaveMemo(f.r.deps.ConfigDir, m); err != nil {
+		t.Fatal(err)
+	}
+	f.sys.screens.screens[0].fullscreen = true
+	f.run(func() { f.r.Apply(); f.r.do(func() { f.p = f.r.live }) })
+	s := f.Surface("id:toy-root")
+	f.run(func() {
+		if v := f.r.Resume(); v.HiddenUntil != 0 || !v.Fullscreen {
+			t.Errorf("timer cancellation bypassed fullscreen: %v", v)
+		}
+	})
+	if slices.ContainsFunc(s.Window(), func(r nsgotest.WindowRequest) bool { return r.Action == nsgotest.WindowShow }) || mode(s) != desktop.WindowPointerNone {
+		t.Fatal("pet flashed over a full-screen app on startup")
+	}
+	g := geometry{screens: slices.Clone(f.sys.screens.screens)}
+	g.screens[0].fullscreen, g.screens[1].fullscreen = false, true
+	refresh := func() {
+		f.run(func() {
+			f.p.post(func() { f.p.sample(scene.Input{Generation: f.p.generation}, g, nil, true) })
+		})
+	}
+	refresh()
+	f.WaitUntil(time.Second, func() bool {
+		return slices.ContainsFunc(s.Window(), func(r nsgotest.WindowRequest) bool { return r.Action == nsgotest.WindowShow })
+	})
+	if f.p.frame.Visibility.Hidden() || mode(s) != desktop.WindowPointerPainted {
+		t.Fatal("full-screen app on another display kept pet hidden")
+	}
+	g.screens[0].fullscreen = true
+	refresh()
+	f.WaitUntil(time.Second, func() bool {
+		return slices.ContainsFunc(s.Window(), func(r nsgotest.WindowRequest) bool { return r.Action == nsgotest.WindowHide })
+	})
+	f.prefs.Pet.HideOnFullscreen = false
+	f.apply()
+	if f.p.frame.Visibility.Hidden() || mode(s) != desktop.WindowPointerPainted {
+		t.Fatal("fullscreen toggle didn't restore pet")
+	}
 }
 
 func TestNativeDragAndCancel(t *testing.T) {

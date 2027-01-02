@@ -39,13 +39,13 @@ func TestToysRouterContract(t *testing.T) {
 	defer func() { cancel(); r.Wait() }()
 	today := time.Now().Format(time.DateOnly)
 	raw := `{"day":"` + today + `","client":"codex","quiet":true,"pats":4,"replies":5}`
-	call := func(id uint64, label, method, arg string) bridge.Envelope {
+	call := func(id uint64, label, method string, args ...string) bridge.Envelope {
 		ep := &memoEndpoint{ctx: ctx, caller: bridge.Caller{WindowID: id, Epoch: 1, Label: label}, out: make(chan []byte, 1)}
 		router.Attach(ep)
 		defer router.Detach(ep.caller)
 		router.Receive(ep, `{"v":1,"kind":"ready","document":"d"}`)
-		value, _ := json.Marshal(arg)
-		router.Receive(ep, `{"v":1,"kind":"call","document":"d","id":"1","method":"Toys.`+method+`","args":[`+string(value)+`]}`)
+		value, _ := json.Marshal(append([]string{}, args...))
+		router.Receive(ep, `{"v":1,"kind":"call","document":"d","id":"1","method":"Toys.`+method+`","args":`+string(value)+`}`)
 		var reply bridge.Envelope
 		select {
 		case b := <-ep.out:
@@ -69,6 +69,15 @@ func TestToysRouterContract(t *testing.T) {
 		reply := call(uint64(4+i), host.MainLabel, "ImportLegacyPetMemo", arg)
 		if reply.Kind != bridge.KindResult || string(reply.Value) != []string{"false", "true", "false"}[i] {
 			t.Fatal(reply)
+		}
+	}
+	for i, method := range []string{"GetPetVisibility", "ResumeDesktopPet"} {
+		if reply := call(uint64(7+2*i), "trajectory-inspector-1", method); reply.Code != bridge.ErrCodeUnauthorized {
+			t.Fatal(reply)
+		}
+		reply := call(uint64(8+2*i), host.MainLabel, method)
+		if reply.Kind != bridge.KindResult || string(reply.Value) != `{"hidden_until":0,"fullscreen":false}` {
+			t.Fatal(method, reply)
 		}
 	}
 	memo, err := toys.LoadMemo(dir, today)
